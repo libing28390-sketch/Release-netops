@@ -409,6 +409,34 @@ def resolve_site_id(conn, site_id: str = "", legacy_label: str = "") -> str:
     return str(record.get("id") or "").strip()
 
 
+def enforce_catalog_write(conn, user: dict, action: str = "create") -> None:
+    """Enforce shared rack-type / device-type catalog write authorization (R-04).
+
+    Catalog rows are shared across tenants/sites, so scoped tenant or site
+    operators must not mutate them. Global administrators (and legacy unscoped
+    global operators with write capability on ``rack``) are permitted.
+    """
+    if is_global_administrator(user):
+        return
+    if not resource_action_allowed(user, "rack", action, conn=conn):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "CATALOG_WRITE_FORBIDDEN",
+                "message": "Only global administrators or unscoped global rack operators may modify shared rack/device type catalogs",
+            },
+        )
+    scope = allowed_rack_scope(conn, user, action)
+    if scope.tenant_id is not None or scope.site_ids is not None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "CATALOG_WRITE_FORBIDDEN",
+                "message": "Only global administrators or unscoped global rack operators may modify shared rack/device type catalogs",
+            },
+        )
+
+
 def raise_not_found(rack_id: str) -> None:
     raise HTTPException(
         status_code=404,

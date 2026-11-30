@@ -11,6 +11,7 @@ import { PasswordInputField } from '../components/ui/PasswordInputField';
 import { useEscapeClose } from '../hooks/useEscapeClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useJobPolling } from '../hooks/useJobPolling';
+import { useCredentialSecretReveal } from '../hooks/useCredentialSecretReveal';
 import { apiRequest } from '../api/http';
 import { formatMacAddress } from '../utils/resourceFormatters';
 import { fetchAllPaginatedItems } from '../utils/pagination';
@@ -1716,9 +1717,6 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const [credentialDeviceDetails, setCredentialDeviceDetails] = useState<Record<string, any[]>>({});
   const [expandedCredentialDevices, setExpandedCredentialDevices] = useState<Record<string, boolean>>({});
   const [credentialDeviceLoading, setCredentialDeviceLoading] = useState<Record<string, boolean>>({});
-  const [revealedCredentialSecret, setRevealedCredentialSecret] = useState<{ id: string; type: 'password' | 'enable_password'; secret: string } | null>(null);
-  const [credentialSecretLoading, setCredentialSecretLoading] = useState<string | null>(null);
-  const [credentialSecretCopied, setCredentialSecretCopied] = useState(false);
   const [bindingModal, setBindingModal] = useState<{ credentialId: string; credentialName: string; deviceId: string; deviceName: string; bindingRole: 'normal' | 'admin' } | null>(null);
   const [bindingAction, setBindingAction] = useState<'replace' | 'unbind'>('replace');
   const [replacementCredentialId, setReplacementCredentialId] = useState('');
@@ -3203,49 +3201,25 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     }
   };
 
-  const handleRevealCredentialSecret = async (row: any, type: 'password' | 'enable_password') => {
-    if (!isAdministrator) return;
-    const id = String(row.id || '');
-    if (!id) return;
-    if (revealedCredentialSecret?.id === id && revealedCredentialSecret.type === type) {
-      setRevealedCredentialSecret(null);
-      setCredentialSecretCopied(false);
-      return;
-    }
-    const key = `${id}:${type}`;
-    setCredentialSecretLoading(key);
-    setCredentialSecretCopied(false);
-    try {
-      const response = await fetch(`/api/credentials/${encodeURIComponent(id)}/secret?type=${encodeURIComponent(type)}`, {
-        headers: authHeaders(),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload.success) throw new Error(formatErrorDetail(payload.detail || payload.message));
-      setRevealedCredentialSecret({ id, type, secret: String(payload.data?.secret || '') });
-    } catch (error: any) {
-      setError(error.message || String(error));
-    } finally {
-      setCredentialSecretLoading(null);
-    }
-  };
+  const handleCredentialRevealError = useCallback((message: string) => {
+    setError(message);
+  }, []);
 
-  const handleCopyCredentialSecret = async () => {
-    if (!revealedCredentialSecret?.secret) return;
-    const { id, type, secret } = revealedCredentialSecret;
-    try {
-      const auditResponse = await fetch(`/api/credentials/${encodeURIComponent(id)}/secret/copy?type=${encodeURIComponent(type)}`, {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      const auditPayload = await auditResponse.json().catch(() => ({}));
-      if (!auditResponse.ok || !auditPayload.success) throw new Error(formatErrorDetail(auditPayload.detail || auditPayload.message));
-      await navigator.clipboard.writeText(secret);
-      setCredentialSecretCopied(true);
-      window.setTimeout(() => setCredentialSecretCopied(false), 2000);
-    } catch (error: any) {
-      setError(error.message || String(error));
-    }
-  };
+  const {
+    revealedSecret: revealedCredentialSecret,
+    loadingKey: credentialSecretLoading,
+    copied: credentialSecretCopied,
+    revealSecret: revealCredentialSecret,
+    copySecret: handleCopyCredentialSecret,
+  } = useCredentialSecretReveal({
+    enabled: tab === 'credentials' && isAdministrator,
+    autoHideMs: 30000,
+    onError: handleCredentialRevealError,
+  });
+
+  const handleRevealCredentialSecret = useCallback(async (row: any, type: 'password' | 'enable_password') => {
+    await revealCredentialSecret(String(row.id || ''), type);
+  }, [revealCredentialSecret]);
 
   const openBindingModal = (row: any, device: any) => {
     if (!isAdministrator || device.binding_role === 'snmp') return;

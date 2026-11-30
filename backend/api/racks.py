@@ -229,9 +229,12 @@ def api_get_rack_type(rack_type_id: str, _user=require_role("Viewer")):
 def api_create_rack_type(body: RackTypeCreate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "create")
         rt = rack_service.create_rack_type(conn, **body.model_dump())
         invalidate_read_cache('rack_page')
         return {"success": True, "data": rt, "message": "Rack type created"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     except Exception:
@@ -245,9 +248,12 @@ def api_create_rack_type(body: RackTypeCreate, user=require_role("Operator")):
 def api_update_rack_type(rack_type_id: str, body: RackTypeUpdate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "update")
         rt = rack_service.update_rack_type(conn, rack_type_id, **body.model_dump(exclude_unset=True))
         invalidate_read_cache('rack_page')
         return {"success": True, "data": rt, "message": "Rack type updated"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
@@ -473,23 +479,19 @@ def api_list_quality_issues(
     conn = get_db_connection()
     try:
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
-        allowed_racks = None
         if rack_id:
             rack = rack_service.get_rack(conn, rack_id)
             rack_scope_service.enforce_loaded_rack(user, rack, "view")
+            tenant_filter = None
+            site_filter = None
         else:
-            allowed_racks = tuple(
-                str(item["id"])
-                for item in rack_service.list_racks(
-                    conn,
-                    tenant_id=scope.tenant_id,
-                    allowed_site_ids=scope.site_ids,
-                )
-            )
+            tenant_filter = scope.tenant_id
+            site_filter = scope.site_ids
         result = rack_data_quality_service.list_issues(
             conn,
             rack_id=rack_id,
-            rack_ids=allowed_racks,
+            tenant_id=tenant_filter,
+            allowed_site_ids=site_filter,
             status=status,
             issue_code=issue_code,
             entity_type=entity_type,
@@ -504,7 +506,8 @@ def api_list_quality_issues(
                 "summary": rack_data_quality_service.summarize(
                     conn,
                     rack_id=rack_id,
-                    rack_ids=allowed_racks,
+                    tenant_id=tenant_filter,
+                    allowed_site_ids=site_filter,
                 ),
             },
             "message": "",
@@ -763,9 +766,12 @@ def api_get_device_type(dt_id: str, _user=require_role("Viewer")):
 def api_create_device_type(body: DeviceTypeCreate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "create")
         dt = rack_service.create_device_type(conn, **body.model_dump())
         invalidate_read_cache('rack_page')
         return {"success": True, "data": dt, "message": "Device type created"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     except Exception:
@@ -779,9 +785,12 @@ def api_create_device_type(body: DeviceTypeCreate, user=require_role("Operator")
 def api_update_device_type(dt_id: str, body: DeviceTypeUpdate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "update")
         dt = rack_service.update_device_type(conn, dt_id, **body.model_dump(exclude_unset=True))
         invalidate_read_cache('rack_page')
         return {"success": True, "data": dt, "message": "Device type updated"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
