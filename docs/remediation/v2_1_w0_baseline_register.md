@@ -75,7 +75,7 @@
 | C-07 | P1 | **真实 PG 查询异常与连接池复用通过** | `backend/services/cmdb_service.py:_table_column_exists,_safe_count_reference,_raise_if_referenced,delete_site,delete_vlan` | 元数据探测兼容缺失旧表/列；真实 SQL 错误上抛并阻断删除，失败事务归还连接后可再次查询。 | PR-04 |
 | C-03 | P1 | **PG 样本 SQL 次数、查询范围和别名归一化通过** | `backend/services/cmdb_service.py:_distinct_interface_counts,list_cmdb_devices,list_resource_search,list_vlans,_expand_vlan_rows_by_device`；`backend/tests/vendor_audit/test_pr05_query_performance_and_quality_summary.py` | 5 与 25 个 VLAN 的 SQL 次数一致，接口名别名统计保持不变。 | PR-05 |
 | R-08 | P1 | **520 条 PostgreSQL 汇总回归通过** | `backend/services/rack_data_quality_service.py:summarize` | SQL `GROUP BY` 不再受 500 条分页上限影响，总计、开放数、按码和按级别汇总通过。 | PR-05 |
-| R-09 | P1 | 待验证 | SQL 内作用域过滤与分页、减少巨型 IN 列表 | 作用域与分页下推 SQL，性能前后对比达标 | PR-05 |
+| R-09 | P1 | **已完成 SQL 作用域下推并固定提交 `fbd2bae5`（PG 通过）；全量压测待做** | `backend/services/rack_data_quality_service.py:_rack_scope_sql,list_issues,summarize`；`backend/api/racks.py:api_list_quality_issues`；`test_r09_quality_issues_sql_scope_pushdown_without_list_racks` | 作用域与分页下推 SQL（禁用 `rack_service.list_racks` 全量预拉取），跨站点/租户实测隔离通过；大数据量性能基准待压测确认 | PR-05 |
 | C-10 | P2 | 部分核对 | 站点内存分页已见；探针及序列化开销待量化 | 分页下推数据库，量化探针与序列化耗时 | PR-05 |
 | F-01 | P1 | **PR-06 (`dcd4a3aa`) 已验收（Vitest 3/3 通过，PR-06 文件 0 TS 错误）** | `src/hooks/useJobPolling.ts`、`src/hooks/useJobPolling.test.tsx`；凭据同步与接口采集轮询已迁移 | 公共 `useJobPolling` 5 种终态立即停止，单在途请求 + AbortController + 假定时器测试通过 | PR-06 |
 | F-02 | P1 | **PR-06 (`dcd4a3aa`) 已完成统一客户端与 AbortSignal 接入（PR-06 文件 0 TS 错误）；实测联调待端到端确认** | `src/pages/CmdbManagementTab.tsx` 使用 `apiRequest`，支持 AbortSignal | 统一复用项目 HTTP 客户端，401/502/超时/切页行为一致 | PR-06 |
@@ -84,8 +84,8 @@
 | F-05 | P2 | 待验证 | 详情抽屉异步竞态与依赖项 | 请求序号/取消防护，乱序不覆盖当前选中项 | PR-06 |
 | F-06 | P1 | **PR-06 (`dcd4a3aa`) 已完成 `utils/textures.ts` 有界 LRU 缓存与单测（Vitest 3/3 通过）** | `src/pages/RackManagement/Rack3D/utils/textures.ts`（`DEFAULT_TEXTURE_CACHE_LIMIT=128` + 驱逐 `dispose()` + `clearTextureCache`）；`src/pages/RackManagement/Rack3D/utils/textures.test.ts` | 有界纹理缓存 + 驱逐/清理释放 `dispose()` 单测通过；`roomTextures.ts` 等其余场景模块待排查 | PR-06 |
 | F-07 | P2 | 待验证 | 布线层 Draw Calls、动画调度及重渲染 | 采集 `renderer.info` 与 FPS，按实测决定优化级别 | PR-06 |
-| F-08 | P1（若越权泄露升 P0） | 待验证 | 凭据展示错位、自动隐藏、切页清理 | 请求序号校验、自动遮蔽、切页立即清理；与 SEC-02 联验 | PR-02 / PR-06 |
-| R-04 | P1 | 待验证 | 机柜/设备类型目录授权规则 | 明确全局或租户级授权边界并补负向测试 | PR-01 / PR-04 |
+| F-08 | P1（若越权泄露升 P0） | **PR-06 后续 (`fbd2bae5`) 已关闭竞态、30s 自动遮蔽与切页/卸载清理（Vitest 3/3 通过，0 TS 错误）** | `src/hooks/useCredentialSecretReveal.ts`、`src/hooks/useCredentialSecretReveal.test.tsx`、`src/pages/CmdbManagementTab.tsx` | 请求序号+AbortController 防乱序、30s 自动遮蔽、切页/卸载立即清理并通过假定时器 Vitest；后端权限边界复用管理员控制 | PR-02 / PR-06 |
+| R-04 | P1 | **已关闭共享目录写授权并固定提交 `fbd2bae5`（PG 负向通过）** | `backend/services/rack_scope_service.py:enforce_catalog_write`；`backend/api/racks.py:api_create_rack_type,api_update_rack_type,api_create_device_type,api_update_device_type`；`test_r04_catalog_writes_block_scoped_and_no_rack_operators` | 禁止租户/站点受限操作员及无 rack 权限角色创建/更新共享目录（403 + 零写库），全局管理员放行 | PR-01 / PR-04 |
 | R-06 | P1 | **PR-03 (`6468b23d`) 已关闭（PG 测试通过）** | `backend/services/rack_service.py`（`update_rack`/`delete_rack`/`update_device_type`）；`backend/services/rack_placement_service.py`（`validate` 默认 `lock_asset=False`） | 缩容/删柜/改型号纳入统一锁协议，只读预检不持写锁 | PR-03 |
 | R-10 | P1 | **PR-03 (`6468b23d`) 已关闭（PG 测试通过）** | `backend/services/rack_placement_service.py`（`_placement_conflicts` 检查 `depth_class='full'`）；`backend/services/rack_service.py`（`mount_policy` ↔ `allow_front_rear_mount` 归一化） | 统一前后/全深占位冲突校验并补并发测试 | PR-03 |
 | C-08 | P2 | 待验证 | CMDB Service 按领域职责拆分 | 无循环依赖，全量回归通过 | PR-05 / PR-06 |
@@ -104,7 +104,7 @@
 | R-X05 | §2.3 | 设备聚合和重复标量查询的实际开销 | 待验证 | 实测 SQL 次数与耗时，按需合并聚合 | W2（PR-05） |
 | C-X01 | §3.3 | 动态 SQL 标识符白名单、站点和 VLAN CSV 单元格安全 | 待验证 | 标识符白名单化，CSV 公式注入转义测试通过 | W2（PR-04/PR-05） |
 | C-X02 | §3.3 | 采集任务并发防重、旧表 VRF 外键与表级锁 | 待验证 | PG 并发防重与迁移锁影响测试通过 | W1/W2（PR-02/PR-04） |
-| F-X01 | §4.3 | 拖拽失败时清理状态 | 待验证 | `finally` 清理拖拽态，异常场景不卡死 | W2（PR-06） |
+| F-X01 | §4.3 | 拖拽失败时清理状态 | **已修复（`fbd2bae5`，TS 检查 0 错误）；组件端到端拖拽故障模拟待补** | `finally` 清理拖拽态，异常场景不卡死 | W2（PR-06） |
 | F-X02 | §4.3 | StrictMode 下模型释放和状态更新 | 待验证 | StrictMode 双挂载不误释放共享资源或报状态告警 | W2（PR-06） |
 | F-X03 | §4.3 | 设备索引请求长度和动态路径参数编码 | 待验证 | 长列表改用 POST/分页，路径参数统一 `encodeURIComponent` | W2（PR-06） |
 | F-X04 | §4.3 | WebGL 上下文丢失降级、光标还原 | 待验证 | WebGL 丢失可降级 2D，光标状态正确恢复 | W2（PR-06） |
@@ -178,3 +178,17 @@ W1/W2 结果来自当前未提交工作树。PR-03/04/05 仍需拆分固定提�
   - W4–W5 空间界面（`PR-09` / `PR-10` / `PR-11`：空间总览、`spatial_plans` 与 `spatial_layout_items`、2D/3D 同源坐标读模型与受控底图上传）；
   - W6 光纤台账与正反向光路追踪（`PR-12` / `PR-13` / `PR-14`）；
   - 以及 W2 剩余未验证条目（真实 Redis 停启/多 Worker 与其余 UI/性能优化项）。
+
+## 9. W2 剩余高优 P1 收口验收（R-04 / R-09 / F-08 / F-X01，2026-11-30）
+
+- **本地提交固定**：`fbd2bae5` — `fix(rack,cmdb): enforce catalog write scope (R-04), push quality scope to SQL (R-09), and harden credential reveal (F-08)`（未推送）。
+- **关闭项与实现**：
+  - `R-04`：[rack_scope_service.py](../../backend/services/rack_scope_service.py) 新增 `enforce_catalog_write`，并在 [racks.py](../../backend/api/racks.py) 的 `POST/PUT /api/rack-types` 与 `POST/PUT /api/device-types` 写入前调用（显式先透传 `HTTPException`），禁止租户/站点级受限操作员及无 rack 权限角色修改共享目录。
+  - `R-09`：[rack_data_quality_service.py](../../backend/services/rack_data_quality_service.py) 将 `tenant_id` / `allowed_site_ids` 下推至 `_rack_scope_sql`（`EXISTS` 关联 `racks` + `sites`），[racks.py](../../backend/api/racks.py) `api_list_quality_issues` 不再调用 `rack_service.list_racks` 构造全量 `rack_ids` 列表。
+  - `F-08`：新增 [useCredentialSecretReveal.ts](../../src/hooks/useCredentialSecretReveal.ts) 并接入 [CmdbManagementTab.tsx](../../src/pages/CmdbManagementTab.tsx)（请求序号校验 + `AbortController`、30s 自动遮蔽、切页/卸载立即清理）。
+  - `F-X01`：[RackElevation.tsx](../../src/pages/RackManagement/components/RackElevation.tsx) 将 `handleDragEnd` 状态恢复纳入 `try / finally`。
+- **实测结果**：
+  - **PostgreSQL 实测（`nexora_ci_contract`）**：`D:\netops\netsops-main\.venv\Scripts\python.exe -m pytest backend/tests/rackvision/test_w2_p1_r04_r09_closure.py backend/tests/vendor_audit/test_pr05_query_performance_and_quality_summary.py -v` → **5 passed，0 failed（109.83 秒）**。
+  - **Vitest 实测**：`npx vitest run --config vitest.config.ts src/hooks/useCredentialSecretReveal.test.tsx src/hooks/useJobPolling.test.tsx src/pages/cmdbAssetTree.test.ts src/pages/RackManagement/Rack3D/utils/textures.test.ts` → **Test Files 4 passed (4)，Tests 10 passed (10)（2.30 秒）**。
+  - **TypeScript 检查（`npm run lint` / `tsc --noEmit`）**：本轮修改的 `useCredentialSecretReveal.*`、`CmdbManagementTab.tsx`、`RackElevation.tsx` 均 **0 错误**；命令退出 1 仍仅来自基线 7 处历史类型错误。
+- **环境说明**：本机 `127.0.0.1:6379` 未运行 Redis 服务，故 `C-04` 真实 Redis 停启/多 Worker 验证留待预发环境补测；现已具备条件连续推进 **W4–W5（空间总览与 2D/3D 共用布局）→ W6（光纤与正反向光路追踪）**。
