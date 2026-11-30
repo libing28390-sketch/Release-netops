@@ -81,7 +81,7 @@ def allowed_resource_scope(
     grants.  Administrators retain the existing global behavior.
     """
 
-    if not resource_action_allowed(user, resource_type, action):
+    if not resource_action_allowed(user, resource_type, action, conn=conn):
         return RackScope(
             tenant_id=tenant_scope_for_user(user),
             site_ids=(),
@@ -192,6 +192,8 @@ def enforce_loaded_resource(
     resource: dict,
     resource_type: str,
     action: str = "view",
+    *,
+    conn=None,
 ) -> dict:
     """Enforce scope on a row already loaded by the service."""
 
@@ -203,6 +205,7 @@ def enforce_loaded_resource(
             user,
             resource_type,
             action,
+            conn=conn,
             tenant_id=tenant_id,
             site_id=site_id,
             device_group_id=device_group_id,
@@ -227,18 +230,21 @@ def enforce_loaded_resource(
         if not identity_clauses:
             raise initial_error
         try:
-            from database import get_db_connection
+            query_sql = (
+                "SELECT DISTINCT device_group_id FROM devices WHERE ("
+                + " OR ".join(identity_clauses)
+                + ") AND device_group_id IS NOT NULL AND device_group_id <> ''"
+            )
+            if conn is not None:
+                rows = conn.execute(query_sql, tuple(identity_params)).fetchall()
+            else:
+                from database import get_db_connection
 
-            conn = get_db_connection()
-            try:
-                rows = conn.execute(
-                    "SELECT DISTINCT device_group_id FROM devices WHERE ("
-                    + " OR ".join(identity_clauses)
-                    + ") AND device_group_id IS NOT NULL AND device_group_id <> ''",
-                    tuple(identity_params),
-                ).fetchall()
-            finally:
-                conn.close()
+                owned_conn = get_db_connection()
+                try:
+                    rows = owned_conn.execute(query_sql, tuple(identity_params)).fetchall()
+                finally:
+                    owned_conn.close()
         except Exception:
             raise initial_error
         for row in rows:
@@ -250,6 +256,7 @@ def enforce_loaded_resource(
                     user,
                     resource_type,
                     action,
+                    conn=conn,
                     tenant_id=tenant_id,
                     site_id=site_id,
                     device_group_id=group_id,
@@ -263,10 +270,10 @@ def enforce_loaded_resource(
     return resource
 
 
-def enforce_loaded_rack(user: dict, rack: dict, action: str = "view") -> dict:
+def enforce_loaded_rack(user: dict, rack: dict, action: str = "view", *, conn=None) -> dict:
     """Enforce scope on a rack row already loaded by the service."""
 
-    return enforce_loaded_resource(user, rack, "rack", action)
+    return enforce_loaded_resource(user, rack, "rack", action, conn=conn)
 
 
 def enforce_site(
@@ -275,35 +282,131 @@ def enforce_site(
     site_id: str,
     action: str = "create",
     resource_type: str = "rack",
-) -> None:
+) -> dict | None:
     """Enforce a resource action against a target site before writing."""
+    from services import rack_service
 
-    row = conn.execute(
-        "SELECT id, tenant_id FROM sites WHERE id = ? OR site_code = ? OR site_name = ? LIMIT 1",
-        (site_id, site_id, site_id),
-    ).fetchone()
-    if not row:
-        return
+    requested = str(site_id or "").strip()
+    if not requested:
+        return None
+    try:
+        record = rack_service.resolve_site_record(
+            conn,
+            requested,
+            "",
+            allow_single_active_fallback=False,
+        )
+    except ValueError as exc:
+        # Preserve ambiguity conflicts (409); missing site is validated by caller/service.
+        if getattr(exc, "code", None) == "SITE_AMBIGUOUS":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": exc.message, "details": exc.details},
+            ) from exc
+        return None
     enforce_resource_scope(
         user,
         resource_type,
         action,
-        tenant_id=str(_row_value(row, "tenant_id", "") or "").strip() or None,
-        site_id=str(_row_value(row, "id", "") or "").strip() or None,
+        conn=conn,
+        tenant_id=record.get("tenant_id"),
+        site_id=record.get("id"),
     )
+    return record
+
+
+def resolve_and_enforce_site(
+    conn,
+    user: dict,
+    *,
+    site_id: str = "",
+    legacy_label: str = "",
+    action: str = "create",
+    resource_type: str = "rack",
+    allow_single_active_fallback: bool = True,
+    authorized_cache: set[tuple[str, str, str]] | None = None,
+) -> dict:
+    """Resolve the canonical target site once and authorize before any DB write.
+
+    Uses the exact same resolution rules as ``rack_service.resolve_site_record``
+    so pre-write authorization and persistence always target the same site row.
+    """
+    from services import rack_service
+
+    record = rack_service.resolve_site_record(
+        conn,
+        site_id,
+        legacy_label,
+        allow_single_active_fallback=allow_single_active_fallback,
+    )
+    cache_key = (resource_type, action, str(record["id"]))
+    if authorized_cache is None or cache_key not in authorized_cache:
+        enforce_resource_scope(
+            user,
+            resource_type,
+            action,
+            conn=conn,
+            tenant_id=record.get("tenant_id"),
+            site_id=record.get("id"),
+        )
+        if authorized_cache is not None:
+            authorized_cache.add(cache_key)
+    return record
+
+
+def enforce_asset_scope(
+    conn,
+    user: dict,
+    asset_id: str,
+    action: str = "update",
+) -> dict | None:
+    """Enforce asset scope before installing, rebinding, or validating an asset."""
+
+    normalized = str(asset_id or "").strip()
+    if not normalized:
+        return None
+    row = conn.execute(
+        """SELECT a.id, a.site_id, s.tenant_id AS site_tenant_id
+             FROM physical_assets a
+             LEFT JOIN sites s ON s.id = a.site_id
+            WHERE a.id = ?
+            LIMIT 1""",
+        (normalized,),
+    ).fetchone()
+    if not row:
+        return None
+    asset_record = {
+        "id": str(_row_value(row, "id", "") or "").strip(),
+        "asset_id": str(_row_value(row, "id", "") or "").strip(),
+        "site_id": str(_row_value(row, "site_id", "") or "").strip(),
+        "site_tenant_id": str(_row_value(row, "site_tenant_id", "") or "").strip(),
+    }
+    return enforce_loaded_resource(user, asset_record, "asset", action, conn=conn)
 
 
 def resolve_site_id(conn, site_id: str = "", legacy_label: str = "") -> str:
     """Resolve a request's site label for pre-write scope checks."""
+    from services import rack_service
 
-    requested = str(site_id or legacy_label or "").strip()
-    if not requested:
+    requested_id = str(site_id or "").strip()
+    requested_label = str(legacy_label or "").strip()
+    if not requested_id and not requested_label:
         return ""
-    row = conn.execute(
-        "SELECT id FROM sites WHERE id = ? OR site_code = ? OR site_name = ? LIMIT 1",
-        (requested, requested, requested),
-    ).fetchone()
-    return str(_row_value(row, "id", "") or "").strip() if row else ""
+    try:
+        record = rack_service.resolve_site_record(
+            conn,
+            requested_id,
+            requested_label,
+            allow_single_active_fallback=False,
+        )
+    except ValueError as exc:
+        if getattr(exc, "code", None) == "SITE_AMBIGUOUS":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": exc.message, "details": exc.details},
+            ) from exc
+        return ""
+    return str(record.get("id") or "").strip()
 
 
 def raise_not_found(rack_id: str) -> None:

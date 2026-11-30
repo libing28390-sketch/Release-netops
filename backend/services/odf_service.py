@@ -441,8 +441,15 @@ def update_odf_frame(conn, frame_id: str, **fields) -> dict[str, Any]:
     updates: list[str] = []
     params: list[Any] = []
 
-    if 'site_id' in fields and fields['site_id']:
-        resolved_site_id, _, _ = rack_service._resolve_site(conn, str(fields['site_id']), '')
+    if 'site_id' in fields and fields['site_id'] is not None:
+        if not str(fields['site_id']).strip():
+            raise ValueError("site_id cannot be empty")
+        resolved_site_id, _, _ = rack_service._resolve_site(
+            conn,
+            str(fields['site_id']),
+            '',
+            allow_single_active_fallback=False,
+        )
         fields['site_id'] = resolved_site_id
 
     for key in ('name', 'frame_code', 'site_id', 'vendor', 'model', 'floor', 'room', 'row', 'rack_id', 'connector_type', 'fiber_mode', 'status', 'remarks'):

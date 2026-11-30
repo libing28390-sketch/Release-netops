@@ -79,46 +79,100 @@ def _row_to_dict(row) -> dict:
     }
 
 
-def _resolve_site(conn, site_id: str = '', legacy_label: str = '') -> tuple[str, str, str]:
+def _resolve_site_by_reference(conn, reference: str) -> dict:
+    """Resolve one site by exact id, then site_code, then site_name.
+
+    Raises RackPlacementError(SITE_AMBIGUOUS, 409) when a legacy site_code or
+    site_name matches multiple sites instead of silently picking an arbitrary
+    LIMIT 1 row.
+    """
+    ref = (reference or '').strip()
+    if not ref:
+        raise ValueError("A site is required")
+
+    for column in ('id', 'site_code', 'site_name'):
+        rows = conn.execute(
+            f"""SELECT id, site_code, site_name, tenant_id
+                  FROM sites
+                 WHERE {column} = ?
+                 ORDER BY id""",
+            (ref,),
+        ).fetchall()
+        if len(rows) == 1:
+            row = _row_to_dict(rows[0])
+            return {
+                'id': str(row.get('id') or '').strip(),
+                'site_code': str(row.get('site_code') or row.get('site_name') or row.get('id') or '').strip(),
+                'site_name': str(row.get('site_name') or row.get('site_code') or row.get('id') or '').strip(),
+                'tenant_id': str(row.get('tenant_id') or '').strip() or None,
+            }
+        if len(rows) > 1:
+            raise rack_placement_service.RackPlacementError(
+                'SITE_AMBIGUOUS',
+                f"Site reference matches multiple sites; specify an explicit site_id: {ref}",
+                status_code=409,
+                details={
+                    'reference': ref,
+                    'matched_column': column,
+                    'match_count': len(rows),
+                },
+            )
+    raise ValueError(f"Site not found: {ref}")
+
+
+def resolve_site_record(
+    conn,
+    site_id: str = '',
+    legacy_label: str = '',
+    *,
+    allow_single_active_fallback: bool = True,
+) -> dict:
+    """Resolve a rack/ODF site reference to its canonical sites record."""
+    requested_id = (site_id or '').strip()
+    requested_label = (legacy_label or '').strip()
+    if requested_id:
+        return _resolve_site_by_reference(conn, requested_id)
+    if requested_label:
+        return _resolve_site_by_reference(conn, requested_label)
+
+    if allow_single_active_fallback:
+        rows = conn.execute(
+            """SELECT id, site_code, site_name, tenant_id
+                 FROM sites
+                WHERE status = 'active'
+                ORDER BY site_code, id"""
+        ).fetchall()
+        if len(rows) == 1:
+            row = _row_to_dict(rows[0])
+            return {
+                'id': str(row.get('id') or '').strip(),
+                'site_code': str(row.get('site_code') or row.get('site_name') or row.get('id') or '').strip(),
+                'site_name': str(row.get('site_name') or row.get('site_code') or row.get('id') or '').strip(),
+                'tenant_id': str(row.get('tenant_id') or '').strip() or None,
+            }
+    raise ValueError("A site is required")
+
+
+def _resolve_site(
+    conn,
+    site_id: str = '',
+    legacy_label: str = '',
+    *,
+    allow_single_active_fallback: bool = True,
+) -> tuple[str, str, str]:
     """Resolve a rack location to the canonical sites row.
 
     The old rack form stored free text in ``datacenter``.  Accepting that
     value here keeps old imports usable, while every new write is normalized
     to ``site_id`` and the site code is only mirrored into the legacy column.
     """
-    requested_id = (site_id or '').strip()
-    requested_label = (legacy_label or '').strip()
-    if requested_id:
-        row = conn.execute(
-            """SELECT id, site_code, site_name FROM sites
-               WHERE id = ? OR site_code = ? OR site_name = ?
-               ORDER BY CASE WHEN id = ? THEN 0 WHEN site_code = ? THEN 1 ELSE 2 END
-               LIMIT 1""",
-            (requested_id, requested_id, requested_id, requested_id, requested_id),
-        ).fetchone()
-        if not row:
-            raise ValueError(f"Site not found: {requested_id}")
-        return row['id'], row['site_code'] or row['site_name'] or row['id'], row['site_name'] or row['site_code'] or row['id']
-
-    if requested_label:
-        row = conn.execute(
-            """SELECT id, site_code, site_name FROM sites
-               WHERE id = ? OR site_code = ? OR site_name = ?
-               ORDER BY CASE WHEN id = ? THEN 0 WHEN site_code = ? THEN 1 ELSE 2 END
-               LIMIT 1""",
-            (requested_label, requested_label, requested_label, requested_label, requested_label),
-        ).fetchone()
-        if row:
-            return row['id'], row['site_code'] or row['site_name'] or row['id'], row['site_name'] or row['site_code'] or row['id']
-        raise ValueError(f"Site not found: {requested_label}")
-
-    rows = conn.execute(
-        "SELECT id, site_code, site_name FROM sites WHERE status = 'active' ORDER BY site_code"
-    ).fetchall()
-    if len(rows) == 1:
-        row = rows[0]
-        return row['id'], row['site_code'] or row['site_name'] or row['id'], row['site_name'] or row['site_code'] or row['id']
-    raise ValueError("A site is required when creating a rack")
+    record = resolve_site_record(
+        conn,
+        site_id,
+        legacy_label,
+        allow_single_active_fallback=allow_single_active_fallback,
+    )
+    return record['id'], record['site_code'], record['site_name']
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -791,11 +845,20 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
                 )
 
     if 'site_id' in fields and fields['site_id'] is not None:
-        resolved_id, site_code, _site_name = _resolve_site(conn, fields['site_id'])
+        resolved_id, site_code, _site_name = _resolve_site(
+            conn,
+            fields['site_id'],
+            allow_single_active_fallback=False,
+        )
         fields['site_id'] = resolved_id
         fields['datacenter'] = site_code
     elif 'datacenter' in fields and fields['datacenter'] is not None:
-        resolved_id, site_code, _site_name = _resolve_site(conn, '', fields['datacenter'])
+        resolved_id, site_code, _site_name = _resolve_site(
+            conn,
+            '',
+            fields['datacenter'],
+            allow_single_active_fallback=False,
+        )
         fields['site_id'] = resolved_id
         fields['datacenter'] = site_code
     
