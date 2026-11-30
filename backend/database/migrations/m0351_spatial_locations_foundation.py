@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-VERSION = 348
+VERSION = 351
 NAME = "spatial_locations_foundation"
 
 

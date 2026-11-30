@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-VERSION = 349
+VERSION = 352
 NAME = "spatial_plans_and_layouts"
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-VERSION = 350
+VERSION = 353
 NAME = "fiber_resources_and_tracing"
 
 

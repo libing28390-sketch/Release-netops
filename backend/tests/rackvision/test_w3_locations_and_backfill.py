@@ -44,9 +44,9 @@ def _snapshot_locations_and_racks(conn) -> dict[str, list[dict]]:
     return base
 
 
-def test_w3_m0348_schema_and_constraints(isolated_db):
-    """Verify m0348 spatial tables, racks extensions, and (site_id, code) uniqueness."""
-    site_id = _seed_site(isolated_db, suffix="m0348")
+def test_w3_m0351_schema_and_constraints(isolated_db):
+    """Verify m0351 spatial tables, racks extensions, and (site_id, code) uniqueness."""
+    site_id = _seed_site(isolated_db, suffix="m0351")
     conn = isolated_db["module"].get_db_connection()
     try:
         for table in ("locations", "spatial_change_log", "rack_location_backfill_records"):
@@ -63,7 +63,7 @@ def test_w3_m0348_schema_and_constraints(isolated_db):
         assert {"location_id", "mount_form", "ip_rating"}.issubset(cols)
 
         mig = conn.execute(
-            "SELECT name FROM schema_migrations WHERE version = 348"
+            "SELECT name FROM schema_migrations WHERE version = 351"
         ).fetchone()
         assert mig is not None and mig["name"] == "spatial_locations_foundation"
 

@@ -76,16 +76,16 @@ def _cleanup_storage_key(storage_key: str) -> None:
             target.unlink(missing_ok=True)
 
 
-def test_w4_m0349_schema_constraints_and_auth_rack_unique_index(isolated_db):
-    """Verify m0349 tables, indexes, and single authoritative rack placement index."""
-    site_id = _seed_site(isolated_db, suffix="m0349")
+def test_w4_m0352_schema_constraints_and_auth_rack_unique_index(isolated_db):
+    """Verify m0352 tables, indexes, and single authoritative rack placement index."""
+    site_id = _seed_site(isolated_db, suffix="m0352")
     conn = isolated_db["module"].get_db_connection()
     try:
         for table in ("spatial_plans", "spatial_layout_items"):
             assert conn.execute("SELECT to_regclass(?)", (table,)).fetchone()[0] == table
 
         mig = conn.execute(
-            "SELECT name FROM schema_migrations WHERE version = 349"
+            "SELECT name FROM schema_migrations WHERE version = 352"
         ).fetchone()
         assert mig is not None and mig["name"] == "spatial_plans_and_layouts"
 

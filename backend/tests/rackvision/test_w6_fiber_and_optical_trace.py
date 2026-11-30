@@ -265,9 +265,9 @@ def _build_full_path_fixture(conn, site_id: str) -> dict:
     }
 
 
-def test_w6_m0350_schema_mode_normalization_cores_and_graph_revision(isolated_db):
-    """Verify m0350 tables, mode normalization, 1..N cores, uniqueness, and graph_revision bumps."""
-    site_id = _seed_site(isolated_db, suffix="m0350")
+def test_w6_m0353_schema_mode_normalization_cores_and_graph_revision(isolated_db):
+    """Verify m0353 tables, mode normalization, 1..N cores, uniqueness, and graph_revision bumps."""
+    site_id = _seed_site(isolated_db, suffix="m0353")
     conn = isolated_db["module"].get_db_connection()
     try:
         expected_tables = (
@@ -284,7 +284,7 @@ def test_w6_m0350_schema_mode_normalization_cores_and_graph_revision(isolated_db
         for table in expected_tables:
             assert conn.execute("SELECT to_regclass(?)", (table,)).fetchone()[0] == table
 
-        mig = conn.execute("SELECT name FROM schema_migrations WHERE version = 350").fetchone()
+        mig = conn.execute("SELECT name FROM schema_migrations WHERE version = 353").fetchone()
         assert mig is not None and mig["name"] == "fiber_resources_and_tracing"
 
         rev0 = fiber_service.get_graph_revision(conn)
