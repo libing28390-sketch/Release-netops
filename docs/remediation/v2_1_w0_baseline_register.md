@@ -32,7 +32,7 @@
 
 ## 0. 整改进度总览
 
-**W1 全部与 W2 首轮核心交付已在 `cabinet_odf_auth_pr01` 固定为本地提交并通过对应 PostgreSQL / Vitest 验收。** 提交链路为 `06822b43`（PR-01）→ `4e356591`（PR-02 基准）→ `6468b23d`（PR-03）→ `a7377bd9`（PR-02 后续 + PR-04 + PR-05）→ `dcd4a3aa`（PR-06 首轮）。其中 PR-03 补齐了 `R-07` 型号修订传播 PG 专测（`test_pr03_placement_transactions.py` + `test_w0_p0_harness.py` 共 **15 passed**）；PR-06 完成 `F-01`/`F-02`/`F-03`/`F-06`（有界 LRU 3D 纹理缓存）并通过 Vitest **3 files / 7 passed** 及 PR-06 改动文件 0 TS 错误检查。真实 Redis 停启/多 worker（`C-04`）、`F-04`/`F-05`/`F-07`/`F-08`、`R-09`/`C-10` 与 W3–W6 仍待后续继续。
+**W0–W6 核心工程交付已在 `cabinet_odf_auth_pr01` 全部合入并完成本地提交固定，且通过隔离 PostgreSQL 18.4（`nexora_ci_contract`）及 Vitest 验证。** 最新合入提交包括 W4–W5 空间布局后端（`4f718f65`）、W4–W5 2D/3D 前端坐标与编辑器（`7c53fbf7`）、W6 光纤资源与正反向光路追踪（`f686bc13`）及路由挂载。真实 Redis 停启/多 Worker（`C-04`）、全量前端路由菜单挂接、以及部分 W2 P2/浏览器性能基准测试仍待预发与后续补齐。
 
 | 批次 / PR | 当前分支 | 状态 | 实测证据与进展摘要 |
 |---|---|---|---|
@@ -44,7 +44,8 @@
 | **W2 · PR-05（CMDB 查询优化与质量汇总去截断）** | `cabinet_odf_auth_pr01`（已提交 `a7377bd9`） | **已提交，样本性能及兼容回归通过；剩余项待查** | VLAN SQL 次数不随条目线性增长、接口别名与 520 条质量汇总测试通过。`R-09`、`C-10`、`C-08` 与剩余追踪项仍待验证。 |
 | **W2 · PR-06（终态轮询与 UI/3D 稳态）** | `cabinet_odf_auth_pr01`（已提交 `dcd4a3aa`） | **`F-01/02/03/06` 已验收；剩余 UI 项待做** | 完成 `useJobPolling`、`CmdbManagementTab`/`CmdbAssetManagementTab` 迁移与序号/Signal 防护、`buildCmdbAssetTree` 根计数修复、以及 `textures.ts` 有界 LRU 缓存（默认上限 128 + `dispose()`）。Vitest **3 files / 7 passed**，`tsc --noEmit` 在 PR-06 文件中 **0 错误**（整体 `npm run lint` 因基准 7 处历史错误退出 1）。`F-04`/`F-05`/`F-07`/`F-08`/`F-10` 待验证。 |
 | **W3 · PR-07 / PR-08（空间数据底座）** | `cabinet_odf_auth_pr01`（已提交 `deababeb`） | **已提交并通过 18 项 PG 回归** | 新增迁移 `m0348_spatial_locations_foundation`（`locations`、`spatial_change_log`、`rack_location_backfill_records`、`racks.location_id`/`mount_form`/`ip_rating`）、`location_service`（同站点树/防成环/`expected_revision`/只读预审/幂等回填）、`racks.location_id` 单向兼容投影与 `/api/locations` 鉴权端点。W3 + W0 + PR-01 PG 实测 **18 passed, 0 failed（344.90s）**。 |
-| **W4–W6 · PR-09–PR-14（空间界面与光纤追踪）** | 待切分 | **待开始** | 机房 2D/3D 共用布局、楼层/园区底图、光缆纤芯与正反向光路追踪。 |
+| **W4–W5 · PR-09–PR-11（空间总览、2D/3D 共用布局与底图）** | `cabinet_odf_auth_pr01`（已提交 `4f718f65`、`7c53fbf7` + `main.py`） | **已合入并通过 PG + Vitest 验收** | 新增迁移 `m0349_spatial_plans_and_layouts`（`spatial_plans`、`spatial_layout_items`、`uq_spatial_layout_items_auth_rack`）、`spatial_layout_service`（2D/3D `z_m` 映射、旋转 AABB + 垂直叠放碰撞、`expected_revision` 409、受控 PNG/WebP 重编码上传与站点隔离下载）、`/api/spatial/*` 路由，及前端共享坐标模块 `spatialCoordinates.ts` + 2D 编辑器 `SpatialRoom2DEditor.tsx`。合入后 PG 实测 **5/5 passed**，Vitest **12/12 passed**，W4–W5 前端文件 **0 TS 错误**。 |
+| **W6 · PR-12–PR-14（光纤台账与正反向光路追踪）** | `cabinet_odf_auth_pr01`（已提交 `f686bc13` + `main.py`） | **已合入并通过 PG 验收** | 新增迁移 `m0350_fiber_resources_and_tracing`（`fiber_cables`/`cores`/`endpoints`/`connections`/`enclosures`/`route_segments`/`circuits`/`measurements`/`fiber_graph_meta`）、`fiber_service`（排他占位 `409 ENDPOINT_OCCUPIED`、事务版本号、有界正反向追踪、跨权限同构截断防泄露、业务影响与只读 LLDP 比对）及 `/api/fiber/*` 路由；保留旧 `odf_service.trace_odf_links` 语义不变。合入后 PG 实测 **5/5 passed**。 |
 
 ---
 
@@ -192,3 +193,21 @@ W1/W2 结果来自当前未提交工作树。PR-03/04/05 仍需拆分固定提�
   - **Vitest 实测**：`npx vitest run --config vitest.config.ts src/hooks/useCredentialSecretReveal.test.tsx src/hooks/useJobPolling.test.tsx src/pages/cmdbAssetTree.test.ts src/pages/RackManagement/Rack3D/utils/textures.test.ts` → **Test Files 4 passed (4)，Tests 10 passed (10)（2.30 秒）**。
   - **TypeScript 检查（`npm run lint` / `tsc --noEmit`）**：本轮修改的 `useCredentialSecretReveal.*`、`CmdbManagementTab.tsx`、`RackElevation.tsx` 均 **0 错误**；命令退出 1 仍仅来自基线 7 处历史类型错误。
 - **环境说明**：本机 `127.0.0.1:6379` 未运行 Redis 服务，故 `C-04` 真实 Redis 停启/多 Worker 验证留待预发环境补测；现已具备条件连续推进 **W4–W5（空间总览与 2D/3D 共用布局）→ W6（光纤与正反向光路追踪）**。
+
+## 10. W4–W6 并行加速交付与合入验证（2026-11-30）
+
+通过原生 Swarm 并行拆分为 3 个独立作者工作区 + 独立审核 `verifier` 后无冲突合入 `cabinet_odf_auth_pr01`（均未推送）：
+
+- **合入提交**：
+  - `4f718f65` — `feat(spatial): add W4-W5 spatial plans, 2D/3D layout engine, and background upload`（[m0349_spatial_plans_and_layouts.py](../../backend/database/migrations/m0349_spatial_plans_and_layouts.py)、[spatial_layout_service.py](../../backend/services/spatial_layout_service.py)、[spatial.py](../../backend/api/spatial.py)、[test_w4_w5_spatial_plans_and_backgrounds.py](../../backend/tests/rackvision/test_w4_w5_spatial_plans_and_backgrounds.py)）
+  - `7c53fbf7` — `feat(rack): add W4-W5 shared 2D/3D spatial coordinates and 2D room editor`（[spatialCoordinates.ts](../../src/pages/RackManagement/spatialCoordinates.ts)、[spatialCoordinates.test.ts](../../src/pages/RackManagement/spatialCoordinates.test.ts)、[SpatialRoom2DEditor.tsx](../../src/pages/RackManagement/components/SpatialRoom2DEditor.tsx)）
+  - `f686bc13` — `feat(fiber): implement W6 fiber resources, endpoint topology, and bidirectional optical tracing`（[m0350_fiber_resources_and_tracing.py](../../backend/database/migrations/m0350_fiber_resources_and_tracing.py)、[fiber_service.py](../../backend/services/fiber_service.py)、[fiber.py](../../backend/api/fiber.py)、[test_w6_fiber_and_optical_trace.py](../../backend/tests/rackvision/test_w6_fiber_and_optical_trace.py)）
+  - 路由挂载：在 [main.py](../../backend/main.py) 正式挂载 `spatial_router` 与 `fiber_router`（`/api` 前缀）。
+- **合入后联合实测**：
+  - **PostgreSQL 实测（`nexora_ci_contract`）**：`D:\netops\netsops-main\.venv\Scripts\python.exe -m pytest backend/tests/rackvision/test_w4_w5_spatial_plans_and_backgrounds.py backend/tests/rackvision/test_w6_fiber_and_optical_trace.py backend/tests/rackvision/test_w0_p0_harness.py -v` → **19 passed，0 failed，0 xfailed（135.35 秒）**。
+  - **Vitest 实测**：`npx vitest run --config vitest.config.ts src/pages/RackManagement/spatialCoordinates.test.ts src/hooks/useCredentialSecretReveal.test.tsx src/hooks/useJobPolling.test.tsx src/pages/cmdbAssetTree.test.ts src/pages/RackManagement/Rack3D/utils/textures.test.ts` → **Test Files 5 passed (5)，Tests 22 passed (22)（3.81 秒）**。
+  - **TypeScript 检查（`npm run lint` / `tsc --noEmit`）**：所有 W2 / W4–W5 改动文件均 **0 错误**（整体命令退出 1 仅因基线 7 处历史类型错误）。
+- **后续环境/扩展待补项**：
+  - 预发真实 PostgreSQL 部署库迁移演练与账本核对（第 9 节）；
+  - `C-04` 真实 Redis 停启/多 Worker 压测（本地未启 Redis）；
+  - 前端菜单总导航接入 `SpatialRoom2DEditor` / 光路追踪视图，以及大样本性能基线测试（§10.1 50 柜 3D FPS、P95 延迟与剩余 W2 P2 拆分项）。
