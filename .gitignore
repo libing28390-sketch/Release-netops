@@ -172,6 +172,8 @@ tools/node/
 !docs/Nexora_RackVision_Backend_Data_API_TASKS.md
 !docs/rackvision/
 !docs/rackvision/**/*.md
+!docs/remediation/
+!docs/remediation/**/*.md
 
 # Exclude compiled agent binaries and backup data
 scripts/nexora.exe

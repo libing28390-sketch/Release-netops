@@ -186,10 +186,45 @@ def get_issue(conn, issue_id: str) -> dict[str, Any]:
 def _rack_scope_sql(
     rack_id: str,
     rack_ids: tuple[str, ...] | None = None,
+    *,
+    tenant_id: str | None = None,
+    allowed_site_ids: tuple[str, ...] | None = None,
 ) -> tuple[str, list[Any]]:
     if not rack_id:
         if rack_ids is None:
-            return "", []
+            if tenant_id is None and allowed_site_ids is None:
+                return "", []
+            if allowed_site_ids is not None and not allowed_site_ids:
+                return " AND 1 = 0", []
+            rack_filters: list[str] = []
+            rack_params: list[Any] = []
+            if tenant_id is not None:
+                rack_filters.append("COALESCE(s_scope.tenant_id, 'tenant-default') = ?")
+                rack_params.append(tenant_id)
+            if allowed_site_ids is not None:
+                placeholders = ",".join("?" for _ in allowed_site_ids)
+                rack_filters.append(f"r_scope.site_id IN ({placeholders})")
+                rack_params.extend(allowed_site_ids)
+            rack_pred = " AND ".join(rack_filters)
+            return (
+                " AND ("
+                " (q.entity_type = 'rack' AND EXISTS ("
+                "      SELECT 1 FROM racks r_scope"
+                "      LEFT JOIN sites s_scope ON s_scope.id = r_scope.site_id"
+                f"      WHERE r_scope.id = q.entity_id AND {rack_pred}))"
+                " OR (q.entity_type = 'rack_device' AND EXISTS ("
+                "      SELECT 1 FROM rack_devices rd_scope"
+                "      JOIN racks r_scope ON r_scope.id = rd_scope.rack_id"
+                "      LEFT JOIN sites s_scope ON s_scope.id = r_scope.site_id"
+                f"      WHERE rd_scope.id = q.entity_id AND {rack_pred}))"
+                " OR (q.entity_type = 'physical_asset' AND EXISTS ("
+                "      SELECT 1 FROM rack_devices rd_asset_scope"
+                "      JOIN racks r_scope ON r_scope.id = rd_asset_scope.rack_id"
+                "      LEFT JOIN sites s_scope ON s_scope.id = r_scope.site_id"
+                f"      WHERE rd_asset_scope.asset_id = q.entity_id AND {rack_pred}))"
+                ")",
+                [*rack_params, *rack_params, *rack_params],
+            )
         if not rack_ids:
             return " AND 1 = 0", []
         placeholders = ",".join("?" for _ in rack_ids)
@@ -230,6 +265,8 @@ def list_issues(
     page: int = 1,
     page_size: int = 100,
     rack_ids: tuple[str, ...] | None = None,
+    tenant_id: str | None = None,
+    allowed_site_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     page = max(1, int(page))
     page_size = min(500, max(1, int(page_size)))
@@ -247,7 +284,12 @@ def list_issues(
     if severity:
         filters.append("q.severity = ?")
         params.append(severity.strip().lower())
-    scope_sql, scope_params = _rack_scope_sql(rack_id.strip(), rack_ids)
+    scope_sql, scope_params = _rack_scope_sql(
+        rack_id.strip(),
+        rack_ids,
+        tenant_id=tenant_id,
+        allowed_site_ids=allowed_site_ids,
+    )
     where_sql = f" WHERE {' AND '.join(filters)}" if filters else " WHERE 1=1"
     where_sql += scope_sql
     count_row = conn.execute(
@@ -285,25 +327,40 @@ def summarize(
     *,
     rack_id: str = "",
     rack_ids: tuple[str, ...] | None = None,
+    tenant_id: str | None = None,
+    allowed_site_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    result = list_issues(
-        conn,
-        rack_id=rack_id,
-        rack_ids=rack_ids,
-        status="all",
-        page=1,
-        page_size=500,
+    """Aggregate quality issue counts directly in SQL without 500-row truncation (R-08)."""
+    scope_sql, scope_params = _rack_scope_sql(
+        rack_id.strip(),
+        rack_ids,
+        tenant_id=tenant_id,
+        allowed_site_ids=allowed_site_ids,
     )
+    rows = conn.execute(
+        f"""SELECT q.issue_code, q.severity, q.status, COUNT(*) AS cnt
+              FROM rack_data_quality_issues q
+             WHERE 1=1{scope_sql}
+             GROUP BY q.issue_code, q.severity, q.status""",
+        tuple(scope_params),
+    ).fetchall()
+    total = 0
+    open_count = 0
     by_code: dict[str, int] = {}
     by_severity: dict[str, int] = {}
-    open_count = 0
-    for item in result["items"]:
-        by_code[item["issue_code"]] = by_code.get(item["issue_code"], 0) + 1
-        by_severity[item["severity"]] = by_severity.get(item["severity"], 0) + 1
-        if item["status"] == "open":
-            open_count += 1
+    for raw in rows:
+        row = _row_to_dict(raw)
+        cnt = int(row.get("cnt") or 0)
+        code = str(row.get("issue_code") or "")
+        severity = str(row.get("severity") or "")
+        status = str(row.get("status") or "")
+        total += cnt
+        if status == "open":
+            open_count += cnt
+        by_code[code] = by_code.get(code, 0) + cnt
+        by_severity[severity] = by_severity.get(severity, 0) + cnt
     return {
-        "total": result["total"],
+        "total": total,
         "open": open_count,
         "by_code": by_code,
         "by_severity": by_severity,

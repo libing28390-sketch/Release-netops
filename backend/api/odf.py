@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from core.rbac import require_role
 from core.read_cache import RACK_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
 from database import get_db_connection
-from services import odf_service, rack_scope_service
+from services import odf_service, rack_placement_service, rack_scope_service, rack_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -85,8 +85,8 @@ class OdfPortUpsert(BaseModel):
     pair_next: bool = False
 
 
-def _enforce_frame_scope(user, frame: dict, action: str) -> None:
-    rack_scope_service.enforce_loaded_rack(user, frame, action)
+def _enforce_frame_scope(user, frame: dict, action: str, *, conn=None) -> None:
+    rack_scope_service.enforce_loaded_rack(user, frame, action, conn=conn)
 
 
 @router.get("/odf/frames")
@@ -186,10 +186,52 @@ def api_lookup_odf_devices(
 def api_lookup_odf_device_interfaces(device_id: str, user=require_role("Viewer")):
     conn = get_db_connection()
     try:
+        row = conn.execute(
+            """SELECT d.id AS device_id, d.asset_id, d.device_group_id,
+                      COALESCE(NULLIF(s.tenant_id, ''), NULLIF(d.tenant_id, ''), '') AS site_tenant_id,
+                      COALESCE(NULLIF(s.id, ''), NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS site_id
+                 FROM devices d
+                 LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                 LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
+                WHERE d.id = ?""",
+            (str(device_id or "").strip(),),
+        ).fetchone()
+        if row is not None:
+            rack_scope_service.enforce_loaded_resource(user, dict(row), "rack", "view", conn=conn)
         items = odf_service.lookup_device_interfaces(conn, device_id)
         return {"success": True, "data": items, "message": ""}
     finally:
         conn.close()
+
+
+def _odf_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPException:
+    if isinstance(exc, rack_placement_service.RackPlacementError):
+        return HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message, "details": exc.details},
+        )
+    message = str(exc) or "ODF operation failed"
+    lowered = message.casefold()
+    if "not found" in lowered:
+        return HTTPException(status_code=404, detail=message)
+    return HTTPException(status_code=default_status, detail=message)
+
+
+def _enforce_bound_rack_for_odf(conn, user, rack_id: str, expected_site_id: str) -> None:
+    normalized_rack_id = str(rack_id or "").strip()
+    if not normalized_rack_id:
+        return
+    bound_rack = rack_service.get_rack(conn, normalized_rack_id)
+    rack_scope_service.enforce_loaded_rack(user, bound_rack, "update", conn=conn)
+    rack_site_id = str(bound_rack.get("site_id") or "").strip()
+    if rack_site_id != str(expected_site_id or "").strip():
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "ODF_RACK_SITE_MISMATCH",
+                "message": "Bound rack does not belong to the ODF frame site",
+            },
+        )
 
 
 @router.post("/odf/frames", status_code=201)
@@ -197,14 +239,24 @@ def api_create_odf_frame(body: OdfFrameCreate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
         odf_service.ensure_odf_tables(conn)
-        if body.site_id:
-            rack_scope_service.enforce_site(conn, user, body.site_id, "create")
-        detail = odf_service.create_odf_frame(conn, **body.model_dump())
-        _enforce_frame_scope(user, detail, "create")
+        resolved_site = rack_scope_service.resolve_and_enforce_site(
+            conn,
+            user,
+            site_id=str(body.site_id or ""),
+            action="create",
+            resource_type="rack",
+            allow_single_active_fallback=True,
+        )
+        _enforce_bound_rack_for_odf(conn, user, body.rack_id, resolved_site["id"])
+        payload = body.model_dump()
+        payload["site_id"] = resolved_site["id"]
+        detail = odf_service.create_odf_frame(conn, **payload)
         invalidate_read_cache("odf_page")
         return {"success": True, "data": detail, "message": "ODF frame created"}
+    except HTTPException:
+        raise
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _odf_http_exception(exc) from exc
     finally:
         conn.close()
 
@@ -236,12 +288,38 @@ def api_update_odf_frame(frame_id: str, body: OdfFrameUpdate, user=require_role(
     try:
         odf_service.ensure_odf_tables(conn)
         existing = odf_service.get_odf_frame(conn, frame_id)
-        _enforce_frame_scope(user, existing, "update")
-        detail = odf_service.update_odf_frame(conn, frame_id, **body.model_dump(exclude_unset=True))
+        _enforce_frame_scope(user, existing, "update", conn=conn)
+        update_payload = body.model_dump(exclude_unset=True)
+        effective_site_id = str(existing.get("site_id") or "").strip()
+        site_changed = "site_id" in update_payload and update_payload["site_id"] is not None
+        if site_changed:
+            resolved_site = rack_scope_service.resolve_and_enforce_site(
+                conn,
+                user,
+                site_id=str(update_payload["site_id"]),
+                action="update",
+                resource_type="rack",
+                allow_single_active_fallback=False,
+            )
+            effective_site_id = resolved_site["id"]
+            update_payload["site_id"] = effective_site_id
+
+        rack_changed = "rack_id" in update_payload and update_payload["rack_id"] is not None
+        effective_rack_id = (
+            str(update_payload["rack_id"]).strip()
+            if rack_changed
+            else str(existing.get("rack_id") or "").strip()
+        )
+        if effective_rack_id and (rack_changed or site_changed):
+            _enforce_bound_rack_for_odf(conn, user, effective_rack_id, effective_site_id)
+
+        detail = odf_service.update_odf_frame(conn, frame_id, **update_payload)
         invalidate_read_cache("odf_page")
         return {"success": True, "data": detail, "message": "ODF frame updated"}
+    except HTTPException:
+        raise
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _odf_http_exception(exc) from exc
     finally:
         conn.close()
 

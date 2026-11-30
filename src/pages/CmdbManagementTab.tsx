@@ -10,6 +10,9 @@ import { TableExportMenu } from '../components/ui/TableExportMenu';
 import { PasswordInputField } from '../components/ui/PasswordInputField';
 import { useEscapeClose } from '../hooks/useEscapeClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useJobPolling } from '../hooks/useJobPolling';
+import { useCredentialSecretReveal } from '../hooks/useCredentialSecretReveal';
+import { apiRequest } from '../api/http';
 import { formatMacAddress } from '../utils/resourceFormatters';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 import { buildCmdbExportData, buildCmdbVlanExportData } from './cmdbExport';
@@ -1692,7 +1695,6 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const [interfaceSyncing, setInterfaceSyncing] = useState(false);
   const [interfaceJobStatus, setInterfaceJobStatus] = useState<any | null>(null);
   const [interfaceJobSummary, setInterfaceJobSummary] = useState<any | null>(null);
-  const interfaceTerminalHandledRef = useRef<string | null>(null);
   const loadRequestRef = useRef(0);
   const listRequestControllerRef = useRef<AbortController | null>(null);
   const [error, setError] = useState('');
@@ -1715,9 +1717,6 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const [credentialDeviceDetails, setCredentialDeviceDetails] = useState<Record<string, any[]>>({});
   const [expandedCredentialDevices, setExpandedCredentialDevices] = useState<Record<string, boolean>>({});
   const [credentialDeviceLoading, setCredentialDeviceLoading] = useState<Record<string, boolean>>({});
-  const [revealedCredentialSecret, setRevealedCredentialSecret] = useState<{ id: string; type: 'password' | 'enable_password'; secret: string } | null>(null);
-  const [credentialSecretLoading, setCredentialSecretLoading] = useState<string | null>(null);
-  const [credentialSecretCopied, setCredentialSecretCopied] = useState(false);
   const [bindingModal, setBindingModal] = useState<{ credentialId: string; credentialName: string; deviceId: string; deviceName: string; bindingRole: 'normal' | 'admin' } | null>(null);
   const [bindingAction, setBindingAction] = useState<'replace' | 'unbind'>('replace');
   const [replacementCredentialId, setReplacementCredentialId] = useState('');
@@ -1901,37 +1900,27 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     vlanDetailAbortControllerRef.current?.abort();
   }, []);
 
-  useEffect(() => {
-    const jobId = credentialJobStatus?.job_id;
-    if (!jobId) return undefined;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { headers: authHeaders() });
-        const payload = await response.json().catch(() => ({}));
-        if (cancelled || !response.ok || payload.success === false) return;
-        // /api/jobs/{id} returns the job object directly; accept the wrapped
-        // shape too so this page remains compatible with proxy adapters.
-        const job = payload.data || payload;
-        const next = { ...job, job_id: jobId };
-        setCredentialJobStatus(next);
-        const terminal = ['succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout'].includes(next.status);
-        if (terminal) {
-          setNotice(zh
-            ? `密码同步任务 ${jobId}：${next.status}，成功 ${next.success_count || 0} 台，失败 ${next.failed_count || 0} 台。${next.status === 'succeeded' ? '凭据中心已更新。' : '凭据中心仍保持原值。'}`
-            : `Password sync job ${jobId}: ${next.status}; ${next.success_count || 0} succeeded, ${next.failed_count || 0} failed.`);
-        }
-      } catch {
-        // The task remains durable; a transient polling failure must not hide it.
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => { void poll(); }, 3000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [credentialJobStatus?.job_id, zh]);
+  const loadCredentialJob = useCallback(async (jobId: string, signal: AbortSignal) => {
+    const payload = await apiRequest<any>(`/api/jobs/${encodeURIComponent(jobId)}`, { signal });
+    return { ...(payload.data || payload), job_id: jobId };
+  }, []);
+  const reportCredentialJobTerminal = useCallback((job: any) => {
+    const jobId = job.job_id;
+    setNotice(zh
+      ? `密码同步任务 ${jobId}：${job.status}，成功 ${job.success_count || 0} 台，失败 ${job.failed_count || 0} 台。${job.status === 'succeeded' ? '凭据中心已更新。' : '凭据中心仍保持原值。'}`
+      : `Password sync job ${jobId}: ${job.status}; ${job.success_count || 0} succeeded, ${job.failed_count || 0} failed.`);
+  }, [zh]);
+  const handleCredentialJobUnauthorized = useCallback(() => {
+    setNotice(zh ? '登录状态已失效，请重新登录以查看任务进度。' : 'Your session expired. Sign in again to view job progress.');
+  }, [zh]);
+  useJobPolling({
+    jobId: credentialJobStatus?.job_id,
+    loadJob: loadCredentialJob,
+    onJob: setCredentialJobStatus,
+    onTerminal: reportCredentialJobTerminal,
+    onUnauthorized: handleCredentialJobUnauthorized,
+    intervalMs: 3000,
+  });
 
   const tabs: { key: EntityKey; label: string; labelEn: string; icon: React.ReactNode }[] = [
     { key: 'credentials', label: '凭据中心', labelEn: 'Credentials', icon: <KeyRound size={14} /> },
@@ -2803,7 +2792,6 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const triggerInterfaceSync = useCallback(async () => {
     if (tab !== 'interfaces') return;
     setInterfaceSyncing(true);
-    interfaceTerminalHandledRef.current = null;
     setError('');
     try {
       const res = await fetch('/api/cmdb/interfaces/sync', {
@@ -2828,40 +2816,40 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     }
   }, [load, tab, zh]);
 
-  useEffect(() => {
-    const jobId = interfaceJobStatus?.job_id;
-    if (!jobId || tab !== 'interfaces') return undefined;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const response = await fetch(`/api/cmdb/interfaces/sync/${encodeURIComponent(jobId)}`, { headers: authHeaders() });
-        const payload = await response.json().catch(() => ({}));
-        if (cancelled || !response.ok || payload.success === false) return;
-        const next = payload.data || payload;
-        setInterfaceJobStatus({ ...next, job_id: jobId });
-        const terminal = ['succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout', 'completed', 'complete', 'success', 'finished'].includes(String(next.status || '').toLowerCase());
-        if (terminal && interfaceTerminalHandledRef.current !== jobId) {
-          interfaceTerminalHandledRef.current = jobId;
-          setInterfaceSyncing(false);
-          const failed = Number(next.failed_count || 0);
-          setNotice(zh
-            ? `接口采集已结束：成功 ${next.success_count || 0} 台，失败 ${failed} 台。`
-            : `Interface collection finished: ${next.success_count || 0} succeeded, ${failed} failed.`);
-          setInterfaceJobSummary({ ...next, job_id: jobId });
-          setInterfaceJobStatus(null);
-          await load();
-        }
-      } catch {
-        // Keep the durable job id; a transient polling failure must not hide it.
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => { void poll(); }, 2000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [interfaceJobStatus?.job_id, tab, zh, load]);
+  const loadInterfaceJob = useCallback(async (jobId: string, signal: AbortSignal) => {
+    const payload = await apiRequest<any>(
+      `/api/cmdb/interfaces/sync/${encodeURIComponent(jobId)}`,
+      { signal },
+    );
+    return { ...(payload.data || payload), job_id: jobId };
+  }, []);
+  const handleInterfaceJob = useCallback((job: any) => {
+    setInterfaceJobStatus(job);
+  }, []);
+  const handleInterfaceJobTerminal = useCallback(async (job: any) => {
+    setInterfaceSyncing(false);
+    const failed = Number(job.failed_count || 0);
+    setNotice(zh
+      ? `接口采集已结束：成功 ${job.success_count || 0} 台，失败 ${failed} 台。`
+      : `Interface collection finished: ${job.success_count || 0} succeeded, ${failed} failed.`);
+    setInterfaceJobSummary(job);
+    setInterfaceJobStatus(null);
+    await load();
+  }, [load, zh]);
+  const handleInterfaceJobUnauthorized = useCallback(() => {
+    setInterfaceSyncing(false);
+    setInterfaceJobStatus(null);
+    setError(zh ? '登录状态已失效，请重新登录以查看采集进度。' : 'Your session expired. Sign in again to view collection progress.');
+  }, [zh]);
+  useJobPolling({
+    jobId: interfaceJobStatus?.job_id,
+    enabled: tab === 'interfaces',
+    loadJob: loadInterfaceJob,
+    onJob: handleInterfaceJob,
+    onTerminal: handleInterfaceJobTerminal,
+    onUnauthorized: handleInterfaceJobUnauthorized,
+    intervalMs: 2000,
+  });
 
   // Site and VRF catalogs are compact reference lists used across the CMDB.
   // VLAN options are larger and are fetched only while the business form is open.
@@ -3213,49 +3201,25 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     }
   };
 
-  const handleRevealCredentialSecret = async (row: any, type: 'password' | 'enable_password') => {
-    if (!isAdministrator) return;
-    const id = String(row.id || '');
-    if (!id) return;
-    if (revealedCredentialSecret?.id === id && revealedCredentialSecret.type === type) {
-      setRevealedCredentialSecret(null);
-      setCredentialSecretCopied(false);
-      return;
-    }
-    const key = `${id}:${type}`;
-    setCredentialSecretLoading(key);
-    setCredentialSecretCopied(false);
-    try {
-      const response = await fetch(`/api/credentials/${encodeURIComponent(id)}/secret?type=${encodeURIComponent(type)}`, {
-        headers: authHeaders(),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload.success) throw new Error(formatErrorDetail(payload.detail || payload.message));
-      setRevealedCredentialSecret({ id, type, secret: String(payload.data?.secret || '') });
-    } catch (error: any) {
-      setError(error.message || String(error));
-    } finally {
-      setCredentialSecretLoading(null);
-    }
-  };
+  const handleCredentialRevealError = useCallback((message: string) => {
+    setError(message);
+  }, []);
 
-  const handleCopyCredentialSecret = async () => {
-    if (!revealedCredentialSecret?.secret) return;
-    const { id, type, secret } = revealedCredentialSecret;
-    try {
-      const auditResponse = await fetch(`/api/credentials/${encodeURIComponent(id)}/secret/copy?type=${encodeURIComponent(type)}`, {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      const auditPayload = await auditResponse.json().catch(() => ({}));
-      if (!auditResponse.ok || !auditPayload.success) throw new Error(formatErrorDetail(auditPayload.detail || auditPayload.message));
-      await navigator.clipboard.writeText(secret);
-      setCredentialSecretCopied(true);
-      window.setTimeout(() => setCredentialSecretCopied(false), 2000);
-    } catch (error: any) {
-      setError(error.message || String(error));
-    }
-  };
+  const {
+    revealedSecret: revealedCredentialSecret,
+    loadingKey: credentialSecretLoading,
+    copied: credentialSecretCopied,
+    revealSecret: revealCredentialSecret,
+    copySecret: handleCopyCredentialSecret,
+  } = useCredentialSecretReveal({
+    enabled: tab === 'credentials' && isAdministrator,
+    autoHideMs: 30000,
+    onError: handleCredentialRevealError,
+  });
+
+  const handleRevealCredentialSecret = useCallback(async (row: any, type: 'password' | 'enable_password') => {
+    await revealCredentialSecret(String(row.id || ''), type);
+  }, [revealCredentialSecret]);
 
   const openBindingModal = (row: any, device: any) => {
     if (!isAdministrator || device.binding_role === 'snmp') return;

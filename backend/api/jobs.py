@@ -10,6 +10,59 @@ from services.job_worker import run_job
 router = APIRouter()
 
 
+def _job_list_scope_filter(conn, user: dict) -> tuple[str, list[object]]:
+    """Keep CMDB interface jobs out of the generic list when any target is hidden."""
+    from core.rbac import is_global_administrator
+
+    if is_global_administrator(user):
+        return "", []
+
+    from services import cmdb_service
+    from services.rack_scope_service import allowed_resource_scope
+
+    scope = allowed_resource_scope(conn, user, "asset", "view")
+    if scope.site_ids == () and not scope.device_group_ids:
+        return "jobs.job_type <> ?", ["interface_collection"]
+
+    target_clauses, target_params = cmdb_service._build_device_asset_scope_sql(
+        tenant_id=scope.tenant_id,
+        site_ids=scope.site_ids,
+        device_group_ids=scope.device_group_ids,
+        site_expr="COALESCE(NULLIF(scope_pa.site_id, ''), NULLIF(scope_d.site_id, ''), NULLIF(scope_jt.site_id, ''))",
+        device_alias="scope_d",
+        site_alias="scope_s",
+    )
+    if not target_clauses:
+        return "jobs.job_type <> ?", ["interface_collection"]
+
+    target_scope_sql = " AND ".join(target_clauses)
+    visibility_sql = f"""(
+        jobs.job_type <> ?
+        OR (
+            EXISTS (
+                SELECT 1 FROM job_targets visible_target
+                 WHERE visible_target.job_id = jobs.id
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                  FROM job_targets scope_jt
+                  LEFT JOIN devices scope_d
+                    ON scope_jt.target_type = 'device' AND scope_d.id = scope_jt.target_id
+                  LEFT JOIN physical_assets scope_pa ON scope_pa.id = scope_d.asset_id
+                  LEFT JOIN sites scope_s
+                    ON scope_s.id = COALESCE(
+                        NULLIF(scope_pa.site_id, ''),
+                        NULLIF(scope_d.site_id, ''),
+                        NULLIF(scope_jt.site_id, '')
+                    )
+                 WHERE scope_jt.job_id = jobs.id
+                   AND NOT ({target_scope_sql})
+            )
+        )
+    )"""
+    return visibility_sql, ["interface_collection", *target_params]
+
+
 class JobCreate(BaseModel):
     job_type: str
     task_name: str
@@ -50,6 +103,11 @@ def read_jobs(
                 where_clauses.append("created_at >= ?")
                 params.append(_cutoff)
 
+        scope_filter, scope_params = _job_list_scope_filter(conn, _user)
+        if scope_filter:
+            where_clauses.append(scope_filter)
+            params.extend(scope_params)
+
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
 
         # Backward-compatible mode: no pagination params -> return array like before.
@@ -59,7 +117,7 @@ def read_jobs(
                 f'SELECT * FROM jobs {where_sql} ORDER BY created_at DESC LIMIT 500',
                 tuple(params)
             ).fetchall()
-            return [dict(j) for j in jobs]
+            return [job_service.sanitize_job_payload(dict(j)) for j in jobs]
 
         total_row = conn.execute(
             f'SELECT COUNT(*) AS count FROM jobs {where_sql}',
@@ -74,7 +132,7 @@ def read_jobs(
         ).fetchall()
 
         return {
-            'items': [dict(j) for j in paged_jobs],
+            'items': [job_service.sanitize_job_payload(dict(j)) for j in paged_jobs],
             'total': total,
             'page': page,
             'page_size': page_size,
@@ -84,10 +142,19 @@ def read_jobs(
 
 @router.get("/jobs/{job_id}")
 def read_job(job_id: str, _user=require_permission('job', 'read')):
+    conn = get_db_connection()
     try:
-        return job_service.get_job(job_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            job = job_service.get_job(job_id, conn=conn)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if job.get('job_type') == 'interface_collection':
+            from api.cmdb import _enforce_cmdb_interface_job_scope
+
+            _enforce_cmdb_interface_job_scope(conn, _user, job)
+        return job
+    finally:
+        conn.close()
 
 
 @router.post('/jobs', status_code=201)

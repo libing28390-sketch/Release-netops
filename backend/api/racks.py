@@ -20,6 +20,7 @@ from schemas.schemas import (
     DeviceTypeCreate, DeviceTypeUpdate,
     RackDeviceCreate, RackDeviceUpdate, RackPlacementCreate, RackPlacementValidate,
 )
+from services import location_service
 from services import rack_service
 from services import rack_asset_resolver
 from services import rack_placement_service
@@ -44,7 +45,7 @@ def _rack_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPE
     Python exception string.
     """
 
-    if isinstance(exc, rack_placement_service.RackPlacementError):
+    if isinstance(exc, (rack_placement_service.RackPlacementError, location_service.LocationError)):
         return HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "message": exc.message, "details": exc.details},
@@ -104,11 +105,12 @@ def _rack_payload_with_reconciled_power(body: RackCreate) -> dict:
 @router.get("/racks")
 def api_list_racks(site_id: str = Query('', description="Filter by site"),
                    datacenter: str = Query('', include_in_schema=False),
+                   location_id: str = Query('', description="Filter by location subtree"),
                    user=require_role("Viewer")):
     conn = get_db_connection()
     try:
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
-        cache_key = f'list:{scope.cache_key}:{site_id}:{datacenter}'
+        cache_key = f'list:{scope.cache_key}:{site_id}:{datacenter}:{location_id}'
         cache_hit, cached = read_cache.get('rack_page', cache_key)
         if cache_hit:
             return cached
@@ -116,6 +118,7 @@ def api_list_racks(site_id: str = Query('', description="Filter by site"),
             conn,
             site_id=site_id,
             datacenter=datacenter,
+            location_id=location_id,
             tenant_id=scope.tenant_id,
             allowed_site_ids=scope.site_ids,
         )
@@ -226,9 +229,12 @@ def api_get_rack_type(rack_type_id: str, _user=require_role("Viewer")):
 def api_create_rack_type(body: RackTypeCreate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "create")
         rt = rack_service.create_rack_type(conn, **body.model_dump())
         invalidate_read_cache('rack_page')
         return {"success": True, "data": rt, "message": "Rack type created"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     except Exception:
@@ -242,9 +248,12 @@ def api_create_rack_type(body: RackTypeCreate, user=require_role("Operator")):
 def api_update_rack_type(rack_type_id: str, body: RackTypeUpdate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "update")
         rt = rack_service.update_rack_type(conn, rack_type_id, **body.model_dump(exclude_unset=True))
         invalidate_read_cache('rack_page')
         return {"success": True, "data": rt, "message": "Rack type updated"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
@@ -470,23 +479,19 @@ def api_list_quality_issues(
     conn = get_db_connection()
     try:
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
-        allowed_racks = None
         if rack_id:
             rack = rack_service.get_rack(conn, rack_id)
             rack_scope_service.enforce_loaded_rack(user, rack, "view")
+            tenant_filter = None
+            site_filter = None
         else:
-            allowed_racks = tuple(
-                str(item["id"])
-                for item in rack_service.list_racks(
-                    conn,
-                    tenant_id=scope.tenant_id,
-                    allowed_site_ids=scope.site_ids,
-                )
-            )
+            tenant_filter = scope.tenant_id
+            site_filter = scope.site_ids
         result = rack_data_quality_service.list_issues(
             conn,
             rack_id=rack_id,
-            rack_ids=allowed_racks,
+            tenant_id=tenant_filter,
+            allowed_site_ids=site_filter,
             status=status,
             issue_code=issue_code,
             entity_type=entity_type,
@@ -501,7 +506,8 @@ def api_list_quality_issues(
                 "summary": rack_data_quality_service.summarize(
                     conn,
                     rack_id=rack_id,
-                    rack_ids=allowed_racks,
+                    tenant_id=tenant_filter,
+                    allowed_site_ids=site_filter,
                 ),
             },
             "message": "",
@@ -600,17 +606,22 @@ def api_get_rack_layout(
 def api_create_rack(body: RackCreate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
-        requested_site_id = rack_scope_service.resolve_site_id(
+        resolved_site = rack_scope_service.resolve_and_enforce_site(
             conn,
-            str(body.site_id or ""),
-            body.datacenter,
+            user,
+            site_id=str(body.site_id or ""),
+            legacy_label=str(body.datacenter or ""),
+            action="create",
+            resource_type="rack",
+            allow_single_active_fallback=True,
         )
-        if requested_site_id:
-            rack_scope_service.enforce_site(conn, user, requested_site_id, "create")
-        rack = rack_service.create_rack(conn, **_rack_payload_with_reconciled_power(body))
-        rack_scope_service.enforce_loaded_rack(user, rack, "create")
+        payload = _rack_payload_with_reconciled_power(body)
+        payload["site_id"] = resolved_site["id"]
+        rack = rack_service.create_rack(conn, **payload)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": rack, "message": "Rack created"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     except Exception:
@@ -626,19 +637,25 @@ def api_batch_create_racks(body: List[RackCreate], user=require_role("Operator")
     try:
         conn.execute("BEGIN")
         created_racks = []
+        authorized_sites: set[tuple[str, str, str]] = set()
         for i, rack_data in enumerate(body):
             try:
-                requested_site_id = rack_scope_service.resolve_site_id(
+                resolved_site = rack_scope_service.resolve_and_enforce_site(
                     conn,
-                    str(rack_data.site_id or ""),
-                    rack_data.datacenter,
+                    user,
+                    site_id=str(rack_data.site_id or ""),
+                    legacy_label=str(rack_data.datacenter or ""),
+                    action="create",
+                    resource_type="rack",
+                    allow_single_active_fallback=True,
+                    authorized_cache=authorized_sites,
                 )
-                if requested_site_id:
-                    rack_scope_service.enforce_site(conn, user, requested_site_id, "create")
+                payload = _rack_payload_with_reconciled_power(rack_data)
+                payload["site_id"] = resolved_site["id"]
                 rack = rack_service.create_rack(
                     conn,
                     commit=False,
-                    **_rack_payload_with_reconciled_power(rack_data),
+                    **payload,
                 )
                 created_racks.append(rack)
             except HTTPException:
@@ -658,6 +675,7 @@ def api_batch_create_racks(body: List[RackCreate], user=require_role("Operator")
                 logger.exception("Rack batch row %s creation failed", i + 1)
                 raise _rack_internal_exception(f"Rack batch row {i + 1} creation") from e
         conn.commit()
+        invalidate_read_cache('rack_page')
         return {"success": True, "data": created_racks, "message": f"成功导入 {len(created_racks)} 个机柜"}
     except HTTPException:
         raise
@@ -674,18 +692,26 @@ def api_update_rack(rack_id: str, body: RackUpdate, user=require_role("Operator"
     conn = get_db_connection()
     try:
         existing = rack_service.get_rack(conn, rack_id)
-        rack_scope_service.enforce_loaded_rack(user, existing, "update")
-        if body.site_id is not None or body.datacenter is not None:
-            requested_site_id = rack_scope_service.resolve_site_id(
+        rack_scope_service.enforce_loaded_rack(user, existing, "update", conn=conn)
+        update_payload = body.model_dump(exclude_unset=True)
+        site_supplied = "site_id" in update_payload and update_payload["site_id"] is not None
+        datacenter_supplied = "datacenter" in update_payload and update_payload["datacenter"] is not None
+        if site_supplied or datacenter_supplied:
+            resolved_site = rack_scope_service.resolve_and_enforce_site(
                 conn,
-                str(body.site_id or ""),
-                str(body.datacenter or ""),
+                user,
+                site_id=str(update_payload["site_id"]) if site_supplied else "",
+                legacy_label=str(update_payload["datacenter"]) if datacenter_supplied else "",
+                action="update",
+                resource_type="rack",
+                allow_single_active_fallback=False,
             )
-            if requested_site_id:
-                rack_scope_service.enforce_site(conn, user, requested_site_id, "update")
-        rack = rack_service.update_rack(conn, rack_id, **body.model_dump(exclude_unset=True))
+            update_payload["site_id"] = resolved_site["id"]
+        rack = rack_service.update_rack(conn, rack_id, **update_payload)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": rack, "message": "Rack updated"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
@@ -697,7 +723,7 @@ def api_delete_rack(rack_id: str, user=require_role("Administrator")):
     conn = get_db_connection()
     try:
         existing = rack_service.get_rack(conn, rack_id)
-        rack_scope_service.enforce_loaded_rack(user, existing, "delete")
+        rack_scope_service.enforce_loaded_rack(user, existing, "delete", conn=conn)
         rack_service.delete_rack(conn, rack_id)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": None, "message": "Rack deleted"}
@@ -740,9 +766,12 @@ def api_get_device_type(dt_id: str, _user=require_role("Viewer")):
 def api_create_device_type(body: DeviceTypeCreate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "create")
         dt = rack_service.create_device_type(conn, **body.model_dump())
         invalidate_read_cache('rack_page')
         return {"success": True, "data": dt, "message": "Device type created"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     except Exception:
@@ -756,9 +785,12 @@ def api_create_device_type(body: DeviceTypeCreate, user=require_role("Operator")
 def api_update_device_type(dt_id: str, body: DeviceTypeUpdate, user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        rack_scope_service.enforce_catalog_write(conn, user, "update")
         dt = rack_service.update_device_type(conn, dt_id, **body.model_dump(exclude_unset=True))
         invalidate_read_cache('rack_page')
         return {"success": True, "data": dt, "message": "Device type updated"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
@@ -845,7 +877,9 @@ def api_create_rack_placement(
     conn = get_db_connection()
     try:
         rack = rack_service.get_rack(conn, rack_id)
-        rack_scope_service.enforce_loaded_rack(_user, rack, "update")
+        rack_scope_service.enforce_loaded_rack(_user, rack, "update", conn=conn)
+        if str(body.asset_id or "").strip():
+            rack_scope_service.enforce_asset_scope(conn, _user, str(body.asset_id), "update")
         payload = body.model_dump(exclude={'rack_id'})
         placement = rack_service.create_rack_device(
             conn,
@@ -855,6 +889,8 @@ def api_create_rack_placement(
         )
         invalidate_read_cache('rack_page')
         return {"success": True, "data": placement, "message": "Placement created"}
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise _rack_http_exception(exc) from exc
     finally:
@@ -872,7 +908,9 @@ def api_validate_rack_placement(
     conn = get_db_connection()
     try:
         rack = rack_service.get_rack(conn, rack_id)
-        rack_scope_service.enforce_loaded_rack(_user, rack, "view")
+        rack_scope_service.enforce_loaded_rack(_user, rack, "view", conn=conn)
+        if str(body.asset_id or "").strip():
+            rack_scope_service.enforce_asset_scope(conn, _user, str(body.asset_id), "view")
         result = rack_placement_service.validate(
             conn,
             rack_id=rack_id,
@@ -901,6 +939,10 @@ def api_validate_rack_placement(
                 "error": {"code": exc.code, "message": exc.message, "details": exc.details},
                 "message": "Placement is invalid",
             }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise _rack_http_exception(exc) from exc
     finally:
         conn.close()
 
@@ -917,19 +959,29 @@ def api_update_rack_placement(
     try:
         existing = rack_service.get_rack_device(conn, placement_id)
         old_rack = rack_service.get_rack(conn, str(existing.get("rack_id") or ""))
-        rack_scope_service.enforce_loaded_rack(_user, old_rack, "update")
+        rack_scope_service.enforce_loaded_rack(_user, old_rack, "update", conn=conn)
         target_rack_id = str(body.rack_id or existing.get("rack_id") or "")
         if target_rack_id != str(existing.get("rack_id") or ""):
             target_rack = rack_service.get_rack(conn, target_rack_id)
-            rack_scope_service.enforce_loaded_rack(_user, target_rack, "update")
+            rack_scope_service.enforce_loaded_rack(_user, target_rack, "update", conn=conn)
+        update_payload = body.model_dump(exclude_unset=True)
+        if "asset_id" in update_payload:
+            new_asset_id = str(update_payload.get("asset_id") or "").strip()
+            old_asset_id = str(existing.get("asset_id") or "").strip()
+            if old_asset_id and old_asset_id != new_asset_id:
+                rack_scope_service.enforce_asset_scope(conn, _user, old_asset_id, "update")
+            if new_asset_id:
+                rack_scope_service.enforce_asset_scope(conn, _user, new_asset_id, "update")
         placement = rack_service.update_rack_device(
             conn,
             placement_id,
             require_asset_record=True,
-            **body.model_dump(exclude_unset=True),
+            **update_payload,
         )
         invalidate_read_cache('rack_page')
         return {"success": True, "data": placement, "message": "Placement updated"}
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise _rack_http_exception(exc) from exc
     finally:
@@ -947,7 +999,7 @@ def api_delete_rack_placement(
     try:
         existing = rack_service.get_rack_device(conn, placement_id)
         rack = rack_service.get_rack(conn, str(existing.get("rack_id") or ""))
-        rack_scope_service.enforce_loaded_rack(_user, rack, "delete")
+        rack_scope_service.enforce_loaded_rack(_user, rack, "delete", conn=conn)
         rack_service.delete_rack_device(conn, placement_id)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": None, "message": "Placement deleted"}
@@ -978,10 +1030,14 @@ def api_create_rack_device(body: RackDeviceCreate, user=require_role("Operator")
     conn = get_db_connection()
     try:
         rack = rack_service.get_rack(conn, body.rack_id)
-        rack_scope_service.enforce_loaded_rack(user, rack, "update")
+        rack_scope_service.enforce_loaded_rack(user, rack, "update", conn=conn)
+        if str(body.asset_id or "").strip():
+            rack_scope_service.enforce_asset_scope(conn, user, str(body.asset_id), "update")
         device = rack_service.create_rack_device(conn, **body.model_dump())
         invalidate_read_cache('rack_page')
         return {"success": True, "data": device, "message": "Device installed"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
@@ -994,13 +1050,23 @@ def api_update_rack_device(device_id: str, body: RackDeviceUpdate, user=require_
     try:
         existing = rack_service.get_rack_device(conn, device_id)
         rack = rack_service.get_rack(conn, str(existing.get("rack_id") or ""))
-        rack_scope_service.enforce_loaded_rack(user, rack, "update")
+        rack_scope_service.enforce_loaded_rack(user, rack, "update", conn=conn)
         if body.rack_id and body.rack_id != existing.get("rack_id"):
             target = rack_service.get_rack(conn, body.rack_id)
-            rack_scope_service.enforce_loaded_rack(user, target, "update")
-        device = rack_service.update_rack_device(conn, device_id, **body.model_dump(exclude_unset=True))
+            rack_scope_service.enforce_loaded_rack(user, target, "update", conn=conn)
+        update_payload = body.model_dump(exclude_unset=True)
+        if "asset_id" in update_payload:
+            new_asset_id = str(update_payload.get("asset_id") or "").strip()
+            old_asset_id = str(existing.get("asset_id") or "").strip()
+            if old_asset_id and old_asset_id != new_asset_id:
+                rack_scope_service.enforce_asset_scope(conn, user, old_asset_id, "update")
+            if new_asset_id:
+                rack_scope_service.enforce_asset_scope(conn, user, new_asset_id, "update")
+        device = rack_service.update_rack_device(conn, device_id, **update_payload)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": device, "message": "Device updated"}
+    except HTTPException:
+        raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
     finally:
@@ -1013,7 +1079,7 @@ def api_delete_rack_device(device_id: str, user=require_role("Operator")):
     try:
         existing = rack_service.get_rack_device(conn, device_id)
         rack = rack_service.get_rack(conn, str(existing.get("rack_id") or ""))
-        rack_scope_service.enforce_loaded_rack(user, rack, "delete")
+        rack_scope_service.enforce_loaded_rack(user, rack, "delete", conn=conn)
         rack_service.delete_rack_device(conn, device_id)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": None, "message": "Device removed"}

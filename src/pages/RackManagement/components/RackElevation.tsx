@@ -249,14 +249,18 @@ export const RackElevation: React.FC<RackElevationProps> = ({
 
   const handleDragEnd = useCallback(async (_e: DragEndEvent) => {
     stopAutoScroll();
-    const activeHeightU = activeDevice?.height_u ?? activeDevice?.u_height ?? 1;
-    if (activeDevice && ghostU !== null && !hasConflict(ghostU, activeHeightU, totalU, sideDevices, activeDevice.id)) {
-      if (ghostU !== (activeDevice.start_u ?? 1)) {
-        await onDeviceMove(activeDevice.id, ghostU);
+    try {
+      const activeHeightU = activeDevice?.height_u ?? activeDevice?.u_height ?? 1;
+      if (activeDevice && ghostU !== null && !hasConflict(ghostU, activeHeightU, totalU, sideDevices, activeDevice.id)) {
+        if (ghostU !== (activeDevice.start_u ?? 1)) {
+          await onDeviceMove(activeDevice.id, ghostU);
+        }
       }
+    } finally {
+      stopAutoScroll();
+      setActiveDevice(null);
+      setGhostU(null);
     }
-    setActiveDevice(null);
-    setGhostU(null);
   }, [activeDevice, ghostU, totalU, sideDevices, onDeviceMove, stopAutoScroll]);
 
   const handleDragCancel = useCallback(() => {

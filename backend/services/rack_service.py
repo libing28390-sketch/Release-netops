@@ -10,6 +10,7 @@ import logging
 from datetime import datetime, timezone
 from decimal import Decimal
 
+from services import location_service
 from services import rack_asset_resolver
 from services import rack_placement_service
 from services import rack_port_profile_service
@@ -79,46 +80,100 @@ def _row_to_dict(row) -> dict:
     }
 
 
-def _resolve_site(conn, site_id: str = '', legacy_label: str = '') -> tuple[str, str, str]:
+def _resolve_site_by_reference(conn, reference: str) -> dict:
+    """Resolve one site by exact id, then site_code, then site_name.
+
+    Raises RackPlacementError(SITE_AMBIGUOUS, 409) when a legacy site_code or
+    site_name matches multiple sites instead of silently picking an arbitrary
+    LIMIT 1 row.
+    """
+    ref = (reference or '').strip()
+    if not ref:
+        raise ValueError("A site is required")
+
+    for column in ('id', 'site_code', 'site_name'):
+        rows = conn.execute(
+            f"""SELECT id, site_code, site_name, tenant_id
+                  FROM sites
+                 WHERE {column} = ?
+                 ORDER BY id""",
+            (ref,),
+        ).fetchall()
+        if len(rows) == 1:
+            row = _row_to_dict(rows[0])
+            return {
+                'id': str(row.get('id') or '').strip(),
+                'site_code': str(row.get('site_code') or row.get('site_name') or row.get('id') or '').strip(),
+                'site_name': str(row.get('site_name') or row.get('site_code') or row.get('id') or '').strip(),
+                'tenant_id': str(row.get('tenant_id') or '').strip() or None,
+            }
+        if len(rows) > 1:
+            raise rack_placement_service.RackPlacementError(
+                'SITE_AMBIGUOUS',
+                f"Site reference matches multiple sites; specify an explicit site_id: {ref}",
+                status_code=409,
+                details={
+                    'reference': ref,
+                    'matched_column': column,
+                    'match_count': len(rows),
+                },
+            )
+    raise ValueError(f"Site not found: {ref}")
+
+
+def resolve_site_record(
+    conn,
+    site_id: str = '',
+    legacy_label: str = '',
+    *,
+    allow_single_active_fallback: bool = True,
+) -> dict:
+    """Resolve a rack/ODF site reference to its canonical sites record."""
+    requested_id = (site_id or '').strip()
+    requested_label = (legacy_label or '').strip()
+    if requested_id:
+        return _resolve_site_by_reference(conn, requested_id)
+    if requested_label:
+        return _resolve_site_by_reference(conn, requested_label)
+
+    if allow_single_active_fallback:
+        rows = conn.execute(
+            """SELECT id, site_code, site_name, tenant_id
+                 FROM sites
+                WHERE status = 'active'
+                ORDER BY site_code, id"""
+        ).fetchall()
+        if len(rows) == 1:
+            row = _row_to_dict(rows[0])
+            return {
+                'id': str(row.get('id') or '').strip(),
+                'site_code': str(row.get('site_code') or row.get('site_name') or row.get('id') or '').strip(),
+                'site_name': str(row.get('site_name') or row.get('site_code') or row.get('id') or '').strip(),
+                'tenant_id': str(row.get('tenant_id') or '').strip() or None,
+            }
+    raise ValueError("A site is required")
+
+
+def _resolve_site(
+    conn,
+    site_id: str = '',
+    legacy_label: str = '',
+    *,
+    allow_single_active_fallback: bool = True,
+) -> tuple[str, str, str]:
     """Resolve a rack location to the canonical sites row.
 
     The old rack form stored free text in ``datacenter``.  Accepting that
     value here keeps old imports usable, while every new write is normalized
     to ``site_id`` and the site code is only mirrored into the legacy column.
     """
-    requested_id = (site_id or '').strip()
-    requested_label = (legacy_label or '').strip()
-    if requested_id:
-        row = conn.execute(
-            """SELECT id, site_code, site_name FROM sites
-               WHERE id = ? OR site_code = ? OR site_name = ?
-               ORDER BY CASE WHEN id = ? THEN 0 WHEN site_code = ? THEN 1 ELSE 2 END
-               LIMIT 1""",
-            (requested_id, requested_id, requested_id, requested_id, requested_id),
-        ).fetchone()
-        if not row:
-            raise ValueError(f"Site not found: {requested_id}")
-        return row['id'], row['site_code'] or row['site_name'] or row['id'], row['site_name'] or row['site_code'] or row['id']
-
-    if requested_label:
-        row = conn.execute(
-            """SELECT id, site_code, site_name FROM sites
-               WHERE id = ? OR site_code = ? OR site_name = ?
-               ORDER BY CASE WHEN id = ? THEN 0 WHEN site_code = ? THEN 1 ELSE 2 END
-               LIMIT 1""",
-            (requested_label, requested_label, requested_label, requested_label, requested_label),
-        ).fetchone()
-        if row:
-            return row['id'], row['site_code'] or row['site_name'] or row['id'], row['site_name'] or row['site_code'] or row['id']
-        raise ValueError(f"Site not found: {requested_label}")
-
-    rows = conn.execute(
-        "SELECT id, site_code, site_name FROM sites WHERE status = 'active' ORDER BY site_code"
-    ).fetchall()
-    if len(rows) == 1:
-        row = rows[0]
-        return row['id'], row['site_code'] or row['site_name'] or row['id'], row['site_name'] or row['site_code'] or row['id']
-    raise ValueError("A site is required when creating a rack")
+    record = resolve_site_record(
+        conn,
+        site_id,
+        legacy_label,
+        allow_single_active_fallback=allow_single_active_fallback,
+    )
+    return record['id'], record['site_code'], record['site_name']
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -217,6 +272,7 @@ def list_racks(
     site_id: str = '',
     datacenter: str = '',
     *,
+    location_id: str = '',
     tenant_id: str | None = None,
     allowed_site_ids: tuple[str, ...] | None = None,
 ) -> list[dict]:
@@ -224,6 +280,16 @@ def list_racks(
                FROM racks r LEFT JOIN sites s ON s.id = r.site_id"""
     filters: list[str] = []
     params: list[object] = []
+    if location_id:
+        try:
+            loc_ids = location_service.get_descendant_ids(conn, location_id.strip())
+        except location_service.LocationError:
+            return []
+        if not loc_ids:
+            return []
+        placeholders = ','.join('?' for _ in loc_ids)
+        filters.append(f"r.location_id IN ({placeholders})")
+        params.extend(loc_ids)
     if site_id:
         filters.append("r.site_id = ?")
         params.append(site_id)
@@ -603,6 +669,8 @@ def create_rack(conn, *, name: str, datacenter: str = '', floor: str = '', room:
                 placement_strategy: str = 'bottom_first', rack_type_id: str = '',
                 width_mm: int = 600, depth_mm: int = 1000,
                 allow_front_rear_mount: bool | None = True, mount_policy: str | None = None,
+                location_id: str | None = None, mount_form: str | None = None,
+                ip_rating: str | None = None,
                 commit: bool = True, **kwargs) -> dict:
     rack_id = str(uuid.uuid4())
     if not rack_code:
@@ -647,6 +715,25 @@ def create_rack(conn, *, name: str, datacenter: str = '', floor: str = '', room:
         raise ValueError("power capacity must be >= 0")
 
     site_id, site_code, _site_name = _resolve_site(conn, site_id, datacenter)
+
+    resolved_mount_form = str(mount_form or 'floor_standing').strip().lower()
+    if resolved_mount_form not in location_service.RACK_MOUNT_FORMS:
+        raise ValueError(f"mount_form must be one of {location_service.RACK_MOUNT_FORMS}")
+    resolved_ip_rating = str(ip_rating or '').strip()
+    resolved_location_id = str(location_id or '').strip() or None
+    if resolved_location_id:
+        loc_record = location_service.get_location(conn, resolved_location_id)
+        if str(loc_record.get('site_id') or '') != str(site_id):
+            raise rack_placement_service.RackPlacementError(
+                "LOCATION_SITE_MISMATCH",
+                "Location does not belong to the target rack site",
+                status_code=422,
+                details={"site_id": site_id, "location_id": resolved_location_id},
+            )
+        projected = location_service.project_location_to_rack_fields(conn, resolved_location_id)
+        floor = projected['floor']
+        room = projected['room']
+        kwargs['room_name'] = projected['room_name']
 
     rack_type = None
     if rack_type_id:
@@ -698,15 +785,15 @@ def create_rack(conn, *, name: str, datacenter: str = '', floor: str = '', room:
             total_u, used_u, available_u, power_capacity_w, power_capacity_watts, status, remarks, description,
             current_power_w, power_utilization, max_weight_kg, current_weight_kg, cooling_zone,
             placement_strategy, rack_type_id, width_mm, depth_mm, allow_front_rear_mount,
-            mount_policy, layout_revision, created_at, updated_at
+            mount_policy, location_id, mount_form, ip_rating, layout_revision, created_at, updated_at
            )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             rack_id, site_id, rack_code, rack_name, name, site_code, floor, room, row, room_name, row_name,
             total_u, used_u, available_u, power_capacity_w, power_capacity_watts, status, remarks, description,
             current_power_w, power_utilization, max_weight_kg, current_weight_kg, cooling_zone,
             placement_strategy, rack_type_id, width_mm, depth_mm, 1 if allow_front_rear_mount else 0,
-            mount_policy, 1, now, now
+            mount_policy, resolved_location_id, resolved_mount_form, resolved_ip_rating, 1, now, now
         )
     )
     if commit:
@@ -716,6 +803,9 @@ def create_rack(conn, *, name: str, datacenter: str = '', floor: str = '', room:
 
 
 def update_rack(conn, rack_id: str, **fields) -> dict:
+    # Acquire rack row lock BEFORE reading existing state or checking resize bounds
+    # so concurrent install/move/resize operations serialize cleanly (R-06).
+    rack_placement_service._lock_rack(conn, rack_id)
     existing = get_rack(conn, rack_id)
     updates = []
     params = []
@@ -791,22 +881,80 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
                 )
 
     if 'site_id' in fields and fields['site_id'] is not None:
-        resolved_id, site_code, _site_name = _resolve_site(conn, fields['site_id'])
+        resolved_id, site_code, _site_name = _resolve_site(
+            conn,
+            fields['site_id'],
+            allow_single_active_fallback=False,
+        )
         fields['site_id'] = resolved_id
         fields['datacenter'] = site_code
     elif 'datacenter' in fields and fields['datacenter'] is not None:
-        resolved_id, site_code, _site_name = _resolve_site(conn, '', fields['datacenter'])
+        resolved_id, site_code, _site_name = _resolve_site(
+            conn,
+            '',
+            fields['datacenter'],
+            allow_single_active_fallback=False,
+        )
         fields['site_id'] = resolved_id
         fields['datacenter'] = site_code
     
-    # We should support updating both sets of fields
+    # Client updates must not overwrite server-computed occupancy/power/weight columns.
     supported_keys = (
         'name', 'datacenter', 'floor', 'room', 'row', 'total_u', 'description', 'status', 'power_capacity_watts',
-        'site_id', 'rack_code', 'rack_name', 'room_name', 'row_name', 'used_u', 'available_u',
-        'power_capacity_w', 'current_power_w', 'power_utilization', 'max_weight_kg', 'current_weight_kg',
+        'site_id', 'rack_code', 'rack_name', 'room_name', 'row_name',
+        'power_capacity_w', 'max_weight_kg',
         'cooling_zone', 'remarks', 'placement_strategy', 'rack_type_id', 'width_mm', 'depth_mm',
-        'allow_front_rear_mount', 'mount_policy'
+        'allow_front_rear_mount', 'mount_policy', 'mount_form', 'ip_rating'
     )
+
+    if 'mount_form' in fields and fields['mount_form'] is not None:
+        norm_mount_form = str(fields['mount_form'] or '').strip().lower()
+        if norm_mount_form not in location_service.RACK_MOUNT_FORMS:
+            raise ValueError(f"mount_form must be one of {location_service.RACK_MOUNT_FORMS}")
+        fields['mount_form'] = norm_mount_form
+    if 'ip_rating' in fields and fields['ip_rating'] is not None:
+        fields['ip_rating'] = str(fields['ip_rating'] or '').strip()
+
+    target_site_id = str(fields.get('site_id') or existing.get('site_id') or '').strip()
+    unbind_location = False
+    effective_location_id = str(existing.get('location_id') or '').strip() or None
+    if 'location_id' in fields and fields['location_id'] is not None:
+        requested_loc_id = str(fields['location_id'] or '').strip()
+        if requested_loc_id == '':
+            unbind_location = True
+            effective_location_id = None
+            updates.append("location_id = NULL")
+        else:
+            loc_record = location_service.get_location(conn, requested_loc_id)
+            if str(loc_record.get('site_id') or '') != target_site_id:
+                raise rack_placement_service.RackPlacementError(
+                    "LOCATION_SITE_MISMATCH",
+                    "Location does not belong to the target rack site",
+                    status_code=422,
+                    details={"site_id": target_site_id, "location_id": requested_loc_id},
+                )
+            effective_location_id = str(loc_record['id'])
+            updates.append("location_id = ?")
+            params.append(effective_location_id)
+            projected = location_service.project_location_to_rack_fields(conn, effective_location_id)
+            fields['floor'] = projected['floor']
+            fields['room'] = projected['room']
+            fields['room_name'] = projected['room_name']
+    elif effective_location_id and str(target_site_id) != str(existing.get('site_id') or ''):
+        raise rack_placement_service.RackPlacementError(
+            "LOCATION_SITE_MISMATCH",
+            "Cannot move rack to another site while bound to a location in the current site",
+            status_code=422,
+            details={"site_id": target_site_id, "location_id": effective_location_id},
+        )
+    elif effective_location_id and not unbind_location and any(
+        k in fields for k in ('floor', 'room', 'room_name')
+    ):
+        # Authoritative location_id drives legacy floor/room projection one-way.
+        projected = location_service.project_location_to_rack_fields(conn, effective_location_id)
+        fields['floor'] = projected['floor']
+        fields['room'] = projected['room']
+        fields['room_name'] = projected['room_name']
     
     # Align values if one of the duplicates is modified
     if 'name' in fields and 'rack_name' not in fields:
@@ -834,17 +982,26 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
     elif 'power_capacity_w' in fields and 'power_capacity_watts' not in fields:
         fields['power_capacity_watts'] = fields['power_capacity_w']
         
+    # Normalize mount_policy and allow_front_rear_mount consistently (R-10).
+    if 'mount_policy' in fields and fields['mount_policy'] is not None:
+        normalized_policy = str(fields['mount_policy'] or '').strip().lower()
+        if normalized_policy not in {'front_only', 'front_rear', 'full_depth'}:
+            raise ValueError("mount_policy must be one of 'front_only', 'front_rear', or 'full_depth'")
+        fields['mount_policy'] = normalized_policy
+        if normalized_policy == 'front_only':
+            fields['allow_front_rear_mount'] = False
+        elif 'allow_front_rear_mount' not in fields or fields['allow_front_rear_mount'] is None:
+            fields['allow_front_rear_mount'] = True
+    elif 'allow_front_rear_mount' in fields and fields['allow_front_rear_mount'] is not None:
+        if not bool(fields['allow_front_rear_mount']):
+            fields['mount_policy'] = 'front_only'
+        elif str(existing.get('mount_policy') or '').strip().lower() == 'front_only':
+            fields['mount_policy'] = 'front_rear'
+
     for key in supported_keys:
         if key in fields and fields[key] is not None:
             if key == 'allow_front_rear_mount':
                 fields[key] = 1 if fields[key] else 0
-            elif key == 'mount_policy':
-                fields[key] = str(fields[key] or '').strip().lower()
-                if fields[key] not in {'front_only', 'front_rear', 'full_depth'}:
-                    raise ValueError("mount_policy must be one of 'front_only', 'front_rear', or 'full_depth'")
-                if fields[key] == 'front_only' and 'allow_front_rear_mount' not in fields:
-                    updates.append("allow_front_rear_mount = ?")
-                    params.append(0)
             updates.append(f"{key} = ?")
             params.append(fields[key])
             
@@ -867,6 +1024,9 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
 
 
 def delete_rack(conn, rack_id: str) -> None:
+    # Acquire rack row lock BEFORE checking installed devices so a concurrent
+    # install cannot race with rack deletion (R-06).
+    rack_placement_service._lock_rack(conn, rack_id)
     get_rack(conn, rack_id)  # ensure exists
     device_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM rack_devices WHERE rack_id = ?", (rack_id,)
@@ -942,6 +1102,24 @@ def update_device_type(conn, dt_id: str, **fields) -> dict:
         'depth_class', 'width_mm', 'depth_mm', 'height_mm', 'weight_kg', 'dimension_status',
         'default_mount_kind', 'model_family', 'catalog_key',
     )
+
+    affected_rack_ids: set[str] = set()
+    layout_impacting = any(
+        key in fields and fields[key] is not None
+        for key in ('u_height', 'power_watts', 'depth_class', 'is_full_depth')
+    )
+    if layout_impacting:
+        rack_rows = conn.execute(
+            "SELECT DISTINCT rack_id FROM rack_devices WHERE device_type_id = ?",
+            (dt_id,),
+        ).fetchall()
+        affected_rack_ids = {
+            str(_row_to_dict(r).get('rack_id') or '').strip()
+            for r in rack_rows
+            if str(_row_to_dict(r).get('rack_id') or '').strip()
+        }
+        if affected_rack_ids:
+            rack_placement_service._lock_resources_in_order(conn, rack_ids=affected_rack_ids)
 
     if 'u_height' in fields and fields['u_height'] is not None:
         try:
@@ -1031,6 +1209,8 @@ def update_device_type(conn, dt_id: str, **fields) -> dict:
     params.append(_utc_now())
     params.append(dt_id)
     conn.execute(f"UPDATE device_types SET {', '.join(updates)} WHERE id = ?", params)
+    if affected_rack_ids:
+        rack_placement_service._bump_layout_revision(conn, affected_rack_ids)
     conn.commit()
     return get_device_type(conn, dt_id)
 

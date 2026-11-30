@@ -40,6 +40,7 @@ import {
   DataCenterEquipmentPlacement,
   OdfFrameRoomInput,
 } from './fleetLayout';
+import { buildSpatial3DOverrides, type SpatialPlanLayout } from '../spatialCoordinates';
 import { isWebGLAvailable } from './utils/webgl';
 import {
   detectGpuProfile,
@@ -119,6 +120,7 @@ interface RackFleetOverviewProps {
   onSelectRack: (rackId: string) => void;
   onOpenRack: (rackId: string) => void;
   onOpenOdfManager?: (frameId?: string) => void;
+  spatialLayout?: SpatialPlanLayout | null;
   zh: boolean;
 }
 
@@ -128,6 +130,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
   onSelectRack,
   onOpenRack,
   onOpenOdfManager,
+  spatialLayout = null,
   zh,
 }) => {
   const [odfFrames, setOdfFrames] = useState<OdfFrameRoomInput[]>([]);
@@ -139,8 +142,87 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     () => (demo100Mode ? buildDemo100Racks() : racks),
     [demo100Mode, racks],
   );
-  const placements = useMemo(() => buildRackFleetLayout(effectiveRacks), [effectiveRacks]);
-  const room = useMemo(() => buildDataCenterRoomModel(placements, odfFrames), [placements, odfFrames]);
+  const spatialOverrides = useMemo(
+    () => (demo100Mode ? null : buildSpatial3DOverrides(spatialLayout)),
+    [demo100Mode, spatialLayout],
+  );
+  const placements = useMemo(() => {
+    const base = buildRackFleetLayout(effectiveRacks);
+    if (!spatialOverrides || Object.keys(spatialOverrides.rackPosById).length === 0) {
+      return base;
+    }
+    return base.map(p => {
+      const override = spatialOverrides.rackPosById[p.rack.id];
+      if (!override) return p;
+      return {
+        ...p,
+        position: override.position,
+        facing: override.facing,
+      };
+    });
+  }, [effectiveRacks, spatialOverrides]);
+  const room = useMemo(() => {
+    const baseRoom = buildDataCenterRoomModel(placements, odfFrames);
+    if (!spatialOverrides || spatialOverrides.equipmentItems.length === 0) {
+      return baseRoom;
+    }
+    const extraCracs: DataCenterEquipmentPlacement[] = [];
+    const extraPdfs: DataCenterEquipmentPlacement[] = [];
+    const extraUps: DataCenterEquipmentPlacement[] = [];
+    const extraOdfs: DataCenterEquipmentPlacement[] = [];
+
+    for (const eq of spatialOverrides.equipmentItems) {
+      const mapped: DataCenterEquipmentPlacement = {
+        id: eq.id,
+        label: eq.label,
+        sublabel: eq.kind.toUpperCase(),
+        kind: eq.kind === 'pdu' ? 'pdf' : eq.kind === 'column' ? 'battery' : eq.kind,
+        position: eq.position,
+        rotationY: eq.rotationY,
+        width: eq.width,
+        height: eq.height,
+        depth: eq.depth,
+      };
+      if (eq.kind === 'crac') extraCracs.push(mapped);
+      else if (eq.kind === 'pdu') extraPdfs.push(mapped);
+      else if (eq.kind === 'ups') extraUps.push(mapped);
+      else if (eq.kind === 'odf') extraOdfs.push(mapped);
+    }
+
+    const xs = [baseRoom.bounds.minX, baseRoom.bounds.maxX];
+    const zs = [baseRoom.bounds.minZ, baseRoom.bounds.maxZ];
+    for (const p of placements) {
+      xs.push(p.position[0] - 1, p.position[0] + 1);
+      zs.push(p.position[2] - 1, p.position[2] + 1);
+    }
+    for (const eq of spatialOverrides.equipmentItems) {
+      xs.push(eq.position[0] - eq.width, eq.position[0] + eq.width);
+      zs.push(eq.position[2] - eq.depth, eq.position[2] + eq.depth);
+    }
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minZ = Math.min(...zs);
+    const maxZ = Math.max(...zs);
+
+    return {
+      ...baseRoom,
+      cracUnits: [...baseRoom.cracUnits, ...extraCracs],
+      pdfCabinets: [...baseRoom.pdfCabinets, ...extraPdfs],
+      upsUnits: [...baseRoom.upsUnits, ...extraUps],
+      odfUnits: [...baseRoom.odfUnits, ...extraOdfs],
+      bounds: {
+        ...baseRoom.bounds,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        width: Math.max(baseRoom.bounds.width, maxX - minX),
+        depth: Math.max(baseRoom.bounds.depth, maxZ - minZ),
+        centerX: (minX + maxX) / 2,
+        centerZ: (minZ + maxZ) / 2,
+      },
+    };
+  }, [placements, odfFrames, spatialOverrides]);
   const selected = effectiveRacks.find(rack => rack.id === selectedRackId) || null;
   const selectedPlacement = placements.find(p => p.rack.id === selectedRackId) || null;
   const selectedOdfUnit = useMemo(

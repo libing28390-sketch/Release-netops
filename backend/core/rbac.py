@@ -222,7 +222,7 @@ def require_role(minimum_role: str):
     return Depends(dependency)
 
 
-def _profile_for_user(user: dict) -> str:
+def _profile_for_user(user: dict, *, conn=None) -> str:
     profile = str(user.get('role_profile') or '').strip()
     if profile:
         return profile
@@ -230,12 +230,15 @@ def _profile_for_user(user: dict) -> str:
     if not user_id:
         return ''
     try:
-        from database import get_db_connection
-        conn = get_db_connection()
-        try:
+        if conn is not None:
             row = conn.execute('SELECT role_profile FROM users WHERE id = ?', (user_id,)).fetchone()
-        finally:
-            conn.close()
+        else:
+            from database import get_db_connection
+            owned_conn = get_db_connection()
+            try:
+                row = owned_conn.execute('SELECT role_profile FROM users WHERE id = ?', (user_id,)).fetchone()
+            finally:
+                owned_conn.close()
         profile = str(row[0] or '').strip() if row else ''
         return profile
     except Exception:
@@ -243,8 +246,8 @@ def _profile_for_user(user: dict) -> str:
         return '__unavailable__'
 
 
-def _action_allowed(user: dict, resource_type: str, action: str) -> bool:
-    profile = _profile_for_user(user)
+def _action_allowed(user: dict, resource_type: str, action: str, *, conn=None) -> bool:
+    profile = _profile_for_user(user, conn=conn)
     if user.get('role') == 'Viewer' and profile and profile != 'Change Requester':
         # Older user forms allowed an ordinary account to retain a separate
         # execution/administration profile. The account-type policy now fails
@@ -258,7 +261,7 @@ def _action_allowed(user: dict, resource_type: str, action: str) -> bool:
     return '*' in allowed or action in allowed
 
 
-def resource_action_allowed(user: dict, resource_type: str, action: str) -> bool:
+def resource_action_allowed(user: dict, resource_type: str, action: str, *, conn=None) -> bool:
     """Expose the role/profile portion of resource authorization to filters.
 
     Object-level scope checks still belong to :func:`authorize_resource`.  A
@@ -267,7 +270,7 @@ def resource_action_allowed(user: dict, resource_type: str, action: str) -> bool
     service needs this small, read-only adapter.
     """
 
-    return _action_allowed(user, resource_type, action)
+    return _action_allowed(user, resource_type, action, conn=conn)
 
 
 def _scope_action_matches(actions: set[str], action: str) -> bool:
@@ -292,6 +295,7 @@ def authorize_resource(
     tenant_id: str | None = None,
     site_id: str | None = None,
     device_group_id: str | None = None,
+    conn=None,
 ) -> bool:
     """Evaluate resource/action and optional tenant/site/device-group scope.
 
@@ -301,7 +305,7 @@ def authorize_resource(
     scope list therefore means no resource access.
     """
     role = user.get('role', '')
-    if not _action_allowed(user, resource_type, action):
+    if not _action_allowed(user, resource_type, action, conn=conn):
         return False
     user_tenant = str(user.get('tenant_id') or '')
     effective_tenant_id = str(tenant_id) if tenant_id is not None and TENANT_ISOLATION_ENABLED else None
@@ -321,17 +325,25 @@ def authorize_resource(
         # legacy, unscoped compatibility path for old internal callers.
         return effective_tenant_id is None and str(user.get('scope_mode') or 'legacy') != 'restricted'
     try:
-        from database import get_db_connection
-        conn = get_db_connection()
-        try:
+        if conn is not None:
             rows = conn.execute(
                 """SELECT scope_type, scope_id, actions_json
                    FROM user_resource_scopes
                    WHERE user_id = ? AND resource_type IN (?, '*')""",
                 (user_id, resource_type),
             ).fetchall()
-        finally:
-            conn.close()
+        else:
+            from database import get_db_connection
+            owned_conn = get_db_connection()
+            try:
+                rows = owned_conn.execute(
+                    """SELECT scope_type, scope_id, actions_json
+                       FROM user_resource_scopes
+                       WHERE user_id = ? AND resource_type IN (?, '*')""",
+                    (user_id, resource_type),
+                ).fetchall()
+            finally:
+                owned_conn.close()
     except Exception:
         logger.warning("Resource scope lookup unavailable; denying access", exc_info=True)
         return False
@@ -364,8 +376,8 @@ def authorize_resource(
     return False
 
 
-def enforce_resource_scope(user: dict, resource_type: str, action: str, **scope) -> dict:
-    if not authorize_resource(user, resource_type, action, **scope):
+def enforce_resource_scope(user: dict, resource_type: str, action: str, *, conn=None, **scope) -> dict:
+    if not authorize_resource(user, resource_type, action, conn=conn, **scope):
         logger.warning(
             "Resource authorization denied user=%s role=%s resource=%s action=%s scope=%s",
             user.get('username'), user.get('role'), resource_type, action, scope,
