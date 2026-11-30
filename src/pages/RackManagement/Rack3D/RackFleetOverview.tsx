@@ -39,6 +39,7 @@ import {
   computeRackThermalMetrics,
   DataCenterEquipmentPlacement,
   OdfFrameRoomInput,
+  RackFleetPlacement,
 } from './fleetLayout';
 import { buildSpatial3DOverrides, type SpatialPlanLayout } from '../spatialCoordinates';
 import { isWebGLAvailable } from './utils/webgl';
@@ -143,15 +144,16 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     [demo100Mode, racks],
   );
   const spatialOverrides = useMemo(
-    () => (demo100Mode ? null : buildSpatial3DOverrides(spatialLayout)),
+    () => (demo100Mode || !spatialLayout?.plan ? null : buildSpatial3DOverrides(spatialLayout)),
     [demo100Mode, spatialLayout],
   );
-  const placements = useMemo(() => {
-    const base = buildRackFleetLayout(effectiveRacks);
-    if (!spatialOverrides || Object.keys(spatialOverrides.rackPosById).length === 0) {
-      return base;
+  const placements: RackFleetPlacement[] = useMemo(() => {
+    if (!spatialOverrides) {
+      return buildRackFleetLayout(effectiveRacks);
     }
-    return base.map(p => {
+
+    const realMatched = effectiveRacks.filter((r) => Boolean(spatialOverrides.rackPosById[r.id]));
+    const realPlacements = buildRackFleetLayout(realMatched).map((p) => {
       const override = spatialOverrides.rackPosById[p.rack.id];
       if (!override) return p;
       return {
@@ -160,16 +162,66 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
         facing: override.facing,
       };
     });
+
+    const previewPlacements: RackFleetPlacement[] = spatialOverrides.unboundRackItems.map((item, idx) => {
+      const syntheticRack: RackSummary = {
+        id: `__preview__:${item.id}`,
+        name: item.label,
+        datacenter: spatialOverrides.planName || 'CUSTOM',
+        room: spatialOverrides.planName || '',
+        row: '2D',
+        total_u: 42,
+        description: '',
+        status: 'active',
+        created_at: '',
+        updated_at: '',
+        site_label: spatialOverrides.planName || '',
+        device_count: 0,
+        front_used: 0,
+        rear_used: 0,
+        used_u: 0,
+        available_u: 42,
+        u_utilization_pct: 0,
+        power_used_watts: 0,
+        power_utilization_pct: 0,
+        monitored_device_count: 0,
+        healthy_device_count: 0,
+        offline_device_count: 0,
+        unknown_monitoring_device_count: 0,
+        unlinked_asset_count: 0,
+        unmonitored_device_count: 0,
+        invalid_device_count: 0,
+        health_status: 'empty',
+        data_quality_status: 'empty',
+        mount_form: item.mountSurface === 'pillar' ? 'pillar_mount' : item.mountSurface === 'wall' ? 'wall_mount' : 'floor_standing',
+      };
+      return {
+        rack: syntheticRack,
+        instanceIndex: realPlacements.length + idx,
+        groupKey: 'custom-2d',
+        groupLabel: spatialOverrides.planName || '2D Plan',
+        zoneKind: 'general',
+        archetype: 'standard',
+        facing: item.facing,
+        podSide: 'center',
+        inferred: true,
+        position: item.position,
+      };
+    });
+
+    return [...realPlacements, ...previewPlacements];
   }, [effectiveRacks, spatialOverrides]);
   const room = useMemo(() => {
-    const baseRoom = buildDataCenterRoomModel(placements, odfFrames);
-    if (!spatialOverrides || spatialOverrides.equipmentItems.length === 0) {
-      return baseRoom;
+    if (!spatialOverrides) {
+      return buildDataCenterRoomModel(placements, odfFrames);
     }
-    const extraCracs: DataCenterEquipmentPlacement[] = [];
-    const extraPdfs: DataCenterEquipmentPlacement[] = [];
-    const extraUps: DataCenterEquipmentPlacement[] = [];
-    const extraOdfs: DataCenterEquipmentPlacement[] = [];
+
+    const baseRoom = buildDataCenterRoomModel(placements, []);
+    const customCracs: DataCenterEquipmentPlacement[] = [];
+    const customPdfs: DataCenterEquipmentPlacement[] = [];
+    const customUps: DataCenterEquipmentPlacement[] = [];
+    const customBatteries: DataCenterEquipmentPlacement[] = [];
+    const customOdfs: DataCenterEquipmentPlacement[] = [];
 
     for (const eq of spatialOverrides.equipmentItems) {
       const mapped: DataCenterEquipmentPlacement = {
@@ -183,14 +235,17 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
         height: eq.height,
         depth: eq.depth,
       };
-      if (eq.kind === 'crac') extraCracs.push(mapped);
-      else if (eq.kind === 'pdu') extraPdfs.push(mapped);
-      else if (eq.kind === 'ups') extraUps.push(mapped);
-      else if (eq.kind === 'odf') extraOdfs.push(mapped);
+      if (eq.kind === 'crac') customCracs.push(mapped);
+      else if (eq.kind === 'pdu') customPdfs.push(mapped);
+      else if (eq.kind === 'ups') customUps.push(mapped);
+      else if (eq.kind === 'column') customBatteries.push(mapped);
+      else if (eq.kind === 'odf') customOdfs.push(mapped);
     }
 
-    const xs = [baseRoom.bounds.minX, baseRoom.bounds.maxX];
-    const zs = [baseRoom.bounds.minZ, baseRoom.bounds.maxZ];
+    const halfW = Math.max(4, spatialOverrides.planWidthM / 2);
+    const halfD = Math.max(4, spatialOverrides.planDepthM / 2);
+    const xs = [-halfW, halfW];
+    const zs = [-halfD, halfD];
     for (const p of placements) {
       xs.push(p.position[0] - 1, p.position[0] + 1);
       zs.push(p.position[2] - 1, p.position[2] + 1);
@@ -206,24 +261,35 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
 
     return {
       ...baseRoom,
-      cracUnits: [...baseRoom.cracUnits, ...extraCracs],
-      pdfCabinets: [...baseRoom.pdfCabinets, ...extraPdfs],
-      upsUnits: [...baseRoom.upsUnits, ...extraUps],
-      odfUnits: [...baseRoom.odfUnits, ...extraOdfs],
+      cracUnits: customCracs,
+      pdfCabinets: customPdfs,
+      upsUnits: customUps,
+      batteryUnits: customBatteries,
+      odfUnits: customOdfs,
       bounds: {
         ...baseRoom.bounds,
         minX,
         maxX,
         minZ,
         maxZ,
-        width: Math.max(baseRoom.bounds.width, maxX - minX),
-        depth: Math.max(baseRoom.bounds.depth, maxZ - minZ),
+        width: maxX - minX,
+        depth: maxZ - minZ,
         centerX: (minX + maxX) / 2,
         centerZ: (minZ + maxZ) / 2,
       },
+      totals: {
+        ...baseRoom.totals,
+        rackCount: placements.length,
+        cracCount: customCracs.length,
+        pdfCount: customPdfs.length,
+        odfCount: customOdfs.length,
+      },
     };
   }, [placements, odfFrames, spatialOverrides]);
-  const selected = effectiveRacks.find(rack => rack.id === selectedRackId) || null;
+  const selected =
+    effectiveRacks.find(rack => rack.id === selectedRackId) ||
+    placements.find(p => p.rack.id === selectedRackId)?.rack ||
+    null;
   const selectedPlacement = placements.find(p => p.rack.id === selectedRackId) || null;
   const selectedOdfUnit = useMemo(
     () => (selectedOdfId ? room.odfUnits.find(u => u.id === selectedOdfId) || null : null),
@@ -464,6 +530,14 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     setPresetNonce(n => n + 1);
   };
 
+  const handleOpenRackSafe = (rackId: string) => {
+    if (rackId.startsWith('__preview__:')) {
+      onSelectRack(rackId);
+      return;
+    }
+    onOpenRack(rackId);
+  };
+
   const handleSelectRackFromScene = (rackId: string) => {
     setSelectedOdfId(null);
     setOdfDoorOpen(false);
@@ -614,7 +688,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     }
   };
 
-  if (!effectiveRacks.length) {
+  if (!effectiveRacks.length && !spatialOverrides) {
     return (
       <div className="flex h-full items-center justify-center text-sm" style={{ color: 'var(--muted-text)' }}>
         {zh ? '当前筛选没有可展示的机柜摘要' : 'No rack summaries match the current filters.'}
@@ -1025,7 +1099,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
               customModels={customModels}
               zh={zh}
               onSelectRack={handleSelectRackFromScene}
-              onOpenRack={onOpenRack}
+              onOpenRack={handleOpenRackSafe}
               onInspectOdf={handleInspectOdf}
             />
 
@@ -1400,13 +1474,19 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
                 {zh ? '估算排风' : 'Exhaust'}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenRack(selected.id)}
-              className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg bg-cyan-600 px-3 py-2 text-[11px] font-semibold text-white hover:bg-cyan-700"
-            >
-              <ExternalLink size={12} /> {zh ? '下钻单机柜 3D 孪生' : 'Open 3D Rack Twin'}
-            </button>
+            {!selected.id.startsWith('__preview__:') ? (
+              <button
+                type="button"
+                onClick={() => handleOpenRackSafe(selected.id)}
+                className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg bg-cyan-600 px-3 py-2 text-[11px] font-semibold text-white hover:bg-cyan-700"
+              >
+                <ExternalLink size={12} /> {zh ? '下钻单机柜 3D 孪生' : 'Open 3D Rack Twin'}
+              </button>
+            ) : (
+              <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-300">
+                {zh ? '此机柜为 2D 平面占位预览，回 2D 平面图绑定实体机柜后即可查看 U 位设备' : '2D preview placeholder — bind a real rack in 2D floorplan to inspect devices.'}
+              </div>
+            )}
             <div className="mt-1.5 flex items-center justify-center gap-1 text-[9px] text-slate-500">
               <MousePointer2 size={9} />{zh ? '单击聚焦机柜 · 双击下钻 · 点 ODF 看熔配盘' : 'Click to focus · Double-click to open · Click ODF'}
             </div>

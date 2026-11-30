@@ -17,12 +17,14 @@ import {
   List,
   Link2,
   Unlink,
+  Route,
 } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import Pagination from '../../components/Pagination';
 import { ActionButton } from '../../components/ui/ActionIconButton';
 import { API } from '../RackManagement/constants';
 import { authHeaders } from '../RackManagement/helpers';
+import { OpticalPathTracePanel } from './OpticalPathTracePanel';
 import {
   DeviceOption,
   InterfaceOption,
@@ -170,6 +172,7 @@ const OdfManagementTab: React.FC<{ language: 'zh' | 'en' }> = ({ language }) => 
   const [frameDetail, setFrameDetail] = useState<OdfFrameSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedTrayNo, setSelectedTrayNo] = useState(1);
+  const [mainSection, setMainSection] = useState<'odf' | 'fiber-trace'>('odf');
   const [centerTab, setCenterTab] = useState<'matrix' | 'ledger'>('matrix');
   const [ledgerQuery, setLedgerQuery] = useState('');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState<'all' | 'occupied' | 'reserved' | 'fault'>('all');
@@ -613,8 +616,38 @@ const OdfManagementTab: React.FC<{ language: 'zh' | 'en' }> = ({ language }) => 
             </ActionButton>
           </div>
         }
+        extras={
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex items-center rounded-lg p-0.5"
+              style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}
+            >
+              {([
+                { id: 'odf', label: zh ? 'ODF 配线架管理' : 'ODF Frames & Trays', icon: Cable },
+                { id: 'fiber-trace', label: zh ? '光纤光缆与正反向光路追踪' : 'Fiber Cables & Path Trace', icon: Route },
+              ] as const).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMainSection(id)}
+                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${
+                    mainSection === id ? 'bg-cyan-600 text-white shadow-sm' : ''
+                  }`}
+                  style={mainSection !== id ? { color: 'var(--muted-text)' } : {}}
+                >
+                  <Icon size={13} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        }
       />
 
+      {mainSection === 'fiber-trace' ? (
+        <OpticalPathTracePanel sites={sites} zh={zh} />
+      ) : (
+        <>
       {/* Global End-to-End Fiber Trace Bar */}
       <form
         onSubmit={handleRunTrace}
@@ -650,34 +683,68 @@ const OdfManagementTab: React.FC<{ language: 'zh' | 'en' }> = ({ language }) => 
 
       {traceResults.length > 0 && (
         <div
-          className="rounded-xl border p-2.5 text-xs"
+          className="rounded-xl border p-3 text-xs"
           style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
         >
-          <div className="mb-1.5 flex items-center justify-between font-semibold" style={{ color: 'var(--heading-text)' }}>
-            <span>{zh ? `光路追溯命中 ${traceResults.length} 条记录` : `${traceResults.length} optical trace hit(s)`}</span>
+          <div className="mb-2 flex items-center justify-between font-semibold" style={{ color: 'var(--heading-text)' }}>
+            <span>{zh ? `光路追溯命中 ${traceResults.length} 条端到端链路（点击卡片跳转并高亮该端子）` : `${traceResults.length} optical trace hit(s) — click card to open port`}</span>
           </div>
-          <div className="max-h-36 space-y-1 overflow-y-auto">
-            {traceResults.map(hit => (
-              <button
-                key={`${hit.frame_id}-${hit.port_code}`}
-                type="button"
-                onClick={() => {
-                  setSelectedFrameId(hit.frame_id);
-                  setSelectedTrayNo(hit.tray_no);
-                  setCenterTab('matrix');
-                  openPortEditor(hit);
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-1.5 text-left hover:border-cyan-500/40 hover:bg-cyan-500/5"
-              >
-                <span className="font-mono font-bold text-cyan-500">
-                  {hit.frame_name || hit.frame_id} · {hit.port_code}
-                </span>
-                <span className="flex-1 truncate" style={{ color: 'var(--body-text)' }}>
-                  {hit.a_device_name || '—'} {hit.a_interface_name} ⇄ {hit.z_device_name || hit.z_peer_label || '—'} {hit.z_interface_name || hit.z_odf_port_code}
-                </span>
-                {hit.cable_tag && <span className="font-mono text-[10px] text-amber-500">{hit.cable_tag}</span>}
-              </button>
-            ))}
+          <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+            {traceResults.map(hit => {
+              const zPeer = hit.z_device_name
+                ? `${hit.z_device_name}${hit.z_interface_name ? ` : ${hit.z_interface_name}` : ''}`
+                : (hit.z_peer_label || hit.z_odf_port_code || (zh ? '未端接/未知对端' : 'Unbound Peer'));
+              const stMeta = STATUS_META[hit.status] || STATUS_META.idle;
+              return (
+                <button
+                  key={`${hit.frame_id}-${hit.port_code}`}
+                  type="button"
+                  onClick={() => {
+                    setSelectedFrameId(hit.frame_id);
+                    setSelectedTrayNo(hit.tray_no);
+                    setCenterTab('matrix');
+                    openPortEditor(hit);
+                  }}
+                  className="flex w-full flex-wrap items-center gap-2 rounded-xl border p-2.5 text-left transition-all hover:border-cyan-500/60 hover:bg-cyan-500/5"
+                  style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }}
+                >
+                  {/* A-Side Node */}
+                  <div className="min-w-[140px] rounded-lg border bg-white/80 dark:bg-slate-900/80 px-2.5 py-1.5" style={{ borderColor: 'var(--card-border)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{zh ? 'A端设备 / 接口' : 'A-End Device'}</div>
+                    <div className="font-semibold truncate" style={{ color: 'var(--heading-text)' }}>
+                      {hit.a_device_name || '—'} {hit.a_interface_name || ''}
+                    </div>
+                  </div>
+                  <ArrowRight size={14} className="text-cyan-500 shrink-0" />
+                  {/* ODF Midpoint */}
+                  <div className="min-w-[140px] rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5">
+                    <div className="text-[10px] text-cyan-600 dark:text-cyan-300">{zh ? 'ODF 配线架端子' : 'ODF Frame Port'}</div>
+                    <div className="font-mono font-bold text-cyan-600 dark:text-cyan-300">
+                      {hit.frame_name || hit.frame_id} · {hit.port_code}
+                    </div>
+                  </div>
+                  <ArrowRight size={14} className="text-cyan-500 shrink-0" />
+                  {/* Z-Side Node */}
+                  <div className="min-w-[140px] flex-1 rounded-lg border bg-white/80 dark:bg-slate-900/80 px-2.5 py-1.5" style={{ borderColor: 'var(--card-border)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{zh ? 'Z端对端 / 去向' : 'Z-End Peer'}</div>
+                    <div className="font-semibold truncate" style={{ color: 'var(--heading-text)' }}>
+                      {zPeer}
+                    </div>
+                  </div>
+                  {/* Metadata Badges */}
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${stMeta.chip}`}>
+                      {zh ? stMeta.zh : stMeta.en}
+                    </span>
+                    {hit.cable_tag && (
+                      <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                        {hit.cable_tag}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1429,6 +1496,8 @@ const OdfManagementTab: React.FC<{ language: 'zh' | 'en' }> = ({ language }) => 
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Create / Edit ODF Frame Modal */}
       {showFrameModal && (

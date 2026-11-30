@@ -26,9 +26,7 @@ import {
   ZoomOut,
   Crosshair,
   Building2,
-  Cable,
   Map as MapIcon,
-  Route,
 } from 'lucide-react';
 import { apiRequest } from '../../api/http';
 import { AssetReadonlyDetailInner, normalizeAssetApiRow } from '../../components/AssetReadonlyDetail';
@@ -58,7 +56,7 @@ import { DevicePortMatrix } from './components/DevicePortMatrix';
 import { RackReadonlyInspector } from './components/RackReadonlyInspector';
 import RackElevation from './components/RackElevation';
 import { SpatialRoom2DEditor } from './components/SpatialRoom2DEditor';
-import { FiberResourcePanel } from './components/FiberResourcePanel';
+import { RoomRackOverview } from './components/RoomRackOverview';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
 
@@ -108,8 +106,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [stats, setStats] = useState<RackStats | null>(null);
   const [selectedRackId, setSelectedRackId] = useState('');
   const [viewSide, setViewSide] = useState<'front' | 'rear' | 'both'>('front');
-  const [viewMode, setViewMode] = useState<'room-layout' | '2d' | '3d' | 'overview' | 'fiber'>('2d');
+  const [viewMode, setViewMode] = useState<'room-overview' | 'room-layout' | '2d' | '3d' | 'overview'>('room-overview');
   const [locations, setLocations] = useState<SpatialLocationOption[]>([]);
+  const [selectedLocationId, setSelectedLocationId] = useState('');
   const [spatialPlans, setSpatialPlans] = useState<SpatialPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [activeSpatialLayout, setActiveSpatialLayout] = useState<SpatialPlanLayout | null>(null);
@@ -269,6 +268,23 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     () => sites.slice().sort((a, b) => (a.site_code || a.site_name).localeCompare(b.site_code || b.site_name)),
     [sites],
   );
+  const siteNameById = useMemo(
+    () => new Map(sites.map(site => [site.id, site.site_name || site.site_code])),
+    [sites],
+  );
+  const planByLocationId = useMemo(
+    () => new Map(spatialPlans.filter(sp => sp.location_id).map(sp => [sp.location_id, sp])),
+    [spatialPlans],
+  );
+  const selectRoomLocation = useCallback((locId: string) => {
+    setSelectedLocationId(locId);
+    if (!locId) {
+      setSelectedPlanId('');
+      return;
+    }
+    const matchedPlan = spatialPlans.find(sp => sp.location_id === locId);
+    setSelectedPlanId(matchedPlan?.id || '');
+  }, [spatialPlans]);
 
   const rackTypeById = useMemo(() => {
     const map = new Map<string, RackType>();
@@ -828,6 +844,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         });
         const createdPlan = planResp.data;
         await loadSpatialCatalog();
+        setSelectedLocationId(createdLoc.id);
         setSelectedPlanId(createdPlan.id);
         setShowRoomModal(false);
         setViewMode('room-layout');
@@ -842,16 +859,27 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     }
   };
 
-  const openNewRack = () => {
+  const openNewRackFor = (presetLocationId?: string, presetSiteId?: string) => {
+    const resolvedLocationId =
+      typeof presetLocationId === 'string' && presetLocationId
+        ? presetLocationId
+        : (selectedLocationId || activeSpatialLayout?.plan?.location_id || '');
+    const matchedLoc = locations.find(l => l.id === resolvedLocationId);
+    const resolvedSiteId =
+      (typeof presetSiteId === 'string' && presetSiteId) ||
+      matchedLoc?.site_id ||
+      dcFilter ||
+      siteOptions[0]?.id ||
+      '';
     setEditingRack(null);
     setRackForm({
       name: '',
-      site_id: siteOptions[0]?.id || '',
-      location_id: activeSpatialLayout?.plan?.location_id || '',
+      site_id: resolvedSiteId,
+      location_id: resolvedLocationId,
       mount_form: 'floor_standing',
       ip_rating: '',
       floor: '',
-      room: '',
+      room: matchedLoc?.name || '',
       row: '',
       rack_type_id: '',
       total_u: 42,
@@ -865,6 +893,8 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     });
     setFormError(''); setShowRackModal(true);
   };
+
+  const openNewRack = () => openNewRackFor();
 
   const openEditRack = (rack: Rack) => {
     setEditingRack(rack);
@@ -1433,7 +1463,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       <PageHero
         icon={Building2}
         title={zh ? '机房管理' : 'Room Management'}
-        subtitle={zh ? '空间树与机房 2D/3D 共用布局 · 机柜 U 位编排 · 园区底图与光纤光路追踪' : 'Spatial tree & shared 2D/3D hall layout · U-slot mounting · Campus floorplans & fiber trace'}
+        subtitle={zh ? '机房与机柜立面总览 · 2D 机房平面布局 · 单机柜 U 位编排 · 3D 数字孪生' : 'Room & rack elevation overview · 2D floorplan · U-slot mounting · 3D hall'}
         actions={stats && (
           <div className="hidden items-center gap-2 lg:flex">
             {[
@@ -1469,11 +1499,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               </button>
               <div className="flex flex-wrap items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
                 {([
-                  { id: 'room-layout', label: zh ? '机房布局(2D)' : 'Room 2D', icon: MapIcon },
+                  { id: 'room-overview', label: zh ? '机房总览' : 'Room Overview', icon: Building2 },
+                  { id: 'room-layout', label: zh ? '机房平面图(2D)' : 'Floorplan 2D', icon: MapIcon },
                   { id: 'overview', label: zh ? '3D 机房' : '3D Hall', icon: LayoutGrid },
                   { id: '2d', label: zh ? '机柜布局(2D)' : 'Rack 2D', icon: Columns3 },
                   { id: '3d', label: zh ? '单机柜 3D' : 'Rack 3D', icon: Box },
-                  { id: 'fiber', label: zh ? '光纤资源' : 'Fiber', icon: Cable },
                 ] as const).map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
@@ -1540,8 +1570,94 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         ref={rackWorkspaceRef}
         className={`flex gap-3 flex-1 min-h-0 ${isRackFullscreen ? 'p-3 bg-[#090d16]' : ''}`}
       >
-        {/* Left: rack list */}
+        {/* Left: Room Directory (room modes) or Rack List (rack modes) */}
         <div className={`${viewMode === '3d' ? 'hidden md:flex' : 'flex'} w-56 flex-shrink-0 rounded-xl overflow-hidden flex-col`} style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+          {viewMode === 'room-overview' || viewMode === 'room-layout' || viewMode === 'overview' ? (
+            <>
+              <div className="p-3 space-y-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
+                    {zh ? '机房 / 空间目录' : 'Rooms & Spaces'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={openNewRoomModal}
+                    className="inline-flex items-center gap-0.5 rounded-md bg-blue-600/15 px-2 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-600/25 dark:text-blue-400"
+                  >
+                    <Plus size={11} /> {zh ? '新增' : 'Add'}
+                  </button>
+                </div>
+                {siteOptions.length > 1 && (
+                  <select value={dcFilter} onChange={e => { setDcFilter(e.target.value); setSelectedLocationId(''); setRackPage(1); }} className="w-full text-[11px] rounded-lg px-2 py-1.5 outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                    <option value="">{zh ? '全部站点' : 'All Sites'}</option>
+                    {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
+                  </select>
+                )}
+              </div>
+              <div className="flex-1 overflow-auto p-1.5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => selectRoomLocation('')}
+                  className={`w-full rounded-lg px-2.5 py-2 text-left transition-all ${!selectedLocationId ? 'ring-1 ring-cyan-500/60' : ''}`}
+                  style={{ background: !selectedLocationId ? 'var(--app-hover-bg)' : 'transparent', color: 'var(--body-text)' }}
+                >
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>{zh ? '全部机房 / 空间' : 'All Rooms / Spaces'}</span>
+                    <span className="rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-600 dark:text-cyan-400">
+                      {rackTotal} {zh ? '柜' : ''}
+                    </span>
+                  </div>
+                </button>
+                {locations
+                  .filter(loc => !dcFilter || loc.site_id === dcFilter)
+                  .map(loc => {
+                    const countInLoc = racks.filter(r => r.location_id === loc.id).length;
+                    const hasPlan = planByLocationId.has(loc.id);
+                    const isSelected = selectedLocationId === loc.id;
+                    return (
+                      <button
+                        key={loc.id}
+                        type="button"
+                        onClick={() => selectRoomLocation(loc.id)}
+                        className={`w-full rounded-lg px-2.5 py-2 text-left transition-all ${isSelected ? 'ring-1 ring-cyan-500/60' : ''}`}
+                        style={{ background: isSelected ? 'var(--app-hover-bg)' : 'transparent', color: 'var(--body-text)' }}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-xs font-semibold">{loc.name}</span>
+                          <span className="shrink-0 text-[10px] font-mono" style={{ color: 'var(--muted-text)' }}>
+                            {countInLoc} {zh ? '柜' : 'racks'}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                          <span className="rounded px-1.5 py-0.2 bg-slate-500/10" style={{ color: 'var(--muted-text)' }}>
+                            {loc.location_type}
+                          </span>
+                          {siteNameById.get(loc.site_id) && (
+                            <span className="truncate max-w-[100px]" style={{ color: 'var(--muted-text)' }}>
+                              {siteNameById.get(loc.site_id)}
+                            </span>
+                          )}
+                          {hasPlan && (
+                            <span className="rounded bg-emerald-500/15 px-1 text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">
+                              2D
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                {locations.filter(loc => !dcFilter || loc.site_id === dcFilter).length === 0 && (
+                  <p className="px-2 py-4 text-center text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                    {zh ? '暂无空间节点，点击“新增机房”即可创建' : 'No rooms yet. Click New Room.'}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center justify-between border-t px-2.5 py-2 text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
+                <span>{zh ? `${locations.length} 个空间 · ${rackTotal} 个机柜` : `${locations.length} spaces · ${rackTotal} racks`}</span>
+              </div>
+            </>
+          ) : (
+            <>
           <div className="p-3 space-y-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
             <div className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5" style={{ background: 'var(--app-hover-bg)' }}>
               <Search size={14} style={{ color: 'var(--muted-text)' }} />
@@ -1696,28 +1812,58 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               </button>
             </div>
           </div>
+            </>
+          )}
         </div>
 
-        {/* Center: rack elevation / room 2D / 3D hall / fiber */}
+        {/* Center: room overview / floorplan 2D / 3D hall / rack 2D & 3D */}
         <div className="flex-1 rounded-xl overflow-hidden flex flex-col relative" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-          {viewMode === 'room-layout' ? (
-            <div className="flex flex-1 flex-col min-h-0 overflow-auto p-3 gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" style={{ borderColor: 'var(--card-border)' }}>
+          {viewMode === 'room-overview' ? (
+            <RoomRackOverview
+              racks={racks}
+              locations={locations}
+              selectedLocationId={selectedLocationId}
+              siteNameById={siteNameById}
+              zh={zh}
+              loading={summaryLoading}
+              onOpenRack={(rackId) => {
+                setSelectedRackId(rackId);
+                setViewMode('2d');
+              }}
+              onNewRackInLocation={(locId, siteId) => openNewRackFor(locId, siteId)}
+              onNewRoom={openNewRoomModal}
+              onOpenFloorplan={(locId) => {
+                if (locId) {
+                  setSelectedLocationId(locId);
+                  const matchedPlan = spatialPlans.find(sp => sp.location_id === locId);
+                  if (matchedPlan) setSelectedPlanId(matchedPlan.id);
+                }
+                setViewMode('room-layout');
+              }}
+            />
+          ) : viewMode === 'room-layout' ? (
+            <div className="flex flex-1 flex-col min-h-0 overflow-hidden p-3 gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--card-border)' }}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
-                    {zh ? '空间/机房平面选择' : 'Room / Space Plan'}
+                    {zh ? '机房平面图' : 'Room Plan'}
                   </span>
                   <select
                     aria-label={zh ? '选择机房/空间布局' : 'Select spatial plan'}
                     value={selectedPlanId}
-                    onChange={(e) => setSelectedPlanId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedPlanId(nextId);
+                      const matched = spatialPlans.find(sp => sp.id === nextId);
+                      if (matched?.location_id) setSelectedLocationId(matched.location_id);
+                    }}
                     className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
                     style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
                   >
                     <option value="">{zh ? '请选择机房或空间平面…' : 'Select room/space plan…'}</option>
                     {spatialPlans.map((sp) => (
                       <option key={sp.id} value={sp.id}>
-                        {sp.name} ({sp.plan_kind} · {sp.width_m}×{sp.depth_m}m)
+                        {sp.name} ({zh ? (sp.plan_kind === 'room' ? '机房平面' : sp.plan_kind === 'floor' ? '楼层平面' : sp.plan_kind === 'campus' ? '园区底图' : sp.plan_kind) : sp.plan_kind} · {sp.width_m}×{sp.depth_m}{zh ? '米' : 'm'})
                       </option>
                     ))}
                   </select>
@@ -1749,6 +1895,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     setViewMode('2d');
                   }}
                   onLayoutSaved={(saved) => setActiveSpatialLayout(saved)}
+                  className="flex-1 min-h-0"
                 />
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
@@ -1766,8 +1913,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 </div>
               )}
             </div>
-          ) : viewMode === 'fiber' ? (
-            <FiberResourcePanel sites={siteOptions} zh={zh} />
           ) : viewMode === 'overview' ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5" style={{ borderColor: 'var(--card-border)' }}>
@@ -1775,16 +1920,40 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   <h3 className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}>
                     {zh ? '3D 机房总览' : '3D Data Center Hall'}
                   </h3>
+                  <select
+                    aria-label={zh ? '选择 3D 机房场景' : 'Select 3D room plan'}
+                    value={selectedPlanId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedPlanId(nextId);
+                      const matched = spatialPlans.find(sp => sp.id === nextId);
+                      setSelectedLocationId(matched?.location_id || '');
+                    }}
+                    className="rounded-lg border px-2 py-1 text-[11px] font-medium outline-none"
+                    style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                  >
+                    <option value="">{zh ? '全部机柜（自动排布总览）' : 'All Racks (Auto Layout)'}</option>
+                    {spatialPlans.map(sp => (
+                      <option key={sp.id} value={sp.id}>
+                        {zh ? `自定义机房：${sp.name} (${sp.width_m}×${sp.depth_m}米)` : `Room: ${sp.name} (${sp.width_m}x${sp.depth_m}m)`}
+                      </option>
+                    ))}
+                  </select>
                   <span className={`rounded-full border px-2 py-1 text-[10px] font-semibold ${
-                    activeSpatialLayout && activeSpatialLayout.items.length > 0
+                    selectedPlanId && activeSpatialLayout?.plan
                       ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-500'
                       : 'border-amber-500/30 bg-amber-500/10 text-amber-600'
                   }`}>
-                    {activeSpatialLayout && activeSpatialLayout.items.length > 0
-                      ? (zh ? `同步自 2D 布局: ${activeSpatialLayout.plan.name}` : `Synced from 2D: ${activeSpatialLayout.plan.name}`)
+                    {selectedPlanId && activeSpatialLayout?.plan
+                      ? (zh
+                        ? `同步自 2D 布局: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} 图元)`
+                        : `Synced from 2D: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} items)`)
                       : (zh ? '自动排布 · 只读巡检' : 'Auto layout · read-only inspection')}
                   </span>
                   <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
+                    <button type="button" onClick={() => setViewMode('room-overview')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      <Building2 size={11} /> {zh ? '机房总览' : 'Overview'}
+                    </button>
                     <button type="button" onClick={() => setViewMode('room-layout')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
                       <MapIcon size={11} /> {zh ? '机房 2D' : 'Room 2D'}
                     </button>
@@ -1874,7 +2043,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                         setSelectedRackId(rackId);
                         setViewMode('3d');
                       }}
-                      spatialLayout={activeSpatialLayout}
+                      spatialLayout={selectedPlanId ? activeSpatialLayout : null}
                       zh={zh}
                     />
                   </React.Suspense>
@@ -2280,8 +2449,8 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           )}
         </div>
 
-        {/* Right: installed device list */}
-        {showDeviceList && viewMode !== 'overview' && (
+        {/* Right: installed device list (only in single-rack 2D/3D views) */}
+        {(viewMode === '2d' || viewMode === '3d') && showDeviceList && (
           <div className="hidden w-64 flex-shrink-0 rounded-xl overflow-hidden md:flex md:flex-col" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
             {!layout ? (
               <div className="flex-1 flex items-center justify-center" style={{ color: 'var(--muted-text)' }}>

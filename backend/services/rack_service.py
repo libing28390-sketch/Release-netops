@@ -716,6 +716,18 @@ def create_rack(conn, *, name: str, datacenter: str = '', floor: str = '', room:
 
     site_id, site_code, _site_name = _resolve_site(conn, site_id, datacenter)
 
+    dup_rack = conn.execute(
+        "SELECT id, name FROM racks WHERE name = ? AND (datacenter = ? OR site_id = ?) LIMIT 1",
+        (name, site_code, site_id),
+    ).fetchone()
+    if dup_rack:
+        raise rack_placement_service.RackPlacementError(
+            "RACK_NAME_CONFLICT",
+            f"当前站点已存在同名机柜「{name}」，请更换机柜名称或直接编辑原机柜",
+            status_code=409,
+            details={"name": name, "site_id": site_id, "existing_rack_id": str(dup_rack[0])},
+        )
+
     resolved_mount_form = str(mount_form or 'floor_standing').strip().lower()
     if resolved_mount_form not in location_service.RACK_MOUNT_FORMS:
         raise ValueError(f"mount_form must be one of {location_service.RACK_MOUNT_FORMS}")
@@ -1007,7 +1019,23 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
             
     if not updates:
         return existing
-        
+
+    next_name = str(fields.get('name') or existing.get('name') or '').strip()
+    next_dc = str(fields.get('datacenter') or existing.get('datacenter') or '').strip()
+    next_site_id = str(fields.get('site_id') or existing.get('site_id') or '').strip()
+    if next_name and ('name' in fields or 'datacenter' in fields or 'site_id' in fields):
+        dup_rack = conn.execute(
+            "SELECT id FROM racks WHERE name = ? AND (datacenter = ? OR site_id = ?) AND id != ? LIMIT 1",
+            (next_name, next_dc, next_site_id, rack_id),
+        ).fetchone()
+        if dup_rack:
+            raise rack_placement_service.RackPlacementError(
+                "RACK_NAME_CONFLICT",
+                f"目标站点下已存在同名机柜「{next_name}」，请更换机柜名称",
+                status_code=409,
+                details={"name": next_name, "site_id": next_site_id},
+            )
+
     layout_fields = {
         'total_u', 'width_mm', 'depth_mm', 'allow_front_rear_mount',
         'mount_policy', 'rack_type_id',

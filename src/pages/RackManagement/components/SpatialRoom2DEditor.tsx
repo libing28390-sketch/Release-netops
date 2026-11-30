@@ -1,16 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  CheckSquare,
+  ClipboardPaste,
+  Copy,
   Crosshair,
+  Eraser,
   ExternalLink,
   Grid3x3,
   Image as ImageIcon,
   Layers,
   Plus,
+  Redo2,
   RefreshCw,
   RotateCw,
   Save,
   Trash2,
+  Undo2,
   Upload,
   ZoomIn,
   ZoomOut,
@@ -19,6 +26,7 @@ import { ApiError, apiRequest, authHeaders } from '../../../api/http';
 import {
   LayoutItemType,
   MountSurface,
+  PlanKind,
   SpatialCollision,
   SpatialLayoutItem,
   SpatialPlan,
@@ -33,6 +41,7 @@ import {
 export interface SpatialRackOption {
   id: string;
   name: string;
+  site_id?: string;
   rack_code?: string;
   mount_form?: string;
 }
@@ -45,6 +54,13 @@ export interface SpatialRoom2DEditorProps {
   onLayoutSaved?: (layout: SpatialPlanLayout) => void;
   className?: string;
 }
+
+interface StoredSpatialDraft {
+  items: SpatialLayoutItem[];
+  savedAt: string;
+}
+
+const MAX_HISTORY = 50;
 
 const ITEM_TYPE_STYLES: Record<
   LayoutItemType,
@@ -61,7 +77,7 @@ const ITEM_TYPE_STYLES: Record<
     border: 'border-indigo-500/80',
     bg: 'bg-indigo-500/15',
     badge: 'bg-indigo-600 text-white',
-    labelZh: 'ODF',
+    labelZh: 'ODF光配架',
     labelEn: 'ODF',
   },
   crac: {
@@ -75,55 +91,102 @@ const ITEM_TYPE_STYLES: Record<
     border: 'border-amber-500/80',
     bg: 'bg-amber-500/15',
     badge: 'bg-amber-600 text-white',
-    labelZh: 'PDU',
+    labelZh: '配电柜',
     labelEn: 'PDU',
   },
   ups: {
     border: 'border-orange-500/80',
     bg: 'bg-orange-500/15',
     badge: 'bg-orange-600 text-white',
-    labelZh: 'UPS',
+    labelZh: 'UPS电源',
     labelEn: 'UPS',
   },
   column: {
     border: 'border-slate-500/80',
     bg: 'bg-slate-500/25',
     badge: 'bg-slate-600 text-white',
-    labelZh: '承重柱',
+    labelZh: '承重立柱',
     labelEn: 'Column',
   },
   door: {
     border: 'border-emerald-500/70',
     bg: 'bg-emerald-500/10',
     badge: 'bg-emerald-600 text-white',
-    labelZh: '门',
+    labelZh: '机房门',
     labelEn: 'Door',
   },
   wall: {
     border: 'border-zinc-500/80',
     bg: 'bg-zinc-500/20',
     badge: 'bg-zinc-600 text-white',
-    labelZh: '墙体',
+    labelZh: '墙体隔断',
     labelEn: 'Wall',
   },
   hotspot: {
     border: 'border-rose-500/70',
     bg: 'bg-rose-500/10',
     badge: 'bg-rose-600 text-white',
-    labelZh: '热点标记',
+    labelZh: '区域热点',
     labelEn: 'Hotspot',
   },
   asset: {
     border: 'border-teal-500/80',
     bg: 'bg-teal-500/15',
     badge: 'bg-teal-600 text-white',
-    labelZh: '资产',
+    labelZh: '其他设备',
     labelEn: 'Asset',
   },
 };
 
 const MOUNT_SURFACES: MountSurface[] = ['floor', 'wall', 'pillar', 'ceiling', 'rack_mounted'];
 const GRID_STEPS_M = [0.1, 0.25, 0.5, 1.0];
+
+function planKindLabel(kind: PlanKind | string, zh: boolean): string {
+  if (!zh) return String(kind);
+  switch (kind) {
+    case 'room':
+      return '机房平面';
+    case 'floor':
+      return '楼层平面';
+    case 'campus':
+      return '园区底图';
+    default:
+      return String(kind);
+  }
+}
+
+function draftStorageKey(planId: string): string {
+  return `nexora.spatial.draft.${planId}`;
+}
+
+function readStoredDraft(planId: string): StoredSpatialDraft | null {
+  if (!planId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(draftStorageKey(planId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSpatialDraft>;
+    if (!Array.isArray(parsed?.items)) return null;
+    return {
+      items: parsed.items,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDraft(planId: string, draft: StoredSpatialDraft | null): void {
+  if (!planId || typeof window === 'undefined') return;
+  try {
+    if (!draft) {
+      window.localStorage.removeItem(draftStorageKey(planId));
+    } else {
+      window.localStorage.setItem(draftStorageKey(planId), JSON.stringify(draft));
+    }
+  } catch {
+    // Ignore storage quota errors cleanly.
+  }
+}
 
 function unwrapApiData<T>(payload: unknown): T {
   if (
@@ -175,13 +238,13 @@ function toSaveItemPayload(item: SpatialLayoutItem) {
 function mountSurfaceLabel(surface: MountSurface, zh: boolean): string {
   switch (surface) {
     case 'floor':
-      return zh ? '地面' : 'Floor';
+      return zh ? '地面安装' : 'Floor';
     case 'wall':
-      return zh ? '挂墙' : 'Wall';
+      return zh ? '挂墙安装' : 'Wall';
     case 'pillar':
-      return zh ? '抱柱' : 'Pillar';
+      return zh ? '抱柱安装' : 'Pillar';
     case 'ceiling':
-      return zh ? '吊顶' : 'Ceiling';
+      return zh ? '吊顶安装' : 'Ceiling';
     case 'rack_mounted':
       return zh ? '机架附挂' : 'Rack-mounted';
   }
@@ -197,7 +260,9 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
 }) => {
   const [layout, setLayout] = useState<SpatialPlanLayout | null>(null);
   const [items, setItems] = useState<SpatialLayoutItem[]>([]);
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [past, setPast] = useState<SpatialLayoutItem[][]>([]);
+  const [future, setFuture] = useState<SpatialLayoutItem[][]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingBg, setUploadingBg] = useState(false);
@@ -205,8 +270,9 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [conflictBanner, setConflictBanner] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<StoredSpatialDraft | null>(null);
 
-  const [pxPerMeter, setPxPerMeter] = useState(48);
+  const [pxPerMeter, setPxPerMeter] = useState(64);
   const [gridM, setGridM] = useState(0.25);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [allowCollisionSave, setAllowCollisionSave] = useState(true);
@@ -214,16 +280,68 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   const [bgPreviewUrl, setBgPreviewUrl] = useState<string | null>(null);
   const [bgMetersPerPxInput, setBgMetersPerPxInput] = useState('');
   const [newItemType, setNewItemType] = useState<LayoutItemType>('rack');
+  const [marqueeRect, setMarqueeRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [clipboardCount, setClipboardCount] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgObjectUrlRef = useRef<string | null>(null);
+  const canvasSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const itemsRef = useRef<SpatialLayoutItem[]>(items);
+  itemsRef.current = items;
+  const clipboardRef = useRef<SpatialLayoutItem[]>([]);
+  const pasteStepRef = useRef(0);
+
   const dragStateRef = useRef<{
-    itemId: string;
+    anchorId: string;
     startClientX: number;
     startClientY: number;
-    startXM: number;
-    startYM: number;
+    anchorStartXM: number;
+    anchorStartYM: number;
+    startPositions: Record<string, { x_m: number; y_m: number }>;
+    snapshot: SpatialLayoutItem[];
+    moved: boolean;
   } | null>(null);
+
+  const marqueeRef = useRef<{
+    startX: number;
+    startY: number;
+    additive: boolean;
+  } | null>(null);
+
+  const commitHistory = useCallback((nextItems: SpatialLayoutItem[], snapshot?: SpatialLayoutItem[]) => {
+    const prevSnap = snapshot ?? itemsRef.current;
+    setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), prevSnap]);
+    setFuture([]);
+    setItems(nextItems);
+    setDirty(true);
+    setStatusNotice(null);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const target = prevPast[prevPast.length - 1];
+      setFuture((prevFuture) => [itemsRef.current, ...prevFuture.slice(0, MAX_HISTORY - 1)]);
+      setItems(target);
+      setSelectedIds((cur) => cur.filter((id) => target.some((it) => it.id === id)));
+      setDirty(true);
+      setStatusNotice(zh ? '已回撤上一步操作' : 'Undone');
+      return prevPast.slice(0, -1);
+    });
+  }, [zh]);
+
+  const handleRedo = useCallback(() => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const target = prevFuture[0];
+      setPast((prevPast) => [...prevPast.slice(-(MAX_HISTORY - 1)), itemsRef.current]);
+      setItems(target);
+      setSelectedIds((cur) => cur.filter((id) => target.some((it) => it.id === id)));
+      setDirty(true);
+      setStatusNotice(zh ? '已重做（前进）一步操作' : 'Redone');
+      return prevFuture.slice(1);
+    });
+  }, [zh]);
 
   const revokeBgUrl = useCallback(() => {
     if (bgObjectUrlRef.current) {
@@ -276,15 +394,18 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       const normalized = normalizeLayoutResponse(raw);
       setLayout(normalized);
       setItems(normalized.items);
+      setPast([]);
+      setFuture([]);
       setDirty(false);
       setBgMetersPerPxInput(
         normalized.plan?.meters_per_px != null ? String(normalized.plan.meters_per_px) : '',
       );
-      setSelectedItemId((prev) =>
-        prev && normalized.items.some((item) => item.id === prev)
-          ? prev
-          : (normalized.items[0]?.id ?? null),
-      );
+      setSelectedIds((prev) => {
+        const kept = prev.filter((id) => normalized.items.some((item) => item.id === id));
+        if (kept.length > 0) return kept;
+        return normalized.items[0]?.id ? [normalized.items[0].id] : [];
+      });
+      setPendingDraft(readStoredDraft(planId));
       void loadBackgroundPreview(normalized.plan);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -312,9 +433,12 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     return ids;
   }, [liveCollisions]);
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const primarySelectedId = selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null;
+
   const selectedItem = useMemo(
-    () => items.find((item) => item.id === selectedItemId) ?? null,
-    [items, selectedItemId],
+    () => (primarySelectedId ? items.find((item) => item.id === primarySelectedId) ?? null : null),
+    [items, primarySelectedId],
   );
 
   const selected3DPose = useMemo(() => {
@@ -327,6 +451,13 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   }, [selectedItem]);
 
   const plan = layout?.plan;
+  const siteRacks = useMemo(
+    () =>
+      availableRacks.filter(
+        (r) => !plan?.site_id || !r.site_id || r.site_id === plan.site_id,
+      ),
+    [availableRacks, plan?.site_id],
+  );
   const calibrated = useMemo(
     () => (plan ? isSpatialPlanCalibrated({ ...plan, calibrated: layout?.calibrated }) : false),
     [plan, layout?.calibrated],
@@ -334,33 +465,101 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
 
   const updateItemFields = useCallback(
     (itemId: string, patch: Partial<SpatialLayoutItem>) => {
-      setItems((prev) =>
-        prev.map((item) => (item.id === itemId ? { ...item, ...patch } : item)),
+      const next = itemsRef.current.map((item) =>
+        item.id === itemId ? { ...item, ...patch } : item,
       );
-      setDirty(true);
-      setStatusNotice(null);
+      commitHistory(next);
     },
-    [],
+    [commitHistory],
   );
 
   const handleCanvasPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const drag = dragStateRef.current;
-      if (!drag) return;
-      const dxM = (e.clientX - drag.startClientX) / pxPerMeter;
-      const dyM = (e.clientY - drag.startClientY) / pxPerMeter;
-      const rawX = drag.startXM + dxM;
-      const rawY = drag.startYM + dyM;
-      const nextX = snapEnabled ? snapMetersToGrid(rawX, gridM) : Number(rawX.toFixed(3));
-      const nextY = snapEnabled ? snapMetersToGrid(rawY, gridM) : Number(rawY.toFixed(3));
-      updateItemFields(drag.itemId, { x_m: nextX, y_m: nextY });
+      if (drag) {
+        const dxM = (e.clientX - drag.startClientX) / pxPerMeter;
+        const dyM = (e.clientY - drag.startClientY) / pxPerMeter;
+        const nextAnchorX = snapEnabled
+          ? snapMetersToGrid(drag.anchorStartXM + dxM, gridM)
+          : Number((drag.anchorStartXM + dxM).toFixed(3));
+        const nextAnchorY = snapEnabled
+          ? snapMetersToGrid(drag.anchorStartYM + dyM, gridM)
+          : Number((drag.anchorStartYM + dyM).toFixed(3));
+        const appliedDx = nextAnchorX - drag.anchorStartXM;
+        const appliedDy = nextAnchorY - drag.anchorStartYM;
+        if (Math.abs(appliedDx) > 1e-6 || Math.abs(appliedDy) > 1e-6) {
+          drag.moved = true;
+        }
+        setItems((prev) =>
+          prev.map((item) => {
+            const orig = drag.startPositions[item.id];
+            if (!orig) return item;
+            return {
+              ...item,
+              x_m: Number((orig.x_m + appliedDx).toFixed(3)),
+              y_m: Number((orig.y_m + appliedDy).toFixed(3)),
+            };
+          }),
+        );
+        return;
+      }
+
+      const mq = marqueeRef.current;
+      if (mq && canvasSurfaceRef.current) {
+        const rect = canvasSurfaceRef.current.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        setMarqueeRect({
+          x: Math.min(mq.startX, curX),
+          y: Math.min(mq.startY, curY),
+          w: Math.abs(curX - mq.startX),
+          h: Math.abs(curY - mq.startY),
+        });
+      }
     },
-    [gridM, pxPerMeter, snapEnabled, updateItemFields],
+    [gridM, pxPerMeter, snapEnabled],
   );
 
   const handleCanvasPointerUp = useCallback(() => {
-    dragStateRef.current = null;
-  }, []);
+    const drag = dragStateRef.current;
+    if (drag) {
+      dragStateRef.current = null;
+      if (drag.moved) {
+        setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), drag.snapshot]);
+        setFuture([]);
+        setDirty(true);
+        setStatusNotice(null);
+      }
+    }
+
+    const mq = marqueeRef.current;
+    if (mq) {
+      marqueeRef.current = null;
+      if (marqueeRect && (marqueeRect.w > 6 || marqueeRect.h > 6)) {
+        const hits: string[] = [];
+        for (const item of itemsRef.current) {
+          const pose = spatialItemTo2D(
+            item,
+            pxPerMeter,
+            plan?.origin_x_m ?? 0,
+            plan?.origin_y_m ?? 0,
+          );
+          const itemW = Math.max(36, pose.width_px);
+          const itemH = Math.max(32, pose.depth_px);
+          const intersects =
+            pose.left_px < marqueeRect.x + marqueeRect.w &&
+            pose.left_px + itemW > marqueeRect.x &&
+            pose.top_px < marqueeRect.y + marqueeRect.h &&
+            pose.top_px + itemH > marqueeRect.y;
+          if (intersects) hits.push(item.id);
+        }
+        setSelectedIds((prev) => (mq.additive ? Array.from(new Set([...prev, ...hits])) : hits));
+      } else if (!mq.additive) {
+        setSelectedIds([]);
+      }
+      setMarqueeRect(null);
+    }
+  }, [marqueeRect, plan?.origin_x_m, plan?.origin_y_m, pxPerMeter]);
 
   const handleSaveLayout = useCallback(async () => {
     if (!plan) return;
@@ -384,9 +583,11 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       setLayout(saved);
       setItems(saved.items);
       setDirty(false);
+      writeStoredDraft(planId, null);
+      setPendingDraft(null);
       setStatusNotice(
         zh
-          ? `已保存布局（修订号 v${saved.plan.revision}）`
+          ? `已保存布局（修订 v${saved.plan.revision}）`
           : `Layout saved (revision v${saved.plan.revision})`,
       );
       onLayoutSaved?.(saved);
@@ -394,8 +595,8 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       if (err instanceof ApiError && err.status === 409) {
         setConflictBanner(
           zh
-            ? `保存冲突 (409${err.code ? ` · ${err.code}` : ''})：${err.message}。请重新加载最新布局后重试。`
-            : `Save conflict (409${err.code ? ` · ${err.code}` : ''}): ${err.message}. Reload the latest layout before saving.`,
+            ? `保存冲突（HTTP 409）：${err.message}。请先刷新最新布局后再编辑。`
+            : `Revision conflict (HTTP 409): ${err.message}. Reload latest layout and re-apply your edits.`,
         );
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -405,17 +606,49 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     }
   }, [allowCollisionSave, items, onLayoutSaved, plan, planId, zh]);
 
+  const handleStageDraft = useCallback(() => {
+    if (!planId) return;
+    const savedAt = new Date().toLocaleTimeString(zh ? 'zh-CN' : 'en-US', { hour12: false });
+    const draft: StoredSpatialDraft = { items: itemsRef.current, savedAt };
+    writeStoredDraft(planId, draft);
+    setPendingDraft(null);
+    setStatusNotice(
+      zh
+        ? `已暂存本地草稿（${itemsRef.current.length} 个图元 · ${savedAt}）`
+        : `Draft staged locally (${itemsRef.current.length} items at ${savedAt})`,
+    );
+  }, [planId, zh]);
+
+  const handleRestoreDraft = useCallback(() => {
+    if (!pendingDraft) return;
+    commitHistory(pendingDraft.items);
+    setSelectedIds(pendingDraft.items[0]?.id ? [pendingDraft.items[0].id] : []);
+    setPendingDraft(null);
+    setStatusNotice(
+      zh
+        ? `已恢复暂存草稿（${pendingDraft.items.length} 个图元，点击“保存布局”将提交到服务端）`
+        : `Restored draft (${pendingDraft.items.length} items)`,
+    );
+  }, [commitHistory, pendingDraft, zh]);
+
+  const handleDiscardDraft = useCallback(() => {
+    writeStoredDraft(planId, null);
+    setPendingDraft(null);
+    setStatusNotice(zh ? '已丢弃本地暂存草稿' : 'Local draft discarded');
+  }, [planId, zh]);
+
   const handleUploadBackground = useCallback(
     async (file: File) => {
+      if (!planId) return;
       setUploadingBg(true);
       setError(null);
       setStatusNotice(null);
       try {
         const form = new FormData();
-        form.append('file', file, file.name);
-        const parsedScale = Number(bgMetersPerPxInput);
-        if (bgMetersPerPxInput.trim() !== '' && Number.isFinite(parsedScale) && parsedScale > 0) {
-          form.append('meters_per_px', String(parsedScale));
+        form.append('file', file);
+        const metersPerPx = Number(bgMetersPerPxInput);
+        if (Number.isFinite(metersPerPx) && metersPerPx > 0) {
+          form.append('meters_per_px', String(metersPerPx));
         }
         await apiRequest<unknown>(
           `/api/spatial/plans/${encodeURIComponent(planId)}/background`,
@@ -434,7 +667,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
 
   const addItemOfType = useCallback((itemType: LayoutItemType) => {
     const id = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const offset = (items.length % 5) * 0.8;
+    const offset = (itemsRef.current.length % 5) * 0.8;
     const centerX = plan ? snapMetersToGrid(Math.max(0.5, plan.width_m / 2 - 1.5 + offset), gridM) : 2;
     const centerY = plan ? snapMetersToGrid(Math.max(0.5, plan.depth_m / 2), gridM) : 2;
     const defaultsByType: Partial<
@@ -453,13 +686,16 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     };
     const dims = defaultsByType[itemType] ?? { w: 0.6, d: 0.8, h: 1.8, z: 0, surface: 'floor' as MountSurface };
     const unboundRack = itemType === 'rack'
-      ? availableRacks.find((r) => !items.some((existing) => existing.rack_id === r.id))
+      ? siteRacks.find((r) => !itemsRef.current.some((existing) => existing.rack_id === r.id))
       : undefined;
+    const typeLabel = zh
+      ? (ITEM_TYPE_STYLES[itemType]?.labelZh || itemType)
+      : (ITEM_TYPE_STYLES[itemType]?.labelEn || itemType.toUpperCase());
     const newItem: SpatialLayoutItem = {
       id,
       plan_id: plan?.id,
       item_type: itemType,
-      label: unboundRack ? unboundRack.name : `${itemType.toUpperCase()}-${items.length + 1}`,
+      label: unboundRack ? unboundRack.name : `${typeLabel}-${itemsRef.current.length + 1}`,
       rack_id: unboundRack ? unboundRack.id : null,
       x_m: centerX,
       y_m: centerY,
@@ -476,21 +712,159 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
             : dims.surface,
       is_authoritative: unboundRack ? 1 : 0,
     };
-    setItems((prev) => [...prev, newItem]);
-    setSelectedItemId(id);
-    setDirty(true);
-  }, [availableRacks, gridM, items, plan]);
+    commitHistory([...itemsRef.current, newItem]);
+    setSelectedIds([id]);
+  }, [commitHistory, gridM, plan, siteRacks, zh]);
 
   const handleAddItem = useCallback(() => {
     addItemOfType(newItemType);
   }, [addItemOfType, newItemType]);
 
-  const handleRemoveSelected = useCallback(() => {
-    if (!selectedItemId) return;
-    setItems((prev) => prev.filter((item) => item.id !== selectedItemId));
-    setSelectedItemId(null);
-    setDirty(true);
-  }, [selectedItemId]);
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const delSet = new Set(selectedIds);
+    const next = itemsRef.current.filter((item) => !delSet.has(item.id));
+    commitHistory(next);
+    setSelectedIds([]);
+    setStatusNotice(
+      zh
+        ? `已删除选中的 ${delSet.size} 个图元（可点击“回撤”恢复）`
+        : `Deleted ${delSet.size} selected item(s)`,
+    );
+  }, [commitHistory, selectedIds, zh]);
+
+  const handleClearCanvas = useCallback(() => {
+    if (itemsRef.current.length === 0) return;
+    const prevCount = itemsRef.current.length;
+    commitHistory([]);
+    setSelectedIds([]);
+    setStatusNotice(
+      zh
+        ? `已清空画布上全部 ${prevCount} 个图元（可点击“回撤”恢复）`
+        : `Cleared ${prevCount} item(s) (click Undo to restore)`,
+    );
+  }, [commitHistory, zh]);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedIds(itemsRef.current.map((item) => item.id));
+  }, []);
+
+  const handleCopySelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const selectedSet = new Set(selectedIds);
+    const copied = itemsRef.current
+      .filter((item) => selectedSet.has(item.id))
+      .map((item) => ({ ...item }));
+    if (copied.length === 0) return;
+    clipboardRef.current = copied;
+    pasteStepRef.current = 0;
+    setClipboardCount(copied.length);
+    setStatusNotice(
+      zh
+        ? `已复制 ${copied.length} 个图元（按 Ctrl+V 或点“粘贴”放置）`
+        : `Copied ${copied.length} item(s) — press Ctrl+V or click Paste`,
+    );
+  }, [selectedIds, zh]);
+
+  const handlePasteClipboard = useCallback(() => {
+    const source = clipboardRef.current;
+    if (source.length === 0) return;
+    pasteStepRef.current += 1;
+    const step = pasteStepRef.current;
+    const rawShiftX = 0.8 * step;
+    const rawShiftY = 0.4 * step;
+    const shiftX = snapEnabled ? snapMetersToGrid(rawShiftX, gridM) : Number(rawShiftX.toFixed(3));
+    const shiftY = snapEnabled ? snapMetersToGrid(rawShiftY, gridM) : Number(rawShiftY.toFixed(3));
+    const existingLabels = new Set(itemsRef.current.map((it) => it.label));
+    const stampedBase = Date.now();
+
+    const pasted: SpatialLayoutItem[] = source.map((orig, idx) => {
+      const copyTag = zh ? '副本' : 'copy';
+      const baseLabel = orig.label.replace(/(?:-副本\d*|-copy\d*)$/i, '');
+      let candidate = `${baseLabel}-${copyTag}`;
+      let counter = 2;
+      while (existingLabels.has(candidate)) {
+        candidate = `${baseLabel}-${copyTag}${counter}`;
+        counter += 1;
+      }
+      existingLabels.add(candidate);
+      return {
+        ...orig,
+        id: `item-${stampedBase}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        label: candidate,
+        rack_id: null,
+        is_authoritative: 0,
+        x_m: Number((orig.x_m + shiftX).toFixed(3)),
+        y_m: Number((orig.y_m + shiftY).toFixed(3)),
+      };
+    });
+
+    commitHistory([...itemsRef.current, ...pasted]);
+    setSelectedIds(pasted.map((it) => it.id));
+    setStatusNotice(
+      zh
+        ? `已粘贴 ${pasted.length} 个图元（机柜副本已自动解除原机柜绑定，避免冲突）`
+        : `Pasted ${pasted.length} item(s)`,
+    );
+  }, [commitHistory, gridM, snapEnabled, zh]);
+
+  // Keyboard shortcuts (Ctrl+C/V, Ctrl+Z/Y, Ctrl+A, Delete/Backspace)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        if (selectedIds.length > 0) {
+          e.preventDefault();
+          handleCopySelected();
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        if (clipboardRef.current.length > 0) {
+          e.preventDefault();
+          handlePasteClipboard();
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        handleSelectAll();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
+        e.preventDefault();
+        handleDeleteSelected();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleCopySelected,
+    handleDeleteSelected,
+    handlePasteClipboard,
+    handleRedo,
+    handleSelectAll,
+    handleUndo,
+    selectedIds.length,
+  ]);
 
   const roomWidthPx = Math.max(240, (plan?.width_m ?? 12) * pxPerMeter);
   const roomDepthPx = Math.max(200, (plan?.depth_m ?? 10) * pxPerMeter);
@@ -515,77 +889,149 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   }
 
   return (
-    <div className={`flex flex-col gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4 ${className}`}>
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-        <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4 text-cyan-500" />
-          <div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {plan?.name || (zh ? '空间 2D 平面编辑器' : 'Spatial 2D Room Editor')}
+    <div className={`flex flex-col gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 ${className}`}>
+      {/* Toolbar (sticky above canvas scroll) */}
+      <div className="flex flex-col gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-cyan-500" />
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {plan?.name || (zh ? '空间 2D 平面编辑器' : 'Spatial 2D Room Editor')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {plan
+                  ? (zh
+                    ? `${plan.width_m.toFixed(1)}米 × ${plan.depth_m.toFixed(1)}米 · 修订 v${plan.revision} · ${planKindLabel(plan.plan_kind, true)} · 共 ${items.length} 个图元`
+                    : `${plan.width_m.toFixed(1)}m × ${plan.depth_m.toFixed(1)}m · rev v${plan.revision} · ${plan.plan_kind} · ${items.length} items`)
+                  : planId}
+              </div>
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              {plan
-                ? `${plan.width_m.toFixed(1)}m × ${plan.depth_m.toFixed(1)}m · rev v${plan.revision} · ${plan.plan_kind}`
-                : planId}
-            </div>
+            {dirty && (
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                {zh ? '未保存更改' : 'Unsaved'}
+              </span>
+            )}
+            {selectedIds.length > 1 && (
+              <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-600 dark:text-cyan-300">
+                {zh ? `已选中 ${selectedIds.length} 项` : `${selectedIds.length} selected`}
+              </span>
+            )}
           </div>
-          {dirty && (
-            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-              {zh ? '未保存更改' : 'Unsaved'}
-            </span>
-          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Undo / Redo */}
+            <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                disabled={past.length === 0}
+                onClick={handleUndo}
+                title={zh ? '回撤上一步 (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span>{zh ? '回撤' : 'Undo'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={future.length === 0}
+                onClick={handleRedo}
+                title={zh ? '前进一步 (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+                className="inline-flex items-center gap-1 border-l border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                <span>{zh ? '前进' : 'Redo'}</span>
+              </button>
+            </div>
+
+            {/* Copy / Paste */}
+            <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={handleCopySelected}
+                title={zh ? '复制选中图元 (Ctrl+C)' : 'Copy Selected (Ctrl+C)'}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>{zh ? '复制' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={clipboardCount === 0}
+                onClick={handlePasteClipboard}
+                title={zh ? '粘贴已复制图元 (Ctrl+V)' : 'Paste (Ctrl+V)'}
+                className="inline-flex items-center gap-1 border-l border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span>{zh ? `粘贴${clipboardCount > 0 ? `(${clipboardCount})` : ''}` : 'Paste'}</span>
+              </button>
+            </div>
+
+            {/* Batch operations: Select all, Delete selected, Clear canvas */}
+            <button
+              type="button"
+              disabled={items.length === 0}
+              onClick={handleSelectAll}
+              title={zh ? '全选画布图元 (Ctrl+A)' : 'Select All (Ctrl+A)'}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+            >
+              <CheckSquare className="h-3.5 w-3.5 text-cyan-500" />
+              <span>{zh ? '全选' : 'Select All'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={handleDeleteSelected}
+              title={zh ? '删除选中图元 (Delete，不删数据库机柜实体)' : 'Delete Selected (Delete)'}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-xs font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{zh ? `删除选中${selectedIds.length > 0 ? `(${selectedIds.length})` : ''}` : `Delete(${selectedIds.length})`}</span>
+            </button>
+            <button
+              type="button"
+              disabled={items.length === 0}
+              onClick={handleClearCanvas}
+              title={zh ? '清空画布所有图元（支持点击回撤恢复）' : 'Clear Canvas (undoable)'}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-35"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              <span>{zh ? '清空' : 'Clear'}</span>
+            </button>
+
+            {/* Local Draft Stage, Reload, Save */}
+            <button
+              type="button"
+              onClick={handleStageDraft}
+              title={zh ? '暂存当前草稿到浏览器本地，不立即写入服务器' : 'Stage draft locally'}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span>{zh ? '暂存' : 'Stage'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadLayout()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {zh ? '刷新' : 'Reload'}
+            </button>
+            <button
+              type="button"
+              disabled={saving || !plan}
+              onClick={() => void handleSaveLayout()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存布局' : 'Save Layout')}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Grid snap controls */}
-          <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs text-slate-700 dark:text-slate-300">
-            <input
-              type="checkbox"
-              checked={snapEnabled}
-              onChange={(e) => setSnapEnabled(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            <Grid3x3 className="h-3.5 w-3.5 text-cyan-500" />
-            <span>{zh ? '网格吸附' : 'Snap'}</span>
-          </label>
-          <select
-            aria-label={zh ? '网格步长(米)' : 'Grid step (m)'}
-            value={gridM}
-            onChange={(e) => setGridM(Number(e.target.value))}
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-xs text-slate-700 dark:text-slate-200"
-          >
-            {GRID_STEPS_M.map((step) => (
-              <option key={step} value={step}>
-                {step}m
-              </option>
-            ))}
-          </select>
-
-          {/* Zoom */}
-          <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setPxPerMeter((z) => Math.max(16, z - 8))}
-              className="px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
-              title={zh ? '缩小' : 'Zoom out'}
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span className="px-2 text-xs font-mono text-slate-600 dark:text-slate-300">
-              {pxPerMeter}px/m
-            </span>
-            <button
-              type="button"
-              onClick={() => setPxPerMeter((z) => Math.min(120, z + 8))}
-              className="px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
-              title={zh ? '放大' : 'Zoom in'}
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {/* Add item */}
+        {/* Second row: Quick Add + Snap + Zoom + Background upload */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1">
             {([
               ['rack', zh ? '+机柜' : '+Rack'],
@@ -617,71 +1063,127 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
             <button
               type="button"
               onClick={handleAddItem}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <Plus className="h-3.5 w-3.5" />
               {zh ? '添加' : 'Add'}
             </button>
           </div>
 
-          {/* Background upload */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/webp"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleUploadBackground(file);
-              e.target.value = '';
-            }}
-          />
-          <input
-            type="number"
-            step="0.001"
-            min="0.0001"
-            value={bgMetersPerPxInput}
-            onChange={(e) => setBgMetersPerPxInput(e.target.value)}
-            placeholder="m/px"
-            title={zh ? '底图比例尺 (米/像素)' : 'Background scale (meters/px)'}
-            className="w-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-xs text-slate-700 dark:text-slate-200"
-          />
-          <button
-            type="button"
-            disabled={uploadingBg}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            {uploadingBg ? (zh ? '上传中…' : 'Uploading…') : (zh ? '底图(PNG/WebP)' : 'Floorplan')}
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={snapEnabled}
+                onChange={(e) => setSnapEnabled(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <Grid3x3 className="h-3.5 w-3.5 text-cyan-500" />
+              <span>{zh ? '网格吸附' : 'Snap'}</span>
+            </label>
+            <select
+              aria-label={zh ? '网格步长(米)' : 'Grid step (m)'}
+              value={gridM}
+              onChange={(e) => setGridM(Number(e.target.value))}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-xs text-slate-700 dark:text-slate-200"
+            >
+              {GRID_STEPS_M.map((step) => (
+                <option key={step} value={step}>
+                  {zh ? `${step} 米` : `${step}m`}
+                </option>
+              ))}
+            </select>
 
-          <button
-            type="button"
-            onClick={() => void loadLayout()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            {zh ? '刷新' : 'Reload'}
-          </button>
+            <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setPxPerMeter((z) => Math.max(16, z - 8))}
+                className="px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+                title={zh ? '缩小' : 'Zoom out'}
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="px-2 text-xs font-mono text-slate-600 dark:text-slate-300">
+                {zh ? `${pxPerMeter} 像素/米` : `${pxPerMeter}px/m`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPxPerMeter((z) => Math.min(120, z + 8))}
+                className="px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+                title={zh ? '放大' : 'Zoom in'}
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-          <button
-            type="button"
-            disabled={saving || !plan}
-            onClick={() => void handleSaveLayout()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存布局' : 'Save Layout')}
-          </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleUploadBackground(file);
+                e.target.value = '';
+              }}
+            />
+            <input
+              type="number"
+              step="0.001"
+              min="0.0001"
+              value={bgMetersPerPxInput}
+              onChange={(e) => setBgMetersPerPxInput(e.target.value)}
+              placeholder={zh ? '比例尺(米/px)' : 'm/px'}
+              title={zh ? '底图比例尺 (米/像素)' : 'Background scale (meters/px)'}
+              className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-xs text-slate-700 dark:text-slate-200"
+            />
+            <button
+              type="button"
+              disabled={uploadingBg}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {uploadingBg ? (zh ? '上传中…' : 'Uploading…') : (zh ? '上传底图' : 'Floorplan')}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Banners: 409 Conflict, Uncalibrated Warning, Collisions, Error, Notice */}
+      {/* Banners: Local Draft Recovery, 409 Conflict, Background Uncalibrated, Collisions, Error, Notice */}
+      {pendingDraft && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs text-indigo-700 dark:text-indigo-300 shrink-0"
+        >
+          <span>
+            {zh
+              ? `检测到本地暂存草稿（${pendingDraft.items.length} 个图元 · 暂存于 ${pendingDraft.savedAt || '此前'}）`
+              : `Local draft found (${pendingDraft.items.length} items staged at ${pendingDraft.savedAt || 'earlier'})`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleRestoreDraft}
+              className="rounded bg-indigo-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-500"
+            >
+              {zh ? '恢复暂存' : 'Restore Draft'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="rounded border border-indigo-500/40 px-2 py-0.5 text-[11px] hover:bg-indigo-500/15"
+            >
+              {zh ? '丢弃暂存' : 'Discard'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {conflictBanner && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-700 dark:text-red-300 shrink-0"
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-500" />
@@ -697,16 +1199,16 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
         </div>
       )}
 
-      {plan && !calibrated && (
+      {plan && Boolean(plan.background_storage_key) && !calibrated && (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+          className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-300 shrink-0"
         >
           <Crosshair className="h-4 w-4 shrink-0 text-amber-500" />
           <span>
             {zh
-              ? '未校准警告：当前平面尚未设置米/像素比例尺（meters_per_px 为空），底图与真实物理尺寸可能存在偏差。'
-              : 'Uncalibrated warning: this spatial plan has no meters_per_px scale yet; background image alignment is uncalibrated.'}
+              ? '底图未设比例尺：请填写“比例尺(米/像素)”后重新上传底图，以校准物理尺寸。'
+              : 'Uncalibrated floorplan: set meters_per_px to align the uploaded background.'}
           </span>
         </div>
       )}
@@ -714,19 +1216,19 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       {liveCollisions.length > 0 && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300 shrink-0"
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-rose-500" />
             <span>
               {zh
-                ? `检测到 ${liveCollisions.length} 处空间碰撞：`
+                ? `检测到 ${liveCollisions.length} 处空间重叠：`
                 : `${liveCollisions.length} spatial collision(s) detected: `}
               {liveCollisions
                 .slice(0, 3)
                 .map(
                   (c) =>
-                    `${c.item_a_label || c.item_a_id} ↔ ${c.item_b_label || c.item_b_id} (Z ${c.z_a_range[0].toFixed(1)}-${c.z_a_range[1].toFixed(1)}m / ${c.z_b_range[0].toFixed(1)}-${c.z_b_range[1].toFixed(1)}m)`,
+                    `${c.item_a_label || c.item_a_id} ↔ ${c.item_b_label || c.item_b_id}`,
                 )
                 .join('；')}
             </span>
@@ -737,28 +1239,41 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               checked={allowCollisionSave}
               onChange={(e) => setAllowCollisionSave(e.target.checked)}
             />
-            {zh ? '允许带碰撞草稿保存' : 'Allow saving with collisions'}
+            {zh ? '允许带重叠草稿保存' : 'Allow saving with collisions'}
           </label>
         </div>
       )}
 
       {error && (
-        <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+        <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-700 dark:text-red-300 shrink-0">
           {error}
         </div>
       )}
 
       {statusNotice && (
-        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-700 dark:text-emerald-300 shrink-0">
           {statusNotice}
         </div>
       )}
 
       {/* Main Split: 2D Canvas + Property Inspector */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_320px]">
+      <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Interactive 2D Metric Canvas */}
-        <div className="relative overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-4">
+        <div className="relative min-h-[420px] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-4">
           <div
+            ref={canvasSurfaceRef}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || !canvasSurfaceRef.current) return;
+              const rect = canvasSurfaceRef.current.getBoundingClientRect();
+              const startX = Math.max(0, e.clientX - rect.left);
+              const startY = Math.max(0, e.clientY - rect.top);
+              marqueeRef.current = {
+                startX,
+                startY,
+                additive: e.ctrlKey || e.metaKey || e.shiftKey,
+              };
+              setMarqueeRect({ x: startX, y: startY, w: 0, h: 0 });
+            }}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerLeave={handleCanvasPointerUp}
@@ -768,7 +1283,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               backgroundImage: `linear-gradient(to right, rgba(148,163,184,0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.22) 1px, transparent 1px)`,
               backgroundSize: `${gridStepPx}px ${gridStepPx}px`,
             }}
-            className="relative select-none rounded-lg border-2 border-slate-400/60 dark:border-slate-600 bg-white dark:bg-slate-950 shadow-inner overflow-hidden"
+            className="relative select-none rounded-lg border-2 border-slate-400/60 dark:border-slate-600 bg-white dark:bg-slate-950 shadow-inner"
           >
             {/* Optional calibrated background floorplan */}
             {bgPreviewUrl && (
@@ -786,10 +1301,28 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               />
             )}
 
-            {/* Origin marker */}
-            <div className="pointer-events-none absolute left-1.5 top-1 text-[10px] font-mono text-slate-400">
-              ({(plan?.origin_x_m ?? 0).toFixed(1)}m, {(plan?.origin_y_m ?? 0).toFixed(1)}m)
+            {/* Origin & hint */}
+            <div className="pointer-events-none absolute left-1.5 top-1 flex items-center gap-2 text-[10px] text-slate-400">
+              <span className="font-mono">
+                ({(plan?.origin_x_m ?? 0).toFixed(1)}m, {(plan?.origin_y_m ?? 0).toFixed(1)}m)
+              </span>
+              <span>
+                {zh ? '空白处拖拽框选 · Ctrl+点击多选 · 选中图元可整体拖动 · 双击机柜进U位图' : 'Drag empty area to box-select · Ctrl+Click multi-select · Double-click rack to open'}
+              </span>
             </div>
+
+            {/* Marquee Selection Box */}
+            {marqueeRect && marqueeRect.w > 3 && marqueeRect.h > 3 && (
+              <div
+                style={{
+                  left: `${marqueeRect.x}px`,
+                  top: `${marqueeRect.y}px`,
+                  width: `${marqueeRect.w}px`,
+                  height: `${marqueeRect.h}px`,
+                }}
+                className="pointer-events-none absolute z-30 rounded border border-dashed border-cyan-500 bg-cyan-500/15"
+              />
+            )}
 
             {/* Layout Items */}
             {items.map((item) => {
@@ -800,7 +1333,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                 plan?.origin_y_m ?? 0,
               );
               const style = ITEM_TYPE_STYLES[item.item_type] || ITEM_TYPE_STYLES.rack;
-              const isSelected = item.id === selectedItemId;
+              const isSelected = selectedIdSet.has(item.id);
               const isColliding = collidingIds.has(item.id);
               const isElevated = item.mount_surface !== 'floor' || item.z_m !== 0;
 
@@ -809,9 +1342,18 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                   key={item.id}
                   role="button"
                   tabIndex={0}
+                  title={`${item.label} (${zh ? style.labelZh : style.labelEn})${item.rack_id ? (zh ? ' · 双击进入机柜 U 位图' : ' · Double-click to open rack') : ''}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setSelectedItemId(item.id);
+                    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                      setSelectedIds((prev) =>
+                        prev.includes(item.id)
+                          ? prev.filter((id) => id !== item.id)
+                          : [...prev, item.id],
+                      );
+                    } else {
+                      setSelectedIds([item.id]);
+                    }
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -821,35 +1363,54 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                   }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    setSelectedItemId(item.id);
+                    if (e.button !== 0) return;
+                    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+                    const activeSet =
+                      !additive && selectedIdSet.has(item.id)
+                        ? Array.from(selectedIdSet)
+                        : additive
+                          ? Array.from(new Set([...selectedIds, item.id]))
+                          : [item.id];
+                    if (!additive && !selectedIdSet.has(item.id)) {
+                      setSelectedIds([item.id]);
+                    }
+                    const startPositions: Record<string, { x_m: number; y_m: number }> = {};
+                    for (const it of itemsRef.current) {
+                      if (activeSet.includes(it.id)) {
+                        startPositions[it.id] = { x_m: it.x_m, y_m: it.y_m };
+                      }
+                    }
                     dragStateRef.current = {
-                      itemId: item.id,
+                      anchorId: item.id,
                       startClientX: e.clientX,
                       startClientY: e.clientY,
-                      startXM: item.x_m,
-                      startYM: item.y_m,
+                      anchorStartXM: item.x_m,
+                      anchorStartYM: item.y_m,
+                      startPositions,
+                      snapshot: itemsRef.current,
+                      moved: false,
                     };
                   }}
                   style={{
                     left: `${pose.left_px}px`,
                     top: `${pose.top_px}px`,
-                    width: `${Math.max(20, pose.width_px)}px`,
-                    height: `${Math.max(20, pose.depth_px)}px`,
+                    width: `${Math.max(36, pose.width_px)}px`,
+                    height: `${Math.max(32, pose.depth_px)}px`,
                     transform: `rotate(${pose.rotation_deg}deg)`,
                   }}
-                  className={`absolute flex flex-col items-center justify-center rounded border-2 px-1 text-center cursor-grab active:cursor-grabbing transition-shadow ${
+                  className={`group absolute flex flex-col items-center justify-center rounded border-2 px-1 text-center cursor-grab active:cursor-grabbing transition-shadow ${
                     isColliding
                       ? 'border-red-500 bg-red-500/20 ring-2 ring-red-500/60'
                       : `${style.border} ${style.bg}`
                   } ${isSelected ? 'ring-2 ring-cyan-400 shadow-lg z-20' : 'z-10'}`}
                 >
-                  <span className="truncate max-w-full text-[10px] font-semibold text-slate-900 dark:text-slate-100">
+                  <span className="max-w-none whitespace-nowrap rounded bg-white/90 dark:bg-slate-900/90 px-1 text-[11px] font-semibold leading-tight text-slate-900 dark:text-slate-100 shadow-sm">
                     {item.label}
                   </span>
                   {isElevated && (
                     <span
                       title={`${mountSurfaceLabel(item.mount_surface, zh)} · z=${item.z_m}m`}
-                      className="mt-0.5 rounded bg-amber-500/90 px-1 py-0 text-[9px] font-mono font-semibold text-slate-950"
+                      className="mt-0.5 whitespace-nowrap rounded bg-amber-500/90 px-1 py-0 text-[9px] font-mono font-semibold text-slate-950"
                     >
                       z={item.z_m.toFixed(1)}m · {mountSurfaceLabel(item.mount_surface, zh)}
                     </span>
@@ -861,10 +1422,12 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
         </div>
 
         {/* Item Property Inspector */}
-        <aside className="flex flex-col gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-3.5">
+        <aside className="flex flex-col gap-3 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-3.5">
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-              {zh ? '对象属性检查器' : 'Item Inspector'}
+              {selectedIds.length > 1
+                ? (zh ? `批量选中 (${selectedIds.length} 项)` : `Batch (${selectedIds.length} items)`)
+                : (zh ? '对象属性' : 'Item Inspector')}
             </span>
             {plan?.background_storage_key && (
               <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
@@ -874,9 +1437,35 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
             )}
           </div>
 
-          {!selectedItem ? (
-            <div className="py-8 text-center text-xs text-slate-500">
-              {zh ? '请在左侧画布选择一个机柜或设施对象。' : 'Select an item on the 2D canvas to inspect or edit.'}
+          {selectedIds.length > 1 ? (
+            <div className="space-y-3 text-xs">
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-cyan-800 dark:text-cyan-200">
+                {zh
+                  ? `当前共选中 ${selectedIds.length} 个对象，可直接按住任意选中对象整体拖动位置，或批量删除。`
+                  : `${selectedIds.length} items selected. Drag any selected item to move all together, or delete as a batch.`}
+              </div>
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {zh ? `批量删除这 ${selectedIds.length} 个对象` : `Delete ${selectedIds.length} Selected`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {zh ? '取消多选' : 'Clear Selection'}
+              </button>
+            </div>
+          ) : !selectedItem ? (
+            <div className="py-8 text-center text-xs text-slate-500 space-y-1.5">
+              <p>{zh ? '点击画布上的图元编辑属性，或按住空白处拖拽框选多个对象。' : 'Click an item to edit, or drag on empty canvas to box-select.'}</p>
+              <p className="text-[11px] text-slate-400">
+                {zh ? '快捷键：Ctrl+Z 回撤 · Ctrl+Y 前进 · Delete 删除 · Ctrl+A 全选' : 'Shortcuts: Ctrl+Z Undo · Ctrl+Y Redo · Delete · Ctrl+A'}
+              </p>
             </div>
           ) : (
             <div className="space-y-3 text-xs">
@@ -894,12 +1483,12 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                       className="inline-flex items-center gap-1 rounded-md bg-cyan-600/15 px-2 py-1 text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:bg-cyan-600/25"
                     >
                       <ExternalLink className="h-3 w-3" />
-                      {zh ? '打开机柜' : 'Open Rack'}
+                      {zh ? '进入U位图' : 'Open Rack'}
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={handleRemoveSelected}
+                    onClick={handleDeleteSelected}
                     className="inline-flex items-center gap-1 rounded-md bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/20"
                     title={zh ? '从平面布局移除（不删除机柜实体）' : 'Remove from layout (non-destructive)'}
                   >
@@ -918,16 +1507,16 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                 />
               </label>
 
-              {selectedItem.item_type === 'rack' && availableRacks.length > 0 && (
+              {selectedItem.item_type === 'rack' && (
                 <label className="block">
                   <span className="mb-1 block text-[11px] text-slate-500">
-                    {zh ? '绑定机柜实体（双击画布图元可直接跳转）' : 'Bound Rack Entity (double-click canvas to open)'}
+                    {zh ? '绑定同站点机柜实体（双击画布直接跳转）' : 'Bound Same-Site Rack (double-click to open)'}
                   </span>
                   <select
                     value={selectedItem.rack_id || ''}
                     onChange={(e) => {
                       const nextId = e.target.value || null;
-                      const matched = availableRacks.find((r) => r.id === nextId);
+                      const matched = siteRacks.find((r) => r.id === nextId);
                       const nextSurface: MountSurface =
                         matched?.mount_form === 'wall_mount'
                           ? 'wall'
@@ -943,8 +1532,12 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                     }}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
                   >
-                    <option value="">{zh ? '未绑定机柜' : 'Unbound placeholder'}</option>
-                    {availableRacks.map((r) => (
+                    <option value="">
+                      {siteRacks.length === 0
+                        ? (zh ? '当前站点暂无可绑定机柜（可先点右上角新增机柜）' : 'No racks in this site yet')
+                        : (zh ? '未绑定机柜占位' : 'Unbound placeholder')}
+                    </option>
+                    {siteRacks.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.name}{r.rack_code ? ` (${r.rack_code})` : ''}
                       </option>
@@ -952,41 +1545,6 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                   </select>
                 </label>
               )}
-
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    ['x_m', 'X (m)'],
-                    ['y_m', 'Y (m)'],
-                    ['z_m', 'Z (m)'],
-                    ['width_m', zh ? '宽 (m)' : 'Width (m)'],
-                    ['depth_m', zh ? '深 (m)' : 'Depth (m)'],
-                    ['height_m', zh ? '高 (m)' : 'Height (m)'],
-                  ] as const
-                ).map(([field, label]) => (
-                  <label key={field} className="block">
-                    <span className="mb-1 block text-[11px] text-slate-500">{label}</span>
-                    <input
-                      type="number"
-                      step={field.startsWith('width') || field.startsWith('depth') || field.startsWith('height') ? '0.05' : String(gridM)}
-                      min={field === 'width_m' || field === 'depth_m' || field === 'height_m' ? '0.05' : undefined}
-                      value={selectedItem[field]}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (!Number.isFinite(val)) return;
-                        if (
-                          (field === 'width_m' || field === 'depth_m' || field === 'height_m') &&
-                          val <= 0
-                        ) {
-                          return;
-                        }
-                        updateItemFields(selectedItem.id, { [field]: val });
-                      }}
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-mono"
-                    />
-                  </label>
-                ))}
-              </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <label className="block">
@@ -1014,7 +1572,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                         })
                       }
                       className="rounded-lg border border-slate-200 dark:border-slate-700 p-1.5 hover:bg-slate-200/60 dark:hover:bg-slate-800"
-                      title="+90°"
+                      title={zh ? '顺时针旋转 90°' : '+90°'}
                     >
                       <RotateCw className="h-3.5 w-3.5" />
                     </button>
@@ -1043,18 +1601,60 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                 </label>
               </div>
 
-              {selected3DPose && (
-                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 p-2 text-[11px] font-mono text-slate-600 dark:text-slate-400">
-                  <div className="mb-0.5 font-sans font-semibold text-slate-700 dark:text-slate-300">
-                    {zh ? '3D 世界坐标映射' : '3D World Pose'}
+              <details className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-950/60 p-2.5">
+                <summary className="cursor-pointer select-none text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {zh ? '高级空间坐标与物理尺寸 (米)' : 'Advanced Metric Coordinates & Size'}
+                </summary>
+                <div className="mt-2.5 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ['x_m', 'X (米)'],
+                        ['y_m', 'Y (米)'],
+                        ['z_m', 'Z (米)'],
+                        ['width_m', zh ? '宽 (米)' : 'Width (m)'],
+                        ['depth_m', zh ? '深 (米)' : 'Depth (m)'],
+                        ['height_m', zh ? '高 (米)' : 'Height (m)'],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <label key={field} className="block">
+                        <span className="mb-1 block text-[10px] text-slate-500">{label}</span>
+                        <input
+                          type="number"
+                          step={field.startsWith('width') || field.startsWith('depth') || field.startsWith('height') ? '0.05' : String(gridM)}
+                          min={field === 'width_m' || field === 'depth_m' || field === 'height_m' ? '0.05' : undefined}
+                          value={selectedItem[field]}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (!Number.isFinite(val)) return;
+                            if (
+                              (field === 'width_m' || field === 'depth_m' || field === 'height_m') &&
+                              val <= 0
+                            ) {
+                              return;
+                            }
+                            updateItemFields(selectedItem.id, { [field]: val });
+                          }}
+                          className="w-full rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-1 text-[11px] font-mono"
+                        />
+                      </label>
+                    ))}
                   </div>
-                  <div>
-                    pos: [{selected3DPose.x.toFixed(2)}, {selected3DPose.y.toFixed(2)},{' '}
-                    {selected3DPose.z.toFixed(2)}]m
-                  </div>
-                  <div>rotY: {selected3DPose.rotation_y_rad.toFixed(4)} rad</div>
+
+                  {selected3DPose && (
+                    <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-2 text-[10px] font-mono text-slate-600 dark:text-slate-400">
+                      <div className="mb-0.5 font-sans font-semibold text-slate-700 dark:text-slate-300">
+                        {zh ? '3D 世界坐标映射' : '3D World Pose'}
+                      </div>
+                      <div>
+                        {zh ? '坐标' : 'pos'}: [{selected3DPose.x.toFixed(2)}, {selected3DPose.y.toFixed(2)},{' '}
+                        {selected3DPose.z.toFixed(2)}] 米
+                      </div>
+                      <div>{zh ? '偏航角' : 'rotY'}: {selected3DPose.rotation_y_rad.toFixed(4)} rad</div>
+                    </div>
+                  )}
                 </div>
-              )}
+              </details>
             </div>
           )}
         </aside>

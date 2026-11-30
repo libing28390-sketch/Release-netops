@@ -35,6 +35,9 @@ export interface Rack {
   allow_front_rear_mount?: number | boolean;
   mount_policy?: 'front_only' | 'front_rear' | 'full_depth' | string;
   layout_revision?: number;
+  location_id?: string | null;
+  mount_form?: string;
+  ip_rating?: string;
 }
 
 export type RackSummaryHealth = 'healthy' | 'offline' | 'partial' | 'unknown' | 'empty';

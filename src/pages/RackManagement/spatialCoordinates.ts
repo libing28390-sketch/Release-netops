@@ -406,9 +406,26 @@ export interface Spatial3DOverrideEquipment {
   rotationY: number;
 }
 
+export interface Spatial3DOverrideUnboundRack {
+  id: string;
+  label: string;
+  position: [number, number, number];
+  facing: 1 | -1;
+  rotationY: number;
+  width: number;
+  depth: number;
+  height: number;
+  mountSurface: MountSurface;
+  zBottomM: number;
+}
+
 export interface Spatial3DOverrides {
   rackPosById: Record<string, Spatial3DOverrideRackPose>;
+  unboundRackItems: Spatial3DOverrideUnboundRack[];
   equipmentItems: Spatial3DOverrideEquipment[];
+  planWidthM: number;
+  planDepthM: number;
+  planName: string;
 }
 
 /**
@@ -417,31 +434,52 @@ export interface Spatial3DOverrides {
  */
 export function buildSpatial3DOverrides(layout: SpatialPlanLayout | null | undefined): Spatial3DOverrides {
   const rackPosById: Record<string, Spatial3DOverrideRackPose> = {};
+  const unboundRackItems: Spatial3DOverrideUnboundRack[] = [];
   const equipmentItems: Spatial3DOverrideEquipment[] = [];
-  if (!layout || !layout.plan || !Array.isArray(layout.items)) {
-    return { rackPosById, equipmentItems };
+  if (!layout || !layout.plan) {
+    return { rackPosById, unboundRackItems, equipmentItems, planWidthM: 12, planDepthM: 10, planName: '' };
   }
+
+  const planWidthM = layout.plan.width_m > 0 ? layout.plan.width_m : 12;
+  const planDepthM = layout.plan.depth_m > 0 ? layout.plan.depth_m : 10;
+  const planName = layout.plan.name || '';
+  const itemsList = Array.isArray(layout.items) ? layout.items : [];
 
   const originX = Number.isFinite(layout.plan.origin_x_m) ? layout.plan.origin_x_m : 0;
   const originY = Number.isFinite(layout.plan.origin_y_m) ? layout.plan.origin_y_m : 0;
-  const centerX = originX + (layout.plan.width_m > 0 ? layout.plan.width_m / 2 : 0);
-  const centerZ = originY + (layout.plan.depth_m > 0 ? layout.plan.depth_m / 2 : 0);
+  const centerX = originX + planWidthM / 2;
+  const centerZ = originY + planDepthM / 2;
 
-  for (const item of layout.items) {
+  for (const item of itemsList) {
     const pose = spatialItemTo3D(item);
     const centeredX = normalizeZero(pose.x - centerX);
     const centeredZ = normalizeZero(pose.z - centerZ);
     const facing: 1 | -1 = Math.cos(pose.rotation_y_rad) >= 0 ? 1 : -1;
 
-    if (item.item_type === 'rack' && item.rack_id) {
-      // Three.js rack fleet placements use floor-bottom Y (0 for floor racks, z_m for elevated wall/pillar racks).
-      rackPosById[item.rack_id] = {
-        position: [centeredX, normalizeZero(item.z_m), centeredZ],
-        facing,
-        rotationY: pose.rotation_y_rad,
-        mountSurface: item.mount_surface,
-        zBottomM: normalizeZero(item.z_m),
-      };
+    if (item.item_type === 'rack') {
+      if (item.rack_id) {
+        // Three.js rack fleet placements use floor-bottom Y (0 for floor racks, z_m for elevated wall/pillar racks).
+        rackPosById[item.rack_id] = {
+          position: [centeredX, normalizeZero(item.z_m), centeredZ],
+          facing,
+          rotationY: pose.rotation_y_rad,
+          mountSurface: item.mount_surface,
+          zBottomM: normalizeZero(item.z_m),
+        };
+      } else {
+        unboundRackItems.push({
+          id: item.id,
+          label: item.label || item.id,
+          position: [centeredX, normalizeZero(item.z_m), centeredZ],
+          facing,
+          rotationY: pose.rotation_y_rad,
+          width: pose.width_m,
+          depth: pose.depth_m,
+          height: pose.height_m,
+          mountSurface: item.mount_surface,
+          zBottomM: normalizeZero(item.z_m),
+        });
+      }
       continue;
     }
 
@@ -465,5 +503,5 @@ export function buildSpatial3DOverrides(layout: SpatialPlanLayout | null | undef
     }
   }
 
-  return { rackPosById, equipmentItems };
+  return { rackPosById, unboundRackItems, equipmentItems, planWidthM, planDepthM, planName };
 }

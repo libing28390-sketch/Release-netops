@@ -84,6 +84,27 @@ def _rack_internal_exception(operation: str) -> HTTPException:
     )
 
 
+def _maybe_rack_conflict_http_exception(exc: Exception) -> HTTPException | None:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if "idx_racks_name_dc" in text or ("unique" in text and "racks" in text and "name" in text):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "RACK_NAME_CONFLICT",
+                "message": "当前站点下已存在同名机柜，请更换机柜名称",
+            },
+        )
+    if "unique" in text and "rack_code" in text:
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "RACK_CODE_CONFLICT",
+                "message": "机柜编码已存在，请更换机柜编码",
+            },
+        )
+    return None
+
+
 def _rack_payload_with_reconciled_power(body: RackCreate) -> dict:
     """Keep legacy and canonical power columns identical on every new write."""
 
@@ -624,7 +645,10 @@ def api_create_rack(body: RackCreate, user=require_role("Operator")):
         raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
-    except Exception:
+    except Exception as e:
+        conflict = _maybe_rack_conflict_http_exception(e)
+        if conflict is not None:
+            raise conflict from e
         logger.exception("Rack creation failed")
         raise _rack_internal_exception("Rack creation")
     finally:
@@ -672,6 +696,11 @@ def api_batch_create_racks(body: List[RackCreate], user=require_role("Operator")
                 raise HTTPException(status_code=mapped.status_code, detail=details) from e
             except Exception as e:
                 conn.rollback()
+                conflict = _maybe_rack_conflict_http_exception(e)
+                if conflict is not None:
+                    details = dict(conflict.detail)
+                    details["details"] = {"row": i + 1}
+                    raise HTTPException(status_code=conflict.status_code, detail=details) from e
                 logger.exception("Rack batch row %s creation failed", i + 1)
                 raise _rack_internal_exception(f"Rack batch row {i + 1} creation") from e
         conn.commit()
@@ -714,6 +743,12 @@ def api_update_rack(rack_id: str, body: RackUpdate, user=require_role("Operator"
         raise
     except ValueError as e:
         raise _rack_http_exception(e) from e
+    except Exception as e:
+        conflict = _maybe_rack_conflict_http_exception(e)
+        if conflict is not None:
+            raise conflict from e
+        logger.exception("Rack update failed")
+        raise _rack_internal_exception("Rack update") from e
     finally:
         conn.close()
 

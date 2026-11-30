@@ -305,6 +305,16 @@ describe('spatialCoordinates', () => {
             mount_surface: 'pillar',
           }),
           makeItem({
+            id: 'i-unbound',
+            item_type: 'rack',
+            label: 'Unbound-R1',
+            rack_id: null,
+            x_m: 14,
+            y_m: 6,
+            z_m: 0,
+            mount_surface: 'floor',
+          }),
+          makeItem({
             id: 'i-crac',
             item_type: 'crac',
             label: 'CRAC-1',
@@ -320,6 +330,9 @@ describe('spatialCoordinates', () => {
       };
 
       const overrides = buildSpatial3DOverrides(layout);
+      expect(overrides.planWidthM).toBe(20);
+      expect(overrides.planDepthM).toBe(10);
+      expect(overrides.planName).toBe('Hall 1');
       expect(overrides.rackPosById['rack-floor']).toMatchObject({
         position: [2, 0, 2],
         facing: -1,
@@ -331,6 +344,12 @@ describe('spatialCoordinates', () => {
         facing: 1,
         mountSurface: 'pillar',
         zBottomM: 1.5,
+      });
+      expect(overrides.unboundRackItems).toHaveLength(1);
+      expect(overrides.unboundRackItems[0]).toMatchObject({
+        id: 'i-unbound',
+        label: 'Unbound-R1',
+        position: [4, 0, 1],
       });
       expect(overrides.equipmentItems).toHaveLength(1);
       expect(overrides.equipmentItems[0]).toMatchObject({
