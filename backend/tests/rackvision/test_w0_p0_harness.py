@@ -33,14 +33,25 @@ def test_w0_postgres_migration_and_constraint_baseline(isolated_db):
     try:
         odf_service.ensure_odf_tables(conn, force=True)
         idx = conn.execute(
-            """SELECT indexname, indexdef
-               FROM pg_indexes
-               WHERE tablename = 'rack_devices'
-                 AND indexname = 'uq_rack_devices_nonempty_asset'"""
+            """SELECT idx.indexname, idx.indexdef, pgi.indisvalid, pgi.indisready
+               FROM pg_indexes idx
+               JOIN pg_class c ON c.relname = idx.indexname
+               JOIN pg_index pgi ON pgi.indexrelid = c.oid
+               WHERE idx.tablename = 'rack_devices'
+                 AND idx.indexname = 'uq_rack_devices_nonempty_asset'"""
         ).fetchone()
         assert idx is not None, "m0210 partial unique index uq_rack_devices_nonempty_asset is missing"
         assert "UNIQUE INDEX" in idx["indexdef"]
         assert "asset_id" in idx["indexdef"]
+        assert idx["indisvalid"] is True, "m0210 partial unique index must be indisvalid=true"
+        assert idx["indisready"] is True, "m0210 partial unique index must be indisready=true"
+
+        mig = conn.execute(
+            "SELECT COUNT(*) AS cnt, MAX(version) AS max_ver FROM schema_migrations"
+        ).fetchone()
+        assert int(mig["cnt"]) == 347 and int(mig["max_ver"]) == 347, (
+            f"Expected 347 tracked migrations up to m0347, got {dict(mig)}"
+        )
 
         for table in (
             "cmdb_read_versions",
@@ -332,13 +343,8 @@ def test_repro_odf01_update_frame_cross_site_migration_must_be_denied(isolated_d
     assert_no_db_mutation(before, after, context="ODF-01 PUT /api/odf/frames cross-site move")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="PR-03 / R-02: rack_placement_service.move rebinding asset_id leaves old asset projection dirty",
-)
 def test_repro_r02_rebind_asset_clears_old_asset_projection(isolated_db):
-    """R-02: Rebinding a placement to a new asset must clear the previous asset's rack projection."""
+    """R-02 (PR-03 closed): Rebinding a placement to a new asset clears the previous asset's rack projection."""
     site_id = unique_id("r02-site")
     conn = isolated_db["module"].get_db_connection()
     try:

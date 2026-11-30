@@ -139,10 +139,13 @@ def _load_device_type(conn, device_type_id: str) -> dict[str, Any]:
 
 
 def _lock_rack(conn, rack_id: str) -> None:
+    normalized = _normalize_text(rack_id)
+    if not normalized:
+        return
     from database import _USE_PG
 
     if _USE_PG:
-        conn.execute("SELECT id FROM racks WHERE id = ? FOR UPDATE", (rack_id,))
+        conn.execute("SELECT id FROM racks WHERE id = ? FOR UPDATE", (normalized,))
 
 
 def _lock_asset_identity(conn, asset_id: str) -> None:
@@ -158,11 +161,61 @@ def _lock_asset_identity(conn, asset_id: str) -> None:
         conn.execute("SELECT id FROM physical_assets WHERE id = ? FOR UPDATE", (normalized,))
 
 
-def ensure_asset_available(conn, asset_id: str, *, exclude_device_id: str = "") -> None:
+def _lock_resources_in_order(
+    conn,
+    *,
+    rack_ids: set[str] | list[str] | tuple[str, ...] = (),
+    asset_ids: set[str] | list[str] | tuple[str, ...] = (),
+) -> None:
+    """Acquire all placement locks in one global deterministic order:
+    1. racks (sorted by id)
+    2. asset identities & physical_assets (sorted by id)
+    """
+    for rack_id in sorted({_normalize_text(value) for value in rack_ids if _normalize_text(value)}):
+        _lock_rack(conn, rack_id)
+    for asset_id in sorted({_normalize_text(value) for value in asset_ids if _normalize_text(value)}):
+        _lock_asset_identity(conn, asset_id)
+
+
+def _is_retryable_pg_error(exc: Exception) -> bool:
+    pgcode = getattr(exc, "pgcode", None)
+    return pgcode in {"40P01", "40001"}
+
+
+def _is_unique_asset_violation(exc: Exception) -> bool:
+    pgcode = getattr(exc, "pgcode", None)
+    if pgcode == "23505":
+        diag = getattr(exc, "diag", None)
+        constraint = str(getattr(diag, "constraint_name", "") or "")
+        if "uq_rack_devices_nonempty_asset" in constraint or "uq_rack_devices_nonempty_asset" in str(exc):
+            return True
+    return False
+
+
+def _clear_asset_projection_if_uninstalled(conn, asset_id: str) -> None:
     normalized = _normalize_text(asset_id)
     if not normalized:
         return
-    _lock_asset_identity(conn, normalized)
+    remaining = conn.execute(
+        "SELECT 1 FROM rack_devices WHERE asset_id IS NOT NULL AND TRIM(asset_id) = ? LIMIT 1",
+        (normalized,),
+    ).fetchone()
+    if not remaining:
+        sync_asset_projection(conn, asset_id=normalized, rack=None, placement=None)
+
+
+def ensure_asset_available(
+    conn,
+    asset_id: str,
+    *,
+    exclude_device_id: str = "",
+    lock_asset: bool = False,
+) -> None:
+    normalized = _normalize_text(asset_id)
+    if not normalized:
+        return
+    if lock_asset:
+        _lock_asset_identity(conn, normalized)
     query = """SELECT id, name, rack_id FROM rack_devices
                  WHERE asset_id IS NOT NULL AND TRIM(asset_id) = ?"""
     params: list[Any] = [normalized]
@@ -186,10 +239,11 @@ def _placement_conflicts(
     start_u: int,
     end_u: int,
     exclude_device_id: str = "",
+    incoming_full_depth: bool = False,
 ) -> list[dict[str, Any]]:
     query = """SELECT rd.id, rd.name, rd.start_u, rd.height_u,
                       rd.position, rd.mount_kind, rd.placement_status,
-                      dt.u_height
+                      dt.u_height, dt.depth_class
                  FROM rack_devices rd
                  JOIN device_types dt ON dt.id = rd.device_type_id
                 WHERE rd.rack_id = ?"""
@@ -216,9 +270,14 @@ def _placement_conflicts(
         if other_end < start_u or end_u < other_start_int:
             continue
         other_position = _normalize_position(row.get("position"), other_mount)
+        other_full_depth = (
+            other_position == "full_depth"
+            or _normalize_text(row.get("depth_class")).lower() == "full"
+        )
         if (
             position == "full_depth"
-            or other_position == "full_depth"
+            or incoming_full_depth
+            or other_full_depth
             or position == other_position
         ):
             conflicts.append({
@@ -226,7 +285,7 @@ def _placement_conflicts(
                 "name": row.get("name") or row.get("id"),
                 "start_u": other_start_int,
                 "end_u": other_end,
-                "position": other_position,
+                "position": "full_depth" if other_full_depth else other_position,
             })
     return conflicts
 
@@ -249,6 +308,7 @@ def validate(
     model_key: str = "",
     check_asset: bool = True,
     require_asset_record: bool = False,
+    lock_asset: bool = False,
 ) -> dict[str, Any]:
     """Validate a placement without mutating the database.
 
@@ -319,6 +379,10 @@ def validate(
             if end_u > total_u:
                 errors.append(f"placement exceeds rack capacity: U{normalized_start}-U{end_u}, rack has {total_u}U")
             if not errors:
+                incoming_full_depth = (
+                    normalized_position == "full_depth"
+                    or _normalize_text(device_type.get("depth_class")).lower() == "full"
+                )
                 conflicts = _placement_conflicts(
                     conn,
                     rack_id=_normalize_text(rack_id),
@@ -326,6 +390,7 @@ def validate(
                     start_u=normalized_start,
                     end_u=end_u,
                     exclude_device_id=exclude_device_id,
+                    incoming_full_depth=incoming_full_depth,
                 )
                 for conflict in conflicts:
                     errors.append(
@@ -362,7 +427,12 @@ def validate(
 
     if check_asset:
         try:
-            ensure_asset_available(conn, asset_id, exclude_device_id=exclude_device_id)
+            ensure_asset_available(
+                conn,
+                asset_id,
+                exclude_device_id=exclude_device_id,
+                lock_asset=lock_asset,
+            )
         except ValueError as exc:
             errors.append(str(exc))
     if require_asset_record and _normalize_text(asset_id):
@@ -540,50 +610,76 @@ def install(
     require_asset_record: bool = False,
     commit: bool = True,
 ) -> dict[str, Any]:
-    _lock_rack(conn, rack_id)
-    rack = _load_rack(conn, rack_id)
-    device_type = _load_device_type(conn, device_type_id)
-    result = validate(
-        conn,
-        rack_id=rack_id,
-        device_type_id=device_type_id,
-        start_u=start_u,
-        position=position,
-        mount_kind=mount_kind,
-        height_u=height_u,
-        asset_id=asset_id,
-        location_note=location_note,
-        placement_status=placement_status,
-        placement_source=placement_source,
-        dimension_status=dimension_status,
-        model_key=model_key,
-        require_asset_record=require_asset_record,
-    )
-    raise_validation_failure(result)
-    placement = result["normalized"]
-    device_id = str(uuid.uuid4())
-    now = _utc_now()
-    conn.execute(
-        """INSERT INTO rack_devices (
-               id, name, rack_id, device_type_id, start_u, position, mount_kind,
-               height_u, placement_status, placement_source, dimension_status,
-               location_note, model_key, status, serial_number, asset_id,
-               created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            device_id, _normalize_text(name), rack_id, device_type_id,
-            placement.get("start_u"), placement.get("position"), placement.get("mount_kind"),
-            placement.get("height_u"), placement.get("placement_status"), placement.get("placement_source"),
-            placement.get("dimension_status"), placement.get("location_note"), placement.get("model_key"),
-            _normalize_text(status) or "active", _normalize_text(serial_number), _normalize_text(asset_id),
-            now, now,
-        ),
-    )
-    sync_asset_projection(conn, asset_id=asset_id, rack=rack, placement=placement)
-    _bump_layout_revision(conn, {rack_id})
-    if commit:
-        conn.commit()
-    return get_placement(conn, device_id)
+    normalized_rack_id = _normalize_text(rack_id)
+    normalized_asset_id = _normalize_text(asset_id)
+    max_attempts = 3 if commit else 1
+
+    for attempt in range(max_attempts):
+        try:
+            _lock_resources_in_order(
+                conn,
+                rack_ids={normalized_rack_id},
+                asset_ids={normalized_asset_id} if normalized_asset_id else (),
+            )
+            rack = _load_rack(conn, normalized_rack_id)
+            _load_device_type(conn, device_type_id)
+            result = validate(
+                conn,
+                rack_id=normalized_rack_id,
+                device_type_id=device_type_id,
+                start_u=start_u,
+                position=position,
+                mount_kind=mount_kind,
+                height_u=height_u,
+                asset_id=normalized_asset_id,
+                location_note=location_note,
+                placement_status=placement_status,
+                placement_source=placement_source,
+                dimension_status=dimension_status,
+                model_key=model_key,
+                require_asset_record=require_asset_record,
+                lock_asset=False,
+            )
+            raise_validation_failure(result)
+            placement = result["normalized"]
+            device_id = str(uuid.uuid4())
+            now = _utc_now()
+            conn.execute(
+                """INSERT INTO rack_devices (
+                       id, name, rack_id, device_type_id, start_u, position, mount_kind,
+                       height_u, placement_status, placement_source, dimension_status,
+                       location_note, model_key, status, serial_number, asset_id,
+                       created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    device_id, _normalize_text(name), normalized_rack_id, device_type_id,
+                    placement.get("start_u"), placement.get("position"), placement.get("mount_kind"),
+                    placement.get("height_u"), placement.get("placement_status"), placement.get("placement_source"),
+                    placement.get("dimension_status"), placement.get("location_note"), placement.get("model_key"),
+                    _normalize_text(status) or "active", _normalize_text(serial_number), normalized_asset_id,
+                    now, now,
+                ),
+            )
+            sync_asset_projection(conn, asset_id=normalized_asset_id, rack=rack, placement=placement)
+            _bump_layout_revision(conn, {normalized_rack_id})
+            if commit:
+                conn.commit()
+            return get_placement(conn, device_id)
+        except Exception as exc:
+            if _is_unique_asset_violation(exc):
+                if commit:
+                    conn.rollback()
+                raise RackPlacementError(
+                    "ASSET_ALREADY_INSTALLED",
+                    f"Asset '{normalized_asset_id}' is already installed in another rack",
+                    status_code=409,
+                    details={"asset_id": normalized_asset_id},
+                ) from exc
+            if commit and _is_retryable_pg_error(exc) and attempt + 1 < max_attempts:
+                conn.rollback()
+                continue
+            raise
+    raise RackPlacementError("CONCURRENT_MODIFICATION", "Placement install failed after retries", status_code=409)
 
 
 def get_placement(conn, device_id: str) -> dict[str, Any]:
@@ -625,70 +721,115 @@ def get_placement(conn, device_id: str) -> dict[str, Any]:
 
 
 def move(conn, device_id: str, *, commit: bool = True, **fields) -> dict[str, Any]:
-    existing = get_placement(conn, device_id)
     require_asset_record = bool(fields.pop("require_asset_record", False))
-    old_rack_id = _normalize_text(existing.get("rack_id"))
-    new_rack_id = _normalize_text(fields.get("rack_id") or old_rack_id)
-    rack_ids = {old_rack_id, new_rack_id}
-    # Lock both parents in deterministic order to avoid deadlocks when two
-    # concurrent moves exchange racks.
-    for rack_id in sorted(rack_ids):
-        if rack_id:
-            _lock_rack(conn, rack_id)
-    rack = _load_rack(conn, new_rack_id)
-    device_type_id = _normalize_text(fields.get("device_type_id") or existing.get("device_type_id"))
-    result = validate(
-        conn,
-        rack_id=new_rack_id,
-        device_type_id=device_type_id,
-        start_u=fields["start_u"] if "start_u" in fields else existing.get("start_u"),
-        position=fields.get("position") or existing.get("position"),
-        mount_kind=fields.get("mount_kind") or existing.get("mount_kind"),
-        height_u=fields["height_u"] if "height_u" in fields else existing.get("height_u"),
-        asset_id=fields["asset_id"] if "asset_id" in fields else existing.get("asset_id") or "",
-        exclude_device_id=device_id,
-        location_note=fields.get("location_note") if "location_note" in fields else existing.get("location_note") or "",
-        placement_status=fields.get("placement_status") if "placement_status" in fields else existing.get("placement_status"),
-        placement_source=fields.get("placement_source") if "placement_source" in fields else existing.get("placement_source"),
-        dimension_status=fields.get("dimension_status") if "dimension_status" in fields else existing.get("dimension_status"),
-        model_key=fields.get("model_key") if "model_key" in fields else existing.get("model_key") or "",
-        require_asset_record=require_asset_record,
-    )
-    raise_validation_failure(result)
-    placement = result["normalized"]
-    update_fields = {
-        "name": _normalize_text(fields.get("name")) if "name" in fields else existing.get("name") or "",
-        "rack_id": new_rack_id,
-        "device_type_id": device_type_id,
-        "start_u": placement.get("start_u"),
-        "position": placement.get("position"),
-        "mount_kind": placement.get("mount_kind"),
-        "height_u": placement.get("height_u"),
-        "placement_status": placement.get("placement_status"),
-        "placement_source": placement.get("placement_source"),
-        "dimension_status": placement.get("dimension_status"),
-        "location_note": placement.get("location_note"),
-        "model_key": placement.get("model_key"),
-        "status": fields.get("status") if "status" in fields else existing.get("status") or "active",
-        "serial_number": fields.get("serial_number") if "serial_number" in fields else existing.get("serial_number") or "",
-        "asset_id": _normalize_text(fields.get("asset_id")) if "asset_id" in fields else existing.get("asset_id") or "",
-    }
-    assignments = ", ".join(f"{key} = ?" for key in update_fields)
-    conn.execute(
-        f"UPDATE rack_devices SET {assignments}, updated_at = ? WHERE id = ?",
-        (*update_fields.values(), _utc_now(), device_id),
-    )
-    asset_id = update_fields["asset_id"]
-    if old_rack_id != new_rack_id:
-        # A single asset can only have one canonical installation.  Updating
-        # the projection to the new rack is sufficient; old rack occupancy is
-        # derived from the updated rack_devices row.
-        pass
-    sync_asset_projection(conn, asset_id=asset_id, rack=rack, placement=placement)
-    _bump_layout_revision(conn, rack_ids)
-    if commit:
-        conn.commit()
-    return get_placement(conn, device_id)
+    max_attempts = 4 if commit else 1
+
+    for attempt in range(max_attempts):
+        try:
+            candidate = get_placement(conn, device_id)
+            cand_old_rack = _normalize_text(candidate.get("rack_id"))
+            cand_new_rack = _normalize_text(fields.get("rack_id") or cand_old_rack)
+            cand_old_asset = _normalize_text(candidate.get("asset_id"))
+            cand_new_asset = (
+                _normalize_text(fields.get("asset_id"))
+                if "asset_id" in fields
+                else cand_old_asset
+            )
+            locked_racks = {rid for rid in (cand_old_rack, cand_new_rack) if rid}
+            locked_assets = {aid for aid in (cand_old_asset, cand_new_asset) if aid}
+
+            # Unified lock protocol: racks (sorted) -> assets (sorted).
+            _lock_resources_in_order(conn, rack_ids=locked_racks, asset_ids=locked_assets)
+
+            # Re-read placement inside the lock to detect concurrent move/rebind/uninstall.
+            existing = get_placement(conn, device_id)
+            old_rack_id = _normalize_text(existing.get("rack_id"))
+            new_rack_id = _normalize_text(fields.get("rack_id") or old_rack_id)
+            old_asset_id = _normalize_text(existing.get("asset_id"))
+            new_asset_id = (
+                _normalize_text(fields.get("asset_id"))
+                if "asset_id" in fields
+                else old_asset_id
+            )
+            needed_racks = {rid for rid in (old_rack_id, new_rack_id) if rid}
+            needed_assets = {aid for aid in (old_asset_id, new_asset_id) if aid}
+            if not needed_racks.issubset(locked_racks) or not needed_assets.issubset(locked_assets):
+                if commit and attempt + 1 < max_attempts:
+                    conn.rollback()
+                    continue
+                raise RackPlacementError(
+                    "CONCURRENT_MODIFICATION",
+                    "Placement was modified concurrently; please retry",
+                    status_code=409,
+                    details={"placement_id": device_id},
+                )
+
+            rack = _load_rack(conn, new_rack_id)
+            device_type_id = _normalize_text(fields.get("device_type_id") or existing.get("device_type_id"))
+            result = validate(
+                conn,
+                rack_id=new_rack_id,
+                device_type_id=device_type_id,
+                start_u=fields["start_u"] if "start_u" in fields else existing.get("start_u"),
+                position=fields.get("position") or existing.get("position"),
+                mount_kind=fields.get("mount_kind") or existing.get("mount_kind"),
+                height_u=fields["height_u"] if "height_u" in fields else existing.get("height_u"),
+                asset_id=new_asset_id,
+                exclude_device_id=device_id,
+                location_note=fields.get("location_note") if "location_note" in fields else existing.get("location_note") or "",
+                placement_status=fields.get("placement_status") if "placement_status" in fields else existing.get("placement_status"),
+                placement_source=fields.get("placement_source") if "placement_source" in fields else existing.get("placement_source"),
+                dimension_status=fields.get("dimension_status") if "dimension_status" in fields else existing.get("dimension_status"),
+                model_key=fields.get("model_key") if "model_key" in fields else existing.get("model_key") or "",
+                require_asset_record=require_asset_record,
+                lock_asset=False,
+            )
+            raise_validation_failure(result)
+            placement = result["normalized"]
+            update_fields = {
+                "name": _normalize_text(fields.get("name")) if "name" in fields else existing.get("name") or "",
+                "rack_id": new_rack_id,
+                "device_type_id": device_type_id,
+                "start_u": placement.get("start_u"),
+                "position": placement.get("position"),
+                "mount_kind": placement.get("mount_kind"),
+                "height_u": placement.get("height_u"),
+                "placement_status": placement.get("placement_status"),
+                "placement_source": placement.get("placement_source"),
+                "dimension_status": placement.get("dimension_status"),
+                "location_note": placement.get("location_note"),
+                "model_key": placement.get("model_key"),
+                "status": fields.get("status") if "status" in fields else existing.get("status") or "active",
+                "serial_number": fields.get("serial_number") if "serial_number" in fields else existing.get("serial_number") or "",
+                "asset_id": new_asset_id,
+            }
+            assignments = ", ".join(f"{key} = ?" for key in update_fields)
+            conn.execute(
+                f"UPDATE rack_devices SET {assignments}, updated_at = ? WHERE id = ?",
+                (*update_fields.values(), _utc_now(), device_id),
+            )
+            if old_asset_id and old_asset_id != new_asset_id:
+                _clear_asset_projection_if_uninstalled(conn, old_asset_id)
+            if new_asset_id:
+                sync_asset_projection(conn, asset_id=new_asset_id, rack=rack, placement=placement)
+            _bump_layout_revision(conn, needed_racks)
+            if commit:
+                conn.commit()
+            return get_placement(conn, device_id)
+        except Exception as exc:
+            if _is_unique_asset_violation(exc):
+                if commit:
+                    conn.rollback()
+                raise RackPlacementError(
+                    "ASSET_ALREADY_INSTALLED",
+                    "Target asset is already installed in another rack",
+                    status_code=409,
+                ) from exc
+            if commit and _is_retryable_pg_error(exc) and attempt + 1 < max_attempts:
+                conn.rollback()
+                continue
+            raise
+    raise RackPlacementError("CONCURRENT_MODIFICATION", "Placement move failed after retries", status_code=409)
 
 
 def update(conn, device_id: str, *, commit: bool = True, **fields) -> dict[str, Any]:
@@ -696,14 +837,46 @@ def update(conn, device_id: str, *, commit: bool = True, **fields) -> dict[str, 
 
 
 def uninstall(conn, device_id: str, *, commit: bool = True) -> None:
-    existing = get_placement(conn, device_id)
-    rack_id = _normalize_text(existing.get("rack_id"))
-    _lock_rack(conn, rack_id)
-    conn.execute("DELETE FROM rack_devices WHERE id = ?", (device_id,))
-    sync_asset_projection(conn, asset_id=existing.get("asset_id") or "", rack=None, placement=None)
-    _bump_layout_revision(conn, {rack_id})
-    if commit:
-        conn.commit()
+    max_attempts = 4 if commit else 1
+    for attempt in range(max_attempts):
+        try:
+            candidate = get_placement(conn, device_id)
+            cand_rack = _normalize_text(candidate.get("rack_id"))
+            cand_asset = _normalize_text(candidate.get("asset_id"))
+            locked_racks = {cand_rack} if cand_rack else set()
+            locked_assets = {cand_asset} if cand_asset else set()
+
+            _lock_resources_in_order(conn, rack_ids=locked_racks, asset_ids=locked_assets)
+
+            existing = get_placement(conn, device_id)
+            rack_id = _normalize_text(existing.get("rack_id"))
+            asset_id = _normalize_text(existing.get("asset_id"))
+            needed_racks = {rack_id} if rack_id else set()
+            needed_assets = {asset_id} if asset_id else set()
+            if not needed_racks.issubset(locked_racks) or not needed_assets.issubset(locked_assets):
+                if commit and attempt + 1 < max_attempts:
+                    conn.rollback()
+                    continue
+                raise RackPlacementError(
+                    "CONCURRENT_MODIFICATION",
+                    "Placement was modified concurrently; please retry",
+                    status_code=409,
+                    details={"placement_id": device_id},
+                )
+
+            conn.execute("DELETE FROM rack_devices WHERE id = ?", (device_id,))
+            if asset_id:
+                _clear_asset_projection_if_uninstalled(conn, asset_id)
+            _bump_layout_revision(conn, needed_racks)
+            if commit:
+                conn.commit()
+            return
+        except Exception as exc:
+            if commit and _is_retryable_pg_error(exc) and attempt + 1 < max_attempts:
+                conn.rollback()
+                continue
+            raise
+    raise RackPlacementError("CONCURRENT_MODIFICATION", "Placement uninstall failed after retries", status_code=409)
 
 
 __all__ = [
