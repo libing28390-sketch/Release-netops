@@ -32,7 +32,7 @@
 
 ## 0. 整改进度总览
 
-**W0–W6 核心工程交付已在 `cabinet_odf_auth_pr01` 全部合入并完成本地提交固定，且通过隔离 PostgreSQL 18.4（`nexora_ci_contract`）及 Vitest 验证。** 最新合入提交包括 W4–W5 空间布局后端（`4f718f65`）、W4–W5 2D/3D 前端坐标与编辑器（`7c53fbf7`）、W6 光纤资源与正反向光路追踪（`f686bc13`）及路由挂载。真实 Redis 停启/多 Worker（`C-04`）、全量前端路由菜单挂接、以及部分 W2 P2/浏览器性能基准测试仍待预发与后续补齐。
+**W0–W6 核心工程交付与“机房管理 2D/3D + 光纤资源”前端联动已在 `cabinet_odf_auth_pr01` 合入并完成本地提交固定，且通过隔离 PostgreSQL 18.4（`nexora_ci_contract`）、Vitest 与真实浏览器端到端验证。** 最新合入提交包括 W4–W5 空间布局后端（`4f718f65`）、W4–W5 2D/3D 前端坐标与编辑器（`7c53fbf7`）、W6 光纤资源与正反向光路追踪（`f686bc13`）、路由挂载（`07d25c75`）以及机房管理前端总集成与联调修复（`1888c02a`）。本机未部署 Redis（`127.0.0.1:6379` 未启用），`C-04` 真实 Redis 停启/多 Worker 与部分 W2 P2/大样本基准仍待预发环境补齐。
 
 | 批次 / PR | 当前分支 | 状态 | 实测证据与进展摘要 |
 |---|---|---|---|
@@ -209,5 +209,29 @@ W1/W2 结果来自当前未提交工作树。PR-03/04/05 仍需拆分固定提�
   - **TypeScript 检查（`npm run lint` / `tsc --noEmit`）**：所有 W2 / W4–W5 改动文件均 **0 错误**（整体命令退出 1 仅因基线 7 处历史类型错误）。
 - **后续环境/扩展待补项**：
   - 预发真实 PostgreSQL 部署库迁移演练与账本核对（第 9 节）；
-  - `C-04` 真实 Redis 停启/多 Worker 压测（本地未启 Redis）；
-  - 前端菜单总导航接入 `SpatialRoom2DEditor` / 光路追踪视图，以及大样本性能基线测试（§10.1 50 柜 3D FPS、P95 延迟与剩余 W2 P2 拆分项）。
+  - `C-04` 真实 Redis 停启/多 Worker 压测（本机未部署 Redis，用户已确认可忽略）；
+  - 大样本性能基线测试（§10.1 50 柜 3D FPS、P95 延迟与剩余 W2 P2 拆分项）。
+
+## 11. 机房管理 2D/3D 空间布局与光纤资源前端集成及浏览器端到端验证（2026-11-30）
+
+- **本地提交固定**：`1888c02a` — `feat(rack,fiber): integrate Room Management 2D/3D spatial layout and fiber UI`（未推送）。
+- **交付范围**：
+  - 导航与标题：[navConfig.ts](../../src/components/AppSidebar/navConfig.ts)、[usePageTitle.ts](../../src/hooks/usePageTitle.ts) 将 `机柜管理` 统一更名为 `机房管理`（Room Management）。
+  - 机房布局总控与新建流程：[index.tsx](../../src/pages/RackManagement/index.tsx) 接入 `机房布局(2D)`、`3D 机房`、`机柜布局(2D)`、`单机柜 3D`、`光纤资源` 模式切换；新增 `新增机房` 弹窗联动创建 `POST /api/locations` + `POST /api/spatial/plans` 并直达 2D 编辑器；`新增机柜` 支持 `location_id`、`mount_form`（`floor_standing`/`wall_mount`/`pillar_mount`/`outdoor_cabinet`）与 `ip_rating`。
+  - 2D 空间编辑器与双击跳转：[SpatialRoom2DEditor.tsx](../../src/pages/RackManagement/components/SpatialRoom2DEditor.tsx) 新增 `+机柜`、`+空调`、`+电柜`、`+立柱` 一键放置，支持自动/手动绑定机柜实体并支持双击画布机柜跳转 `机柜布局(2D)`。
+  - 3D 机房消费 2D 布局：[spatialCoordinates.ts](../../src/pages/RackManagement/spatialCoordinates.ts) 新增 `buildSpatial3DOverrides`，[RackFleetOverview.tsx](../../src/pages/RackManagement/Rack3D/RackFleetOverview.tsx) 根据已保存 2D 布局生成机柜姿态与 `crac`/`pdu`/`ups`/`odf` 设施，头部显示 `同步自 2D 布局`。
+  - 机房/园区光纤管理：[FiberResourcePanel.tsx](../../src/pages/RackManagement/components/FiberResourcePanel.tsx) 接入 `/api/fiber/cables`、`/api/fiber/cables/{id}/cores`、`/api/fiber/endpoints`、`/api/fiber/connections` 与 `/api/fiber/trace`。
+- **联调定位与修复**：
+  - 浏览器 E2E 首轮暴露 `createRoomAndPlan` 调用 `POST /api/spatial/plans` 缺少 `site_id` 导致 HTTP 422（且异常提前中断 `loadSpatialCatalog()` 刷新）；已在 [index.tsx](../../src/pages/RackManagement/index.tsx) 补齐 `site_id` 与目录刷新保障并重测通过。
+- **自动化与浏览器实测结果**：
+  - **Vitest 实测（最终代码后）**：`npx vitest run --config vitest.config.ts src/pages/RackManagement/spatialCoordinates.test.ts src/hooks/useCredentialSecretReveal.test.tsx src/hooks/useJobPolling.test.tsx src/pages/cmdbAssetTree.test.ts src/pages/RackManagement/Rack3D/utils/textures.test.ts` → **Test Files 5 passed (5)，Tests 23 passed (23)**（`VITEST_EXIT=0`，含 `buildSpatial3DOverrides` 单测）。
+  - **TypeScript 检查（`tsc --noEmit`，最终代码后）**：本次修改与新增的 8 个前端文件均 **0 新增错误**；整体仍仅剩基线 `c283b708` 上 7 处历史类型错误。
+  - **真实浏览器 E2E（独立 Vite `5401` + FastAPI `15311` 对接隔离库 `nexora_ci_contract`）**：
+    - 验证侧边栏 `机房管理` 与 `/cmdb/racks` 入口加载；
+    - 验证 `新增机房`（`测试设备间-E2E-02`，`server_room`，`12×8m`）返回双 HTTP 200 并进入 2D 布局；
+    - 验证 `新增机柜`（选中 `测试设备间-E2E-02`、`车间抱柱机柜 pillar_mount`、`IP54`）返回 HTTP 200；
+    - 验证 2D 布局 `+机柜`/`+空调`/`+电柜`/`+立柱` 放置、绑定机柜实体、保存（HTTP 200，`rev v2`）及刷新页面后全部 4 类图元持久化；
+    - 验证双击画布机柜跳转 `机柜布局(2D)` 并选中目标机柜；
+    - 验证 `3D 机房` WebGL 渲染正常并显示 `同步自 2D 布局: 测试设备间-E2E-02`；
+    - 验证 `光纤资源`（创建 `E2E-FIBER-01` 12 芯光缆、查看纤芯列表、新建双端物理点与跳纤连接、执行正向光路追踪返回 HTTP 200）。
+    - 上述 E2E 流程期间 0 console/WebGL 报错，0 异常 4xx/5xx 请求（临时测试服务已在验证结束后关闭，未触碰 `netops` 业务库）。
