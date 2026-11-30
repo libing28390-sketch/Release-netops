@@ -183,7 +183,7 @@ def _cached_cmdb_projection(resource: str, generation: dict, scope: dict, query:
         return build_bounded(), 'bypass'
 
     cache = get_cmdb_query_cache()
-    if cache.redis_client is None or cache.last_failure_kind:
+    if cache.redis_client is None or cache.is_cooling_down:
         return build_bounded(), 'bypass'
 
     cached = cache.get_json(
@@ -191,7 +191,7 @@ def _cached_cmdb_projection(resource: str, generation: dict, scope: dict, query:
     )
     if cached is not None:
         return cached, 'hit'
-    if cache.last_failure_kind:
+    if cache.is_cooling_down:
         return build_bounded(), 'bypass'
 
     lock = cache.acquire_rebuild_lock(
@@ -202,7 +202,7 @@ def _cached_cmdb_projection(resource: str, generation: dict, scope: dict, query:
         lease_seconds=30,
     )
     if lock is None:
-        if cache.last_failure_kind:
+        if cache.is_cooling_down:
             return build_bounded(), 'bypass'
         deadline = time.monotonic() + 0.1
         while time.monotonic() < deadline:
@@ -212,7 +212,7 @@ def _cached_cmdb_projection(resource: str, generation: dict, scope: dict, query:
             )
             if cached is not None:
                 return cached, 'hit'
-            if cache.last_failure_kind:
+            if cache.is_cooling_down:
                 return build_bounded(), 'bypass'
         return build_bounded(), 'bypass'
 
@@ -223,7 +223,7 @@ def _cached_cmdb_projection(resource: str, generation: dict, scope: dict, query:
         )
         if cached is not None:
             return cached, 'hit'
-        if cache.last_failure_kind:
+        if cache.is_cooling_down:
             return build_bounded(), 'bypass'
         value = build_bounded()
         _cache_set(resource, generation, scope, query, value)
@@ -1020,6 +1020,7 @@ def api_trigger_cmdb_interface_sync(
             "site_concurrency": 2,
             "vendor_concurrency": 4,
             "auth_scope": caller_auth_scope,
+            "initiated_by_user_id": str(user.get("id") or user.get("user_id") or "").strip(),
         },
     )
     background_tasks.add_task(run_job, job['id'])
@@ -1203,52 +1204,85 @@ def api_export_sites(
 
 @router.post("/cmdb/sites/import")
 def api_import_sites(body: SiteImportRequest, user=require_role("Operator")):
-    """Create sites from a validated spreadsheet payload.
+    """Create sites atomically from a validated spreadsheet payload.
 
-    The UI blocks files with validation errors, while this endpoint repeats
-    duplicate-name checks so API clients cannot accidentally create ambiguous
-    site references.
+    Preflight validates intra-file and existing-site duplicates, and the write
+    phase executes inside one PostgreSQL transaction serialized per tenant via
+    advisory lock so concurrent imports cannot create duplicate site names and
+    any mid-batch INSERT failure rolls back the entire batch cleanly (C-02).
     """
+    from database import _USE_PG
+
     conn = get_db_connection()
     imported: list[dict] = []
     errors: list[dict] = []
     prepared: list[tuple[int, dict]] = []
     seen_names: set[tuple[str, str]] = set()
+    tenant_keys: set[str] = set()
     try:
+        # Phase 1: Normalize payloads and detect intra-file duplicates.
         for row_number, row in enumerate(body.rows, start=2):
             payload = row.model_dump()
             normalized_name = str(payload.get('site_name') or '').strip().casefold()
             tenant_key = tenant_id_for_write(requested=payload.get('tenant_id'), user=user)
             payload['tenant_id'] = tenant_key
+            tenant_keys.add(tenant_key)
             name_key = (tenant_key, normalized_name)
             if name_key in seen_names:
                 errors.append({'row': row_number, 'message': '站点名称在导入文件中重复'})
                 continue
             seen_names.add(name_key)
+            prepared.append((row_number, payload))
+
+        # Phase 2: Acquire per-tenant advisory locks in deterministic order so
+        # concurrent imports serialize on duplicate-name checks and INSERTs.
+        if _USE_PG:
+            for tenant_key in sorted(tenant_keys):
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(?))",
+                    (f"cmdb_site_import:{tenant_key}",),
+                )
+
+        for row_number, payload in prepared:
+            normalized_name = str(payload.get('site_name') or '').strip().casefold()
             duplicate = conn.execute(
-                "SELECT 1 FROM sites WHERE tenant_id = ? AND LOWER(site_name) = ? LIMIT 1",
-                (tenant_key, normalized_name),
+                "SELECT 1 FROM sites WHERE tenant_id = ? AND LOWER(TRIM(site_name)) = ? LIMIT 1",
+                (payload['tenant_id'], normalized_name),
             ).fetchone()
             if duplicate:
                 errors.append({'row': row_number, 'message': f"站点名称已存在：{payload.get('site_name')}"})
-                continue
-            prepared.append((row_number, payload))
 
-        # Do not partially create a spreadsheet when the preflight detects a
-        # duplicate. The caller can correct the file and retry safely.
+        # Do not partially create a spreadsheet when preflight detects any error.
         if errors:
+            conn.rollback()
             return {
                 'success': True,
                 'data': {'imported': 0, 'failed': len(errors), 'errors': errors, 'items': []},
                 'message': 'Site import preflight failed',
             }
 
+        # Phase 3: Single-transaction all-or-nothing insert.
         for row_number, payload in prepared:
             try:
-                site = cmdb_service.create_site(conn, **payload)
+                site = cmdb_service.create_site(conn, commit=False, **payload)
                 imported.append(site)
             except ValueError as exc:
-                errors.append({'row': row_number, 'message': str(exc)})
+                conn.rollback()
+                return {
+                    'success': True,
+                    'data': {
+                        'imported': 0,
+                        'failed': 1,
+                        'errors': [{'row': row_number, 'message': str(exc)}],
+                        'items': [],
+                    },
+                    'message': 'Site import rolled back due to row error',
+                }
+            except Exception:
+                conn.rollback()
+                raise
+
+        conn.commit()
         if imported:
             _audit(user, "site.import", "info", f"Imported {len(imported)} site(s)", "site", None)
             invalidate_read_cache('references')
@@ -1257,8 +1291,8 @@ def api_import_sites(body: SiteImportRequest, user=require_role("Operator")):
             'success': True,
             'data': {
                 'imported': len(imported),
-                'failed': len(errors),
-                'errors': errors,
+                'failed': 0,
+                'errors': [],
                 'items': imported,
             },
             'message': 'Site import processed',

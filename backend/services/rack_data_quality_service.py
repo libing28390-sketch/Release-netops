@@ -286,24 +286,32 @@ def summarize(
     rack_id: str = "",
     rack_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    result = list_issues(
-        conn,
-        rack_id=rack_id,
-        rack_ids=rack_ids,
-        status="all",
-        page=1,
-        page_size=500,
-    )
+    """Aggregate quality issue counts directly in SQL without 500-row truncation (R-08)."""
+    scope_sql, scope_params = _rack_scope_sql(rack_id.strip(), rack_ids)
+    rows = conn.execute(
+        f"""SELECT q.issue_code, q.severity, q.status, COUNT(*) AS cnt
+              FROM rack_data_quality_issues q
+             WHERE 1=1{scope_sql}
+             GROUP BY q.issue_code, q.severity, q.status""",
+        tuple(scope_params),
+    ).fetchall()
+    total = 0
+    open_count = 0
     by_code: dict[str, int] = {}
     by_severity: dict[str, int] = {}
-    open_count = 0
-    for item in result["items"]:
-        by_code[item["issue_code"]] = by_code.get(item["issue_code"], 0) + 1
-        by_severity[item["severity"]] = by_severity.get(item["severity"], 0) + 1
-        if item["status"] == "open":
-            open_count += 1
+    for raw in rows:
+        row = _row_to_dict(raw)
+        cnt = int(row.get("cnt") or 0)
+        code = str(row.get("issue_code") or "")
+        severity = str(row.get("severity") or "")
+        status = str(row.get("status") or "")
+        total += cnt
+        if status == "open":
+            open_count += cnt
+        by_code[code] = by_code.get(code, 0) + cnt
+        by_severity[severity] = by_severity.get(severity, 0) + cnt
     return {
-        "total": result["total"],
+        "total": total,
         "open": open_count,
         "by_code": by_code,
         "by_severity": by_severity,

@@ -383,3 +383,254 @@ def test_pr02_c05_cmdb_interface_sync_scope_isolation_and_job_reuse(isolated_db,
         headers={"Authorization": f"Bearer {no_asset_token}"},
     )
     assert denied_sync.status_code == 403, denied_sync.text
+
+
+def test_pr02_c05_generic_job_list_filters_cmdb_jobs_by_all_current_targets(
+    isolated_db, make_user, monkeypatch
+):
+    """C-05: Generic job listings expose CMDB collection jobs only when every target is in scope."""
+    env = seed_two_tenant_topology(isolated_db, make_user, monkeypatch)
+    _enable_tenant_isolation(monkeypatch)
+    monkeypatch.setattr(job_worker, "run_job", lambda _job_id: None)
+
+    for site_id, tenant_id, hostname, ip_address in (
+        (env.site_a1, env.tenant_a, "jobs-a1", "192.0.2.191"),
+        (env.site_a2, env.tenant_a, "jobs-a2", "192.0.2.192"),
+        (env.site_b1, env.tenant_b, "jobs-b1", "192.0.2.193"),
+    ):
+        _create_online_network_device(
+            isolated_db,
+            site_id=site_id,
+            tenant_id=tenant_id,
+            hostname=unique_id(hostname),
+            ip_address=ip_address,
+        )
+
+    job_ids: dict[str, str] = {}
+    for key, persona in (
+        ("site_a1", env.operator_a1),
+        ("tenant_a", env.admin_a),
+        ("tenant_b", env.operator_b1),
+    ):
+        response = api_request(
+            "POST", "/api/cmdb/interfaces/sync", headers=env.headers(persona)
+        )
+        assert response.status_code == 202, response.text
+        job_ids[key] = response.json()["data"]["job_id"]
+
+    site_a1_list = api_request(
+        "GET", "/api/jobs?page=1&page_size=100", headers=env.headers(env.operator_a1)
+    )
+    assert site_a1_list.status_code == 200, site_a1_list.text
+    site_a1_data = site_a1_list.json()
+    assert {job["id"] for job in site_a1_data["items"]} == {job_ids["site_a1"]}
+    assert site_a1_data["total"] == 1
+
+    tenant_a_list = api_request(
+        "GET", "/api/jobs?page=1&page_size=100", headers=env.headers(env.admin_a)
+    )
+    assert tenant_a_list.status_code == 200, tenant_a_list.text
+    tenant_a_data = tenant_a_list.json()
+    assert {job["id"] for job in tenant_a_data["items"]} == {
+        job_ids["site_a1"], job_ids["tenant_a"]
+    }
+    assert tenant_a_data["total"] == 2
+    assert job_ids["tenant_b"] not in {job["id"] for job in tenant_a_data["items"]}
+
+
+def test_pr02_c05_worker_execution_reauthorizes_revoked_user_deactivated_user_and_migrated_device(
+    isolated_db, make_user, monkeypatch
+):
+    """C-05 (worker): job_worker must re-verify initiator status, role/scope, and device ownership before calling collector."""
+    from services import cmdb_cli_collection_service
+
+    env = seed_two_tenant_topology(isolated_db, make_user, monkeypatch)
+    _enable_tenant_isolation(monkeypatch)
+
+    collector_calls: list[str] = []
+    monkeypatch.setattr(
+        cmdb_cli_collection_service,
+        "collect_cmdb_interface_status_target",
+        lambda device_id: collector_calls.append(device_id) or {
+            "success": True,
+            "device_id": device_id,
+            "transport_policy": "cmdb_cli_only",
+        },
+    )
+
+    asset_a1, dev_a1 = _create_online_network_device(
+        isolated_db, site_id=env.site_a1, tenant_id=env.tenant_a,
+        hostname=unique_id("worker-a1"), ip_address="192.0.2.181",
+    )
+
+    # Helper: enqueue via HTTP with background worker deferred until we mutate DB state.
+    def _enqueue_as(user_persona: dict) -> str:
+        saved_run_job = job_worker.run_job
+        monkeypatch.setattr(job_worker, "run_job", lambda _job_id: None)
+        try:
+            resp = api_request("POST", "/api/cmdb/interfaces/sync", headers=env.headers(user_persona))
+            assert resp.status_code == 202, resp.text
+            return resp.json()["data"]["job_id"]
+        finally:
+            monkeypatch.setattr(job_worker, "run_job", saved_run_job)
+
+    # 1. Permission revoked after queueing -> worker MUST NOT invoke collector.
+    job_revoked = _enqueue_as(env.operator_a1)
+    conn = isolated_db["module"].get_db_connection()
+    try:
+        conn.execute(
+            """UPDATE user_resource_scopes
+                  SET actions_json = ?
+                WHERE user_id = ? AND resource_type = 'asset'""",
+            (json.dumps(["view"]), env.operator_a1["user_id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res_revoked = job_worker.run_job(job_revoked)
+    assert res_revoked["status"] == "failed", res_revoked
+    assert collector_calls == [], f"Collector must not run after permission revocation: {collector_calls}"
+
+    # Restore update scope, then test Case 2: Account deactivated after queueing.
+    conn = isolated_db["module"].get_db_connection()
+    try:
+        conn.execute(
+            """UPDATE user_resource_scopes
+                  SET actions_json = ?
+                WHERE user_id = ? AND resource_type = 'asset'""",
+            (json.dumps(["view", "create", "update", "delete", "verify"]), env.operator_a1["user_id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    job_inactive = _enqueue_as(env.operator_a1)
+    conn = isolated_db["module"].get_db_connection()
+    try:
+        conn.execute("UPDATE users SET status = 'inactive' WHERE id = ?", (env.operator_a1["user_id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    res_inactive = job_worker.run_job(job_inactive)
+    assert res_inactive["status"] == "failed", res_inactive
+    assert collector_calls == [], f"Collector must not run for deactivated initiator: {collector_calls}"
+
+    # Reactivate operator_a1, then test Case 3: Device moved to unauthorized site_a2 after queueing.
+    conn = isolated_db["module"].get_db_connection()
+    try:
+        conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (env.operator_a1["user_id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    job_moved = _enqueue_as(env.operator_a1)
+    conn = isolated_db["module"].get_db_connection()
+    try:
+        conn.execute("UPDATE physical_assets SET site_id = ? WHERE id = ?", (env.site_a2, asset_a1["id"]))
+        conn.execute("UPDATE devices SET site_id = ?, site = ? WHERE id = ?", (env.site_a2, env.site_a2, dev_a1))
+        conn.commit()
+    finally:
+        conn.close()
+
+    res_moved = job_worker.run_job(job_moved)
+    assert res_moved["status"] == "failed", res_moved
+    assert collector_calls == [], f"Collector must not run after device migrated out of scope: {collector_calls}"
+
+    # Move device back to site_a1 -> Case 4: Authorized active initiator executes collector cleanly.
+    conn = isolated_db["module"].get_db_connection()
+    try:
+        conn.execute("UPDATE physical_assets SET site_id = ? WHERE id = ?", (env.site_a1, asset_a1["id"]))
+        conn.execute("UPDATE devices SET site_id = ?, site = ? WHERE id = ?", (env.site_a1, env.site_a1, dev_a1))
+        conn.commit()
+    finally:
+        conn.close()
+
+    job_ok = _enqueue_as(env.operator_a1)
+    res_ok = job_worker.run_job(job_ok)
+    assert res_ok["status"] == "succeeded", res_ok
+    assert collector_calls == [dev_a1]
+
+
+def test_pr02_c01_interface_sync_job_detail_redacts_secret_sentinels_recursively(
+    isolated_db, make_user, monkeypatch
+):
+    """C-01 (job results): Interface collection job detail endpoints must never expose credential keys or sentinels."""
+    from services import cmdb_cli_collection_service
+
+    env = seed_two_tenant_topology(isolated_db, make_user, monkeypatch)
+    _enable_tenant_isolation(monkeypatch)
+
+    _, dev_a1 = _create_online_network_device(
+        isolated_db, site_id=env.site_a1, tenant_id=env.tenant_a,
+        hostname=unique_id("c01-job-a1"), ip_address="192.0.2.185",
+    )
+
+    secret_sentinels = [
+        "SENTINEL_JOB_PASS_881",
+        "SENTINEL_JOB_SNMP_882",
+        "vault://secret/data/nexora/job-leak-883",
+        "cred-job-internal-884",
+        "SENTINEL_ERR_TOKEN_885",
+    ]
+
+    # Simulate a collector returning unexpected credential fields inside target result.
+    monkeypatch.setattr(
+        cmdb_cli_collection_service,
+        "collect_cmdb_interface_status_target",
+        lambda device_id: {
+            "success": True,
+            "device_id": device_id,
+            "password": secret_sentinels[0],
+            "snmp_community": secret_sentinels[1],
+            "vault_path": secret_sentinels[2],
+            "credential_id": secret_sentinels[3],
+            "nested": {
+                "notes": f"auth token={secret_sentinels[4]} uri={secret_sentinels[2]}",
+                "admin_password": secret_sentinels[0],
+            },
+        },
+    )
+
+    saved_run_job = job_worker.run_job
+    monkeypatch.setattr(job_worker, "run_job", lambda _job_id: None)
+    resp = api_request("POST", "/api/cmdb/interfaces/sync", headers=env.headers(env.operator_a1))
+    monkeypatch.setattr(job_worker, "run_job", saved_run_job)
+    assert resp.status_code == 202, resp.text
+    job_id = resp.json()["data"]["job_id"]
+
+    job_worker.run_job(job_id)
+
+    for url, persona in (
+        (f"/api/cmdb/interfaces/sync/{job_id}", env.operator_a1),
+        (f"/api/jobs/{job_id}", env.admin_a),
+    ):
+        detail = api_request("GET", url, headers=env.headers(persona))
+        assert detail.status_code == 200, detail.text
+        payload = detail.json()
+
+        # Inspect both outer JSON and any JSON-encoded target/step/event strings!
+        def _expand_embedded_json(node):
+            if isinstance(node, dict):
+                out = {}
+                for k, v in node.items():
+                    if k in ("result_json", "details_json", "scope_json") and isinstance(v, str) and v.strip():
+                        try:
+                            out[k] = _expand_embedded_json(json.loads(v))
+                            continue
+                        except ValueError:
+                            pass
+                    out[k] = _expand_embedded_json(v)
+                return out
+            if isinstance(node, list):
+                return [_expand_embedded_json(item) for item in node]
+            return node
+
+        expanded = _expand_embedded_json(payload)
+        keys, strings = _collect_json_keys_and_strings(expanded)
+        leaked_keys = [(p, k) for p, k in keys if k.lower() in _FORBIDDEN_SECRET_KEYS]
+        assert not leaked_keys, f"Forbidden secret keys leaked in {url}: {leaked_keys}"
+        for sentinel in secret_sentinels:
+            leaked_vals = [(p, s) for p, s in strings if sentinel in s]
+            assert not leaked_vals, f"Secret sentinel {sentinel!r} leaked in {url} at {leaked_vals}"

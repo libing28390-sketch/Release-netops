@@ -490,6 +490,20 @@ def _bump_cmdb_reference_versions(conn, *, reference_domain: str) -> None:
     )
 
 
+def _table_column_exists(conn, table: str, column: str) -> bool:
+    """Check whether a table/column exists in the current schema without aborting the PG transaction."""
+    row = conn.execute(
+        """SELECT 1
+             FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = ?
+              AND column_name = ?
+            LIMIT 1""",
+        (table, column),
+    ).fetchone()
+    return row is not None
+
+
 def _count_reference(conn, table: str, column: str, value: str) -> int:
     row = conn.execute(
         f"SELECT COUNT(*) AS cnt FROM {table} WHERE {column} = ?",
@@ -502,13 +516,29 @@ def _count_reference(conn, table: str, column: str, value: str) -> int:
     return int(row[0] or 0)
 
 
+def _safe_count_reference(conn, table: str, column: str, value: str) -> int:
+    """Count references safely without swallowing real PG errors (C-07 / PG-01).
+
+    Only missing legacy tables/columns (verified via information_schema) return
+    0. Any real database error (timeout, permission, broken query, etc.) rolls
+    back and propagates so deletion is never allowed when reference checks fail.
+    """
+    if not _table_column_exists(conn, table, column):
+        return 0
+    try:
+        return _count_reference(conn, table, column, value)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+
+
 def _raise_if_referenced(conn, label: str, refs: list[tuple[str, str, str]]) -> None:
     blockers = []
     for table, column, value in refs:
-        try:
-            cnt = _count_reference(conn, table, column, value)
-        except Exception:
-            continue
+        cnt = _safe_count_reference(conn, table, column, value)
         if cnt > 0:
             blockers.append(f"{table}.{column}={value} ({cnt})")
     if blockers:
@@ -669,7 +699,11 @@ def _scope_references(
     return references_found
 
 
-def _distinct_interface_counts(conn) -> dict[str, int]:
+def _distinct_interface_counts(
+    conn,
+    *,
+    device_ids: list[str] | set[str] | tuple[str, ...] | None = None,
+) -> dict[str, int]:
     """Count one interface identity per device for CMDB device summaries.
 
     Interface collectors may receive different vendor spellings for the same
@@ -677,11 +711,26 @@ def _distinct_interface_counts(conn) -> dict[str, int]:
     ``GigabitEthernet1/0/1``).  ``list_cmdb_interfaces`` already collapses
     those aliases with :func:`normalize_interface_name`; the device summary
     must use the same identity rule instead of counting raw table rows.
+
+    When ``device_ids`` is supplied, only those devices are queried (C-03),
+    avoiding full-table scans of ``interfaces``.
     """
+    scoped_ids: list[str] | None = None
+    if device_ids is not None:
+        scoped_ids = sorted({str(did or '').strip() for did in device_ids if str(did or '').strip()})
+        if not scoped_ids:
+            return {}
     try:
-        rows = conn.execute(
-            "SELECT device_id, interface_name FROM interfaces"
-        ).fetchall()
+        if scoped_ids is not None:
+            placeholders = ','.join('?' for _ in scoped_ids)
+            rows = conn.execute(
+                f"SELECT DISTINCT device_id, interface_name FROM interfaces WHERE device_id IN ({placeholders})",
+                tuple(scoped_ids),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT DISTINCT device_id, interface_name FROM interfaces"
+            ).fetchall()
     except Exception:
         return {}
 
@@ -782,7 +831,6 @@ def list_cmdb_devices(
     if 'device_role' in physical_asset_columns:
         role_sources.append('pa.device_role')
 
-    interface_counts = _distinct_interface_counts(conn)
     scope_clauses, scope_params = _build_device_asset_scope_sql(
         tenant_id=tenant_id,
         site_ids=site_ids,
@@ -852,6 +900,13 @@ def list_cmdb_devices(
     ).fetchall()
     from services.device_classification_service import is_server_device
 
+    candidate_device_ids = [
+        str(row['id'] if hasattr(row, 'keys') else row[0])
+        for row in rows
+        if (row['id'] if hasattr(row, 'keys') else row[0])
+    ]
+    interface_counts = _distinct_interface_counts(conn, device_ids=candidate_device_ids)
+
     items = []
     for row in rows:
         item = _row_to_dict(row)
@@ -897,7 +952,6 @@ def list_resource_search(
     canonical asset fields when the device has an asset record. Search values
     are always parameterized and secrets are intentionally excluded.
     """
-    interface_counts = _distinct_interface_counts(conn)
     q = (q or '').strip()
     search_field = search_field if search_field in {
         'all', 'hostname', 'asset_tag', 'serial_number', 'ip',
@@ -1027,6 +1081,12 @@ def list_resource_search(
         """,
         params + [page_size, offset],
     ).fetchall()
+    page_device_ids = [
+        str(row['device_id'] if hasattr(row, 'keys') else '')
+        for row in rows
+        if (row['device_id'] if hasattr(row, 'keys') else '')
+    ]
+    interface_counts = _distinct_interface_counts(conn, device_ids=page_device_ids)
     items = []
     for row in rows:
         item = _row_to_dict(row)
@@ -2736,7 +2796,7 @@ def get_site(conn, site_id: str) -> dict:
 def create_site(conn, *, site_code: str | None = None, site_name: str, country: str = '',
                 state_province: str = '', city: str = '', district: str = '', contact_name: str = '',
                 contact_phone: str = '', contact_email: str = '', timezone: str = 'Asia/Shanghai', address: str = '',
-                status: str = 'active', tenant_id: str = _DEFAULT_TENANT) -> dict:
+                status: str = 'active', tenant_id: str = _DEFAULT_TENANT, commit: bool = True) -> dict:
     site_id = _new_id('site')
     # Site codes are internal stable identifiers, not business data users need
     # to maintain.  Ignore any legacy request value and always generate the
@@ -2756,7 +2816,8 @@ def create_site(conn, *, site_code: str | None = None, site_name: str, country: 
          now, now),
     )
     _bump_cmdb_reference_versions(conn, reference_domain="sites")
-    conn.commit()
+    if commit:
+        conn.commit()
     logger.info(f"[CmdbService] Created site '{site_code}'")
     return get_site(conn, site_id)
 
@@ -2901,10 +2962,7 @@ def delete_site(conn, site_id: str, replacement_site_id: str = '') -> dict:
     blockers = []
     counts: dict[str, int] = {}
     for table, column in refs:
-        try:
-            count = _count_reference(conn, table, column, site_id)
-        except Exception:
-            count = 0
+        count = _safe_count_reference(conn, table, column, site_id)
         if count:
             key = f'{table}.{column}'
             counts[key] = count
@@ -2917,18 +2975,14 @@ def delete_site(conn, site_id: str, replacement_site_id: str = '') -> dict:
     legacy_rack_labels = [site_id, site.get('site_code') or '', site.get('site_name') or '']
     legacy_rack_labels = [label for label in legacy_rack_labels if label]
     legacy_rack_count = 0
-    if legacy_rack_labels:
+    if legacy_rack_labels and _table_column_exists(conn, 'racks', 'datacenter'):
         placeholders = ','.join('?' for _ in legacy_rack_labels)
-        try:
-            legacy_rack_count = conn.execute(
-                f"""SELECT COUNT(*) AS cnt FROM racks
-                    WHERE COALESCE(site_id, '') <> ?
-                      AND COALESCE(datacenter, '') IN ({placeholders})""",
-                [site_id, *legacy_rack_labels],
-            ).fetchone()['cnt']
-        except Exception:
-            # Minimal/legacy installations may not have the old column.
-            legacy_rack_count = 0
+        legacy_rack_count = conn.execute(
+            f"""SELECT COUNT(*) AS cnt FROM racks
+                WHERE COALESCE(site_id, '') <> ?
+                  AND COALESCE(datacenter, '') IN ({placeholders})""",
+            [site_id, *legacy_rack_labels],
+        ).fetchone()['cnt']
     if legacy_rack_count:
         counts['racks.datacenter'] = legacy_rack_count
         blockers.append(f'racks.datacenter={site.get("site_code") or site_id} ({legacy_rack_count})')
@@ -4426,6 +4480,40 @@ def list_vlans(conn, site_id: str = '', tenant_id: str = '', *, device_scoped: b
                 }
                 observation_max_times.setdefault(key[:2], []).append(aggregate['last_updated'])
 
+    arp_details_by_scope: dict[tuple[str, int], list] = {}
+    mac_details_by_scope: dict[tuple[str, int], list] = {}
+    arp_details_by_scope_device: dict[tuple[str, int], dict[str, list]] = {}
+    mac_details_by_scope_device: dict[tuple[str, int], dict[str, list]] = {}
+    if include_details and vlan_number_placeholders and site_placeholders:
+        for row in conn.execute(
+            f"""SELECT {site_expression} AS site_scope, a.vlan_id, a.device_id,
+                       a.ip_address, a.mac_address, a.interface_name, a.last_updated,
+                       d.hostname AS device_hostname, d.ip_address AS device_ip
+                FROM arp_table a
+                JOIN devices d ON d.id = a.device_id
+                WHERE a.vlan_id IN ({vlan_number_placeholders})
+                  AND {site_expression} IN ({site_placeholders})
+                ORDER BY a.ip_address, d.hostname""",
+            (*vlan_numbers, *scope_sites),
+        ).fetchall():
+            key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
+            arp_details_by_scope.setdefault(key, []).append(row)
+            arp_details_by_scope_device.setdefault(key, {}).setdefault(str(row['device_id']), []).append(row)
+        for row in conn.execute(
+            f"""SELECT {site_expression} AS site_scope, m.vlan_id, m.device_id,
+                       m.mac_address, m.interface_name, m.last_updated,
+                       d.hostname AS device_hostname, d.ip_address AS device_ip
+                FROM mac_table m
+                JOIN devices d ON d.id = m.device_id
+                WHERE m.vlan_id IN ({vlan_number_placeholders})
+                  AND {site_expression} IN ({site_placeholders})
+                ORDER BY m.mac_address, d.hostname""",
+            (*vlan_numbers, *scope_sites),
+        ).fetchall():
+            key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
+            mac_details_by_scope.setdefault(key, []).append(row)
+            mac_details_by_scope_device.setdefault(key, {}).setdefault(str(row['device_id']), []).append(row)
+
     bindings_by_vlan_scope: dict[tuple[int, str], list] = {}
     if vlan_number_placeholders and site_placeholders:
         binding_rows = conn.execute(
@@ -4540,16 +4628,7 @@ def list_vlans(conn, site_id: str = '', tenant_id: str = '', *, device_scoped: b
         endpoint_details: list[dict] = []
         if include_details:
             endpoint_keys: set[tuple[str, str, str, str]] = set()
-            endpoint_scope, endpoint_scope_params = _device_site_predicate('d', scope_site)
-            arp_rows = conn.execute(
-                f"""SELECT a.ip_address, a.mac_address, a.interface_name, a.vlan_id,
-                          a.last_updated, d.hostname AS device_hostname, d.ip_address AS device_ip
-                   FROM arp_table a
-                   JOIN devices d ON d.id = a.device_id
-                   WHERE a.vlan_id = ? AND {endpoint_scope}
-                   ORDER BY a.ip_address, d.hostname""",
-                (vlan_number, *endpoint_scope_params),
-            ).fetchall()
+            arp_rows = arp_details_by_scope.get((scope_site, vlan_number), [])
             for observation in arp_rows:
                 key = (
                     'arp', str(observation['ip_address'] or ''),
@@ -4569,15 +4648,7 @@ def list_vlans(conn, site_id: str = '', tenant_id: str = '', *, device_scoped: b
                     'last_updated': observation['last_updated'],
                 })
 
-            mac_rows = conn.execute(
-                f"""SELECT m.mac_address, m.interface_name, m.vlan_id,
-                          m.last_updated, d.hostname AS device_hostname, d.ip_address AS device_ip
-                   FROM mac_table m
-                   JOIN devices d ON d.id = m.device_id
-                   WHERE m.vlan_id = ? AND {endpoint_scope}
-                   ORDER BY m.mac_address, d.hostname""",
-                (vlan_number, *endpoint_scope_params),
-            ).fetchall()
+            mac_rows = mac_details_by_scope.get((scope_site, vlan_number), [])
             for observation in mac_rows:
                 key = (
                     'mac', '', str(observation['mac_address'] or ''),
@@ -4624,6 +4695,8 @@ def list_vlans(conn, site_id: str = '', tenant_id: str = '', *, device_scoped: b
         include_details=include_details,
         preloaded={
             'interfaces_by_site': interfaces_by_site,
+            'arp_details_by_scope': arp_details_by_scope_device if include_details else None,
+            'mac_details_by_scope': mac_details_by_scope_device if include_details else None,
         },
     ) if device_scoped else result
     if asset_type:
@@ -4922,7 +4995,21 @@ def _expand_vlan_rows_by_device(
     observations_by_scope: dict[tuple[str, int], dict[str, dict]] = {}
     arp_by_scope_device: dict[tuple[str, int], dict[str, dict]] = {}
     mac_by_scope_device: dict[tuple[str, int], dict[str, dict]] = {}
-    if not include_details and vlan_numbers and scope_sites:
+    arp_details_by_scope: dict[tuple[str, int], dict[str, list]] = (
+        preloaded.get('arp_details_by_scope')
+        if preloaded.get('arp_details_by_scope') is not None
+        else {}
+    )
+    mac_details_by_scope: dict[tuple[str, int], dict[str, list]] = (
+        preloaded.get('mac_details_by_scope')
+        if preloaded.get('mac_details_by_scope') is not None
+        else {}
+    )
+    has_preloaded_details = (
+        preloaded.get('arp_details_by_scope') is not None
+        and preloaded.get('mac_details_by_scope') is not None
+    )
+    if vlan_numbers and scope_sites:
         observation_rows = conn.execute(
             f"""SELECT {site_expression} AS site_scope, o.device_id, o.vlan_id,
                        o.vlan_name, o.vlan_status, o.observed_at, o.generation
@@ -4938,23 +5025,50 @@ def _expand_vlan_rows_by_device(
             key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
             observations_by_scope.setdefault(key, {})[str(row['device_id'])] = dict(row)
 
-        for table, target in (('arp_table', arp_by_scope_device), ('mac_table', mac_by_scope_device)):
-            aggregate_rows = conn.execute(
-                f"""SELECT {site_expression} AS site_scope, x.vlan_id, x.device_id,
-                           COUNT(*) AS count, MAX(x.last_updated) AS last_updated
-                    FROM {table} x
-                    JOIN devices d ON d.id = x.device_id
-                    WHERE x.vlan_id IN ({vlan_number_placeholders})
-                      AND {site_expression} IN ({site_placeholders})
-                    GROUP BY {site_expression}, x.vlan_id, x.device_id""",
-                (*vlan_numbers, *scope_sites),
-            ).fetchall()
-            for row in aggregate_rows:
-                key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
-                target.setdefault(key, {})[str(row['device_id'])] = {
-                    'count': int(row['count'] or 0),
-                    'last_updated': row['last_updated'],
-                }
+        if include_details:
+            if not has_preloaded_details:
+                for row in conn.execute(
+                    f"""SELECT {site_expression} AS site_scope, a.vlan_id, a.device_id,
+                               a.ip_address, a.mac_address, a.interface_name, a.last_updated,
+                               d.hostname AS device_hostname, d.ip_address AS device_ip
+                        FROM arp_table a JOIN devices d ON d.id = a.device_id
+                        WHERE a.vlan_id IN ({vlan_number_placeholders})
+                          AND {site_expression} IN ({site_placeholders})
+                        ORDER BY a.ip_address, d.hostname""",
+                    (*vlan_numbers, *scope_sites),
+                ).fetchall():
+                    key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
+                    arp_details_by_scope.setdefault(key, {}).setdefault(str(row['device_id']), []).append(row)
+                for row in conn.execute(
+                    f"""SELECT {site_expression} AS site_scope, m.vlan_id, m.device_id,
+                               m.mac_address, m.interface_name, m.last_updated,
+                               d.hostname AS device_hostname, d.ip_address AS device_ip
+                        FROM mac_table m JOIN devices d ON d.id = m.device_id
+                        WHERE m.vlan_id IN ({vlan_number_placeholders})
+                          AND {site_expression} IN ({site_placeholders})
+                        ORDER BY m.mac_address, d.hostname""",
+                    (*vlan_numbers, *scope_sites),
+                ).fetchall():
+                    key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
+                    mac_details_by_scope.setdefault(key, {}).setdefault(str(row['device_id']), []).append(row)
+        else:
+            for table, target in (('arp_table', arp_by_scope_device), ('mac_table', mac_by_scope_device)):
+                aggregate_rows = conn.execute(
+                    f"""SELECT {site_expression} AS site_scope, x.vlan_id, x.device_id,
+                               COUNT(*) AS count, MAX(x.last_updated) AS last_updated
+                        FROM {table} x
+                        JOIN devices d ON d.id = x.device_id
+                        WHERE x.vlan_id IN ({vlan_number_placeholders})
+                          AND {site_expression} IN ({site_placeholders})
+                        GROUP BY {site_expression}, x.vlan_id, x.device_id""",
+                    (*vlan_numbers, *scope_sites),
+                ).fetchall()
+                for row in aggregate_rows:
+                    key = (str(row['site_scope'] or ''), int(row['vlan_id'] or 0))
+                    target.setdefault(key, {})[str(row['device_id'])] = {
+                        'count': int(row['count'] or 0),
+                        'last_updated': row['last_updated'],
+                    }
 
     if not device_interfaces_by_site and scope_sites:
         interface_rows = conn.execute(
@@ -5014,45 +5128,15 @@ def _expand_vlan_rows_by_device(
             for row in device_interfaces:
                 rows_by_device.setdefault(str(row['device_id'] or ''), []).append(row)
             device_interfaces_by_site_and_device[scope_site] = rows_by_device
-        if include_details:
-            vlan_observations = conn.execute(
-                f"""SELECT o.device_id, o.vlan_name, o.vlan_status,
-                          o.observed_at, o.generation
-                   FROM cmdb_device_vlan_observations o
-                   JOIN cmdb_collection_snapshots s ON s.device_id = o.device_id
-                        AND s.domain = 'vlan_inventory' AND s.successful_generation = o.generation
-                   JOIN devices d ON d.id = o.device_id
-                   WHERE o.vlan_id = ? AND {device_scope}""",
-                (vlan_number, *device_scope_params),
-            ).fetchall()
-        else:
-            vlan_observations = list(observations_by_scope.get((scope_site, vlan_number), {}).values())
+        vlan_observations = list(observations_by_scope.get((scope_site, vlan_number), {}).values())
         vlan_observations_by_device = {
             str(row['device_id']): row for row in vlan_observations
         }
-        arp_rows_by_device: dict[str, list] = {}
-        mac_rows_by_device: dict[str, list] = {}
         arp_summaries = arp_by_scope_device.get((scope_site, vlan_number), {})
         mac_summaries = mac_by_scope_device.get((scope_site, vlan_number), {})
         if include_details:
-            for row in conn.execute(
-                f"""SELECT a.device_id, a.ip_address, a.mac_address, a.interface_name, a.last_updated,
-                          d.hostname AS device_hostname, d.ip_address AS device_ip
-                   FROM arp_table a JOIN devices d ON d.id = a.device_id
-                   WHERE a.vlan_id = ? AND {device_scope}
-                   ORDER BY a.ip_address, d.hostname""",
-                (vlan_number, *device_scope_params),
-            ).fetchall():
-                arp_rows_by_device.setdefault(str(row['device_id']), []).append(row)
-            for row in conn.execute(
-                f"""SELECT m.device_id, m.mac_address, m.interface_name, m.last_updated,
-                          d.hostname AS device_hostname, d.ip_address AS device_ip
-                   FROM mac_table m JOIN devices d ON d.id = m.device_id
-                   WHERE m.vlan_id = ? AND {device_scope}
-                   ORDER BY m.mac_address, d.hostname""",
-                (vlan_number, *device_scope_params),
-            ).fetchall():
-                mac_rows_by_device.setdefault(str(row['device_id']), []).append(row)
+            arp_rows_by_device = arp_details_by_scope.get((scope_site, vlan_number), {})
+            mac_rows_by_device = mac_details_by_scope.get((scope_site, vlan_number), {})
         else:
             arp_rows_by_device = {device_id: [] for device_id in arp_summaries}
             mac_rows_by_device = {device_id: [] for device_id in mac_summaries}
@@ -5364,10 +5448,7 @@ def delete_vlan(conn, vlan_pk: str) -> None:
             f"vlan_business_bindings.site_id={site_scope},vlan_id={vlan.get('vlan_id')} ({binding_count})"
         )
 
-    try:
-        access_cnt = _count_reference(conn, 'interfaces', 'access_vlan', str(vlan.get('vlan_id')))
-    except Exception:
-        access_cnt = 0
+    access_cnt = _safe_count_reference(conn, 'interfaces', 'access_vlan', str(vlan.get('vlan_id')))
     if access_cnt > 0:
         raise ValueError(
             f"Cannot delete VLAN: interfaces.access_vlan={vlan.get('vlan_id')} ({access_cnt})"
