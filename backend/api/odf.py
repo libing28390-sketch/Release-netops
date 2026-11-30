@@ -186,6 +186,18 @@ def api_lookup_odf_devices(
 def api_lookup_odf_device_interfaces(device_id: str, user=require_role("Viewer")):
     conn = get_db_connection()
     try:
+        row = conn.execute(
+            """SELECT d.id AS device_id, d.asset_id, d.device_group_id,
+                      COALESCE(NULLIF(s.tenant_id, ''), NULLIF(d.tenant_id, ''), '') AS site_tenant_id,
+                      COALESCE(NULLIF(s.id, ''), NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS site_id
+                 FROM devices d
+                 LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                 LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
+                WHERE d.id = ?""",
+            (str(device_id or "").strip(),),
+        ).fetchone()
+        if row is not None:
+            rack_scope_service.enforce_loaded_resource(user, dict(row), "rack", "view", conn=conn)
         items = odf_service.lookup_device_interfaces(conn, device_id)
         return {"success": True, "data": items, "message": ""}
     finally:

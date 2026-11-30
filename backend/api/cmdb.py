@@ -53,8 +53,17 @@ def _begin_cmdb_read_snapshot(conn) -> None:
     conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
 
 
-def _find_active_cmdb_interface_job(conn):
-    """Reuse only an active task that explicitly owns the CMDB CLI scope."""
+def _cmdb_sync_auth_scope(scope) -> dict:
+    """Serialize an effective RackScope into a deterministic job scope signature."""
+    return {
+        "tenant_id": scope.tenant_id,
+        "site_ids": sorted(scope.site_ids) if scope.site_ids is not None else None,
+        "device_group_ids": sorted(scope.device_group_ids) if scope.device_group_ids is not None else None,
+    }
+
+
+def _find_active_cmdb_interface_job(conn, auth_scope: dict | None = None):
+    """Reuse only an active task that explicitly owns the same CMDB CLI auth scope."""
     rows = conn.execute(
         """SELECT id, scope_json FROM jobs
            WHERE job_type = 'interface_collection'
@@ -66,8 +75,11 @@ def _find_active_cmdb_interface_job(conn):
             scope = json.loads(candidate["scope_json"] or "{}")
         except (TypeError, ValueError):
             continue
-        if isinstance(scope, dict) and scope.get("cmdb_cli_only") is True:
-            return candidate
+        if not isinstance(scope, dict) or scope.get("cmdb_cli_only") is not True:
+            continue
+        if auth_scope is not None and scope.get("auth_scope") != auth_scope:
+            continue
+        return candidate
     return None
 
 
@@ -318,6 +330,99 @@ def _attach_asset_tags(conn, items: list[dict]) -> None:
         item["tags"] = tag_map.get(str(item.get("device_id") or ""), [])
 
 
+# Explicit allowlist for read-only CMDB asset inventory & export payloads.
+# Raw secrets (passwords, snmp_community), Vault paths, and internal credential
+# references are deliberately excluded; callers receive boolean status flags.
+_CMDB_PUBLIC_ASSET_FIELDS = frozenset({
+    "id", "device_id", "asset_type", "asset_tag", "serial_number", "serial_number_source",
+    "vendor", "model", "hostname", "site_id", "site_name", "site_code",
+    "rack", "rack_unit", "rack_id", "rack_position", "rack_mount_kind",
+    "rack_height_u", "rack_placement_status", "rack_placement_source",
+    "rack_dimension_status", "rack_location_note", "rack_model_key",
+    "u_height", "planned_start_u", "management_ip", "business_ip",
+    "device_role", "vlan", "uplink_switch", "uplink_port", "status",
+    "online_status", "lifecycle_status", "onboarding_status", "asset_origin",
+    "purchase_date", "warranty_expiry", "department", "notes", "platform",
+    "connection_method", "username", "normal_username", "admin_username",
+    "ssh_algorithm_profile", "snmp_port", "management_port",
+    "device_category", "function", "zone", "snmp_collection_enabled",
+    "power_watts", "is_managed", "takeover_error",
+    "password_set", "normal_password_set", "admin_password_set",
+    "enable_password_set", "snmp_community_set",
+    "credential_bound", "admin_credential_bound", "snmp_credential_bound",
+    "created_at", "updated_at", "tags",
+})
+
+
+def _sanitize_cmdb_asset_item(raw: dict) -> dict:
+    """Project a CMDB asset row into an explicit non-secret DTO."""
+    source = dict(raw)
+    source["password_set"] = bool(source.get("password"))
+    source["normal_password_set"] = bool(source.get("normal_password"))
+    source["admin_password_set"] = bool(source.get("admin_password"))
+    source["enable_password_set"] = bool(source.get("enable_password"))
+    source["snmp_community_set"] = bool(
+        source.get("snmp_community") or source.get("snmp_credential_id")
+    )
+    source["credential_bound"] = bool(source.get("credential_id"))
+    source["admin_credential_bound"] = bool(source.get("admin_credential_id"))
+    source["snmp_credential_bound"] = bool(source.get("snmp_credential_id"))
+    return {
+        key: source[key]
+        for key in _CMDB_PUBLIC_ASSET_FIELDS
+        if key in source
+    }
+
+
+def _cmdb_asset_scope_clauses(
+    conn,
+    user,
+    *,
+    action: str = "view",
+    asset_alias: str = "pa",
+) -> tuple[list[str], list[object], object]:
+    """Build SQL tenant/site/device-group scope predicates for physical_assets."""
+    from services.rack_scope_service import RackScope, allowed_resource_scope
+
+    if not isinstance(user, dict):
+        return [], [], RackScope()
+
+    scope = allowed_resource_scope(conn, user, "asset", action)
+    clauses: list[str] = []
+    params: list[object] = []
+    object_predicates: list[str] = []
+    object_params: list[object] = []
+    if scope.site_ids is not None and scope.site_ids:
+        placeholders = ",".join("?" for _ in scope.site_ids)
+        object_predicates.append(f"{asset_alias}.site_id IN ({placeholders})")
+        object_params.extend(scope.site_ids)
+    if scope.device_group_ids is not None and scope.device_group_ids:
+        placeholders = ",".join("?" for _ in scope.device_group_ids)
+        object_predicates.append(
+            f"""EXISTS (
+                   SELECT 1 FROM devices cmdb_scope_dev
+                    WHERE cmdb_scope_dev.asset_id = {asset_alias}.id
+                      AND cmdb_scope_dev.device_group_id IN ({placeholders})
+               )"""
+        )
+        object_params.extend(scope.device_group_ids)
+    if scope.site_ids is not None or scope.device_group_ids is not None:
+        if not object_predicates:
+            return ["1 = 0"], [], scope
+        clauses.append("(" + " OR ".join(object_predicates) + ")")
+        params.extend(object_params)
+    if scope.tenant_id:
+        clauses.append(
+            f"""EXISTS (
+                   SELECT 1 FROM sites cmdb_scope_site
+                    WHERE cmdb_scope_site.id = {asset_alias}.site_id
+                      AND cmdb_scope_site.tenant_id = ?
+               )"""
+        )
+        params.append(scope.tenant_id)
+    return clauses, params, scope
+
+
 @router.get("/cmdb/assets/tree")
 def api_cmdb_asset_tree(_user=require_role("Viewer")):
     """Return the canonical CMDB asset tree source.
@@ -328,6 +433,8 @@ def api_cmdb_asset_tree(_user=require_role("Viewer")):
     """
     conn = get_db_connection()
     try:
+        scope_clauses, scope_params, _ = _cmdb_asset_scope_clauses(conn, _user, action="view", asset_alias="pa")
+        where_sql = f"WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
         rows = conn.execute(
             f"""SELECT
                     COALESCE(NULLIF(pa.site_id, ''), 'unassigned') AS site_id,
@@ -341,10 +448,12 @@ def api_cmdb_asset_tree(_user=require_role("Viewer")):
                 FROM physical_assets pa
                 LEFT JOIN sites s ON s.id = pa.site_id
                 LEFT JOIN devices d ON d.asset_id = pa.id
+                {where_sql}
                 GROUP BY pa.site_id, s.site_name, s.site_code,
                          pa.asset_type, pa.device_category, pa.device_role,
                          pa.status, d.status
-                ORDER BY site_name, asset_type, device_category, device_role, online_status"""
+                ORDER BY site_name, asset_type, device_category, device_role, online_status""",
+            tuple(scope_params),
         ).fetchall()
         return {"success": True, "data": {"items": [dict(row) for row in rows]}, "message": ""}
     finally:
@@ -370,6 +479,9 @@ def api_cmdb_assets(
     try:
         conditions: list[str] = []
         params: list[object] = []
+        scope_clauses, scope_params, _ = _cmdb_asset_scope_clauses(conn, _user, action="view", asset_alias="pa")
+        conditions.extend(scope_clauses)
+        params.extend(scope_params)
         if site_id:
             conditions.append("pa.site_id = ?")
             params.append(site_id)
@@ -426,14 +538,7 @@ def api_cmdb_assets(
                 LIMIT ? OFFSET ?""",
             params + [page_size, offset],
         ).fetchall()
-        items = []
-        for row in rows:
-            item = dict(row)
-            for sensitive in ("password", "normal_password", "admin_password", "enable_password"):
-                if sensitive in item:
-                    item[f"{sensitive}_set"] = bool(item.get(sensitive))
-                    item[sensitive] = ""
-            items.append(item)
+        items = [_sanitize_cmdb_asset_item(dict(row)) for row in rows]
         _attach_asset_tags(conn, items)
         return {
             "success": True,
@@ -471,6 +576,9 @@ def api_cmdb_resources(
     """Search the complete device resource population read-only."""
     conn = get_db_connection()
     try:
+        from services.rack_scope_service import allowed_resource_scope
+
+        scope = allowed_resource_scope(conn, _user, "asset", "view") if isinstance(_user, dict) else None
         result = cmdb_service.list_resource_search(
             conn,
             q=q,
@@ -487,6 +595,9 @@ def api_cmdb_resources(
             tag_match_all=tag_match_all,
             page=page,
             page_size=page_size,
+            tenant_id=scope.tenant_id if scope else None,
+            site_ids=scope.site_ids if scope else None,
+            device_group_ids=scope.device_group_ids if scope else None,
         )
         _attach_asset_tags(conn, result['items'])
         return {"success": True, "data": result, "message": ""}
@@ -516,14 +627,18 @@ def _cmdb_interface_resource_scope(conn, user, action: str) -> tuple[str | None,
     """Resolve the caller's tenant/site scope for interface inventory access."""
     if not isinstance(user, dict):
         raise HTTPException(status_code=401, detail="Authentication required")
-    if user.get("role") == "Administrator":
-        return None, None
 
     from services.rack_scope_service import allowed_resource_scope
 
     scope = allowed_resource_scope(conn, user, "asset", action)
-    if scope.site_ids == ():
-        raise HTTPException(status_code=403, detail="Insufficient permission for the interface scope")
+    if scope.site_ids == () and not scope.device_group_ids:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "RESOURCE_SCOPE_DENIED",
+                "message": "Insufficient permission for the interface scope",
+            },
+        )
     return scope.tenant_id, scope.site_ids
 
 
@@ -551,13 +666,128 @@ def _enforce_cmdb_device_scope(conn, user, device_id: str, action: str) -> None:
     enforce_loaded_resource(user, dict(row), "asset", action)
 
 
+def _enforce_cmdb_interface_job_scope(conn, user, job: dict) -> None:
+    """Ensure a caller can only read CMDB interface jobs strictly within their scope."""
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    from core.rbac import is_global_administrator
+    from services.rack_scope_service import allowed_resource_scope
+
+    if is_global_administrator(user):
+        return
+
+    viewer_scope = allowed_resource_scope(conn, user, "asset", "view")
+    if viewer_scope.site_ids == () and not viewer_scope.device_group_ids:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "RESOURCE_SCOPE_DENIED",
+                "message": "Insufficient permission for this interface collection job",
+            },
+        )
+
+    try:
+        parsed_scope = json.loads(job.get("scope_json") or "{}")
+    except (TypeError, ValueError):
+        parsed_scope = {}
+    auth_scope = parsed_scope.get("auth_scope") if isinstance(parsed_scope, dict) else None
+
+    if isinstance(auth_scope, dict):
+        job_tenant = auth_scope.get("tenant_id")
+        if viewer_scope.tenant_id and job_tenant != viewer_scope.tenant_id:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "RESOURCE_SCOPE_DENIED",
+                    "message": "Insufficient permission for this interface collection job",
+                },
+            )
+        job_sites = auth_scope.get("site_ids")
+        job_groups = auth_scope.get("device_group_ids")
+        if viewer_scope.site_ids is not None:
+            if job_sites is None or not set(job_sites).issubset(set(viewer_scope.site_ids)):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "RESOURCE_SCOPE_DENIED",
+                        "message": "Insufficient permission for this interface collection job",
+                    },
+                )
+        if viewer_scope.device_group_ids is not None:
+            if job_groups is None or not set(job_groups).issubset(set(viewer_scope.device_group_ids)):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "RESOURCE_SCOPE_DENIED",
+                        "message": "Insufficient permission for this interface collection job",
+                    },
+                )
+
+    # Defense-in-depth (and legacy jobs without auth_scope): reject if any
+    # target in job_targets falls outside the viewer's current scope.
+    scope_clauses, scope_params = cmdb_service._build_device_asset_scope_sql(
+        tenant_id=viewer_scope.tenant_id,
+        site_ids=viewer_scope.site_ids,
+        device_group_ids=viewer_scope.device_group_ids,
+        site_expr="COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(jt.site_id, ''))",
+    )
+    if scope_clauses:
+        total_targets_row = conn.execute(
+            "SELECT COUNT(*) FROM job_targets WHERE job_id = ?",
+            (job["id"],),
+        ).fetchone()
+        total_targets = int(total_targets_row[0] or 0) if total_targets_row else 0
+        if total_targets == 0 and not isinstance(auth_scope, dict):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "RESOURCE_SCOPE_DENIED",
+                    "message": "Insufficient permission for this interface collection job",
+                },
+            )
+        visible_targets_row = conn.execute(
+            f"""SELECT COUNT(*)
+                  FROM job_targets jt
+                  LEFT JOIN devices d
+                    ON jt.target_type = 'device' AND d.id = jt.target_id
+                  LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                  LEFT JOIN sites s
+                    ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(jt.site_id, ''))
+                 WHERE jt.job_id = ?
+                   AND {' AND '.join(scope_clauses)}""",
+            (job["id"], *scope_params),
+        ).fetchone()
+        visible_targets = int(visible_targets_row[0] or 0) if visible_targets_row else 0
+        if visible_targets != total_targets:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "RESOURCE_SCOPE_DENIED",
+                    "message": "Insufficient permission for this interface collection job",
+                },
+            )
+
+
 # ─── Network CMDB Skeleton ──────────────────────────
 
 @router.get("/cmdb/devices")
 def api_list_cmdb_devices(_user=require_role("Viewer")):
     conn = get_db_connection()
     try:
-        return {"success": True, "data": cmdb_service.list_cmdb_devices(conn), "message": ""}
+        from services.rack_scope_service import allowed_resource_scope
+
+        scope = allowed_resource_scope(conn, _user, "asset", "view") if isinstance(_user, dict) else None
+        return {
+            "success": True,
+            "data": cmdb_service.list_cmdb_devices(
+                conn,
+                tenant_id=scope.tenant_id if scope else None,
+                site_ids=scope.site_ids if scope else None,
+                device_group_ids=scope.device_group_ids if scope else None,
+            ),
+            "message": "",
+        }
     finally:
         conn.close()
 
@@ -702,10 +932,22 @@ def api_trigger_cmdb_interface_sync(
     background_tasks: BackgroundTasks,
     user=require_role("Operator"),
 ):
-    """Queue interface collection for online network devices only."""
+    """Queue interface collection for online network devices within the caller's scope."""
+    from services.rack_scope_service import allowed_resource_scope
+
     conn = get_db_connection()
     try:
-        active = _find_active_cmdb_interface_job(conn)
+        scope = allowed_resource_scope(conn, user, "asset", "update")
+        if scope.site_ids == () and not scope.device_group_ids:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "RESOURCE_SCOPE_DENIED",
+                    "message": "Insufficient permission for interface collection scope",
+                },
+            )
+        caller_auth_scope = _cmdb_sync_auth_scope(scope)
+        active = _find_active_cmdb_interface_job(conn, caller_auth_scope)
         if active:
             job = job_service.get_job(
                 active['id'], conn=conn,
@@ -717,16 +959,26 @@ def api_trigger_cmdb_interface_sync(
                 "message": "接口采集任务正在执行中",
             }
 
+        scope_clauses, scope_params = cmdb_service._build_device_asset_scope_sql(
+            tenant_id=scope.tenant_id,
+            site_ids=scope.site_ids,
+            device_group_ids=scope.device_group_ids,
+        )
+        where_clauses = ["d.status = 'online'", *scope_clauses]
         devices = conn.execute(
-            """SELECT d.id, d.site_id, d.vendor, d.status,
-                      COALESCE(NULLIF(pa.asset_type, ''), 'network_device') AS canonical_asset_type,
-                      COALESCE(NULLIF(d.device_category, ''), NULLIF(pa.device_category, ''), '') AS canonical_device_category,
-                      COALESCE(NULLIF(d.platform, ''), NULLIF(pa.platform, ''), '') AS canonical_platform,
-                      COALESCE(NULLIF(d.role, ''), NULLIF(pa.device_role, ''), '') AS canonical_role
-               FROM devices d
-               LEFT JOIN physical_assets pa ON pa.id = d.asset_id
-               WHERE d.status = 'online'
-               ORDER BY d.hostname, d.ip_address"""
+            f"""SELECT d.id,
+                       COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS site_id,
+                       d.vendor, d.status,
+                       COALESCE(NULLIF(pa.asset_type, ''), 'network_device') AS canonical_asset_type,
+                       COALESCE(NULLIF(d.device_category, ''), NULLIF(pa.device_category, ''), '') AS canonical_device_category,
+                       COALESCE(NULLIF(d.platform, ''), NULLIF(pa.platform, ''), '') AS canonical_platform,
+                       COALESCE(NULLIF(d.role, ''), NULLIF(pa.device_role, ''), '') AS canonical_role
+                FROM devices d
+                LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY d.hostname, d.ip_address""",
+            tuple(scope_params),
         ).fetchall()
     finally:
         conn.close()
@@ -767,6 +1019,7 @@ def api_trigger_cmdb_interface_sync(
             "cmdb_cli_only": True,
             "site_concurrency": 2,
             "vendor_concurrency": 4,
+            "auth_scope": caller_auth_scope,
         },
     )
     background_tasks.add_task(run_job, job['id'])
@@ -789,16 +1042,22 @@ def api_trigger_cmdb_interface_sync(
 @router.get("/cmdb/interfaces/sync/{job_id}")
 def api_get_cmdb_interface_sync(job_id: str, _user=require_role("Viewer")):
     """Return durable device-level progress and failure details for the UI."""
+    conn = get_db_connection()
     try:
-        job = job_service.get_job(
-            job_id,
-            target_statuses={'queued', 'running', 'failed', 'timeout'}, target_limit=100,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if job.get('job_type') != 'interface_collection':
-        raise HTTPException(status_code=404, detail="接口采集任务不存在")
-    return {"success": True, "data": job, "message": ""}
+        try:
+            job = job_service.get_job(
+                job_id,
+                conn=conn,
+                target_statuses={'queued', 'running', 'failed', 'timeout'}, target_limit=100,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if job.get('job_type') != 'interface_collection':
+            raise HTTPException(status_code=404, detail="接口采集任务不存在")
+        _enforce_cmdb_interface_job_scope(conn, _user, job)
+        return {"success": True, "data": job, "message": ""}
+    finally:
+        conn.close()
 
 
 @router.get("/cmdb/data-quality/field-authority")

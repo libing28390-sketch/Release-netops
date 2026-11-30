@@ -702,7 +702,48 @@ def _distinct_interface_counts(conn) -> dict[str, int]:
 # CMDB Network Skeleton
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-def list_cmdb_devices(conn) -> list[dict]:
+def _build_device_asset_scope_sql(
+    *,
+    tenant_id: str | None = None,
+    site_ids: tuple[str, ...] | None = None,
+    device_group_ids: tuple[str, ...] | None = None,
+    site_expr: str = "COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))",
+    device_alias: str = 'd',
+    site_alias: str = 's',
+) -> tuple[list[str], list[object]]:
+    """Build fail-closed SQL scope clauses for device/asset-joined queries."""
+    clauses: list[str] = []
+    params: list[object] = []
+    object_predicates: list[str] = []
+    object_params: list[object] = []
+    if site_ids is not None and site_ids:
+        placeholders = ','.join('?' for _ in site_ids)
+        object_predicates.append(f"{site_expr} IN ({placeholders})")
+        object_params.extend(site_ids)
+    if device_group_ids is not None and device_group_ids:
+        placeholders = ','.join('?' for _ in device_group_ids)
+        object_predicates.append(f"{device_alias}.device_group_id IN ({placeholders})")
+        object_params.extend(device_group_ids)
+    if site_ids is not None or device_group_ids is not None:
+        if not object_predicates:
+            return ['1 = 0'], []
+        clauses.append('(' + ' OR '.join(object_predicates) + ')')
+        params.extend(object_params)
+    if tenant_id:
+        clauses.append(
+            f"COALESCE(NULLIF({site_alias}.tenant_id, ''), NULLIF({device_alias}.tenant_id, '')) = ?"
+        )
+        params.append(tenant_id)
+    return clauses, params
+
+
+def list_cmdb_devices(
+    conn,
+    *,
+    tenant_id: str | None = None,
+    site_ids: tuple[str, ...] | None = None,
+    device_group_ids: tuple[str, ...] | None = None,
+) -> list[dict]:
     """Return network devices as CMDB skeleton nodes with relationship counts."""
     # A few older/read-only database shapes do not expose the full physical
     # asset metadata set. Probe the available columns so optional classification
@@ -742,6 +783,12 @@ def list_cmdb_devices(conn) -> list[dict]:
         role_sources.append('pa.device_role')
 
     interface_counts = _distinct_interface_counts(conn)
+    scope_clauses, scope_params = _build_device_asset_scope_sql(
+        tenant_id=tenant_id,
+        site_ids=site_ids,
+        device_group_ids=device_group_ids,
+    )
+    where_sql = f"WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
     rows = conn.execute(
         f"""
         SELECT
@@ -798,8 +845,10 @@ def list_cmdb_devices(conn) -> list[dict]:
         LEFT JOIN racks r_legacy ON NULLIF(pa.rack, '') IS NOT NULL
             AND r_legacy.site_id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
             AND (r_legacy.rack_code = pa.rack OR r_legacy.rack_name = pa.rack OR r_legacy.name = pa.rack)
+        {where_sql}
         ORDER BY COALESCE(d.hostname, ''), COALESCE(d.ip_address, '')
-        """
+        """,
+        tuple(scope_params),
     ).fetchall()
     from services.device_classification_service import is_server_device
 
@@ -838,6 +887,9 @@ def list_resource_search(
     tag_match_all: bool = True,
     page: int = 1,
     page_size: int = 50,
+    tenant_id: str | None = None,
+    site_ids: tuple[str, ...] | None = None,
+    device_group_ids: tuple[str, ...] | None = None,
 ) -> dict:
     """Search all technical resources without duplicating the asset model.
 
@@ -880,6 +932,14 @@ def list_resource_search(
 
     conditions: list[str] = []
     params: list[object] = []
+    scope_clauses, scope_params = _build_device_asset_scope_sql(
+        tenant_id=tenant_id,
+        site_ids=site_ids,
+        device_group_ids=device_group_ids,
+        site_expr=site_expr,
+    )
+    conditions.extend(scope_clauses)
+    params.extend(scope_params)
     if site_id:
         conditions.append(f"{site_expr} = ?")
         params.append(site_id)
