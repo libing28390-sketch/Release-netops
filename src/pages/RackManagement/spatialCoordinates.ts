@@ -386,3 +386,84 @@ export function detectSpatialCollisions2D(
 
   return collisions;
 }
+
+export interface Spatial3DOverrideRackPose {
+  position: [number, number, number];
+  facing: 1 | -1;
+  rotationY: number;
+  mountSurface: MountSurface;
+  zBottomM: number;
+}
+
+export interface Spatial3DOverrideEquipment {
+  id: string;
+  kind: 'crac' | 'pdu' | 'ups' | 'column' | 'odf';
+  label: string;
+  position: [number, number, number];
+  width: number;
+  depth: number;
+  height: number;
+  rotationY: number;
+}
+
+export interface Spatial3DOverrides {
+  rackPosById: Record<string, Spatial3DOverrideRackPose>;
+  equipmentItems: Spatial3DOverrideEquipment[];
+}
+
+/**
+ * Derive centered Three.js 3D rack poses and room equipment items from a saved 2D spatial layout.
+ * Preserves z_m vertical elevation (pillar/wall mounted racks) relative to floor Y=0.
+ */
+export function buildSpatial3DOverrides(layout: SpatialPlanLayout | null | undefined): Spatial3DOverrides {
+  const rackPosById: Record<string, Spatial3DOverrideRackPose> = {};
+  const equipmentItems: Spatial3DOverrideEquipment[] = [];
+  if (!layout || !layout.plan || !Array.isArray(layout.items)) {
+    return { rackPosById, equipmentItems };
+  }
+
+  const originX = Number.isFinite(layout.plan.origin_x_m) ? layout.plan.origin_x_m : 0;
+  const originY = Number.isFinite(layout.plan.origin_y_m) ? layout.plan.origin_y_m : 0;
+  const centerX = originX + (layout.plan.width_m > 0 ? layout.plan.width_m / 2 : 0);
+  const centerZ = originY + (layout.plan.depth_m > 0 ? layout.plan.depth_m / 2 : 0);
+
+  for (const item of layout.items) {
+    const pose = spatialItemTo3D(item);
+    const centeredX = normalizeZero(pose.x - centerX);
+    const centeredZ = normalizeZero(pose.z - centerZ);
+    const facing: 1 | -1 = Math.cos(pose.rotation_y_rad) >= 0 ? 1 : -1;
+
+    if (item.item_type === 'rack' && item.rack_id) {
+      // Three.js rack fleet placements use floor-bottom Y (0 for floor racks, z_m for elevated wall/pillar racks).
+      rackPosById[item.rack_id] = {
+        position: [centeredX, normalizeZero(item.z_m), centeredZ],
+        facing,
+        rotationY: pose.rotation_y_rad,
+        mountSurface: item.mount_surface,
+        zBottomM: normalizeZero(item.z_m),
+      };
+      continue;
+    }
+
+    if (
+      item.item_type === 'crac' ||
+      item.item_type === 'pdu' ||
+      item.item_type === 'ups' ||
+      item.item_type === 'column' ||
+      item.item_type === 'odf'
+    ) {
+      equipmentItems.push({
+        id: item.id,
+        kind: item.item_type,
+        label: item.label,
+        position: [centeredX, normalizeZero(item.z_m), centeredZ],
+        width: pose.width_m,
+        depth: pose.depth_m,
+        height: pose.height_m,
+        rotationY: pose.rotation_y_rad,
+      });
+    }
+  }
+
+  return { rackPosById, equipmentItems };
+}

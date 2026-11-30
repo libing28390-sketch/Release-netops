@@ -115,7 +115,7 @@ export const usePageTitle = ({
     if (activeTab === 'cmdb') {
       const map: Record<string, string> = {
         credentials: language === 'zh' ? '凭据中心' : 'Credentials',
-        racks: language === 'zh' ? '机柜管理' : 'Rack Management',
+        racks: language === 'zh' ? '机房管理' : 'Room Management',
         odf: language === 'zh' ? '光配管理 (ODF)' : 'ODF Management',
         sites: language === 'zh' ? '站点管理' : 'Sites',
         vrfs: language === 'zh' ? 'VRF管理' : 'VRFs',
@@ -127,7 +127,7 @@ export const usePageTitle = ({
     if (activeTab === 'ip-locator') return language === 'zh' ? 'IP 定位' : 'IP Locator';
     if (activeTab === 'assets') return language === 'zh' ? '资产管理' : 'Asset Management';
     if (activeTab === 'tags') return language === 'zh' ? '标签管理' : 'Tag Management';
-    if (activeTab === 'racks') return language === 'zh' ? '机柜管理' : 'Rack Management';
+    if (activeTab === 'racks') return language === 'zh' ? '机房管理' : 'Room Management';
     if (activeTab === 'credentials') return language === 'zh' ? '凭据轮换' : 'Credential Rotation';
     if (activeTab === 'change-orders') {
       if (changeOrderPage === 'all') return language === 'zh' ? '全部变更单' : 'All change orders';

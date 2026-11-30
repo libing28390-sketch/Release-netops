@@ -30,9 +30,17 @@ import {
   spatialItemTo3D,
 } from '../spatialCoordinates';
 
+export interface SpatialRackOption {
+  id: string;
+  name: string;
+  rack_code?: string;
+  mount_form?: string;
+}
+
 export interface SpatialRoom2DEditorProps {
   planId: string;
   zh?: boolean;
+  availableRacks?: SpatialRackOption[];
   onOpenRack?: (rackId: string) => void;
   onLayoutSaved?: (layout: SpatialPlanLayout) => void;
   className?: string;
@@ -182,6 +190,7 @@ function mountSurfaceLabel(surface: MountSurface, zh: boolean): string {
 export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   planId,
   zh = true,
+  availableRacks = [],
   onOpenRack,
   onLayoutSaved,
   className = '',
@@ -423,10 +432,11 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     [bgMetersPerPxInput, loadLayout, planId, zh],
   );
 
-  const handleAddItem = useCallback(() => {
+  const addItemOfType = useCallback((itemType: LayoutItemType) => {
     const id = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const centerX = plan ? snapMetersToGrid(plan.width_m / 2, gridM) : 2;
-    const centerY = plan ? snapMetersToGrid(plan.depth_m / 2, gridM) : 2;
+    const offset = (items.length % 5) * 0.8;
+    const centerX = plan ? snapMetersToGrid(Math.max(0.5, plan.width_m / 2 - 1.5 + offset), gridM) : 2;
+    const centerY = plan ? snapMetersToGrid(Math.max(0.5, plan.depth_m / 2), gridM) : 2;
     const defaultsByType: Partial<
       Record<LayoutItemType, { w: number; d: number; h: number; z: number; surface: MountSurface }>
     > = {
@@ -441,12 +451,16 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       hotspot: { w: 0.5, d: 0.5, h: 0.4, z: 2.2, surface: 'ceiling' },
       asset: { w: 0.5, d: 0.5, h: 0.5, z: 0, surface: 'floor' },
     };
-    const dims = defaultsByType[newItemType] ?? { w: 0.6, d: 0.8, h: 1.8, z: 0, surface: 'floor' as MountSurface };
+    const dims = defaultsByType[itemType] ?? { w: 0.6, d: 0.8, h: 1.8, z: 0, surface: 'floor' as MountSurface };
+    const unboundRack = itemType === 'rack'
+      ? availableRacks.find((r) => !items.some((existing) => existing.rack_id === r.id))
+      : undefined;
     const newItem: SpatialLayoutItem = {
       id,
       plan_id: plan?.id,
-      item_type: newItemType,
-      label: `${newItemType.toUpperCase()}-${items.length + 1}`,
+      item_type: itemType,
+      label: unboundRack ? unboundRack.name : `${itemType.toUpperCase()}-${items.length + 1}`,
+      rack_id: unboundRack ? unboundRack.id : null,
       x_m: centerX,
       y_m: centerY,
       z_m: dims.z,
@@ -454,13 +468,22 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       depth_m: dims.d,
       height_m: dims.h,
       rotation_deg: 0,
-      mount_surface: dims.surface,
-      is_authoritative: 0,
+      mount_surface:
+        unboundRack?.mount_form === 'wall_mount'
+          ? 'wall'
+          : unboundRack?.mount_form === 'pillar_mount'
+            ? 'pillar'
+            : dims.surface,
+      is_authoritative: unboundRack ? 1 : 0,
     };
     setItems((prev) => [...prev, newItem]);
     setSelectedItemId(id);
     setDirty(true);
-  }, [gridM, items.length, newItemType, plan]);
+  }, [availableRacks, gridM, items, plan]);
+
+  const handleAddItem = useCallback(() => {
+    addItemOfType(newItemType);
+  }, [addItemOfType, newItemType]);
 
   const handleRemoveSelected = useCallback(() => {
     if (!selectedItemId) return;
@@ -563,7 +586,22 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
           </div>
 
           {/* Add item */}
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {([
+              ['rack', zh ? '+机柜' : '+Rack'],
+              ['crac', zh ? '+空调' : '+CRAC'],
+              ['pdu', zh ? '+电柜' : '+PDU'],
+              ['column', zh ? '+立柱' : '+Column'],
+            ] as const).map(([quickType, quickLabel]) => (
+              <button
+                key={quickType}
+                type="button"
+                onClick={() => addItemOfType(quickType)}
+                className="inline-flex items-center gap-0.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20"
+              >
+                {quickLabel}
+              </button>
+            ))}
             <select
               aria-label={zh ? '新增对象类型' : 'New item type'}
               value={newItemType}
@@ -879,6 +917,41 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
                 />
               </label>
+
+              {selectedItem.item_type === 'rack' && availableRacks.length > 0 && (
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-500">
+                    {zh ? '绑定机柜实体（双击画布图元可直接跳转）' : 'Bound Rack Entity (double-click canvas to open)'}
+                  </span>
+                  <select
+                    value={selectedItem.rack_id || ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value || null;
+                      const matched = availableRacks.find((r) => r.id === nextId);
+                      const nextSurface: MountSurface =
+                        matched?.mount_form === 'wall_mount'
+                          ? 'wall'
+                          : matched?.mount_form === 'pillar_mount'
+                            ? 'pillar'
+                            : selectedItem.mount_surface;
+                      updateItemFields(selectedItem.id, {
+                        rack_id: nextId,
+                        is_authoritative: nextId ? 1 : 0,
+                        mount_surface: nextSurface,
+                        ...(matched ? { label: matched.name } : {}),
+                      });
+                    }}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">{zh ? '未绑定机柜' : 'Unbound placeholder'}</option>
+                    {availableRacks.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}{r.rack_code ? ` (${r.rack_code})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               <div className="grid grid-cols-3 gap-2">
                 {(

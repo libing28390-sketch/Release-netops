@@ -8,7 +8,6 @@ import {
   Layers,
   Eye,
   Zap,
-  Package,
   Plus,
   RefreshCw,
   Search,
@@ -25,12 +24,16 @@ import {
   Upload,
   ZoomIn,
   ZoomOut,
-  Crosshair
+  Crosshair,
+  Building2,
+  Cable,
+  Map as MapIcon,
+  Route,
 } from 'lucide-react';
+import { apiRequest } from '../../api/http';
 import { AssetReadonlyDetailInner, normalizeAssetApiRow } from '../../components/AssetReadonlyDetail';
 import PageHero from '../../components/PageHero';
 import { ActionButton, ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
-import { TableExportMenu } from '../../components/ui/TableExportMenu';
 import { Rack, RackType, DeviceType, RackDevice, RackLayout, RackStats, Props } from './types';
 import { ROLE_COLORS, U_PX, RACK_W, LABEL_W, API, INSTALL_ASSET_PAGE_SIZE, STATUS_LABEL } from './constants';
 import { deviceRoleLabel } from '../../domain/deviceLabels';
@@ -54,7 +57,10 @@ const RackFleetOverview = React.lazy(() => import('./Rack3D/RackFleetOverview').
 import { DevicePortMatrix } from './components/DevicePortMatrix';
 import { RackReadonlyInspector } from './components/RackReadonlyInspector';
 import RackElevation from './components/RackElevation';
+import { SpatialRoom2DEditor } from './components/SpatialRoom2DEditor';
+import { FiberResourcePanel } from './components/FiberResourcePanel';
 import { useRackReadModel } from './hooks/useRackReadModel';
+import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
 
 import DeviceIcon from './components/DeviceIcon';
 import PowerLed from './components/PowerLed';
@@ -84,6 +90,15 @@ interface SiteOption {
   site_name: string;
 }
 
+interface SpatialLocationOption {
+  id: string;
+  site_id: string;
+  parent_id?: string | null;
+  location_type: string;
+  code: string;
+  name: string;
+}
+
 export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const zh = language === 'zh';
 
@@ -93,7 +108,23 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [stats, setStats] = useState<RackStats | null>(null);
   const [selectedRackId, setSelectedRackId] = useState('');
   const [viewSide, setViewSide] = useState<'front' | 'rear' | 'both'>('front');
-  const [viewMode, setViewMode] = useState<'2d' | '3d' | 'overview'>('2d');
+  const [viewMode, setViewMode] = useState<'room-layout' | '2d' | '3d' | 'overview' | 'fiber'>('2d');
+  const [locations, setLocations] = useState<SpatialLocationOption[]>([]);
+  const [spatialPlans, setSpatialPlans] = useState<SpatialPlan[]>([]);
+  const [selectedPlanId, setSelectedPlanId] = useState('');
+  const [activeSpatialLayout, setActiveSpatialLayout] = useState<SpatialPlanLayout | null>(null);
+  const [showRoomModal, setShowRoomModal] = useState(false);
+  const [roomForm, setRoomForm] = useState({
+    site_id: '',
+    parent_id: '',
+    location_type: 'server_room',
+    plan_kind: 'room' as PlanKind,
+    name: '',
+    width_m: 16,
+    depth_m: 12,
+  });
+  const [roomFormError, setRoomFormError] = useState('');
+  const [roomSaving, setRoomSaving] = useState(false);
   const [healthMap, setHealthMap] = useState<HealthMap>({});
   const [error, setError] = useState('');
 
@@ -139,7 +170,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [drawerAssetDetail, setDrawerAssetDetail] = useState<ReturnType<typeof normalizeAssetApiRow> | null>(null);
   const [drawerAssetLoading, setDrawerAssetLoading] = useState(false);
   const rackScrollRef = useRef<HTMLDivElement>(null);
-  const deviceTypeTableRef = useRef<HTMLTableElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rackWorkspaceRef = useRef<HTMLDivElement>(null);
   const installAssetsAbortRef = useRef<AbortController | null>(null);
@@ -159,11 +189,13 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [showRackModal, setShowRackModal] = useState(false);
   const [editingRack, setEditingRack] = useState<Rack | null>(null);
   const [showDeviceModal, setShowDeviceModal] = useState(false);
-  const [showDeviceTypeModal, setShowDeviceTypeModal] = useState(false);
 
   const [rackForm, setRackForm] = useState({
     name: '',
     site_id: '',
+    location_id: '',
+    mount_form: 'floor_standing',
+    ip_rating: '',
     floor: '',
     room: '',
     row: '',
@@ -188,7 +220,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     serial_number: '',
     asset_id: '',
   });
-  const [dtForm, setDtForm] = useState({ model: '', vendor: '', u_height: 1, device_role: 'switch', default_mount_kind: 'u_mount', dimension_status: 'unknown', description: '', power_watts: 0 });
   const [formError, setFormError] = useState('');
 
   // Asset selection for device installation
@@ -277,6 +308,22 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   const loadStats = useCallback(async () => {
     try { setStats(await fetchJson<RackStats>(`${API}/racks/stats`)); } catch {}
+  }, []);
+
+  const loadSpatialCatalog = useCallback(async () => {
+    try {
+      const [locResp, planResp] = await Promise.all([
+        apiRequest<{ data?: SpatialLocationOption[] } | SpatialLocationOption[]>(`${API}/locations`),
+        apiRequest<{ data?: SpatialPlan[] } | SpatialPlan[]>(`${API}/spatial/plans`),
+      ]);
+      const locList = Array.isArray(locResp) ? locResp : (locResp?.data || []);
+      const planList = Array.isArray(planResp) ? planResp : (planResp?.data || []);
+      setLocations(locList);
+      setSpatialPlans(planList);
+      setSelectedPlanId((prev) => (prev && planList.some((p) => p.id === prev) ? prev : (planList[0]?.id || '')));
+    } catch {
+      // Spatial catalog load failures should not break core rack operations.
+    }
   }, []);
 
   const loadHealthOverview = useCallback(async (rackId: string, force = false) => {
@@ -387,12 +434,27 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   }, []);
 
   // Only fetch core stats & sites on initial mount; lazy-load deviceTypes / rackTypes on demand.
-  useEffect(() => { loadStats(); loadSites(); }, [loadStats, loadSites]);
+  useEffect(() => { loadStats(); loadSites(); void loadSpatialCatalog(); }, [loadStats, loadSites, loadSpatialCatalog]);
   useEffect(() => {
-    if ((showDeviceModal || showDeviceTypeModal) && !deviceTypesLoadedRef.current) {
+    if (!selectedPlanId) {
+      setActiveSpatialLayout(null);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{ data?: SpatialPlanLayout } | SpatialPlanLayout>(`${API}/spatial/plans/${encodeURIComponent(selectedPlanId)}/layout`)
+      .then((resp) => {
+        if (cancelled) return;
+        const data = (resp && typeof resp === 'object' && 'data' in resp && resp.data) ? resp.data : (resp as SpatialPlanLayout);
+        if (data?.plan) setActiveSpatialLayout(data);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [selectedPlanId]);
+  useEffect(() => {
+    if (showDeviceModal && !deviceTypesLoadedRef.current) {
       void loadDeviceTypes();
     }
-  }, [showDeviceModal, showDeviceTypeModal, loadDeviceTypes]);
+  }, [showDeviceModal, loadDeviceTypes]);
   useEffect(() => {
     if ((showRackModal || racks.some(r => Boolean(r.rack_type_id))) && !rackTypesLoadedRef.current) {
       void loadRackTypes();
@@ -404,7 +466,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     }
   }, [viewMode, rackTotal, rackPageSize]);
   useEffect(() => {
-    if (viewMode !== 'overview' && selectedRackId) {
+    if ((viewMode === '2d' || viewMode === '3d') && selectedRackId) {
       void loadLayout(selectedRackId);
       void loadHealthOverview(selectedRackId);
     }
@@ -717,11 +779,77 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   /* -- Rack CRUD -- */
 
+  const openNewRoomModal = () => {
+    setRoomForm({
+      site_id: siteOptions[0]?.id || '',
+      parent_id: '',
+      location_type: 'server_room',
+      plan_kind: 'room',
+      name: '',
+      width_m: 16,
+      depth_m: 12,
+    });
+    setRoomFormError('');
+    setShowRoomModal(true);
+  };
+
+  const createRoomAndPlan = async () => {
+    if (roomSaving) return;
+    const siteId = roomForm.site_id || siteOptions[0]?.id || '';
+    const cleanName = roomForm.name.trim();
+    if (!siteId || !cleanName) {
+      setRoomFormError(zh ? '请选择站点并输入机房/空间名称' : 'Select site and enter room/space name');
+      return;
+    }
+    setRoomSaving(true);
+    setRoomFormError('');
+    try {
+      const locResp = await apiRequest<{ data: SpatialLocationOption }>(`${API}/locations`, {
+        method: 'POST',
+        body: JSON.stringify({
+          site_id: siteId,
+          location_type: roomForm.location_type,
+          name: cleanName,
+          parent_id: roomForm.parent_id || null,
+        }),
+      });
+      const createdLoc = locResp.data;
+      try {
+        const planResp = await apiRequest<{ data: SpatialPlan }>(`${API}/spatial/plans`, {
+          method: 'POST',
+          body: JSON.stringify({
+            site_id: siteId,
+            location_id: createdLoc.id,
+            plan_kind: roomForm.plan_kind,
+            name: cleanName,
+            width_m: Number(roomForm.width_m) || 16,
+            depth_m: Number(roomForm.depth_m) || 12,
+          }),
+        });
+        const createdPlan = planResp.data;
+        await loadSpatialCatalog();
+        setSelectedPlanId(createdPlan.id);
+        setShowRoomModal(false);
+        setViewMode('room-layout');
+      } catch (planErr) {
+        await loadSpatialCatalog();
+        throw planErr;
+      }
+    } catch (e: any) {
+      setRoomFormError(e?.message || String(e));
+    } finally {
+      setRoomSaving(false);
+    }
+  };
+
   const openNewRack = () => {
     setEditingRack(null);
     setRackForm({
       name: '',
       site_id: siteOptions[0]?.id || '',
+      location_id: activeSpatialLayout?.plan?.location_id || '',
+      mount_form: 'floor_standing',
+      ip_rating: '',
       floor: '',
       room: '',
       row: '',
@@ -743,6 +871,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     setRackForm({
       name: rack.name,
       site_id: rack.site_id || '',
+      location_id: String((rack as any).location_id || ''),
+      mount_form: String((rack as any).mount_form || 'floor_standing'),
+      ip_rating: String((rack as any).ip_rating || ''),
       floor: rack.floor || '',
       room: rack.room,
       row: rack.row,
@@ -761,7 +892,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   const saveRack = async () => {
     setFormError('');
-    const payload = {
+    const payload: Record<string, any> = {
       ...rackForm,
       total_u: parseInt(String(rackForm.total_u)) || 42,
       power_capacity_watts: parseInt(String(rackForm.power_capacity_watts)) || 0,
@@ -770,6 +901,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       max_weight_kg: parseInt(String(rackForm.max_weight_kg)) || 0,
       allow_front_rear_mount: !!rackForm.allow_front_rear_mount,
     };
+    if (!payload.location_id && !editingRack) {
+      delete payload.location_id;
+    }
     try {
       if (editingRack) {
         await putJson(`${API}/racks/${editingRack.id}`, payload);
@@ -1005,19 +1139,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     } catch (e: any) {
       setError(e.message);
     }
-  };
-
-  /* -- Device Type -- */
-
-  const openNewDeviceType = () => {
-    setDtForm({ model: '', vendor: '', u_height: 1, device_role: 'switch', default_mount_kind: 'u_mount', dimension_status: 'unknown', description: '', power_watts: 0 });
-    setFormError(''); setShowDeviceTypeModal(true);
-  };
-
-  const saveDeviceType = async () => {
-    setFormError('');
-    try { await postJson(`${API}/device-types`, dtForm); setShowDeviceTypeModal(false); loadDeviceTypes(); }
-    catch (e: any) { setFormError(e.message); }
   };
 
   /* -- Drag-to-move -- */
@@ -1310,9 +1431,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     <div className="flex flex-col h-full overflow-hidden">
       <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImport} />
       <PageHero
-        icon={Columns3}
-        title={zh ? '机柜管理' : 'Rack Management'}
-        subtitle={zh ? '2D U位编排与上下架管理 · 单机柜与整机房 3D 数字孪生' : '2D U-slot layout & mounting · Single-rack and data center 3D digital twin'}
+        icon={Building2}
+        title={zh ? '机房管理' : 'Room Management'}
+        subtitle={zh ? '空间树与机房 2D/3D 共用布局 · 机柜 U 位编排 · 园区底图与光纤光路追踪' : 'Spatial tree & shared 2D/3D hall layout · U-slot mounting · Campus floorplans & fiber trace'}
         actions={stats && (
           <div className="hidden items-center gap-2 lg:flex">
             {[
@@ -1337,15 +1458,42 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
             ))}
           </div>
         )}
-        extras={viewMode === '2d' && (
+        extras={(
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button onClick={openNewRack} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700">
-              <Plus size={14} /> {zh ? '新建机柜' : 'New Rack'}
-            </button>
-            <div className="ml-auto flex items-center gap-2">
-              <button onClick={openNewDeviceType} className="flex h-9 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}>
-                <Package size={14} /> {zh ? '设备型号库' : 'Device Catalog'}
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={openNewRoomModal} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700">
+                <Plus size={14} /> {zh ? '新增机房' : 'New Room'}
               </button>
+              <button onClick={openNewRack} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}>
+                <Plus size={14} /> {zh ? '新增机柜' : 'New Rack'}
+              </button>
+              <div className="flex flex-wrap items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
+                {([
+                  { id: 'room-layout', label: zh ? '机房布局(2D)' : 'Room 2D', icon: MapIcon },
+                  { id: 'overview', label: zh ? '3D 机房' : '3D Hall', icon: LayoutGrid },
+                  { id: '2d', label: zh ? '机柜布局(2D)' : 'Rack 2D', icon: Columns3 },
+                  { id: '3d', label: zh ? '单机柜 3D' : 'Rack 3D', icon: Box },
+                  { id: 'fiber', label: zh ? '光纤资源' : 'Fiber', icon: Cable },
+                ] as const).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      if (id === 'overview') setRackPage(1);
+                      setViewMode(id);
+                    }}
+                    className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${
+                      viewMode === id ? 'bg-cyan-600 text-white shadow-sm' : ''
+                    }`}
+                    style={viewMode !== id ? { color: 'var(--muted-text)' } : {}}
+                  >
+                    <Icon size={13} />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ml-auto flex items-center gap-2">
               <ActionIconGroup label={zh ? '机柜工具' : 'Rack tools'}>
                 <ActionIconButton icon={FileText} label={zh ? '下载导入模板' : 'Download import template'} variant="accent" onClick={handleDownloadTemplate} />
                 <ActionIconButton icon={Upload} label={zh ? '导入机柜' : 'Import racks'} variant="accent" onClick={() => fileInputRef.current?.click()} />
@@ -1550,19 +1698,96 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           </div>
         </div>
 
-        {/* Center: rack elevation */}
+        {/* Center: rack elevation / room 2D / 3D hall / fiber */}
         <div className="flex-1 rounded-xl overflow-hidden flex flex-col relative" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-          {viewMode === 'overview' ? (
+          {viewMode === 'room-layout' ? (
+            <div className="flex flex-1 flex-col min-h-0 overflow-auto p-3 gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" style={{ borderColor: 'var(--card-border)' }}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
+                    {zh ? '空间/机房平面选择' : 'Room / Space Plan'}
+                  </span>
+                  <select
+                    aria-label={zh ? '选择机房/空间布局' : 'Select spatial plan'}
+                    value={selectedPlanId}
+                    onChange={(e) => setSelectedPlanId(e.target.value)}
+                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                  >
+                    <option value="">{zh ? '请选择机房或空间平面…' : 'Select room/space plan…'}</option>
+                    {spatialPlans.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        {sp.name} ({sp.plan_kind} · {sp.width_m}×{sp.depth_m}m)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={openNewRoomModal}
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <Plus size={12} /> {zh ? '新增机房/空间' : 'New Room/Space'}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setRackPage(1); setViewMode('overview'); }}
+                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold hover:bg-cyan-500/10"
+                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)' }}
+                >
+                  <LayoutGrid size={12} className="text-cyan-500" />
+                  {zh ? '按此布局查看 3D 机房' : 'View in 3D Hall'}
+                </button>
+              </div>
+              {selectedPlanId ? (
+                <SpatialRoom2DEditor
+                  planId={selectedPlanId}
+                  zh={zh}
+                  availableRacks={racks}
+                  onOpenRack={(rackId) => {
+                    setSelectedRackId(rackId);
+                    setViewMode('2d');
+                  }}
+                  onLayoutSaved={(saved) => setActiveSpatialLayout(saved)}
+                />
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
+                  <Building2 size={32} className="text-cyan-500/70" />
+                  <p className="text-sm font-medium" style={{ color: 'var(--heading-text)' }}>
+                    {zh ? '尚未创建机房 / 楼层 / 车间或园区平面布局' : 'No room, floor, workshop, or campus spatial plan yet'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openNewRoomModal}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <Plus size={14} /> {zh ? '新增机房并进入 2D 布局' : 'Create Room & Open 2D Layout'}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : viewMode === 'fiber' ? (
+            <FiberResourcePanel sites={siteOptions} zh={zh} />
+          ) : viewMode === 'overview' ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5" style={{ borderColor: 'var(--card-border)' }}>
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}>
                     {zh ? '3D 机房总览' : '3D Data Center Hall'}
                   </h3>
-                  <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-600">
-                    {zh ? '自动排布 · 只读巡检' : 'Auto layout · read-only inspection'}
+                  <span className={`rounded-full border px-2 py-1 text-[10px] font-semibold ${
+                    activeSpatialLayout && activeSpatialLayout.items.length > 0
+                      ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-500'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-600'
+                  }`}>
+                    {activeSpatialLayout && activeSpatialLayout.items.length > 0
+                      ? (zh ? `同步自 2D 布局: ${activeSpatialLayout.plan.name}` : `Synced from 2D: ${activeSpatialLayout.plan.name}`)
+                      : (zh ? '自动排布 · 只读巡检' : 'Auto layout · read-only inspection')}
                   </span>
                   <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
+                    <button type="button" onClick={() => setViewMode('room-layout')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      <MapIcon size={11} /> {zh ? '机房 2D' : 'Room 2D'}
+                    </button>
                     <button type="button" onClick={() => setViewMode('2d')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
                       <Columns3 size={11} /> {zh ? '2D 布局' : '2D Layout'}
                     </button>
@@ -1649,6 +1874,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                         setSelectedRackId(rackId);
                         setViewMode('3d');
                       }}
+                      spatialLayout={activeSpatialLayout}
                       zh={zh}
                     />
                   </React.Suspense>
@@ -2286,6 +2512,80 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         )}
       </AnimatePresence>
 
+      {/* ========== MODAL: Create Room / Space Plan ========== */}
+      <AnimatePresence>
+        {showRoomModal && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onClick={() => setShowRoomModal(false)}>
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="nx-form-dialog-surface max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }} onClick={e => e.stopPropagation()}>
+              <h3 className="text-base font-bold mb-4" style={{ color: 'var(--heading-text)' }}>
+                {zh ? '新增机房 / 空间平面布局' : 'Create Room / Spatial Plan'}
+              </h3>
+              <div className="space-y-3 text-sm">
+                <div>
+                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '所属站点' : 'Site'} *</label>
+                  <select value={roomForm.site_id} onChange={e => setRoomForm({ ...roomForm, site_id: e.target.value, parent_id: '' })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                    <option value="">{zh ? '请选择站点' : 'Select site'}</option>
+                    {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '空间类型' : 'Location Type'}</label>
+                    <select value={roomForm.location_type} onChange={e => setRoomForm({ ...roomForm, location_type: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                      <option value="server_room">{zh ? '机房 / 设备间 (server_room)' : 'Server Room'}</option>
+                      <option value="building">{zh ? '建筑物 (building)' : 'Building'}</option>
+                      <option value="floor">{zh ? '楼层 (floor)' : 'Floor'}</option>
+                      <option value="telecom_closet">{zh ? '弱电间 (telecom_closet)' : 'Telecom Closet'}</option>
+                      <option value="workshop">{zh ? '车间 (workshop)' : 'Workshop'}</option>
+                      <option value="column">{zh ? '车间立柱 (column)' : 'Workshop Column'}</option>
+                      <option value="outdoor">{zh ? '园区/室外 (outdoor)' : 'Outdoor / Campus'}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面图级别' : 'Plan Kind'}</label>
+                    <select value={roomForm.plan_kind} onChange={e => setRoomForm({ ...roomForm, plan_kind: e.target.value as PlanKind })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                      <option value="room">{zh ? '机房平面 (room)' : 'Room'}</option>
+                      <option value="floor">{zh ? '楼层平面 (floor)' : 'Floor'}</option>
+                      <option value="campus">{zh ? '园区总图 (campus)' : 'Campus'}</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '上级空间(可选)' : 'Parent Location (optional)'}</label>
+                  <select value={roomForm.parent_id} onChange={e => setRoomForm({ ...roomForm, parent_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                    <option value="">{zh ? '无上级(站点根级)' : 'None (site root)'}</option>
+                    {locations.filter(loc => !roomForm.site_id || loc.site_id === roomForm.site_id).map(loc => (
+                      <option key={loc.id} value={loc.id}>{loc.name} ({loc.location_type})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机房/空间名称' : 'Name'} *</label>
+                  <input value={roomForm.name} onChange={e => setRoomForm({ ...roomForm, name: e.target.value })} placeholder={zh ? '如 A1核心机房 / 2号车间' : 'e.g. Hall A1'} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面宽度 (m)' : 'Width (m)'}</label>
+                    <input type="number" min={1} step="0.5" value={roomForm.width_m} onChange={e => setRoomForm({ ...roomForm, width_m: Number(e.target.value) || 1 })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面纵深 (m)' : 'Depth (m)'}</label>
+                    <input type="number" min={1} step="0.5" value={roomForm.depth_m} onChange={e => setRoomForm({ ...roomForm, depth_m: Number(e.target.value) || 1 })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                  </div>
+                </div>
+                {roomFormError && <p className="text-xs text-red-500">{roomFormError}</p>}
+              </div>
+              <div className="flex justify-end gap-2 mt-5">
+                <button type="button" onClick={() => setShowRoomModal(false)} className="px-4 py-1.5 rounded-lg text-xs font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '取消' : 'Cancel'}</button>
+                <button type="button" disabled={roomSaving} onClick={() => void createRoomAndPlan()} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50">
+                  {roomSaving ? (zh ? '创建中…' : 'Creating…') : (zh ? '创建并进入 2D 布局' : 'Create & Open 2D Layout')}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ========== MODAL: Create/Edit Rack ========== */}
       <AnimatePresence>
         {showRackModal && (
@@ -2325,6 +2625,28 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       <option value="">{zh ? '请选择站点' : 'Select site'}</option>
                       {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
                     </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '所属空间/立柱/设备间' : 'Spatial Location'}</label>
+                    <select value={rackForm.location_id} onChange={e => setRackForm({ ...rackForm, location_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                      <option value="">{zh ? '不指定(沿用传统楼层/机房)' : 'None (legacy floor/room)'}</option>
+                      {locations
+                        .filter(loc => !rackForm.site_id || loc.site_id === rackForm.site_id)
+                        .map(loc => <option key={loc.id} value={loc.id}>{loc.name} ({loc.location_type})</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机柜安装形态' : 'Mount Form'}</label>
+                    <select value={rackForm.mount_form} onChange={e => setRackForm({ ...rackForm, mount_form: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                      <option value="floor_standing">{zh ? '落地机柜' : 'Floor standing'}</option>
+                      <option value="wall_mount">{zh ? '壁挂机柜' : 'Wall mount'}</option>
+                      <option value="pillar_mount">{zh ? '车间抱柱机柜' : 'Pillar mount'}</option>
+                      <option value="outdoor_cabinet">{zh ? '户外机柜' : 'Outdoor cabinet'}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '防护等级 (IP)' : 'IP Rating'}</label>
+                    <input value={rackForm.ip_rating} onChange={e => setRackForm({ ...rackForm, ip_rating: e.target.value })} placeholder="IP54 / IP65" className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '楼层' : 'Floor'}</label>
@@ -2707,90 +3029,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 >
                   {zh ? '确认安装' : 'Confirm Install'}
                 </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ========== MODAL: Device Types ========== */}
-      <AnimatePresence>
-        {showDeviceTypeModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onClick={() => setShowDeviceTypeModal(false)}>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="nx-form-dialog-surface max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border p-5 shadow-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }} onClick={e => e.stopPropagation()}>
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <h3 className="text-base font-bold" style={{ color: 'var(--heading-text)' }}>
-                  {zh ? '设备型号管理' : 'Device Type Management'}
-                </h3>
-                <TableExportMenu
-                  tableRef={deviceTypeTableRef}
-                  filename="rack-device-types"
-                  language={zh ? 'zh' : 'en'}
-                  disabled={deviceTypes.length === 0}
-                />
-              </div>
-              <div className="max-h-48 overflow-auto mb-4 rounded-lg" style={{ border: '1px solid var(--card-border)' }}>
-                <table ref={deviceTypeTableRef} className="nx-data-table nx-data-table--compact text-[11px]">
-                  <thead>
-                    <tr style={{ background: 'var(--app-hover-bg)' }}>
-                      <th className="px-2 py-1.5 text-left font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '型号' : 'Model'}</th>
-                      <th className="px-2 py-1.5 text-left font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '厂商' : 'Vendor'}</th>
-                      <th className="px-2 py-1.5 text-center font-semibold" style={{ color: 'var(--muted-text)' }}>U</th>
-                      <th className="px-2 py-1.5 text-left font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '设备角色' : 'Device role'}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {deviceTypes.map(dt => (
-                      <tr key={dt.id} style={{ borderTop: '1px solid var(--card-border)' }}>
-                        <td className="px-2 py-1.5 font-medium" style={{ color: 'var(--body-text)' }}>{dt.model}</td>
-                        <td className="px-2 py-1.5" style={{ color: 'var(--muted-text)' }}>{dt.vendor}</td>
-                        <td className="px-2 py-1.5 text-center font-mono" style={{ color: 'var(--body-text)' }}>{dt.u_height}</td>
-                        <td className="px-2 py-1.5">
-                          {(() => {
-                            const rcDt = getNormalizedRoleColor(dt.device_role, dt.model, dt.vendor);
-                            return (
-                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold" style={{ background: rcDt.bg + '20', color: rcDt.bg }}>
-                                {deviceRoleLabel(dt.device_role, zh ? 'zh' : 'en')}
-                              </span>
-                            );
-                          })()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="pt-3 border-t" style={{ borderColor: 'var(--card-border)' }}>
-                <p className="text-[11px] font-semibold mb-2" style={{ color: 'var(--heading-text)' }}>{zh ? '添加新型号' : 'Add New Type'}</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <input value={dtForm.model} onChange={e => setDtForm({ ...dtForm, model: e.target.value })} placeholder={zh ? '型号 *' : 'Model *'} className="rounded-lg px-3 py-1.5 text-xs outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  <input value={dtForm.vendor} onChange={e => setDtForm({ ...dtForm, vendor: e.target.value })} placeholder={zh ? '厂商' : 'Vendor'} className="rounded-lg px-3 py-1.5 text-xs outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  <div className="flex items-center gap-2">
-                    <label className="text-[10px] flex-shrink-0" style={{ color: 'var(--muted-text)' }}>U{zh ? '高度' : ' Height'}:</label>
-                    <input type="number" min={0} max={20} value={dtForm.u_height} onChange={e => setDtForm({ ...dtForm, u_height: Math.max(0, parseInt(e.target.value) || 0) })} className="w-16 rounded-lg px-2 py-1.5 text-xs outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[10px] flex-shrink-0" style={{ color: 'var(--muted-text)' }}>{zh ? '功率(W)' : 'Power(W)'}:</label>
-                    <input type="number" min={0} value={dtForm.power_watts} onChange={e => setDtForm({ ...dtForm, power_watts: parseInt(e.target.value) || 0 })} placeholder="0" className="w-20 rounded-lg px-2 py-1.5 text-xs outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                  <select value={dtForm.device_role} onChange={e => setDtForm({ ...dtForm, device_role: e.target.value })} className="rounded-lg px-2 py-1.5 text-xs outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                    {Object.entries(ROLE_COLORS).map(([key, rc]) => (
-                      <option key={key} value={key}>{zh ? rc.labelZh : rc.label}</option>
-                    ))}
-                  </select>
-                  <select value={dtForm.default_mount_kind} onChange={e => setDtForm({ ...dtForm, default_mount_kind: e.target.value })} className="rounded-lg px-2 py-1.5 text-xs outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                    <option value="u_mount">{zh ? '默认：标准 U 位' : 'Default: standard U'}</option>
-                    <option value="zero_u">{zh ? '默认：0U' : 'Default: 0U'}</option>
-                    <option value="side_mount">{zh ? '默认：侧挂' : 'Default: side mount'}</option>
-                    <option value="floor">{zh ? '默认：落地' : 'Default: floor-standing'}</option>
-                    <option value="unknown">{zh ? '默认：待确认' : 'Default: unknown'}</option>
-                  </select>
-                </div>
-              </div>
-              {formError && <p className="text-xs text-red-500 mt-2">{formError}</p>}
-              <div className="flex justify-end gap-2 mt-4">
-                <button onClick={() => setShowDeviceTypeModal(false)} className="px-4 py-1.5 rounded-lg text-xs font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '关闭' : 'Close'}</button>
-                <button onClick={saveDeviceType} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors">{zh ? '新建' : 'New'}</button>
               </div>
             </motion.div>
           </motion.div>

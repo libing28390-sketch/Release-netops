@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   SpatialLayoutItem,
+  SpatialPlanLayout,
+  buildSpatial3DOverrides,
   detectSpatialCollisions2D,
   getRotatedItemAabb2D,
   isSpatialPlanCalibrated,
@@ -256,6 +258,87 @@ describe('spatialCoordinates', () => {
       expect(isSpatialPlanCalibrated({ calibrated: undefined, meters_per_px: 0 })).toBe(false);
       expect(isSpatialPlanCalibrated({ calibrated: true, meters_per_px: 0.02 })).toBe(true);
       expect(isSpatialPlanCalibrated({ calibrated: undefined, meters_per_px: 0.02 })).toBe(true);
+    });
+  });
+
+  describe('buildSpatial3DOverrides', () => {
+    it('derives centered 3D rack poses and equipment items from saved 2D layout', () => {
+      const layout: SpatialPlanLayout = {
+        plan: {
+          id: 'plan-1',
+          site_id: 'site-1',
+          location_id: 'loc-1',
+          plan_kind: 'room',
+          name: 'Hall 1',
+          width_m: 20,
+          depth_m: 10,
+          origin_x_m: 0,
+          origin_y_m: 0,
+          axis_convention: 'right_forward_up',
+          meters_per_px: 0.02,
+          rotation_deg: 0,
+          background_storage_key: '',
+          background_width_px: null,
+          background_height_px: null,
+          calibration_revision: 1,
+          revision: 1,
+        },
+        calibrated: true,
+        collisions: [],
+        items: [
+          makeItem({
+            id: 'i-floor',
+            rack_id: 'rack-floor',
+            x_m: 12,
+            y_m: 7,
+            z_m: 0,
+            rotation_deg: 180,
+            mount_surface: 'floor',
+          }),
+          makeItem({
+            id: 'i-pillar',
+            rack_id: 'rack-pillar',
+            x_m: 8,
+            y_m: 5,
+            z_m: 1.5,
+            height_m: 0.5,
+            mount_surface: 'pillar',
+          }),
+          makeItem({
+            id: 'i-crac',
+            item_type: 'crac',
+            label: 'CRAC-1',
+            rack_id: null,
+            x_m: 15,
+            y_m: 5,
+            z_m: 0,
+            width_m: 1.2,
+            depth_m: 0.9,
+            height_m: 2.1,
+          }),
+        ],
+      };
+
+      const overrides = buildSpatial3DOverrides(layout);
+      expect(overrides.rackPosById['rack-floor']).toMatchObject({
+        position: [2, 0, 2],
+        facing: -1,
+        mountSurface: 'floor',
+        zBottomM: 0,
+      });
+      expect(overrides.rackPosById['rack-pillar']).toMatchObject({
+        position: [-2, 1.5, 0],
+        facing: 1,
+        mountSurface: 'pillar',
+        zBottomM: 1.5,
+      });
+      expect(overrides.equipmentItems).toHaveLength(1);
+      expect(overrides.equipmentItems[0]).toMatchObject({
+        id: 'i-crac',
+        kind: 'crac',
+        label: 'CRAC-1',
+        position: [5, 0, 0],
+      });
     });
   });
 });
