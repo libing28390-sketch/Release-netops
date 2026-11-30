@@ -2,7 +2,70 @@ import * as THREE from 'three';
 import type { DeviceHealthStatus, DevicePhysicalPortProfile } from '../../types';
 import { resolveHardwareFaceplateSpec } from '../deviceSlotSpec';
 
+export const DEFAULT_TEXTURE_CACHE_LIMIT = 128;
+
 const textureCache = new Map<string, THREE.CanvasTexture>();
+let textureCacheLimit = DEFAULT_TEXTURE_CACHE_LIMIT;
+let textureCacheEvictions = 0;
+
+function disposeTextureSafely(texture: THREE.CanvasTexture | undefined): void {
+  if (texture && typeof texture.dispose === 'function') {
+    texture.dispose();
+  }
+}
+
+function evictOverflowTextures(): void {
+  while (textureCache.size > textureCacheLimit) {
+    const oldestKey = textureCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = textureCache.get(oldestKey);
+    textureCache.delete(oldestKey);
+    disposeTextureSafely(evicted);
+    textureCacheEvictions += 1;
+  }
+}
+
+function getCachedTexture(key: string): THREE.CanvasTexture | undefined {
+  const existing = textureCache.get(key);
+  if (!existing) return undefined;
+  // Refresh LRU recency by moving the entry to the tail of Map iteration order.
+  textureCache.delete(key);
+  textureCache.set(key, existing);
+  return existing;
+}
+
+function setCachedTexture(key: string, texture: THREE.CanvasTexture): THREE.CanvasTexture {
+  const existing = textureCache.get(key);
+  if (existing && existing !== texture) {
+    disposeTextureSafely(existing);
+  }
+  textureCache.delete(key);
+  textureCache.set(key, texture);
+  evictOverflowTextures();
+  return texture;
+}
+
+export function clearTextureCache(): void {
+  for (const texture of textureCache.values()) {
+    disposeTextureSafely(texture);
+  }
+  textureCache.clear();
+  textureCacheEvictions = 0;
+}
+
+export function getTextureCacheStats(): { size: number; maxEntries: number; evictions: number } {
+  return {
+    size: textureCache.size,
+    maxEntries: textureCacheLimit,
+    evictions: textureCacheEvictions,
+  };
+}
+
+export function setTextureCacheLimit(maxEntries: number): void {
+  const normalized = Number.isFinite(maxEntries) ? Math.max(1, Math.floor(maxEntries)) : DEFAULT_TEXTURE_CACHE_LIMIT;
+  textureCacheLimit = normalized;
+  evictOverflowTextures();
+}
 
 /** Draw a small recessed lens with a controlled halo. The glow is deliberately
  * subtle so a dense port bank still reads as hardware instead of neon art. */
@@ -73,8 +136,9 @@ function drawPortCage(
  */
 export function getRackRailTexture(totalU = 42): THREE.CanvasTexture {
   const cacheKey = `rack_rail_${totalU}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 256;
@@ -139,8 +203,7 @@ export function getRackRailTexture(totalU = 42): THREE.CanvasTexture {
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -148,8 +211,9 @@ export function getRackRailTexture(totalU = 42): THREE.CanvasTexture {
  */
 export function getNameplateTexture(name: string): THREE.CanvasTexture {
   const cacheKey = `nameplate_${name}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 1024;
@@ -180,8 +244,7 @@ export function getNameplateTexture(name: string): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
   texture.anisotropy = 16;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -189,8 +252,9 @@ export function getNameplateTexture(name: string): THREE.CanvasTexture {
  */
 export function getHoneycombDoorTexture(): THREE.CanvasTexture {
   const cacheKey = 'honeycomb_door';
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const size = 256;
@@ -239,8 +303,7 @@ export function getHoneycombDoorTexture(): THREE.CanvasTexture {
   texture.repeat.set(4, 16);
   texture.anisotropy = 16;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -256,8 +319,9 @@ export function getSwitchFrontTexture(
 ): THREE.CanvasTexture {
   const portsKey = connectedPortNumbers.slice().sort((a, b) => a - b).join('_');
   const cacheKey = `switch_front_${deviceName}_${vendor}_${model}_${heightU}_${healthStatus}_${portsKey}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 2048;
@@ -412,8 +476,7 @@ export function getSwitchFrontTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -425,8 +488,9 @@ export function getSwitchRearTexture(
   heightU = 1
 ): THREE.CanvasTexture {
   const cacheKey = `switch_rear_${vendor}_${model}_${heightU}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 2048;
@@ -517,8 +581,7 @@ export function getSwitchRearTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -531,8 +594,9 @@ export function getServerFrontTexture(
   heightU = 2
 ): THREE.CanvasTexture {
   const cacheKey = `server_front_${deviceName}_${vendor}_${model}_${heightU}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 2048;
@@ -618,8 +682,7 @@ export function getServerFrontTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -631,8 +694,9 @@ export function getServerRearTexture(
   heightU = 2
 ): THREE.CanvasTexture {
   const cacheKey = `server_rear_${vendor}_${model}_${heightU}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 2048;
@@ -706,8 +770,7 @@ export function getServerRearTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -721,8 +784,9 @@ export function getGenericFrontTexture(
   heightU = 1
 ): THREE.CanvasTexture {
   const cacheKey = `generic_front_${deviceName}_${role}_${vendor}_${model}_${heightU}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 2048;
@@ -762,8 +826,7 @@ export function getGenericFrontTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 /**
@@ -774,8 +837,9 @@ export function getGenericRearTexture(
   heightU = 1
 ): THREE.CanvasTexture {
   const cacheKey = `generic_rear_${vendor}_${heightU}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const width = 2048;
@@ -825,8 +889,7 @@ export function getGenericRearTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }
 
 
@@ -861,8 +924,9 @@ export function getRealisticFaceplateSilkscreenTexture(
 
   const realCountTag = physicalPortProfile ? `${physicalPortProfile.total_ports}p_${physicalPortProfile.up_count}u` : 'static';
   const cacheKey = `v4_silkscreen_${kind}_${spec.vendorStyle}_${spec.portDensity}_${heightU}_${realCountTag}_${deviceName}_${vendor}_${model}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = getCachedTexture(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   const W = 2048;
@@ -954,8 +1018,7 @@ export function getRealisticFaceplateSilkscreenTexture(
     upsTex.anisotropy = 16;
     upsTex.generateMipmaps = true;
     upsTex.needsUpdate = true;
-    textureCache.set(cacheKey, upsTex);
-    return upsTex;
+    return setCachedTexture(cacheKey, upsTex);
   }
 
   // Dedicated Multi-U Modular Core Chassis Faceplate (Slot-by-Slot: MPU + LPU + Power Shelf)
@@ -1040,8 +1103,7 @@ export function getRealisticFaceplateSilkscreenTexture(
     chTex.anisotropy = 16;
     chTex.generateMipmaps = true;
     chTex.needsUpdate = true;
-    textureCache.set(cacheKey, chTex);
-    return chTex;
+    return setCachedTexture(cacheKey, chTex);
   }
 
   // 1. Subtle brushed anodized titanium/aluminum faceplate finish
@@ -1447,6 +1509,5 @@ export function getRealisticFaceplateSilkscreenTexture(
   texture.anisotropy = 16;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  textureCache.set(cacheKey, texture);
-  return texture;
+  return setCachedTexture(cacheKey, texture);
 }

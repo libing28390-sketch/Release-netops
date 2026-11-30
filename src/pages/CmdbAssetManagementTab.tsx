@@ -21,6 +21,12 @@ import { ColumnSettingsButton, ListSearchInput, ListToolbar } from "../component
 import { TableExportMenu } from "../components/ui/TableExportMenu";
 import { fetchAllPaginatedItems } from "../utils/pagination";
 import { buildCmdbExportData } from "./cmdbExport";
+import {
+  buildCmdbAssetTree,
+  CMDB_ASSET_TYPE_LABELS,
+  type TreeNode,
+  type TreeRow,
+} from "./cmdbAssetTree";
 import { BatchTagModal } from "./AssetManagement/components/BatchTagModal";
 import type { SessionUser, TagDefinition } from "../types";
 import { deviceCategoryLabel, deviceRoleLabel } from "../domain/deviceLabels";
@@ -28,16 +34,6 @@ import { deviceCategoryLabel, deviceRoleLabel } from "../domain/deviceLabels";
 interface Props {
   language?: string;
   currentUser?: Pick<SessionUser, "role">;
-}
-
-interface TreeRow {
-  site_id: string;
-  site_name: string;
-  asset_type: string;
-  device_category: string;
-  device_role: string;
-  online_status: string;
-  asset_count: number;
 }
 
 interface AssetRow {
@@ -68,17 +64,6 @@ interface AssetRow {
   }>;
 }
 
-interface TreeNode {
-  id: string;
-  label: string;
-  kind: "root" | "site" | "type" | "category" | "role";
-  count: number;
-  branch?: Partial<
-    Pick<TreeRow, "site_id" | "asset_type" | "device_category" | "device_role">
-  >;
-  children: TreeNode[];
-}
-
 type ColumnKey =
   | "hostname"
   | "asset_tag"
@@ -97,11 +82,6 @@ type ColumnKey =
   | "updated";
 type ColumnVisibility = Record<ColumnKey, boolean>;
 
-const TYPE_LABELS: Record<string, [string, string]> = {
-  network_device: ["网络设备", "Network devices"],
-  server: ["服务器", "Servers"],
-  other: ["其他资产", "Other assets"],
-};
 const STATUS_LABELS: Record<string, [string, string]> = {
   online: ["在线", "Online"],
   offline: ["离线", "Offline"],
@@ -169,78 +149,6 @@ function formatDate(value?: string): string {
     : "—";
 }
 
-function buildTree(rows: TreeRow[], zh: boolean): TreeNode[] {
-  const root: TreeNode = {
-    id: "root",
-    label: zh ? "全部资产" : "All assets",
-    kind: "root",
-    count: 0,
-    children: [],
-  };
-  const findOrCreate = (
-    parent: TreeNode,
-    id: string,
-    label: string,
-    kind: TreeNode["kind"],
-    branch: TreeNode["branch"],
-    count: number,
-  ) => {
-    let node = parent.children.find((item) => item.id === id);
-    if (!node) {
-      node = { id, label, kind, branch, count: 0, children: [] };
-      parent.children.push(node);
-    }
-    node.count += count;
-    return node;
-  };
-  rows.forEach((row) => {
-    const siteId = row.site_id === "unassigned" ? "" : row.site_id;
-    const site = findOrCreate(
-      root,
-      `site:${row.site_id}`,
-      row.site_name || (zh ? "未分配站点" : "Unassigned site"),
-      "site",
-      { site_id: siteId },
-      row.asset_count,
-    );
-    const type = findOrCreate(
-      site,
-      `${site.id}:type:${row.asset_type}`,
-      labelOf(TYPE_LABELS, row.asset_type, zh),
-      "type",
-      { site_id: siteId, asset_type: row.asset_type },
-      row.asset_count,
-    );
-    const category = findOrCreate(
-      type,
-      `${type.id}:category:${row.device_category}`,
-      deviceCategoryLabel(row.device_category, zh ? "zh" : "en"),
-      "category",
-      {
-        site_id: siteId,
-        asset_type: row.asset_type,
-        device_category: row.device_category,
-      },
-      row.asset_count,
-    );
-    const role = row.device_role === "unassigned" ? "" : row.device_role;
-    findOrCreate(
-      category,
-      `${category.id}:role:${row.device_role}`,
-      role || (zh ? "未分配角色" : "Unassigned role"),
-      "role",
-      {
-        site_id: siteId,
-        asset_type: row.asset_type,
-        device_category: row.device_category,
-        device_role: role,
-      },
-      row.asset_count,
-    );
-  });
-  return [root];
-}
-
 const CmdbAssetManagementTab: React.FC<Props> = ({
   language = "zh",
   currentUser,
@@ -271,6 +179,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({
   const [error, setError] = useState("");
   const [tagModalOpen, setTagModalOpen] = useState(false);
   const assetTableRef = useRef<HTMLTableElement>(null);
+  const assetRequestIdRef = useRef(0);
   const [visibleColumns, setVisibleColumns] = useState<ColumnVisibility>(() => {
     try {
       const stored = JSON.parse(
@@ -339,22 +248,27 @@ const CmdbAssetManagementTab: React.FC<Props> = ({
     [filterTagIds, query, selectedBranch, status],
   );
 
-  const loadAssets = useCallback(async () => {
+  const loadAssets = useCallback(async (signal?: AbortSignal) => {
+    const requestId = ++assetRequestIdRef.current;
     setLoading(true);
     try {
       const response = await fetch(
         `/api/cmdb/assets?${buildParams(page, pageSize).toString()}`,
-        { headers: authHeaders() },
+        { headers: authHeaders(), signal },
       );
       const json = await response.json();
+      if (signal?.aborted || requestId !== assetRequestIdRef.current) return;
       if (!response.ok || json.success === false)
         throw new Error(json.detail || json.message || "Failed to load assets");
       setAssets(json.data?.items || []);
       setTotal(json.data?.total || 0);
     } catch (err) {
+      if (signal?.aborted || requestId !== assetRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted && requestId === assetRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [buildParams, page, pageSize]);
 
@@ -363,10 +277,15 @@ const CmdbAssetManagementTab: React.FC<Props> = ({
     void loadTags();
   }, [loadTags, loadTree]);
   useEffect(() => {
-    void loadAssets();
+    const controller = new AbortController();
+    void loadAssets(controller.signal);
+    return () => {
+      controller.abort();
+      assetRequestIdRef.current += 1;
+    };
   }, [loadAssets]);
 
-  const tree = useMemo(() => buildTree(treeRows, zh), [treeRows, zh]);
+  const tree = useMemo(() => buildCmdbAssetTree(treeRows, zh), [treeRows, zh]);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const allPageSelected =
     assets.length > 0 &&
@@ -467,7 +386,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({
   const renderCell = (asset: AssetRow, key: ColumnKey): React.ReactNode => {
     if (key === "hostname") return <span className="font-semibold text-slate-800">{asset.hostname || "—"}</span>;
     if (key === "asset_tag") return <span className="font-mono text-slate-600">{asset.asset_tag || "—"}</span>;
-    if (key === "asset_type") return <span className="text-slate-700">{labelOf(TYPE_LABELS, asset.asset_type, zh)}</span>;
+    if (key === "asset_type") return <span className="text-slate-700">{labelOf(CMDB_ASSET_TYPE_LABELS, asset.asset_type, zh)}</span>;
     if (key === "category") return <span className="text-slate-700">{deviceCategoryLabel(asset.device_category || "other", zh ? "zh" : "en")}</span>;
     if (key === "role") return <span className="text-slate-600">{deviceRoleLabel(asset.device_role, zh ? "zh" : "en")}</span>;
     if (key === "site_name") return <span className="text-slate-700">{asset.site_name || "—"}</span>;
@@ -522,7 +441,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({
   const assetExportValue = (asset: AssetRow, key: ColumnKey): string => {
     if (key === "hostname") return asset.hostname || "—";
     if (key === "asset_tag") return asset.asset_tag || "—";
-    if (key === "asset_type") return labelOf(TYPE_LABELS, asset.asset_type, zh);
+    if (key === "asset_type") return labelOf(CMDB_ASSET_TYPE_LABELS, asset.asset_type, zh);
     if (key === "category") return deviceCategoryLabel(asset.device_category || "other", zh ? "zh" : "en");
     if (key === "role") return deviceRoleLabel(asset.device_role, zh ? "zh" : "en");
     if (key === "site_name") return asset.site_name || "—";
