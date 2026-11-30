@@ -43,7 +43,8 @@
 | **W2 · PR-04（原子导入、Redis 冷却恢复与 PG 异常事务）** | `cabinet_odf_auth_pr01`（已提交 `a7377bd9`） | **已提交，26 项联合回归通过；真实 Redis 待验** | 真实 PG 唯一约束失败回滚、并发防重、查询异常与连接池复用均通过。Redis 测试使用故障替身，真实 Redis 停启及多 worker 待验；`F-09`/`C-09`/`C-06`/`R-04` 待关闭。 |
 | **W2 · PR-05（CMDB 查询优化与质量汇总去截断）** | `cabinet_odf_auth_pr01`（已提交 `a7377bd9`） | **已提交，样本性能及兼容回归通过；剩余项待查** | VLAN SQL 次数不随条目线性增长、接口别名与 520 条质量汇总测试通过。`R-09`、`C-10`、`C-08` 与剩余追踪项仍待验证。 |
 | **W2 · PR-06（终态轮询与 UI/3D 稳态）** | `cabinet_odf_auth_pr01`（已提交 `dcd4a3aa`） | **`F-01/02/03/06` 已验收；剩余 UI 项待做** | 完成 `useJobPolling`、`CmdbManagementTab`/`CmdbAssetManagementTab` 迁移与序号/Signal 防护、`buildCmdbAssetTree` 根计数修复、以及 `textures.ts` 有界 LRU 缓存（默认上限 128 + `dispose()`）。Vitest **3 files / 7 passed**，`tsc --noEmit` 在 PR-06 文件中 **0 错误**（整体 `npm run lint` 因基准 7 处历史错误退出 1）。`F-04`/`F-05`/`F-07`/`F-08`/`F-10` 待验证。 |
-| **W3–W6 · PR-07–PR-14（空间底座、2D/3D、光纤）** | 待切分 | **待开始** | 位置树、机房/楼层/园区视图、光缆纤芯与正反向光路追踪。 |
+| **W3 · PR-07 / PR-08（空间数据底座）** | `cabinet_odf_auth_pr01`（已提交 `deababeb`） | **已提交并通过 18 项 PG 回归** | 新增迁移 `m0348_spatial_locations_foundation`（`locations`、`spatial_change_log`、`rack_location_backfill_records`、`racks.location_id`/`mount_form`/`ip_rating`）、`location_service`（同站点树/防成环/`expected_revision`/只读预审/幂等回填）、`racks.location_id` 单向兼容投影与 `/api/locations` 鉴权端点。W3 + W0 + PR-01 PG 实测 **18 passed, 0 failed（344.90s）**。 |
+| **W4–W6 · PR-09–PR-14（空间界面与光纤追踪）** | 待切分 | **待开始** | 机房 2D/3D 共用布局、楼层/园区底图、光缆纤芯与正反向光路追踪。 |
 
 ---
 
@@ -161,3 +162,19 @@ W1/W2 结果来自当前未提交工作树。PR-03/04/05 仍需拆分固定提�
   - `C-04` 真实 Redis 服务停启及多 Worker 环境恢复测试；
   - W2 其余未验证项：`F-09`、`C-09`、`C-06`、`R-04`、`R-09`、`C-10`、`C-08`、`F-04`、`F-05`、`F-07`、`F-08`、`F-10` 及第 3 节补充追踪条目；
   - 下一演化批次 **W3 · 空间数据底座**（`PR-07` / `PR-08`：位置树 `locations` 与存量机柜只读预审/回填）。
+
+## 8. W3 空间数据底座（PR-07 / PR-08）验收记录（2026-11-30）
+
+- **本地提交固定**：`deababeb` — `feat(spatial): add nestable locations tree, idempotent rack backfill, and authoritative location_id API (W3 PR-07/08)`（未推送）。
+- **交付范围**：
+  - 迁移 [m0348_spatial_locations_foundation.py](../../backend/database/migrations/m0348_spatial_locations_foundation.py)：创建 `locations`（同站点唯一编码、`location_type` / `status` 约束、`ON DELETE RESTRICT`）、`spatial_change_log`、`rack_location_backfill_records`，并在 `racks` 幂等扩展 `location_id`、`mount_form`、`ip_rating`。
+  - 服务 [location_service.py](../../backend/services/location_service.py)：实现树形查询、祖先/子孙遍历、`expected_revision` 409 冲突防护、防成环/防跨站点 `move_location`、引用限制删除、单向兼容字段投影（`floor`/`room`/`room_name`）、子孙汇总概览、只读预审及幂等回填（`dry_run=True` 基于 Savepoint 回滚）。
+  - 兼容与路由：[rack_service.py](../../backend/services/rack_service.py)、[schemas.py](../../backend/schemas/schemas.py)、[racks.py](../../backend/api/racks.py)、[locations.py](../../backend/api/locations.py)、[main.py](../../backend/main.py)。
+- **PostgreSQL 实测（`nexora_ci_contract`）**：
+  - 执行命令：`PYTHONPATH=.;backend` + `DATABASE_URL=.../nexora_ci_contract` + `D:\netops\netsops-main\.venv\Scripts\python.exe -m pytest backend/tests/rackvision/test_w3_locations_and_backfill.py backend/tests/rackvision/test_w0_p0_harness.py backend/tests/rackvision/test_pr01_rack_odf_write_auth.py -v`
+  - 首轮暴露并修复 `audit_rack_location_readiness` 在无 `odf_frames` 表时吞并 SQL 异常导致 PG 会话 `InFailedSqlTransaction` 的缺陷（改为先通过 `to_regclass('odf_frames')` / `sqlite_master` 探测）。
+  - 重跑结果：**18 passed，0 failed，0 xfailed（344.90 秒）**。
+- **下一步待执行**：
+  - W4–W5 空间界面（`PR-09` / `PR-10` / `PR-11`：空间总览、`spatial_plans` 与 `spatial_layout_items`、2D/3D 同源坐标读模型与受控底图上传）；
+  - W6 光纤台账与正反向光路追踪（`PR-12` / `PR-13` / `PR-14`）；
+  - 以及 W2 剩余未验证条目（真实 Redis 停启/多 Worker 与其余 UI/性能优化项）。
