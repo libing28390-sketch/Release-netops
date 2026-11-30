@@ -20,6 +20,7 @@ from schemas.schemas import (
     DeviceTypeCreate, DeviceTypeUpdate,
     RackDeviceCreate, RackDeviceUpdate, RackPlacementCreate, RackPlacementValidate,
 )
+from services import location_service
 from services import rack_service
 from services import rack_asset_resolver
 from services import rack_placement_service
@@ -44,7 +45,7 @@ def _rack_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPE
     Python exception string.
     """
 
-    if isinstance(exc, rack_placement_service.RackPlacementError):
+    if isinstance(exc, (rack_placement_service.RackPlacementError, location_service.LocationError)):
         return HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "message": exc.message, "details": exc.details},
@@ -104,11 +105,12 @@ def _rack_payload_with_reconciled_power(body: RackCreate) -> dict:
 @router.get("/racks")
 def api_list_racks(site_id: str = Query('', description="Filter by site"),
                    datacenter: str = Query('', include_in_schema=False),
+                   location_id: str = Query('', description="Filter by location subtree"),
                    user=require_role("Viewer")):
     conn = get_db_connection()
     try:
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
-        cache_key = f'list:{scope.cache_key}:{site_id}:{datacenter}'
+        cache_key = f'list:{scope.cache_key}:{site_id}:{datacenter}:{location_id}'
         cache_hit, cached = read_cache.get('rack_page', cache_key)
         if cache_hit:
             return cached
@@ -116,6 +118,7 @@ def api_list_racks(site_id: str = Query('', description="Filter by site"),
             conn,
             site_id=site_id,
             datacenter=datacenter,
+            location_id=location_id,
             tenant_id=scope.tenant_id,
             allowed_site_ids=scope.site_ids,
         )

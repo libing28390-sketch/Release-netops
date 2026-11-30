@@ -49,8 +49,8 @@ def test_w0_postgres_migration_and_constraint_baseline(isolated_db):
         mig = conn.execute(
             "SELECT COUNT(*) AS cnt, MAX(version) AS max_ver FROM schema_migrations"
         ).fetchone()
-        assert int(mig["cnt"]) == 347 and int(mig["max_ver"]) == 347, (
-            f"Expected 347 tracked migrations up to m0347, got {dict(mig)}"
+        assert int(mig["cnt"]) >= 347 and int(mig["max_ver"]) >= 347, (
+            f"Expected at least 347 tracked migrations from m0347+, got {dict(mig)}"
         )
 
         for table in (

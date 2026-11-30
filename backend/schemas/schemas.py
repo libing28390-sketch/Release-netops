@@ -508,6 +508,9 @@ class RackCreate(BaseModel):
     mount_policy: Optional[str] = None
 
     site_id: Optional[str] = None
+    location_id: Optional[str] = None
+    mount_form: Optional[str] = None
+    ip_rating: Optional[str] = ''
     rack_code: Optional[str] = ''
     rack_name: Optional[str] = ''
     room_name: Optional[str] = ''
@@ -578,6 +581,9 @@ class RackUpdate(BaseModel):
     mount_policy: Optional[str] = None
 
     site_id: Optional[str] = None
+    location_id: Optional[str] = None
+    mount_form: Optional[str] = None
+    ip_rating: Optional[str] = None
     rack_code: Optional[str] = None
     rack_name: Optional[str] = None
     room_name: Optional[str] = None
