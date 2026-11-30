@@ -238,7 +238,7 @@ def requester(make_user):
 @pytest.fixture()
 def initial_reviewer(make_user):
     return make_user(
-        "bob_initial", role="Operator", tenant_id="tenant-default",
+        "bob_initial", role="Administrator", tenant_id="tenant-default",
         change_groups=["initial_reviewer"],
     )
 

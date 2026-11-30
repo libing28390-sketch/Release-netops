@@ -233,13 +233,17 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
 
   const userLvl = ROLE_LEVEL[userRole ?? ''] ?? 0;
   const canView = (item: any) => {
-    if (!item.requiredRole) return true;
-    return userLvl >= (ROLE_LEVEL[item.requiredRole] ?? 99);
+    if (item.requiredRole && userLvl < (ROLE_LEVEL[item.requiredRole] ?? 99)) return false;
+    if (!item.requiredPermission) return true;
+    const customPermissions = Array.isArray(currentUser?.permissions) ? currentUser.permissions : [];
+    if (customPermissions.includes(item.requiredPermission)) return true;
+    if (item.requiredPermission === 'ai.copilot.use') {
+      return userLvl >= ROLE_LEVEL.Operator
+        || (userRole === 'Viewer' && currentUser?.ai_copilot_enabled === true);
+    }
+    return false;
   };
-  const visibleChildren = currentGroup.children.filter(c => {
-    if (!c.requiredRole) return true;
-    return userLvl >= (ROLE_LEVEL[c.requiredRole] ?? 99);
-  });
+  const visibleChildren = currentGroup.children.filter(canView);
 
   if (visibleChildren.length === 0) return null;
 

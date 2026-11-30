@@ -68,7 +68,7 @@ export const Device2DMiniFaceplate: React.FC<{
     const step = Math.max(1, Math.floor(ports.length / maxPips));
     const sampled = ports.filter((_, idx) => idx % step === 0).slice(0, maxPips);
     // Ensure real UP count is reflected cleanly
-    const upCount = profile?.up_ports ?? upPorts.length;
+    const upCount = profile?.up_count ?? upPorts.length;
     const totalCount = profile?.total_ports ?? ports.length;
 
     return (
@@ -252,7 +252,7 @@ export const DraggableDevice: React.FC<DraggableDeviceProps> = ({
               {portProfile && portProfile.total_ports > 0 && (
                 <p>
                   {zh ? '物理接口' : 'Ports'}:{' '}
-                  <span className="font-mono font-semibold text-emerald-400">{portProfile.up_ports} UP</span>
+                  <span className="font-mono font-semibold text-emerald-400">{portProfile.up_count} UP</span>
                   <span className="text-slate-400"> / {portProfile.total_ports} {zh ? '口' : 'ports'}</span>
                 </p>
               )}

@@ -99,6 +99,22 @@ def test_impact_preview_is_read_only_and_counts_references(monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM ai_knowledge_document_action").fetchone()[0] == 0
 
 
+def test_impact_preview_fails_closed_when_acl_context_has_no_acl_column(monkeypatch):
+    conn = _connection()
+    monkeypatch.setattr(knowledge_service_module, "get_db_connection", lambda: conn)
+
+    with pytest.raises(knowledge_service_module.KnowledgeDocumentActionError) as exc:
+        knowledge_service_module.KnowledgeService().get_document_action_impact(
+            doc_id="doc-a",
+            acl_user_id="viewer-a",
+            acl_roles=["Viewer"],
+            acl_site_ids=["site-a"],
+        )
+
+    assert exc.value.code == "KNOWLEDGE_DOCUMENT_NOT_FOUND"
+    assert conn.execute("SELECT COUNT(*) FROM ai_knowledge_document_action").fetchone()[0] == 0
+
+
 def test_disable_uses_stable_document_id_and_writes_default_tenant_ledger(monkeypatch):
     conn = _connection()
     monkeypatch.setattr(knowledge_service_module, "get_db_connection", lambda: conn)

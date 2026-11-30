@@ -12,6 +12,7 @@ ADR-011  docs/knowledge-engine/adr/ADR-011-multi-provider-model-scope.md
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -170,6 +171,81 @@ def test_adr006_local_sidecars_refuse_public_hosts(monkeypatch, env_name):
     else:
         with pytest.raises(ValueError):
             _validate_langfuse_endpoint("https://cloud.langfuse.com/api/public/ingestion")
+
+
+@pytest.mark.parametrize(
+    "env_name,endpoint,kind",
+    [
+        ("AI_EMBEDDING_ALLOWED_HOSTS", "https://api.example.com:8005", "embedding"),
+        ("AI_EMBEDDING_ALLOWED_HOSTS", "http://8.8.8.8:8005", "embedding"),
+        ("AI_RERANKER_ALLOWED_HOSTS", "https://api.example.com/v1/rerank", "reranker"),
+        ("AI_RERANKER_ALLOWED_HOSTS", "http://8.8.8.8:8004/v1/rerank", "reranker"),
+    ],
+)
+def test_adr006_sidecar_allowlists_cannot_open_public_egress(monkeypatch, env_name, endpoint, kind):
+    import httpx
+    import urllib.request
+
+    from ai.providers.embedding import EmbeddingProviderError, SidecarEmbeddingProvider
+    from ai.services.retrieval_contract import RemoteSidecarReranker
+
+    for name in ("AI_EMBEDDING_ALLOWED_HOSTS", "AI_RERANKER_ALLOWED_HOSTS"):
+        monkeypatch.delenv(name, raising=False)
+    host = endpoint.split("//", 1)[1].split(":", 1)[0].split("/", 1)[0]
+    monkeypatch.setenv(env_name, host)
+    client_creations = []
+    urlopen_calls = []
+    monkeypatch.setattr(httpx, "Client", lambda *args, **kwargs: client_creations.append((args, kwargs)))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: urlopen_calls.append(args))
+
+    if kind == "embedding":
+        with pytest.raises(EmbeddingProviderError, match="deployment-local"):
+            SidecarEmbeddingProvider(endpoint, model_id="bge-m3", dimensions=2, version="v1")
+    else:
+        with pytest.raises(ValueError, match="deployment-local"):
+            RemoteSidecarReranker(endpoint)
+
+    assert client_creations == []
+    assert urlopen_calls == []
+
+
+def test_reranker_sidecar_does_not_inherit_http_proxy_environment(monkeypatch):
+    import urllib.request
+
+    import ai.services.retrieval_contract as contract
+
+    monkeypatch.setenv("HTTP_PROXY", "http://public-proxy.example:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://public-proxy.example:8080")
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps({"results": [{"candidate_id": "doc-1", "score": 0.5}]}).encode()
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            captured["url"] = request.full_url
+            captured["timeout"] = timeout
+            return FakeResponse()
+
+    def _build_opener(*handlers):
+        proxy_handlers = [handler for handler in handlers if isinstance(handler, urllib.request.ProxyHandler)]
+        captured["proxy_maps"] = [dict(handler.proxies) for handler in proxy_handlers]
+        return FakeOpener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", _build_opener)
+    remote = contract.RemoteSidecarReranker(endpoint="http://127.0.0.1:8004/v1/rerank")
+    scores = remote.rank("query", [{"document_id": "doc-1", "content": "text"}])
+
+    assert scores == [0.5]
+    assert captured["proxy_maps"] == [{}]
+    assert captured["url"] == "http://127.0.0.1:8004/v1/rerank"
 
 
 # ── ADR-006 / ADR-011: fallback cannot widen the boundary ────────────────

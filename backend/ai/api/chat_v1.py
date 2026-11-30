@@ -16,6 +16,7 @@ from ai.security.classification import request_policy_findings
 from ai.security.permissions import ROLE_AI_PERMISSIONS, require_ai_permission
 from ai.security.rate_limit import ai_rate_limiter
 from ai.security.security_service import create_security_incident, record_security_event
+from ai.services import copilot_scope
 from ai.services.conversation_service import (
     ConversationSecurityError,
     append_message,
@@ -239,7 +240,15 @@ async def chat_stream(payload: ChatRequest, user=Depends(require_ai_permission("
     max_tokens = _max_output_tokens(payload.max_tokens)
     if payload.conversation_id:
         try:
-            context = get_context(conversation_id=payload.conversation_id, tenant_id=tenant_id, user_id=user_id)
+            scope = copilot_scope.resolve_scope(user)
+            scope_hash = copilot_scope.scope_fingerprint(scope)
+            context = get_context(
+                conversation_id=payload.conversation_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                authorization_scope_hash=scope_hash,
+                hide_out_of_scope_assistant=copilot_scope.scope_is_restricted(scope),
+            )
             # Fit stored history into the conversation's context budget,
             # newest turns first, so long conversations do not overflow the
             # model window.
@@ -271,6 +280,7 @@ async def chat_stream(payload: ChatRequest, user=Depends(require_ai_permission("
         try:
             async for token in llm_gateway.chat_stream(
                 scene="chat",
+                data_classification="INTERNAL",
                 messages=messages,
                 model_id=payload.model,
                 temperature=payload.temperature,
@@ -334,7 +344,15 @@ async def chat(payload: ChatRequest, user=Depends(require_ai_permission("ai.assi
     max_tokens = _max_output_tokens(payload.max_tokens)
     if payload.conversation_id:
         try:
-            context = get_context(conversation_id=payload.conversation_id, tenant_id=tenant_id, user_id=user_id)
+            scope = copilot_scope.resolve_scope(user)
+            scope_hash = copilot_scope.scope_fingerprint(scope)
+            context = get_context(
+                conversation_id=payload.conversation_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                authorization_scope_hash=scope_hash,
+                hide_out_of_scope_assistant=copilot_scope.scope_is_restricted(scope),
+            )
             # Fit stored history into the conversation's context budget,
             # newest turns first, so long conversations do not overflow the
             # model window.
@@ -360,6 +378,7 @@ async def chat(payload: ChatRequest, user=Depends(require_ai_permission("ai.assi
     try:
         result = await llm_gateway.chat(
             scene="chat",
+            data_classification="INTERNAL",
             messages=messages,
             model_id=payload.model,
             temperature=payload.temperature,
@@ -404,7 +423,7 @@ class ConversationCreateRequest(BaseModel):
 
 
 @router.post("/conversations")
-def create_conversation_api(payload: ConversationCreateRequest, user=Depends(require_ai_permission("ai.assistant"))):
+def create_conversation_api(payload: ConversationCreateRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     return create_conversation(tenant_id=str(user.get("tenant_id") or "tenant-default"), user_id=str(user.get("username") or "anonymous"), title=payload.title, context_budget=payload.context_budget)
 
 
@@ -414,7 +433,7 @@ def list_conversations_api(
     page_size: int = 20,
     include_archived: bool = Query(False),
     search: str = Query(default="", max_length=200),
-    user=Depends(require_ai_permission("ai.assistant")),
+    user=Depends(require_ai_permission("ai.copilot.use")),
 ):
     return list_conversations(
         tenant_id=str(user.get("tenant_id") or "tenant-default"),
@@ -427,9 +446,16 @@ def list_conversations_api(
 
 
 @router.get("/conversations/{conversation_id}")
-def get_conversation_api(conversation_id: str, user=Depends(require_ai_permission("ai.assistant"))):
+def get_conversation_api(conversation_id: str, user=Depends(require_ai_permission("ai.copilot.use"))):
+    scope = copilot_scope.resolve_scope(user)
     try:
-        return get_context(conversation_id=conversation_id, tenant_id=str(user.get("tenant_id") or "tenant-default"), user_id=str(user.get("username") or "anonymous"))
+        return get_context(
+            conversation_id=conversation_id,
+            tenant_id=str(user.get("tenant_id") or "tenant-default"),
+            user_id=str(user.get("username") or "anonymous"),
+            authorization_scope_hash=copilot_scope.scope_fingerprint(scope),
+            hide_out_of_scope_assistant=copilot_scope.scope_is_restricted(scope),
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="conversation not found") from exc
 
@@ -443,7 +469,7 @@ class ConversationArchiveRequest(BaseModel):
 
 
 @router.put("/conversations/{conversation_id}")
-def rename_conversation_api(conversation_id: str, payload: ConversationRenameRequest, user=Depends(require_ai_permission("ai.assistant"))):
+def rename_conversation_api(conversation_id: str, payload: ConversationRenameRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     try:
         return rename_conversation(
             conversation_id=conversation_id,
@@ -456,7 +482,7 @@ def rename_conversation_api(conversation_id: str, payload: ConversationRenameReq
 
 
 @router.post("/conversations/{conversation_id}/archive")
-def archive_conversation_api(conversation_id: str, payload: ConversationArchiveRequest, user=Depends(require_ai_permission("ai.assistant"))):
+def archive_conversation_api(conversation_id: str, payload: ConversationArchiveRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     try:
         return archive_conversation(
             conversation_id=conversation_id,
@@ -469,7 +495,7 @@ def archive_conversation_api(conversation_id: str, payload: ConversationArchiveR
 
 
 @router.delete("/conversations/{conversation_id}")
-def delete_conversation_api(conversation_id: str, user=Depends(require_ai_permission("ai.assistant"))):
+def delete_conversation_api(conversation_id: str, user=Depends(require_ai_permission("ai.copilot.use"))):
     try:
         delete_conversation(
             conversation_id=conversation_id,
@@ -482,7 +508,7 @@ def delete_conversation_api(conversation_id: str, user=Depends(require_ai_permis
 
 
 @router.delete("/conversations/{conversation_id}/messages")
-def clear_conversation_messages_api(conversation_id: str, user=Depends(require_ai_permission("ai.assistant"))):
+def clear_conversation_messages_api(conversation_id: str, user=Depends(require_ai_permission("ai.copilot.use"))):
     try:
         return clear_messages(
             conversation_id=conversation_id,
@@ -498,7 +524,7 @@ class ConversationImportRequest(BaseModel):
 
 
 @router.post("/conversations/{conversation_id}/messages/import")
-def import_conversation_messages_api(conversation_id: str, payload: ConversationImportRequest, user=Depends(require_ai_permission("ai.assistant"))):
+def import_conversation_messages_api(conversation_id: str, payload: ConversationImportRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     try:
         return import_messages(
             conversation_id=conversation_id,

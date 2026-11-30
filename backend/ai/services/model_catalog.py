@@ -17,6 +17,11 @@ from ai.security.gateway import (
     ai_security_gateway,
     deployment_endpoint_allowed,
 )
+from ai.security.provider_proxy import (
+    ProviderProxySecurityError,
+    assert_provider_proxy_allowed,
+    resolve_provider_proxy_url,
+)
 from ai.gateway.llm_gateway import _resolve_approved_endpoint_patterns
 from database.core import get_db_connection
 
@@ -35,7 +40,7 @@ def _provider_row(provider_id: str):
         row = conn.execute(
             """
             SELECT id, provider_type, base_url, api_key_encrypted, timeout, proxy_url,
-                   enabled, approved_endpoint_patterns_json, data_region
+                   enabled, approved_endpoint_patterns_json, data_region, proxy_url_encrypted
             FROM ai_provider WHERE id = ?
             """,
             (provider_id,),
@@ -473,6 +478,15 @@ def discover_provider_model_catalog(provider_id: str, *, user: dict[str, Any]) -
     if not deployment_endpoint_allowed(base_url) or (endpoint and not deployment_endpoint_allowed(endpoint)):
         raise HTTPException(status_code=403, detail="Provider endpoint host is not in the deployment allowlist")
 
+    try:
+        proxy_url = resolve_provider_proxy_url(row[5], row[9] if len(row) > 9 else None, str(row[0]))
+        assert_provider_proxy_allowed(proxy_url)
+    except ProviderProxySecurityError:
+        raise HTTPException(
+            status_code=403,
+            detail="Provider proxy is invalid or outside the deployment allowlist",
+        ) from None
+
     if domestic is not None and domestic.path is None:
         result = _fetch_domestic_catalog(None, domestic, base_url, patterns, {})
     else:
@@ -498,9 +512,13 @@ def discover_provider_model_catalog(provider_id: str, *, user: dict[str, Any]) -
         except (TypeError, ValueError):
             timeout_seconds = 30.0
         timeout = httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 5.0))
-        proxy_url = str(row[5] or "").strip() or None
         try:
-            with httpx.Client(timeout=timeout, proxy=proxy_url, follow_redirects=False) as client:
+            with httpx.Client(
+                timeout=timeout,
+                proxy=proxy_url,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
                 if domestic is not None:
                     result = _fetch_domestic_catalog(client, domestic, base_url, patterns, headers)
                 elif catalog_kind == "gemini":

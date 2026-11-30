@@ -11,6 +11,7 @@ import { ActionIconButton } from '../components/ui/ActionIconButton';
 import { IconInputField } from '../components/ui/IconInputField';
 import { PasswordInputField } from '../components/ui/PasswordInputField';
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
+import UserAssetScopeEditor from './UserAssetScopeEditor';
 import {
   isAdminOnlyChangeGroup,
   normalizeUserChangeGroups,
@@ -25,17 +26,50 @@ type UserFormState = {
   role_profile: string;
   group_name: string;
   change_groups: string[];
+  ai_copilot_enabled: boolean;
   display_name: string;
   phone: string;
   email: string;
 };
 
 const ADMINISTRATOR_ROLE = 'Administrator';
+const OPERATOR_ROLE = 'Operator';
 const STANDARD_USER_ROLE = 'Viewer';
 const CHANGE_REQUESTER_PROFILE = 'Change Requester';
 
-const accountRoleFor = (role: string) => role === ADMINISTRATOR_ROLE ? ADMINISTRATOR_ROLE : STANDARD_USER_ROLE;
-const accountProfileFor = (role: string) => role === ADMINISTRATOR_ROLE ? '' : CHANGE_REQUESTER_PROFILE;
+const createAccountRoleFor = (role: string) => role === ADMINISTRATOR_ROLE ? ADMINISTRATOR_ROLE : STANDARD_USER_ROLE;
+const editAccountRoleFor = (role: string) => role === ADMINISTRATOR_ROLE
+  ? ADMINISTRATOR_ROLE
+  : role === OPERATOR_ROLE ? OPERATOR_ROLE : STANDARD_USER_ROLE;
+const accountProfileFor = (role: string) => role === ADMINISTRATOR_ROLE
+  ? ''
+  : role === OPERATOR_ROLE ? '' : CHANGE_REQUESTER_PROFILE;
+
+interface UserCopilotAccessToggleProps {
+  role: string;
+  enabled: boolean;
+  onChange: (enabled: boolean) => void;
+  isZh: boolean;
+}
+
+const UserCopilotAccessToggle: React.FC<UserCopilotAccessToggleProps> = ({ role, enabled, onChange, isZh }) => (
+  role === STANDARD_USER_ROLE ? (
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-black/10 bg-slate-50/60 p-3">
+      <input
+        type="checkbox"
+        checked={enabled}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-0.5"
+      />
+      <span>
+        <span className="block text-xs font-semibold text-black/75">{isZh ? '允许使用 Copilot 对话' : 'Allow Copilot chat'}</span>
+        <span className="mt-1 block text-[11px] text-black/45">
+          {isZh ? '只开放对话、本人会话与附件预检；设备数据继续按上方站点范围过滤，MCP 和 Agent 权限不变。' : 'Enables chat, personal conversations and attachment checks. Device data remains site-scoped; MCP and Agent access stay unchanged.'}
+        </span>
+      </span>
+    </label>
+  ) : null
+);
 
 interface UserChangeGroupSelectorProps {
   role: string;
@@ -120,12 +154,13 @@ const UsersTab: React.FC<UsersTabProps> = ({
   const fieldError = (field: Parameters<typeof validateUserField>[0], value: string) => validateUserField(field, value, isZh);
   const inputClass = (error: string) => `w-full px-4 py-3 rounded-xl border ${error ? 'border-red-400 focus:border-red-500 focus:ring-red-100' : 'border-black/10 focus:border-black focus:ring-black/5'} focus:ring-4 outline-none transition-all`;
   const openAddUserModal = () => {
-    const role = accountRoleFor(newUserForm.role);
+    const role = createAccountRoleFor(newUserForm.role);
     setNewUserForm({
       ...newUserForm,
       role,
       role_profile: accountProfileFor(role),
       change_groups: normalizeUserChangeGroups(newUserForm.change_groups, role),
+      ai_copilot_enabled: role === STANDARD_USER_ROLE && newUserForm.ai_copilot_enabled,
     });
     setShowAddUserModal(true);
   };
@@ -135,6 +170,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
       role,
       role_profile: accountProfileFor(role),
       change_groups: normalizeUserChangeGroups(form.change_groups, role),
+      ai_copilot_enabled: role === STANDARD_USER_ROLE && form.ai_copilot_enabled,
     });
   };
 
@@ -188,7 +224,13 @@ const UsersTab: React.FC<UsersTabProps> = ({
                 <td className="px-6 py-4 text-sm font-medium text-black/80">{user.display_name || <span className="text-black/25 text-xs">{isZh ? '未填写' : 'Not set'}</span>}</td>
                 <td className="px-6 py-4 text-xs font-mono text-black/60">{user.phone || '—'}</td>
                 <td className="px-6 py-4 text-xs font-mono text-black/60">{user.email || '—'}</td>
-                <td className="px-6 py-4 text-xs">{user.role === ADMINISTRATOR_ROLE ? (isZh ? '管理员' : 'Administrator') : (isZh ? '普通用户' : 'Standard User')}</td>
+                <td className="px-6 py-4 text-xs">
+                  {user.role === ADMINISTRATOR_ROLE
+                    ? (isZh ? '管理员' : 'Administrator')
+                    : user.role === OPERATOR_ROLE
+                      ? (isZh ? '运维操作员' : 'Operator')
+                      : (isZh ? '普通用户' : 'Standard User')}
+                </td>
                 <td className="px-6 py-4">
                   {normalizeUserChangeGroups(user.change_groups, user.role).length > 0 ? (
                     <div className="flex max-w-[240px] flex-wrap gap-1">
@@ -215,14 +257,15 @@ const UsersTab: React.FC<UsersTabProps> = ({
                     tooltip={t('edit')}
                     onClick={() => {
                       setEditingUser(user);
-                      const role = accountRoleFor(user.role);
+                      const role = editAccountRoleFor(user.role);
                       setEditUserForm({
                         username: user.username,
                         password: '',
                         role,
-                        role_profile: accountProfileFor(role),
+                        role_profile: role === OPERATOR_ROLE ? user.role_profile || '' : accountProfileFor(role),
                         group_name: user.group_name || '',
                         change_groups: normalizeUserChangeGroups(user.change_groups, role),
+                        ai_copilot_enabled: Boolean(user.ai_copilot_enabled),
                         display_name: user.display_name || '',
                         phone: user.phone || '',
                         email: user.email || '',
@@ -293,6 +336,12 @@ const UsersTab: React.FC<UsersTabProps> = ({
                   role={newUserForm.role}
                   value={newUserForm.change_groups}
                   onChange={(change_groups) => setNewUserForm({ ...newUserForm, change_groups })}
+                  isZh={isZh}
+                />
+                <UserCopilotAccessToggle
+                  role={newUserForm.role}
+                  enabled={newUserForm.ai_copilot_enabled}
+                  onChange={(ai_copilot_enabled) => setNewUserForm({ ...newUserForm, ai_copilot_enabled })}
                   isZh={isZh}
                 />
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -394,6 +443,9 @@ const UsersTab: React.FC<UsersTabProps> = ({
                     className="w-full px-4 py-3 rounded-xl border border-black/10 focus:border-black focus:ring-4 focus:ring-black/5 outline-none transition-all bg-white"
                   >
                     <option value={ADMINISTRATOR_ROLE}>{isZh ? '管理员' : 'Administrator'}</option>
+                    {editingUser.role === OPERATOR_ROLE && (
+                      <option value={OPERATOR_ROLE}>{isZh ? '运维操作员' : 'Operator'}</option>
+                    )}
                     <option value={STANDARD_USER_ROLE}>{isZh ? '普通用户' : 'Standard User'}</option>
                   </select>
                 </div>
@@ -401,6 +453,12 @@ const UsersTab: React.FC<UsersTabProps> = ({
                   role={editUserForm.role}
                   value={editUserForm.change_groups}
                   onChange={(change_groups) => setEditUserForm({ ...editUserForm, change_groups })}
+                  isZh={isZh}
+                />
+                <UserCopilotAccessToggle
+                  role={editUserForm.role}
+                  enabled={editUserForm.ai_copilot_enabled}
+                  onChange={(ai_copilot_enabled) => setEditUserForm({ ...editUserForm, ai_copilot_enabled })}
                   isZh={isZh}
                 />
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -434,6 +492,9 @@ const UsersTab: React.FC<UsersTabProps> = ({
                     autoComplete="email"
                   />
                 </div>
+                {editingUser.role !== ADMINISTRATOR_ROLE && (
+                  <UserAssetScopeEditor userId={editingUser.id} isZh={isZh} />
+                )}
               </div>
               <div className="flex gap-3 mt-8">
                 <button

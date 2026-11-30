@@ -627,7 +627,7 @@ def get_provider_adapter_audit(user=Depends(require_ai_permission("ai.security.i
 
 
 @router.post("/attachment-check", response_model=Dict[str, Any])
-def check_attachment(payload: AttachmentCheckRequest, user=Depends(require_ai_permission("ai.assistant"))):
+def check_attachment(payload: AttachmentCheckRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     """Dry-run attachment scan before a file is placed in Copilot context."""
     text = payload.text
     if len(text.encode("utf-8")) > 2_000_000:

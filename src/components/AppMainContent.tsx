@@ -1385,7 +1385,7 @@ const AppMainContent: React.FC = () => {
         </Suspense>
       )}
 
-      {activeTab === 'users' && isFeatureEnabled('user_management') && (
+      {activeTab === 'users' && currentUser?.role === 'Administrator' && isFeatureEnabled('user_management') && (
         <Suspense fallback={lazyPanelFallback}>
           <UsersTab
             users={users}

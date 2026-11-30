@@ -299,6 +299,45 @@ async def test_h3_eligible_fallback_still_works(monkeypatch):
     fallback.chat.assert_awaited_once()
 
 
+@pytest.mark.anyio
+async def test_h3_internal_fallback_without_assurance_is_never_called(monkeypatch):
+    _route_with_fallback(monkeypatch)
+    primary = SimpleNamespace(max_retries=0, chat=AsyncMock(side_effect=AINetworkException()))
+    fallback = SimpleNamespace(
+        max_retries=0,
+        chat=AsyncMock(return_value={"content": "leaked", "input_tokens": 1, "output_tokens": 1}),
+    )
+    security = AISecurityGateway(policy=SecurityPolicy(external_ai_enabled=True))
+    primary_info = {
+        **_model("model-primary", "provider-primary"),
+        "base_url": "https://primary.example/v1",
+        "no_training_confirmed": True,
+        "retention_days": 0,
+        "data_processing_agreement_ref": "primary-dpa",
+        "agreement_reviewed_at": "2025-01-01",
+    }
+    fallback_info = {
+        **_model("model-fallback", "provider-fallback"),
+        "base_url": "https://fallback.example/v1",
+        "no_training_confirmed": True,
+        "retention_days": 0,
+        "data_processing_agreement_ref": "fallback-dpa",
+        "agreement_reviewed_at": None,
+    }
+    gateway = _llm_gateway(
+        monkeypatch,
+        security,
+        {"model-primary": primary_info, "model-fallback": fallback_info},
+        {"provider-primary": primary, "provider-fallback": fallback},
+    )
+
+    with pytest.raises(AINetworkException):
+        await gateway.chat(scene="chat", messages=MESSAGES, data_classification="INTERNAL")
+
+    primary.chat.assert_awaited_once()
+    fallback.chat.assert_not_awaited()
+
+
 def test_h3_assert_egress_allowed_checks_provider_kill_switch_by_id():
     gateway = AISecurityGateway(policy=SecurityPolicy(external_ai_enabled=True, provider_kill_switches={"prov_x": True}))
     with pytest.raises(SecurityBlocked) as exc_info:
@@ -318,6 +357,11 @@ def test_h4_public_declaration_with_identifiers_is_raised_to_internal():
         IDENTIFIER_MESSAGES,
         data_classification="PUBLIC",
         provider_allowed_classification="INTERNAL",
+        provider_base_url="https://api.example.test/v1",
+        provider_no_training_confirmed=True,
+        provider_retention_days=0,
+        provider_data_processing_agreement_ref="dpa-reviewed",
+        provider_agreement_reviewed_at="2025-01-01",
     )
     assert payload.metadata["classification"] == "INTERNAL"
 
@@ -329,6 +373,11 @@ def test_h4_public_only_provider_rejects_identifier_content_declared_public():
             IDENTIFIER_MESSAGES,
             data_classification="PUBLIC",
             provider_allowed_classification="PUBLIC",
+            provider_base_url="https://api.example.test/v1",
+            provider_no_training_confirmed=True,
+            provider_retention_days=0,
+            provider_data_processing_agreement_ref="dpa-reviewed",
+            provider_agreement_reviewed_at="2025-01-01",
         )
     assert exc_info.value.reason_code == "AI_SECURITY_CLASSIFICATION_DENIED"
 
@@ -357,9 +406,41 @@ def test_h5_deployment_allowlist_matching(monkeypatch):
     assert not deployment_endpoint_allowed("https://api.deepseek.com.attacker.example")
 
 
-def test_h5_empty_deployment_allowlist_adds_no_limit(monkeypatch):
+def test_h5_empty_deployment_allowlist_leaves_provider_rules_in_charge(monkeypatch):
     monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "")
     assert deployment_endpoint_allowed("https://anything.example.com")
+    assert not deployment_endpoint_allowed("invalid")
+
+
+def test_h6_deployment_provider_allowlist_is_a_hard_ceiling(monkeypatch):
+    monkeypatch.setattr(settings, "AI_ENABLED", True)
+    monkeypatch.setattr(settings, "EXTERNAL_AI_ENABLED", True)
+    monkeypatch.setattr(settings, "AI_KILL_SWITCH", False)
+    monkeypatch.setattr(settings, "AI_PROVIDER_ALLOWLIST", "deepseek")
+    policy = SecurityPolicy(
+        external_ai_enabled=True,
+        allowed_provider_types=("deepseek", "openai"),
+    )
+    gateway = AISecurityGateway(policy=policy, enforce_deployment_flags=True)
+
+    assert apply_deployment_limits(policy).allowed_provider_types == ("deepseek",)
+    with pytest.raises(SecurityBlocked) as exc_info:
+        gateway.protect(
+            [{"role": "user", "content": "hello"}],
+            provider_type="openai",
+            policy=policy,
+        )
+    assert exc_info.value.reason_code == "AI_SECURITY_PROVIDER_DENIED"
+
+
+def test_h6_empty_deployment_provider_allowlist_denies_all_types(monkeypatch):
+    monkeypatch.setattr(settings, "AI_ENABLED", True)
+    monkeypatch.setattr(settings, "EXTERNAL_AI_ENABLED", True)
+    monkeypatch.setattr(settings, "AI_KILL_SWITCH", False)
+    monkeypatch.setattr(settings, "AI_PROVIDER_ALLOWLIST", "")
+    policy = SecurityPolicy(external_ai_enabled=True, allowed_provider_types=("deepseek",))
+
+    assert apply_deployment_limits(policy).allowed_provider_types == ()
 
 
 def _create_provider_with_key(base_url: str):
@@ -381,11 +462,12 @@ def _create_provider_with_key(base_url: str):
     return created, user
 
 
-def test_h5_changing_the_host_clears_the_stored_key_and_audits(isolated_db):
+def test_h5_changing_the_host_clears_the_stored_key_and_audits(isolated_db, monkeypatch):
     from ai.api.providers import update_provider
     from ai.schemas.provider import AIProviderUpdate
     from database.core import get_db_connection
 
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "api.example-a.com,api.example-b.com")
     created, user = _create_provider_with_key("https://api.example-a.com/v1")
     updated = update_provider(created.id, AIProviderUpdate(base_url="https://api.example-b.com/v1"), user=user)
 
@@ -401,28 +483,31 @@ def test_h5_changing_the_host_clears_the_stored_key_and_audits(isolated_db):
     assert ("invalidate", "endpoint_changed") in [tuple(row) for row in audit]
 
 
-def test_h5_changing_the_type_clears_the_stored_key(isolated_db):
+def test_h5_changing_the_type_clears_the_stored_key(isolated_db, monkeypatch):
     from ai.api.providers import update_provider
     from ai.schemas.provider import AIProviderUpdate
 
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "api.example-a.com")
     created, user = _create_provider_with_key("https://api.example-a.com/v1")
     updated = update_provider(created.id, AIProviderUpdate(provider_type="openai"), user=user)
     assert not updated.api_key_masked
 
 
-def test_h5_same_host_path_change_keeps_the_key(isolated_db):
+def test_h5_same_host_path_change_keeps_the_key(isolated_db, monkeypatch):
     from ai.api.providers import update_provider
     from ai.schemas.provider import AIProviderUpdate
 
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "api.example-a.com")
     created, user = _create_provider_with_key("https://api.example-a.com/v1")
     updated = update_provider(created.id, AIProviderUpdate(base_url="https://api.example-a.com/v2"), user=user)
     assert updated.api_key_masked == "sk-****abcd"
 
 
-def test_h5_unrelated_edit_keeps_the_key(isolated_db):
+def test_h5_unrelated_edit_keeps_the_key(isolated_db, monkeypatch):
     from ai.api.providers import update_provider
     from ai.schemas.provider import AIProviderUpdate
 
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "api.example-a.com")
     created, user = _create_provider_with_key("https://api.example-a.com/v1")
     updated = update_provider(created.id, AIProviderUpdate(timeout=45), user=user)
     assert updated.api_key_masked == "sk-****abcd"
@@ -445,8 +530,8 @@ def test_h5_update_to_a_host_outside_the_deployment_allowlist_is_rejected(isolat
     from ai.api.providers import update_provider
     from ai.schemas.provider import AIProviderUpdate
 
-    created, user = _create_provider_with_key("https://api.example-a.com/v1")
     monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "api.example-a.com")
+    created, user = _create_provider_with_key("https://api.example-a.com/v1")
     with pytest.raises(HTTPException) as exc_info:
         update_provider(created.id, AIProviderUpdate(base_url="https://attacker.example.com/v1"), user=user)
     assert exc_info.value.status_code == 400

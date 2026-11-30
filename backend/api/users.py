@@ -259,6 +259,10 @@ def _hydrate_user_row(row, shared_channels: list[dict] | None = None) -> dict:
     result['display_name'] = str(result.get('display_name') or '')
     result['phone'] = str(result.get('phone') or '')
     result['email'] = str(result.get('email') or '')
+    result['ai_copilot_enabled'] = (
+        str(result.get('role') or '') == 'Viewer'
+        and bool(result.get('ai_copilot_enabled', 0))
+    )
     return result
 
 def _check_lockout(username: str) -> int | None:
@@ -559,18 +563,20 @@ def _store_session(token: str, user_dict: dict):
         conn.close()
     invalidate_session_cache(token=token)
 
-def _get_session(token: str) -> dict | None:
+def _get_session(token: str, *, use_cache: bool = True) -> dict | None:
     """Retrieve a session from short-TTL memory cache or DB. Returns None if not found or expired."""
-    cached = get_cached_session_fast(token)
-    if cached is not None:
-        return cached
+    if use_cache:
+        cached = get_cached_session_fast(token)
+        if cached is not None:
+            return cached
     conn = get_db_connection()
     try:
         row = conn.execute(
             "SELECT s.token, s.user_id, s.created_at, u.username, u.role, "
             "COALESCE(u.role_profile, '') AS role_profile, "
             "COALESCE(u.tenant_id, '') AS tenant_id, "
-            "COALESCE(u.scope_mode, 'legacy') AS scope_mode "
+            "COALESCE(u.scope_mode, 'legacy') AS scope_mode, "
+            "COALESCE(u.ai_copilot_enabled, 0) AS ai_copilot_enabled "
             "FROM sessions s JOIN users u ON u.id = s.user_id "
             "WHERE s.token = ? AND u.status = 'active'",
             (token,),
@@ -596,8 +602,12 @@ def _get_session(token: str) -> dict | None:
             invalidate_session_cache(token=token)
             return None
         payload = dict(row)
+        payload['ai_copilot_enabled'] = (
+            str(payload.get('role') or '') == 'Viewer'
+            and bool(payload.get('ai_copilot_enabled', 0))
+        )
         ttl = _session_cache_ttl_seconds()
-        if ttl > 0:
+        if use_cache and ttl > 0:
             key = (_session_cache_namespace(), token)
             with _SESSION_CACHE_LOCK:
                 if len(_SESSION_CACHE) >= _SESSION_CACHE_MAX_ENTRIES:
@@ -653,6 +663,13 @@ def validate_session_token(token: str) -> dict | None:
         return None
     return _get_session(token)
 
+
+def validate_session_token_fresh(token: str) -> dict | None:
+    """Validate a session against the database without trusting process cache."""
+    if not token:
+        return None
+    return _get_session(token, use_cache=False)
+
 def _require_user_administrator(request: Request) -> dict:
     """Protect user-management reads/writes, including role-profile assignment."""
     auth_header = request.headers.get('Authorization', '') if request else ''
@@ -677,11 +694,11 @@ def read_users(request: Request):
     try:
         if global_admin or tenant_id is None:
             users = conn.execute(
-                'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled FROM users'
+                'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled, ai_copilot_enabled FROM users'
             ).fetchall()
         else:
             users = conn.execute(
-                'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled FROM users WHERE tenant_id = ?',
+                'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled, ai_copilot_enabled FROM users WHERE tenant_id = ?',
                 (tenant_id,),
             ).fetchall()
         # Fetch the (small) shared notification-channel templates once and
@@ -719,6 +736,7 @@ async def create_user(request: Request, user: dict = Body(...)):
     if role not in ('Administrator', 'Viewer'):
         raise HTTPException(status_code=400, detail='Account type must be Administrator or Viewer')
     role_profile = 'Change Requester' if role == 'Viewer' else ''
+    ai_copilot_enabled = int(role == 'Viewer' and user.get('ai_copilot_enabled') is True)
     validation_error = _validate_new_user_fields(username, raw_password, display_name, phone, email, role, group_name)
     if validation_error:
         raise HTTPException(status_code=400, detail=validation_error)
@@ -730,8 +748,8 @@ async def create_user(request: Request, user: dict = Body(...)):
             raise HTTPException(status_code=409, detail='Username already exists')
         conn.execute(
             'INSERT INTO users (id, username, password, role, role_profile, status, last_login, '
-            'avatar_url, group_name, change_groups_json, display_name, phone, email, tenant_id, scope_mode) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'avatar_url, group_name, change_groups_json, display_name, phone, email, tenant_id, scope_mode, ai_copilot_enabled) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (
                 user_id,
                 username,
@@ -748,6 +766,7 @@ async def create_user(request: Request, user: dict = Body(...)):
                 email,
                 tenant_id,
                 'restricted' if role_profile == 'Change Requester' else 'legacy',
+                ai_copilot_enabled,
             ),
         )
         if role_profile == 'Change Requester':
@@ -781,7 +800,7 @@ async def create_user(request: Request, user: dict = Body(...)):
             details={'role': user.get('role'), 'group_name': group_name, 'change_groups': change_groups},
         )
         row = conn.execute(
-            'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email FROM users WHERE id = ?',
+            'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, ai_copilot_enabled FROM users WHERE id = ?',
             (user_id,),
         ).fetchone()
         return _hydrate_user_row(row)
@@ -830,7 +849,7 @@ def switch_user(request: Request, response: Response, payload: dict = Body(...))
         
         # Hydrate user data for frontend
         profile_row = conn.execute(
-            'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language FROM users WHERE id = ?',
+            'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, ai_copilot_enabled FROM users WHERE id = ?',
             (user_dict['id'],),
         ).fetchone()
         profile = _hydrate_user_row(profile_row)
@@ -986,7 +1005,7 @@ async def login(request: Request, response: Response, payload: dict = Body(...))
             token = _create_token()
             _store_session(token, user_dict)
             profile_row = conn.execute(
-                'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, mfa_enabled FROM users WHERE id = ?',
+                'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, mfa_enabled, ai_copilot_enabled FROM users WHERE id = ?',
                 (user_dict['id'],),
             ).fetchone()
             profile = _hydrate_user_row(profile_row)
@@ -1477,11 +1496,29 @@ async def _update_user_record(
         username = user.get('username', existing['username']) if can_manage_user else existing['username']
         role = user.get('role', existing['role']) if can_manage_user else existing['role']
         if can_manage_user:
-            if role not in ('Administrator', 'Viewer'):
+            if role == 'Operator' and str(existing['role'] or '') == 'Operator':
+                # Preserve pre-existing operator accounts in the profile form,
+                # but do not allow this endpoint to grant the Operator role.
+                role_profile = str(existing['role_profile'] or '')
+            elif role not in ('Administrator', 'Viewer'):
                 raise HTTPException(status_code=400, detail='Account type must be Administrator or Viewer')
-            role_profile = 'Change Requester' if role == 'Viewer' else ''
+            else:
+                role_profile = 'Change Requester' if role == 'Viewer' else ''
         else:
             role_profile = str(existing['role_profile'] or '')
+        if can_manage_user and role == 'Viewer':
+            if 'ai_copilot_enabled' in user:
+                ai_copilot_enabled = user.get('ai_copilot_enabled') is True
+            else:
+                ai_copilot_enabled = (
+                    str(existing['role'] or '') == 'Viewer'
+                    and bool(existing['ai_copilot_enabled'])
+                )
+        elif can_manage_user:
+            ai_copilot_enabled = False
+        else:
+            # Self-profile updates cannot grant or revoke account-level AI access.
+            ai_copilot_enabled = bool(existing['ai_copilot_enabled'])
         avatar_url = user.get('avatar_url', existing['avatar_url'])
         group_name = str((user.get('group_name', existing['group_name']) if can_manage_user else existing['group_name']) or '').strip()
         try:
@@ -1574,17 +1611,21 @@ async def _update_user_record(
                 raise HTTPException(status_code=400, detail=strength_err)
             hashed = await _hash_password(password)
             conn.execute(
-                'UPDATE users SET username = ?, role = ?, role_profile = ?, password = ?, avatar_url = ?, group_name = ?, change_groups_json = ?, notification_channels = ?, preferred_language = ?, fixed_pin = ?, display_name = ?, phone = ?, email = ? WHERE id = ?',
-                (username, role, role_profile or '', hashed, avatar_url, group_name, change_groups_str, notification_channels_str, preferred_language, hashed_pin, display_name, phone, email, user_id)
+                'UPDATE users SET username = ?, role = ?, role_profile = ?, password = ?, avatar_url = ?, group_name = ?, change_groups_json = ?, notification_channels = ?, preferred_language = ?, fixed_pin = ?, display_name = ?, phone = ?, email = ?, ai_copilot_enabled = ? WHERE id = ?',
+                (username, role, role_profile or '', hashed, avatar_url, group_name, change_groups_str, notification_channels_str, preferred_language, hashed_pin, display_name, phone, email, int(ai_copilot_enabled), user_id)
             )
         else:
             conn.execute(
-                'UPDATE users SET username = ?, role = ?, role_profile = ?, avatar_url = ?, group_name = ?, change_groups_json = ?, notification_channels = ?, preferred_language = ?, fixed_pin = ?, display_name = ?, phone = ?, email = ? WHERE id = ?',
-                (username, role, role_profile or '', avatar_url, group_name, change_groups_str, notification_channels_str, preferred_language, hashed_pin, display_name, phone, email, user_id)
+                'UPDATE users SET username = ?, role = ?, role_profile = ?, avatar_url = ?, group_name = ?, change_groups_json = ?, notification_channels = ?, preferred_language = ?, fixed_pin = ?, display_name = ?, phone = ?, email = ?, ai_copilot_enabled = ? WHERE id = ?',
+                (username, role, role_profile or '', avatar_url, group_name, change_groups_str, notification_channels_str, preferred_language, hashed_pin, display_name, phone, email, int(ai_copilot_enabled), user_id)
             )
         if password:
             conn.execute('DELETE FROM sessions WHERE user_id = ? AND token != ?', (user_id, session_token))
-        if can_manage_user:
+        authorization_changed = (
+            str(existing['role'] or '') != str(role or '')
+            or str(existing['role_profile'] or '') != str(role_profile or '')
+        )
+        if can_manage_user and authorization_changed:
             scope_mode = 'restricted' if role_profile == 'Change Requester' else 'legacy'
             conn.execute('UPDATE users SET scope_mode = ? WHERE id = ?', (scope_mode, user_id))
             if role_profile == 'Change Requester':
@@ -1611,7 +1652,7 @@ async def _update_user_record(
         conn.commit()
         invalidate_session_cache(user_id=str(user_id))
         result = conn.execute(
-            'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled FROM users WHERE id = ?',
+            'SELECT id, username, role, role_profile, status, last_login as lastLogin, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled, ai_copilot_enabled FROM users WHERE id = ?',
             (user_id,)
         ).fetchone()
         log_audit_event(
@@ -1665,7 +1706,7 @@ def check_session(request: Request):
     conn = get_db_connection()
     try:
         user = conn.execute(
-            'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled FROM users WHERE id = ?',
+            'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, display_name, phone, email, mfa_enabled, ai_copilot_enabled FROM users WHERE id = ?',
             (sess['user_id'],)
         ).fetchone()
         if not user:
@@ -1960,7 +2001,7 @@ async def mfa_verify(request: Request, payload: dict = Body(...), response: Resp
         token = _create_token()
         _store_session(token, user_dict)
         profile_row = conn.execute(
-            'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, mfa_enabled FROM users WHERE id = ?',
+            'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, mfa_enabled, ai_copilot_enabled FROM users WHERE id = ?',
             (user_dict['id'],),
         ).fetchone()
         profile = _hydrate_user_row(profile_row)

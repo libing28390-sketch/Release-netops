@@ -22,13 +22,13 @@ vi.mock('./Security/SecurityPolicyTab', () => ({ SecurityPolicyTab: () => <div>s
 
 const navTo = vi.fn();
 
-const mockCoreApp = async (role: string | undefined, activeTab = 'ai-providers') => {
+const mockCoreApp = async (role: string | undefined, activeTab = 'ai-providers', ai_copilot_enabled = false) => {
   const { useCoreApp } = await import('../../contexts/AppDomainContext');
   vi.mocked(useCoreApp).mockReturnValue({
     language: 'zh',
     activeTab,
     navTo,
-    currentUser: { username: 'u', role },
+    currentUser: { username: 'u', role, ai_copilot_enabled },
   } as never);
 };
 
@@ -50,7 +50,9 @@ describe('AI Center access rules (L6-e)', () => {
     expect(hasAiPermission({ role: 'Administrator' }, 'ai.provider.manage')).toBe(true);
     expect(hasAiPermission({ role: 'Operator' }, 'ai.provider.manage')).toBe(false);
     expect(hasAiPermission({ role: 'Operator' }, 'ai.assistant')).toBe(true);
+    expect(hasAiPermission({ role: 'Operator' }, 'ai.copilot.use')).toBe(true);
     expect(hasAiPermission({ role: 'Viewer' }, 'ai.assistant')).toBe(false);
+    expect(hasAiPermission({ role: 'Viewer' }, 'ai.copilot.use')).toBe(false);
     expect(hasAiPermission({ role: 'Viewer' }, 'ai.view')).toBe(true);
     expect(hasAiPermission({ role: 'Unknown' }, 'ai.view')).toBe(false);
     // Extra per-user permissions are honoured, as on the server.
@@ -81,6 +83,14 @@ describe('AI Center access rules (L6-e)', () => {
     expect(canOpenAiCenterTab({ role: 'Viewer' }, 'copilot')).toBe(false);
   });
 
+  it('gives an explicitly enabled Viewer Copilot only, not the broader assistant permission', () => {
+    const viewer = { role: 'Viewer', ai_copilot_enabled: true };
+    expect(hasAiPermission(viewer, 'ai.copilot.use')).toBe(true);
+    expect(hasAiPermission(viewer, 'ai.assistant')).toBe(false);
+    expect(hasAiPermission(viewer, 'ai.agent.use')).toBe(false);
+    expect(firstAccessibleAiCenterTab(viewer)).toBe('copilot');
+  });
+
   it('returns "none" when no page is accessible', () => {
     expect(resolveAiCenterTab({ role: 'Guest' }, undefined, true)).toEqual({ kind: 'none' });
   });
@@ -98,6 +108,13 @@ describe('AiCenterPage rendering', () => {
 
   it('opens Copilot for an Operator who opens the AI Center itself', async () => {
     await mockCoreApp('Operator', 'ai-center');
+    render(<AiCenterPage activeSubTab="providers" />);
+    expect(await screen.findByText('copilot-stub')).toBeTruthy();
+    expect(screen.queryByText('providers-stub')).toBeNull();
+  });
+
+  it('opens Copilot for a Viewer with the dedicated grant', async () => {
+    await mockCoreApp('Viewer', 'ai-center', true);
     render(<AiCenterPage activeSubTab="providers" />);
     expect(await screen.findByText('copilot-stub')).toBeTruthy();
     expect(screen.queryByText('providers-stub')).toBeNull();

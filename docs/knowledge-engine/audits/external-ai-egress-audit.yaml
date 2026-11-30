@@ -30,12 +30,15 @@ scan_targets:
   concepts:
     - Provider SDK
     - Embedding URL
+    - provider proxy credentials
+    - provider no-training retention DPA assurances
     - proxy_url
     - base_url
     - redirect
     - external AI data exit
+    - database-backed embedding and rerank
 transport_inventory:
-  ai_http_client:
+  llm_adapter_http_client:
     file: backend/ai/providers/openai_compatible.py
     library: httpx
     non_stream_calls: 1
@@ -43,22 +46,56 @@ transport_inventory:
     redirect_following: false
     endpoint_validation: https_or_loopback_http
     proxy_source: ai_provider.proxy_url
+  other_provider_http_paths:
+    - file: backend/ai/services/model_health.py
+      operations: [health_embedding_probe, health_chat_probe]
+      library: httpx
+      shared_llm_gateway: false
+    - file: backend/ai/services/model_catalog.py
+      operations: [provider_model_catalog]
+      library: httpx
+      shared_llm_gateway: false
+    - file: backend/ai/providers/embedding.py
+      operations: [database_embedding, database_rerank]
+      library: httpx
+      llm_gateway: false
+      protect_embedding_before_transport: true
+    - file: backend/ai/services/retrieval_contract.py
+      operations: [deployment_local_reranker_sidecar]
+      library: urllib.request
+      environment_proxy_inheritance: disabled
+      target_host_scope: deployment_local_only
+    - file: backend/ai/providers/embedding.py
+      operations: [deployment_local_embedding_sidecar]
+      library: httpx
+      trust_env: false
+      target_host_scope: deployment_local_only
   ai_provider_sdk: none
-  embedding_remote_url: none
   embedding_provider:
     module: backend/ai/providers/embedding.py
-    mode: local
-    model: local-hybrid-feature-v2
-    dimensions: 1536
+    configured_mode_default: auto
+    external_db_provider: conditional_on_enabled_database_embedding_model
+    operations: [embeddings, rerank]
+    database_provider_gateway_dlp_enforced: true
+    sidecar_host_guard_enforced: true
   frontend_vendor_direct_call: false
 gateway_controls:
-  chat_before_provider_protect: true
-  stream_before_provider_protect: true
-  provider_test_uses_llm_gateway: true
-  external_ai_default: false
+  llm_chat_before_provider_protect: true
+  llm_stream_before_provider_protect: true
+  provider_chat_test_uses_llm_gateway: true
+  llm_external_ai_default: false
   kill_switch: true
-  default_allowed_provider_types:
+  initial_allowed_provider_types:
     - deepseek
+  persisted_policy_intersects_deployment_types: true
+  provider_type_environment_allowlist_is_hard_ceiling: true
+  provider_endpoint_allowlist_optional_for_direct_connections: true
+  local_and_ollama_remote_https_follow_provider_rules_and_optional_deployment_ceiling: true
+  llm_catalog_health_ignore_ambient_proxy_environment: true
+  public_web_search_rechecks_shared_ai_egress_policy: true
+  langfuse_sidecar_ignores_ambient_proxy_environment: true
+  public_web_proxy_is_deployment_controlled_and_web_only: true
+  provider_no_training_retention_dpa_are_egress_gates: false
   deepseek_endpoint_pinned: true
   deepseek_supported_models:
     - deepseek-v4-flash
@@ -66,20 +103,24 @@ gateway_controls:
 findings:
   - id: AUD015-F01
     severity: P0
-    status: OPEN
-    summary: proxy_url is plaintext persisted and returned, with no credential masking or URL allowlist
+    status: CLOSED
+    summary: Working tree encrypts full proxy URLs in provider-bound ciphertext, migrates existing values to a safe host summary, and applies the shared deployment proxy guard to LLM, model health, catalog, database embedding, and rerank transports
   - id: AUD015-F02
     severity: P1
-    status: OPEN
-    summary: generic OpenAI-compatible provider accepts arbitrary HTTPS base_url behind a DeepSeek-only API policy
+    status: CLOSED
+    summary: Direct remote Providers use their HTTPS endpoint rules when no deployment ceiling is configured. A configured ceiling narrows those rules. Explicit Provider proxies still require approved deployment hosts.
   - id: AUD015-F03
     severity: P1
-    status: OPEN
-    summary: AI_OUTBOUND_PROXY_URL and AI_PROVIDER_ALLOWLIST are declared but not consumed by runtime Gateway
+    status: CLOSED
+    summary: The effective Provider set now intersects persisted policy with the deployment AI_PROVIDER_ALLOWLIST; AI_OUTBOUND_PROXY_URL is documented as a deployment-controlled web-only proxy, while Provider API calls use validated per-Provider proxies
   - id: AUD015-F04
-    severity: P2
+    severity: P0
+    status: CLOSED
+    summary: Database-backed remote embedding and rerank now recheck provider/model policy and host/proxy authorization, classify knowledge text INTERNAL, run protect_embedding before HTTP client creation, and record metadata-only audit; deployment-local sidecars reject public hosts and rerank ignores environment proxies
+  - id: AUD015-F05
+    severity: P1
     status: OPEN
-    summary: remote embedding dispatch and embedding-specific egress audit do not exist yet
+    summary: The working tree requires explicit no-training confirmation, retention of 0 to 3650 days, a DPA reference and a valid non-future review date before remote INTERNAL egress. This applies to chat candidates, embedding and rerank. Supplier records and rollout to the running instance still require validation.
 non_ai_network_calls_classified:
   paths:
     - backend/api/templates.py
@@ -94,9 +135,35 @@ verification:
   provider_contract_tests: PASS
   security_gateway_tests: PASS
   rag_embedding_contract_tests: PASS
+  prior_ai_p0_regression: PASS
+  prior_ai_p0_regression_scope: 198_nodes_across_21_files
+  latest_ai_p0_composite_evidence: PASS
+  latest_ai_p0_full_run: 279_pass_12_import_failures_before_import_fix
+  latest_ai_p0_post_fix_targeted_retest: 15_pass_0_fail
+  latest_ai_p0_coverage: original_291_nodes_plus_3_sidecar_nodes
+  full_backend_retest: completed_5844_items_5835_pass_7_skipped_2_fail_19_warnings_26_subtests_elapsed_4h51m34s
+  full_backend_failure_retest: semantic_default_closed_26_pass; linux_bash_timeout_15s_single_test_pass
+  full_backend_post_fix_full_rerun: not_run
+  full_backend_release_gate: incomplete
+  direct_embedding_rerank_egress_gate: PASS
+  f02_f03_targeted_retest: PASS
+  f02_f03_targeted_retest_nodes: 141
+  f02_f03_full_backend_after_egress_fixes: full_run_completed_with_2_failures; both_failure_tests_passed_in_targeted_retest
+  proxy_credentials_encrypted_at_rest: PASS
+  reranker_sidecar_environment_proxy_bypass: PASS
+  deployment_configuration_inspected: false
+  local_deployment_source_inspected: true
+  local_deployment_endpoint_allowlist_configured: false
+  local_deployment_web_proxy_configured: false
+  local_enabled_remote_models_with_incomplete_assurance: 3
+  running_policy_ui_inspected: true
+  running_process_endpoint_allowlist_verified: false
+  f05_provider_form_vitest: 23_pass
+  deployment_summary_ui_vitest: 7_pass
   external_vendor_called: false
   production_database_changed: false
+  test_database_residue: no_new_databases_48_baseline_48_current_all_inactive
 conclusion:
   audit_status: PASS
   ai_egress_release_ready: false
-  p0_blockers: 1
+  p0_blockers: 0

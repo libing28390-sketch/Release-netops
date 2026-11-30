@@ -26,6 +26,7 @@ import { useInventoryDeleteActions } from './hooks/useInventoryDeleteActions';
 import { useAutomation } from './hooks/useAutomation';
 import { useMonitoring } from './hooks/useMonitoring';
 import { useUserManagement } from './hooks/useUserManagement';
+import { useAdminUsers } from './hooks/useAdminUsers';
 import { useHistoryAuditCompliance } from './hooks/useHistoryAuditCompliance';
 import { useTopologyVisibleDevices } from './hooks/useTopologyVisibleDevices';
 import { useEscapeClose } from './hooks/useEscapeClose';
@@ -468,6 +469,9 @@ const App: React.FC = () => {
 
   const routeContext = useMemo(() => getRouteContext(location.pathname), [location.pathname]);
   const { activeTab, configPage, automationPage, inventorySubPage, changeOrderPage, ipamPage, cmdbPage } = routeContext;
+  const sessionIdentity = isAuthenticated
+    ? `${currentUser.id || currentUser.username}:${fingerprintSessionToken(localStorage.getItem('netops_token') || '')}`
+    : '';
 
   // Preload active route chunk in parallel with initial /api/session validation
   useEffect(() => {
@@ -823,6 +827,12 @@ const App: React.FC = () => {
     }
   }, [isAuthenticated, location.pathname, navigate]);
 
+  useEffect(() => {
+    if (isAuthenticated && activeTab === 'users' && currentUser.role !== 'Administrator') {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [activeTab, currentUser.role, isAuthenticated, navigate]);
+
   const {
     resetScenarioDraft,
     openManualScenarioDraft,
@@ -989,42 +999,15 @@ const App: React.FC = () => {
     newUserForm, setNewUserForm,
     createEmptyUserForm,
     handleAddUser, handleEditUser,
-  } = useUserManagement({ currentUser, setCurrentUser, language, showToast });
+  } = useUserManagement({ currentUser, sessionIdentity, setCurrentUser, language, showToast });
 
-  // Fetch actual users lazily only for Administrators when entering Users/Tickets or opening account switcher
-  const usersLoadedForTokenRef = React.useRef<string>('');
-  useEffect(() => {
-    if (!isAuthenticated) {
-      usersLoadedForTokenRef.current = '';
-      return;
-    }
-    const token = localStorage.getItem('netops_token');
-    if (!token) return;
-    if (currentUser.role !== 'Administrator') return;
-    const needsUsersList = activeTab === 'users' || activeTab === 'tickets' || showUserMenu;
-    if (!needsUsersList || usersLoadedForTokenRef.current === token) return;
-    usersLoadedForTokenRef.current = token;
-    fetch('/api/users', { headers: authHeaders() })
-      .then(async response => {
-        const data = await response.json().catch(() => ({}));
-        if (response.status === 401) {
-          usersLoadedForTokenRef.current = '';
-          window.dispatchEvent(new Event('netops:auth-expired'));
-          return null;
-        }
-        if (!response.ok) {
-          usersLoadedForTokenRef.current = '';
-          return null;
-        }
-        return data;
-      })
-      .then(data => {
-        if (Array.isArray(data)) setUsers(data);
-      })
-      .catch(() => {
-        usersLoadedForTokenRef.current = '';
-      });
-  }, [isAuthenticated, currentUser.role, activeTab, showUserMenu, setUsers]);
+  useAdminUsers({
+    isAuthenticated,
+    role: currentUser.role,
+    token: localStorage.getItem('netops_token'),
+    needsUsersList: activeTab === 'users' || activeTab === 'tickets' || showUserMenu,
+    setUsers,
+  });
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
   const [dashBannerCollapsed, setDashBannerCollapsed] = useState(false);
   const [dashLastRefresh, setDashLastRefresh] = useState<Date>(new Date());
@@ -1143,9 +1126,7 @@ const App: React.FC = () => {
    * count and topology link count.
    */
   const fetchSharedLookups = useAppSharedLookups({
-    sessionIdentity: isAuthenticated
-      ? `${currentUser.id || currentUser.username}:${fingerprintSessionToken(localStorage.getItem('netops_token') || '')}`
-      : '',
+    sessionIdentity,
     setScripts,
     setConfigTemplates,
     setSelectedTemplateId,

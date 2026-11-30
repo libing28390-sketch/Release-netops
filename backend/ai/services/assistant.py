@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from ai.chunking.engine import estimate_token_count
 from ai.gateway.llm_gateway import llm_gateway
 from ai.gateway.exceptions import AISecurityBlockedException
+from ai.services import copilot_scope
 from ai.services.intent_parser import intent_parser, _deterministic_identifier_intent
 from ai.services.natural_query import natural_query_service
 from ai.services.ip_troubleshooting import ip_troubleshooting_service
@@ -1753,8 +1754,18 @@ class AIAssistantService:
         next_ctx = dict(saved_ctx or {})
         if isinstance(updates, dict):
             for key, val in updates.items():
-                if val is None and key == "active_device":
+                if key == "active_device" and val is None:
                     next_ctx.pop("active_device", None)
+                    next_ctx.pop("last_outage_investigation", None)
+                elif key == "active_device" and isinstance(val, dict):
+                    previous = next_ctx.get("active_device")
+                    previous_id = str((previous or {}).get("id") or (previous or {}).get("device_id") or "") if isinstance(previous, dict) else ""
+                    next_id = str(val.get("id") or val.get("device_id") or "")
+                    if previous_id and next_id and previous_id != next_id:
+                        next_ctx.pop("last_outage_investigation", None)
+                    next_ctx[key] = val
+                elif key == "last_outage_investigation" and val is None:
+                    next_ctx.pop(key, None)
                 elif val is not None:
                     next_ctx[key] = val
         note = str(fact_note or "").strip()
@@ -2491,15 +2502,91 @@ class AIAssistantService:
             {
                 "role": "assistant",
                 "content": (
-                    "【本地只读工具与知识库已核实参考证据（仅只读参考，不执行设备变更）】\n"
+                    "【本地只读工具与知识库查询结果（包含未核实项）】\n"
                     f"{evidence_block}"
                 ),
             },
             {
                 "role": "user",
-                "content": "请直接基于以上已核实的本地证据与对话上下文，给出清晰、准确的结论与只读排查建议。",
+                "content": "请按各项查询状态作答，说明未核实项，仅用有效证据支持结论。",
             },
         ]
+
+    def _local_module_result(
+        self, message: str, filters: Dict[str, Any], context: Dict[str, Any], saved_ctx: Dict[str, Any],
+        *, roles: Optional[List[str]], user_id: Optional[str], tenant_id: Optional[str],
+        site_ids: Optional[List[str]], request_id: str,
+    ) -> Dict[str, Any]:
+        from ai.services.module_bus import execute_module_bus_query
+
+        module = str(filters.get("module") or "")
+        entities = filters.get("entities") or {}
+        if module == "outage_investigation":
+            from ai.services.module_bus import check_module_access
+            from ai.services.outage_investigation import is_outage_change_followup
+
+            if check_module_access(roles, module):
+                from ai.services.outage_investigation import investigate_outage
+
+                report = investigate_outage(
+                    message,
+                    {**context, "user_id": user_id, "tenant_id": tenant_id, "roles": roles, "site_ids": site_ids},
+                    saved_ctx,
+                    reuse_saved_window=is_outage_change_followup(message),
+                )
+            else:
+                report = {
+                    "module": module,
+                    "status": "denied",
+                    "matched_count": 0,
+                    "denied": True,
+                    "summary": "当前账号没有掉线调查所需的本地只读权限，未查询告警、接口或变更数据。",
+                    "citations": [],
+                    "entity_updates": {},
+                    "fact_note": "掉线调查模块权限拒绝",
+                    "error_code": "MODULE_ACCESS_DENIED",
+                }
+        else:
+            from ai.services.copilot_tools import build_copilot_actor_context
+
+            actor = build_copilot_actor_context(
+                user_id,
+                tenant_id,
+                roles,
+                user_context=context.get("user") if isinstance(context.get("user"), dict) else None,
+            )
+            report = execute_module_bus_query(module, message, entities, roles=roles, actor=actor)
+        status = report.get("status") or ("denied" if report.get("denied") else None)
+        citations = report.get("citations") or []
+        if status is not None:
+            grounded = (
+                status in {"success", "partial"}
+                and int(report.get("matched_count") or 0) > 0
+                and bool(citations)
+            )
+        else:
+            grounded = bool(report.get("matched_count")) and not report.get("denied")
+        if not report.get("denied") and status in {None, "success", "empty", "partial"}:
+            updates = dict(report.get("entity_updates") or {})
+            if entities.get("scope_mode") == "global":
+                updates["active_device"] = None
+            self._persist_entity_memory(context.get("conversation_id"), saved_ctx, updates, report.get("fact_note") or "")
+        runtime = {"execution_mode": "local_operation", "external_egress": False, "input_tokens": 0, "output_tokens": 0}
+        evidence_metadata = {
+            key: report[key]
+            for key in ("evidence", "tool_results", "scope", "coverage", "observed_at", "freshness", "truncated", "error_code")
+            if key in report
+        }
+        return {
+            "answer": report.get("summary", ""), "intent": "module_bus", "module": module,
+            "facts_retrieved": grounded, "citations": citations, "request_id": request_id,
+            "answer_contract": answer_contract(intent="module_bus", citations=citations, grounded=grounded),
+            "copilot": build_copilot_contract(intent="module_bus", message=message, context=context,
+                                              citations=citations, runtime=runtime),
+            **({"evidence_status": status} if status else {}),
+            **evidence_metadata,
+            "token_source": "local_zero", **runtime,
+        }
 
     async def _run_agentic_chat(
         self,
@@ -2519,6 +2606,7 @@ class AIAssistantService:
         from ai.gateway.exceptions import AIInvalidRequestException
         from ai.services.copilot_tools import (
             build_agentic_system_prompt,
+            can_access_shared_ops_memory,
             execute_tool_calls_parallel,
             get_copilot_tools,
             prefetch_local_facts,
@@ -2528,8 +2616,14 @@ class AIAssistantService:
         tenant = tenant_id or "tenant-default"
         conv_id = str(copilot_context.get("conversation_id") or "").strip() or None
         task_id = conv_id or request_id
+        saved_entity_context: Dict[str, Any] = {}
+        if conv_id and bool(getattr(settings, "AI_MODULE_BUS_ENABLED", True)):
+            from ai.services.entity_context import load_entity_context
+
+            saved_entity_context = load_entity_context(conv_id)
         allow_web = bool(copilot_context.get("web_search")) and self._web_lookup_allowed(tenant_id=tenant)
-        tools = get_copilot_tools(allow_web_search=allow_web)
+        allow_shared_memory = can_access_shared_ops_memory(roles)
+        tools = get_copilot_tools(allow_web_search=allow_web, roles=roles)
         sys_prompt = build_agentic_system_prompt(allow_web_search=allow_web)
 
         history_for_model = self._select_agentic_history(history, copilot_context=copilot_context)
@@ -2537,7 +2631,7 @@ class AIAssistantService:
         page_ctx = {k: v for k, v in copilot_context.items() if k in {"device_id", "interface", "site_id", "vendor", "model", "version"} and v}
         if page_ctx:
             user_msg = f"{user_msg}\n\n[当前页面上下文: {json.dumps(page_ctx, ensure_ascii=False)}]"
-        if bool(getattr(settings, "AI_NEURAL_MEMORY_ENABLED", True)):
+        if allow_shared_memory and not copilot_scope.is_restricted() and bool(getattr(settings, "AI_NEURAL_MEMORY_ENABLED", True)):
             from ai.services.memory_graph import activate_memories
 
             mem_ctx = activate_memories(message, tenant_id=tenant)
@@ -2550,25 +2644,46 @@ class AIAssistantService:
             user_id=user_id,
             roles=roles,
             site_ids=site_ids,
+            entity_context=saved_entity_context,
             allow_web_search=allow_web,
         )
+        entity_updates = prefetch.get("entity_updates") if isinstance(prefetch.get("entity_updates"), dict) else {}
+        if conv_id and entity_updates:
+            saved_entity_context = self._persist_entity_memory(
+                conv_id, saved_entity_context, entity_updates, str(prefetch.get("fact_note") or "")
+            )
         if prefetch.get("facts_block"):
-            user_msg = f"{user_msg}\n\n[本地已预取实锤数据（请直接基于以下实锤数据推理回答，无需重复调用对应工具）]\n{prefetch['facts_block']}"
+            user_msg = f"{user_msg}\n\n[本地预取结果（仅采信有效证据，失败或缺失项需补查或说明）]\n{prefetch['facts_block']}"
 
         base_messages: List[Dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
         if history_for_model:
             base_messages.extend(history_for_model)
         messages: List[Dict[str, Any]] = [*base_messages, {"role": "user", "content": user_msg}]
 
+        direct_answer: Optional[str] = str(prefetch.get("direct_answer") or "").strip() or None
         max_rounds = 0 if prefetch.get("direct_synthesis_ready") else max(1, min(int(getattr(settings, "AI_COPILOT_MAX_TOOL_ROUNDS", 2) or 2), 4))
+        if direct_answer is not None:
+            max_rounds = 1
         total_in = total_out = total_cached = 0
         all_citations: List[Dict[str, Any]] = list(prefetch.get("citations") or [])
         tools_used: List[str] = list(prefetch.get("tools_used") or [])
         gathered_evidence: List[str] = []
-        last_res: Dict[str, Any] = {}
+        last_res: Dict[str, Any] = (
+            {
+                "content": direct_answer,
+                "execution_mode": "local_operation",
+                "external_egress": False,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "token_source": "local_zero",
+            }
+            if direct_answer is not None else {}
+        )
         tools_supported = True
 
         for _ in range(max_rounds):
+            if direct_answer is not None:
+                break
             try:
                 res = await llm_gateway.chat(
                     scene="chat",
@@ -2610,7 +2725,7 @@ class AIAssistantService:
             if not tool_calls:
                 break
 
-            tool_msgs, cits = await execute_tool_calls_parallel(
+            tool_msgs, cits, statuses = await execute_tool_calls_parallel(
                 tool_calls,
                 tenant_id=tenant,
                 user_id=user_id,
@@ -2620,8 +2735,8 @@ class AIAssistantService:
                 allow_web_search=allow_web,
             )
             all_citations.extend(cits)
-            for m in tool_msgs:
-                if m.get("name"):
+            for m, status in zip(tool_msgs, statuses):
+                if status in {"success", "empty"} and m.get("name"):
                     tools_used.append(str(m["name"]))
                 if m.get("content"):
                     gathered_evidence.append(f"[{m.get('name', 'tool')}]\n{m['content']}")
@@ -2670,7 +2785,7 @@ class AIAssistantService:
             "fallback_used": bool(last_res.get("fallback_used")),
             "truncated": bool(last_res.get("truncated")),
             "finish_reason": last_res.get("finish_reason"),
-            "execution_mode": "provider_generated",
+            "execution_mode": "local_operation" if direct_answer is not None else "provider_generated",
             "external_egress": external_egress,
             "input_tokens": total_in,
             "output_tokens": total_out,
@@ -2687,7 +2802,7 @@ class AIAssistantService:
                     "device_connected": False,
                     "cli_executed": False,
                     "external_egress": external_egress,
-                    "execution_mode": "provider_generated",
+                    "execution_mode": "local_operation" if direct_answer is not None else "provider_generated",
                     "input_tokens": total_in,
                     "output_tokens": total_out,
                     "latency_ms": latency_ms,
@@ -2717,6 +2832,7 @@ class AIAssistantService:
         from ai.services.copilot_tools import (
             TOOL_DISPLAY_LABELS,
             build_agentic_system_prompt,
+            can_access_shared_ops_memory,
             execute_tool_calls_parallel,
             get_copilot_tools,
             prefetch_local_facts,
@@ -2725,8 +2841,14 @@ class AIAssistantService:
         tenant = tenant_id or "tenant-default"
         conv_id = str(copilot_context.get("conversation_id") or "").strip() or None
         task_id = conv_id or request_id
+        saved_entity_context: Dict[str, Any] = {}
+        if conv_id and bool(getattr(settings, "AI_MODULE_BUS_ENABLED", True)):
+            from ai.services.entity_context import load_entity_context
+
+            saved_entity_context = load_entity_context(conv_id)
         allow_web = bool(copilot_context.get("web_search")) and self._web_lookup_allowed(tenant_id=tenant)
-        tools = get_copilot_tools(allow_web_search=allow_web)
+        allow_shared_memory = can_access_shared_ops_memory(roles)
+        tools = get_copilot_tools(allow_web_search=allow_web, roles=roles)
         sys_prompt = build_agentic_system_prompt(allow_web_search=allow_web)
 
         history_for_model = self._select_agentic_history(history, copilot_context=copilot_context)
@@ -2734,7 +2856,7 @@ class AIAssistantService:
         page_ctx = {k: v for k, v in copilot_context.items() if k in {"device_id", "interface", "site_id", "vendor", "model", "version"} and v}
         if page_ctx:
             user_msg = f"{user_msg}\n\n[当前页面上下文: {json.dumps(page_ctx, ensure_ascii=False)}]"
-        if bool(getattr(settings, "AI_NEURAL_MEMORY_ENABLED", True)):
+        if allow_shared_memory and not copilot_scope.is_restricted() and bool(getattr(settings, "AI_NEURAL_MEMORY_ENABLED", True)):
             from ai.services.memory_graph import activate_memories
 
             mem_ctx = activate_memories(message, tenant_id=tenant)
@@ -2747,23 +2869,29 @@ class AIAssistantService:
             user_id=user_id,
             roles=roles,
             site_ids=site_ids,
+            entity_context=saved_entity_context,
             allow_web_search=allow_web,
         )
+        entity_updates = prefetch.get("entity_updates") if isinstance(prefetch.get("entity_updates"), dict) else {}
+        if conv_id and entity_updates:
+            saved_entity_context = self._persist_entity_memory(
+                conv_id, saved_entity_context, entity_updates, str(prefetch.get("fact_note") or "")
+            )
         if prefetch.get("facts_block"):
-            user_msg = f"{user_msg}\n\n[本地已预取实锤数据（请直接基于以下实锤数据推理回答，无需重复调用对应工具）]\n{prefetch['facts_block']}"
+            user_msg = f"{user_msg}\n\n[本地预取结果（仅采信有效证据，失败或缺失项需补查或说明）]\n{prefetch['facts_block']}"
 
         base_messages: List[Dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
         if history_for_model:
             base_messages.extend(history_for_model)
         messages: List[Dict[str, Any]] = [*base_messages, {"role": "user", "content": user_msg}]
 
+        direct_answer: Optional[str] = str(prefetch.get("direct_answer") or "").strip() or None
         max_rounds = 0 if prefetch.get("direct_synthesis_ready") else max(1, min(int(getattr(settings, "AI_COPILOT_MAX_TOOL_ROUNDS", 2) or 2), 4))
         total_in = total_out = total_cached = 0
         all_citations: List[Dict[str, Any]] = list(prefetch.get("citations") or [])
         tools_used: List[str] = list(prefetch.get("tools_used") or [])
         gathered_evidence: List[str] = []
         route_meta: Dict[str, Any] = {}
-        direct_answer: Optional[str] = None
         tools_supported = True
 
         plan_step = ("plan", "理解上下文并规划本地核查", "agentic_chat.plan")
@@ -2814,7 +2942,7 @@ class AIAssistantService:
                 "running",
                 operation="copilot_tools.execute",
             )
-            tool_msgs, cits = await execute_tool_calls_parallel(
+            tool_msgs, cits, statuses = await execute_tool_calls_parallel(
                 tool_calls,
                 tenant_id=tenant,
                 user_id=user_id,
@@ -2824,8 +2952,8 @@ class AIAssistantService:
                 allow_web_search=allow_web,
             )
             all_citations.extend(cits)
-            for m in tool_msgs:
-                if m.get("name"):
+            for m, status in zip(tool_msgs, statuses):
+                if status in {"success", "empty"} and m.get("name"):
                     tools_used.append(str(m["name"]))
                 if m.get("content"):
                     gathered_evidence.append(f"[{m.get('name', 'tool')}]\n{m['content']}")
@@ -2835,7 +2963,7 @@ class AIAssistantService:
                 tool_step_id,
                 f"并行调取本地只读数据（{label_summary}）",
                 "completed",
-                detail=f"已获取 {len(tool_msgs)} 项本地实锤数据",
+                detail=f"完成 {len(tool_msgs)} 项查询，{sum(status in {'success', 'empty'} for status in statuses)} 项取得有效结果",
                 operation="copilot_tools.execute",
             )
 
@@ -2861,8 +2989,8 @@ class AIAssistantService:
             "model_id": route_meta.get("model_id"),
             "provider_id": route_meta.get("provider_id"),
             "route_reason": route_meta.get("route_reason"),
-            "execution_mode": "provider_generated",
-            "external_egress": bool(route_meta.get("provider_id")),
+            "execution_mode": "local_operation" if direct_answer is not None else "provider_generated",
+            "external_egress": False if direct_answer is not None else bool(route_meta.get("provider_id")),
             "copilot": build_copilot_contract(
                 intent="agentic_chat",
                 message=message,
@@ -2871,8 +2999,8 @@ class AIAssistantService:
                 runtime={
                     "device_connected": False,
                     "cli_executed": False,
-                    "external_egress": bool(route_meta.get("provider_id")),
-                    "execution_mode": "provider_generated",
+                    "external_egress": False if direct_answer is not None else bool(route_meta.get("provider_id")),
+                    "execution_mode": "local_operation" if direct_answer is not None else "provider_generated",
                     "provider_id": route_meta.get("provider_id"),
                     "model_id": route_meta.get("model_id"),
                 },
@@ -2934,8 +3062,8 @@ class AIAssistantService:
             yield _progress_event(llm_step[0], llm_step[1], "completed", operation=llm_step[2])
 
         yield _done_event(started_at, extra={
-            "execution_mode": "provider_generated",
-            "external_egress": bool(route_meta.get("provider_id")),
+            "execution_mode": "local_operation" if direct_answer is not None else "provider_generated",
+            "external_egress": False if direct_answer is not None else bool(route_meta.get("provider_id")),
             "provider_id": route_meta.get("provider_id"),
             "model_id": route_meta.get("model_id"),
             "requested_model_id": route_meta.get("requested_model_id") or model_id,
@@ -2944,7 +3072,7 @@ class AIAssistantService:
             "input_tokens": total_in,
             "output_tokens": total_out,
             "cached_tokens": total_cached,
-            "token_source": route_meta.get("token_source") or ("provider_reported" if total_in > 0 else None),
+            "token_source": "local_zero" if direct_answer is not None else (route_meta.get("token_source") or ("provider_reported" if total_in > 0 else None)),
             **({"truncated": True, "finish_reason": route_meta.get("finish_reason") or "length"}
                if route_meta.get("truncated") or route_meta.get("finish_reason") == "length" else {}),
         })
@@ -2964,6 +3092,10 @@ class AIAssistantService:
         pending_clarification: Optional[Dict[str, Any]] = None,
         clarification_response: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        # Stored assistant prose can contain operational data from a former grant.
+        # Device follow-ups use a freshly authorized entity instead.
+        if copilot_scope.is_restricted() and history:
+            history = [turn for turn in history if turn.get("role") == "user"]
         request_id = resolve_request_id(request_id or request_id_var.get("-"), prefix="req")
         if not clarification_response:
             execution_commands = _explicit_device_execution_request(message)
@@ -2984,6 +3116,22 @@ class AIAssistantService:
             key: value for key, value in (context or {}).items()
             if key in {"device_id", "interface", "site_id", "workspace_id", "department", "time_range", "alert_ids", "recent_changes", "topology_neighbors", "metrics", "history_events", "vendor", "model", "version", "impact_scope", "os", "document_scope", "conversation_id", "web_search"}
         }
+        if not clarification_response and not pending_clarification:
+            from ai.services.outage_investigation import is_outage_change_followup, is_outage_question
+
+            if is_outage_question(message) or is_outage_change_followup(message):
+                return await self._run_agentic_chat(
+                    message,
+                    history=history,
+                    user_id=user_id,
+                    tenant_id=tenant_id,
+                    roles=roles,
+                    site_ids=site_ids,
+                    model_id=model_id,
+                    model_selection_source=model_selection_source,
+                    copilot_context=copilot_ctx_early,
+                    request_id=request_id,
+                )
         if (
             bool(getattr(settings, "AI_COPILOT_AGENTIC_CHAT_ENABLED", False))
             and not str(message or "").strip().startswith("/")
@@ -2992,15 +3140,18 @@ class AIAssistantService:
             and _deterministic_identifier_intent(message) is None
             and intent_parser._deterministic_high_risk_decision(message) is None
         ):
-            track_a_hit = None
-            if not copilot_ctx_early.get("web_search"):
-                conv_id_early = str(copilot_ctx_early.get("conversation_id") or "").strip() or None
-                early_ctx: Dict[str, Any] = {}
-                if conv_id_early and bool(getattr(settings, "AI_MODULE_BUS_ENABLED", True)):
-                    from ai.services.entity_context import load_entity_context
+            conv_id_early = str(copilot_ctx_early.get("conversation_id") or "").strip() or None
+            early_ctx: Dict[str, Any] = {}
+            if conv_id_early and bool(getattr(settings, "AI_MODULE_BUS_ENABLED", True)):
+                from ai.services.entity_context import load_entity_context
 
-                    early_ctx = load_entity_context(conv_id_early)
-                track_a_hit = self._resolve_cmdb_followup_intent(message, history, entity_context=early_ctx)
+                early_ctx = load_entity_context(conv_id_early)
+            track_a_hit = self._resolve_cmdb_followup_intent(message, history, entity_context=early_ctx)
+            if copilot_ctx_early.get("web_search") and not (
+                track_a_hit and (track_a_hit.get("filters") or {}).get("module")
+                in {"outage_investigation", "device_count_summary", "device_profile"}
+            ):
+                track_a_hit = None
             if not (track_a_hit and track_a_hit.get("intent") in {"module_bus", "alarm_search", "local_ops"}):
                 return await self._run_agentic_chat(
                     message,
@@ -3071,44 +3222,10 @@ class AIAssistantService:
 
         # 2. Dispatch to specialized intent handler
         if intent == "module_bus":
-            from ai.services.module_bus import execute_module_bus_query
-
-            mod_name = str(filters.get("module") or "")
-            entities = filters.get("entities") if isinstance(filters.get("entities"), dict) else {}
-            report = execute_module_bus_query(mod_name, message, entities, roles=roles)
-            if not report.get("denied"):
-                updates = dict(report.get("entity_updates") or {})
-                if entities.get("scope_mode") == "global":
-                    updates["active_device"] = None
-                self._persist_entity_memory(
-                    conv_id,
-                    saved_entity_ctx,
-                    updates,
-                    str(report.get("fact_note") or ""),
-                )
-            return {
-                "answer": report.get("summary", ""),
-                "intent": intent,
-                "module": report.get("module", mod_name),
-                "facts_retrieved": bool(report.get("matched_count", 0)) and not bool(report.get("denied")),
-                "citations": report.get("citations", []),
-                "answer_contract": answer_contract(
-                    intent=intent,
-                    citations=report.get("citations", []) or [],
-                    grounded=bool(report.get("matched_count", 0)) and not bool(report.get("denied")),
-                ),
-                "request_id": request_id,
-                "execution_mode": "local_operation",
-                "external_egress": False,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "token_source": "local_zero",
-                "copilot": build_copilot_contract(
-                    intent=intent, message=message, context=copilot_context,
-                    citations=report.get("citations", []) or [],
-                    runtime={"execution_mode": "local_operation", "external_egress": False, "input_tokens": 0, "output_tokens": 0},
-                ),
-            }
+            return self._local_module_result(
+                message, filters, copilot_context, saved_entity_ctx, roles=roles, user_id=user_id,
+                tenant_id=tenant_id, site_ids=site_ids, request_id=request_id,
+            )
         if intent == "alarm_search":
             report = await natural_query_service.execute_alert_analysis(
                 message,
@@ -3116,7 +3233,7 @@ class AIAssistantService:
                 tenant_id=tenant_id,
             )
             entities = intent_info.get("entities") if isinstance(intent_info.get("entities"), dict) else {}
-            if conv_id and entities:
+            if conv_id and entities and not report.get("error"):
                 alert_updates: Dict[str, Any] = {"last_module": "alarm_search"}
                 if entities.get("device"):
                     alert_updates["active_device"] = entities["device"]
@@ -3473,7 +3590,10 @@ class AIAssistantService:
             knowledge_compact=(intent == "knowledge" and not effective_no_match and not history),
         )
 
-        history_for_model = self._select_history_for_model(
+        # Public requests cannot reuse unclassified conversation history: an
+        # earlier assistant answer may contain plain operational facts that
+        # text classifiers cannot reliably recognize as INTERNAL.
+        history_for_model = [] if public_web_question else self._select_history_for_model(
             history,
             message,
             intent=intent,
@@ -3528,14 +3648,10 @@ class AIAssistantService:
                 # the gateway before cloud egress.  Mark it INTERNAL
                 # explicitly so identifiers do not accidentally escalate the
                 # request to a provider's confidential-only boundary.
-                # An otherwise context-free general answer is PUBLIC by
-                # contract. Internal evidence is opt-in and remains INTERNAL
-                # so supplier assurance is still required before cloud egress.
-                data_classification=(
-                    "PUBLIC"
-                    if public_web_question or public_general_chat
-                    else ("INTERNAL" if context_facts else "PUBLIC")
-                ),
+                # Only an explicitly public-information answer is PUBLIC.
+                # Every other Copilot request stays INTERNAL, even when no
+                # local fact was returned, so provider policy still applies.
+                data_classification="PUBLIC" if public_web_question else "INTERNAL",
                 request_id=request_id,
             )
         except AISecurityBlockedException:
@@ -3703,6 +3819,10 @@ class AIAssistantService:
         pending_clarification: Optional[Dict[str, Any]] = None,
         clarification_response: Optional[Dict[str, Any]] = None,
     ):
+        # Stored assistant prose can contain operational data from a former grant.
+        # Device follow-ups use a freshly authorized entity instead.
+        if copilot_scope.is_restricted() and history:
+            history = [turn for turn in history if turn.get("role") == "user"]
         request_id = resolve_request_id(request_id or request_id_var.get("-"), prefix="req")
         started_at = time.perf_counter()
 
@@ -3744,6 +3864,33 @@ class AIAssistantService:
             key: value for key, value in (context or {}).items()
             if key in {"device_id", "interface", "site_id", "workspace_id", "department", "time_range", "alert_ids", "recent_changes", "topology_neighbors", "metrics", "history_events", "vendor", "model", "version", "impact_scope", "os", "document_scope", "conversation_id", "web_search"}
         }
+        if not clarification_response and not pending_clarification:
+            from ai.services.outage_investigation import is_outage_change_followup, is_outage_question
+
+            if is_outage_question(message) or is_outage_change_followup(message):
+                try:
+                    async for event in self._run_agentic_chat_stream(
+                        message,
+                        history=history,
+                        user_id=user_id,
+                        tenant_id=tenant_id,
+                        roles=roles,
+                        site_ids=site_ids,
+                        model_id=model_id,
+                        model_selection_source=model_selection_source,
+                        copilot_context=copilot_context,
+                        request_id=request_id,
+                        started_at=started_at,
+                    ):
+                        yield event
+                except AISecurityBlockedException as exc:
+                    yield _sse_event("error", {"code": exc.code, "message": "请求被安全策略拦截，未执行任何设备操作。", "retryable": False})
+                    yield _done_event(started_at, extra={"finish_reason": "security_blocked", "security_result": "blocked", "external_egress": False})
+                except Exception as exc:
+                    logger.warning("Outage investigation stream failed code=%s", sanitize_log_text(getattr(exc, "code", type(exc).__name__), limit=64))
+                    yield _sse_event("error", {"code": getattr(exc, "code", "AI_STREAM_ERROR"), "message": "模型服务暂时不可用，请稍后重试。", "retryable": True})
+                    yield _done_event(started_at)
+                return
         if (
             bool(getattr(settings, "AI_COPILOT_AGENTIC_CHAT_ENABLED", False))
             and not str(message or "").strip().startswith("/")
@@ -3752,15 +3899,18 @@ class AIAssistantService:
             and _deterministic_identifier_intent(message) is None
             and intent_parser._deterministic_high_risk_decision(message) is None
         ):
-            track_a_hit = None
-            if not copilot_context.get("web_search"):
-                conv_id_early = str(copilot_context.get("conversation_id") or "").strip() or None
-                early_ctx: Dict[str, Any] = {}
-                if conv_id_early and bool(getattr(settings, "AI_MODULE_BUS_ENABLED", True)):
-                    from ai.services.entity_context import load_entity_context
+            conv_id_early = str(copilot_context.get("conversation_id") or "").strip() or None
+            early_ctx: Dict[str, Any] = {}
+            if conv_id_early and bool(getattr(settings, "AI_MODULE_BUS_ENABLED", True)):
+                from ai.services.entity_context import load_entity_context
 
-                    early_ctx = load_entity_context(conv_id_early)
-                track_a_hit = self._resolve_cmdb_followup_intent(message, history, entity_context=early_ctx)
+                early_ctx = load_entity_context(conv_id_early)
+            track_a_hit = self._resolve_cmdb_followup_intent(message, history, entity_context=early_ctx)
+            if copilot_context.get("web_search") and not (
+                track_a_hit and (track_a_hit.get("filters") or {}).get("module")
+                in {"outage_investigation", "device_count_summary", "device_profile"}
+            ):
+                track_a_hit = None
             if not (track_a_hit and track_a_hit.get("intent") in {"module_bus", "alarm_search", "local_ops"}):
                 try:
                     async for evt in self._run_agentic_chat_stream(
@@ -3967,50 +4117,24 @@ class AIAssistantService:
                 return
 
             if intent == "module_bus":
-                from ai.services.module_bus import execute_module_bus_query
-
-                mod_name = str(filters.get("module") or "")
-                entities = filters.get("entities") if isinstance(filters.get("entities"), dict) else {}
-                active_step = ("module_bus", "执行跨模块本地只读查询", f"module_bus.{mod_name}")
-                yield _progress_event(active_step[0], active_step[1], "running", operation=active_step[2])
-                report = execute_module_bus_query(mod_name, message, entities, roles=roles)
-                if not report.get("denied"):
-                    self._persist_entity_memory(
-                        conv_id,
-                        saved_entity_ctx,
-                        report.get("entity_updates"),
-                        str(report.get("fact_note") or ""),
-                    )
-                yield _progress_event(
-                    active_step[0],
-                    active_step[1],
-                    "completed",
-                    detail=(
-                        "已按角色权限策略拦截（0 Token）"
-                        if report.get("denied")
-                        else f"本地只读查询完成，匹配 {int(report.get('matched_count', 0) or 0)} 条记录（0 Token）"
-                    ),
-                    operation=active_step[2],
+                operation = f"module_bus.{filters.get('module', '')}"
+                label = "执行跨模块本地只读查询"
+                yield _progress_event("module_bus", label, "running", operation=operation)
+                result = self._local_module_result(
+                    message, filters, copilot_context, saved_entity_ctx, roles=roles, user_id=user_id,
+                    tenant_id=tenant_id, site_ids=site_ids, request_id=request_id,
                 )
-                yield _meta_event({
-                    "intent": intent,
-                    "module": report.get("module", mod_name),
-                    "facts_retrieved": bool(report.get("matched_count", 0)) and not bool(report.get("denied")),
-                    "citations": report.get("citations", []),
-                    "execution_mode": "local_operation",
-                    "external_egress": False,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "token_source": "local_zero",
-                })
-                yield _token_event(report.get("summary", ""))
-                yield _done_event(started_at, extra={
-                    "execution_mode": "local_operation",
-                    "external_egress": False,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "token_source": "local_zero",
-                })
+                status = result.get("evidence_status")
+                detail = {"error": "数据读取失败，无法核实", "denied": "当前授权范围无法查询",
+                          "partial": "已取得部分证据，仍有待核实项", "empty": "查询完成，未发现匹配记录"}.get(status, "本地只读查询结束")
+                yield _progress_event("module_bus", label, "error" if status == "error" else "completed",
+                                      detail=detail, operation=operation)
+                answer = result.pop("answer")
+                yield _meta_event(result)
+                yield _token_event(answer)
+                yield _done_event(started_at, extra={k: result[k] for k in (
+                    "execution_mode", "external_egress", "input_tokens", "output_tokens", "token_source",
+                )})
                 return
 
             if intent == "alarm_search":
@@ -4666,7 +4790,9 @@ class AIAssistantService:
             knowledge_compact=(intent == "knowledge" and not effective_no_match and not history),
         )
 
-        history_for_model = self._select_history_for_model(
+        # Match the non-stream path: public egress receives only the current
+        # question and its explicitly public web evidence, never old turns.
+        history_for_model = [] if public_web_question else self._select_history_for_model(
             history,
             message,
             intent=intent,
@@ -4725,15 +4851,10 @@ class AIAssistantService:
                 route_meta=route_meta, workspace_id=copilot_context.get("workspace_id"),
                 site_id=copilot_context.get("site_id"), department=copilot_context.get("department"),
                 document_scope=copilot_context.get("document_scope"),
-                # Read-only CMDB/RAG context may contain identifiers.  Mark
-                # the authorized context as INTERNAL so the security gateway
-                # tokenizes identifiers instead of treating the whole
-                # request as CONFIDENTIAL and rejecting an INTERNAL provider.
-                data_classification=(
-                    "PUBLIC"
-                    if public_web_question or public_general_chat
-                    else ("INTERNAL" if context_facts else "PUBLIC")
-                ),
+                # Only the explicitly public-information track is PUBLIC.
+                # All other Copilot requests remain INTERNAL even when the
+                # local retriever returned no facts.
+                data_classification="PUBLIC" if public_web_question else "INTERNAL",
                 request_id=request_id,
             ):
                 if token:

@@ -3,6 +3,8 @@
 
 Upgrades legacy ciphertexts (sha256 key, no AAD) and ciphertexts made with an
 older master key id to ``aik:v2:<current kid>`` bound to the provider id.
+It also re-encrypts ``ai_provider.proxy_url_encrypted`` values to
+``aip:v1:<current kid>`` using the independent provider-proxy key domain.
 The gateway also upgrades a key the first time it uses it; this script does
 all of them at once, e.g. after adding a new master key to
 AI_PROVIDER_KEY_ENCRYPTION_KEYS and setting AI_PROVIDER_KEY_ID.
@@ -30,7 +32,15 @@ for path in (ROOT / "backend", ROOT):
 
 def run(*, dry_run: bool) -> dict:
     import database.core as database_core
-    from ai.security.crypto import ProviderKeyDecryptError, current_kid, is_current_format, reencrypt_if_needed
+    from ai.security.crypto import (
+        ProviderKeyDecryptError,
+        ProviderProxyDecryptError,
+        current_kid,
+        is_current_format,
+        is_current_provider_proxy_format,
+        reencrypt_if_needed,
+        reencrypt_provider_proxy_url_if_needed,
+    )
 
     report = {"current_kid": current_kid(), "dry_run": dry_run, "tables": {}}
     targets = (
@@ -63,9 +73,54 @@ def run(*, dry_run: bool) -> dict:
                         )
             stats["failed_ids"] = stats["failed_ids"][:50]
             report["tables"][table] = stats
+
+        proxy_stats = {"rows": 0, "current": 0, "upgraded": 0, "failed": 0, "failed_ids": []}
+        if database_core._USE_PG:
+            has_proxy_cipher_column = conn.execute(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
+                ("ai_provider", "proxy_url_encrypted"),
+            ).fetchone() is not None
+        else:
+            has_proxy_cipher_column = any(
+                str(row[1]) == "proxy_url_encrypted"
+                for row in conn.execute("PRAGMA table_info(ai_provider)").fetchall()
+            )
+        if has_proxy_cipher_column:
+            rows = conn.execute(
+                "SELECT id, proxy_url_encrypted FROM ai_provider WHERE proxy_url_encrypted IS NOT NULL"
+            ).fetchall()
+            for provider_id, token in rows:
+                proxy_stats["rows"] += 1
+                if is_current_provider_proxy_format(token):
+                    proxy_stats["current"] += 1
+                    continue
+                try:
+                    upgraded, changed = reencrypt_provider_proxy_url_if_needed(
+                        token,
+                        provider_id=str(provider_id),
+                    )
+                except ProviderProxyDecryptError:
+                    proxy_stats["failed"] += 1
+                    proxy_stats["failed_ids"].append(str(provider_id))
+                    continue
+                if changed:
+                    proxy_stats["upgraded"] += 1
+                    if not dry_run:
+                        conn.execute(
+                            "UPDATE ai_provider SET proxy_url_encrypted = ? "
+                            "WHERE id = ? AND proxy_url_encrypted = ?",
+                            (upgraded, provider_id, token),
+                        )
+        else:
+            proxy_stats["failed"] = 1
+            proxy_stats["error"] = "proxy_url_encrypted_column_missing"
+        proxy_stats["failed_ids"] = proxy_stats["failed_ids"][:50]
+        report["proxy_urls"] = {"ai_provider": proxy_stats}
         if not dry_run:
             conn.commit()
     failed = sum(item["failed"] for item in report["tables"].values())
+    failed += sum(item["failed"] for item in report["proxy_urls"].values())
     report["status"] = "PASS" if not failed else "REVIEW"
     return report
 

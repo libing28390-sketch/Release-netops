@@ -95,6 +95,7 @@ from api.storage import router as storage_router
 from api.storage_usages import router as storage_usages_router
 from api.storage_providers import router as storage_providers_router
 from api.access import router as access_router
+from api.access_scopes import router as access_scopes_router
 from api.windows_management import router as windows_management_router
 from ai.api import ai_router
 from ai.gateway.exceptions import AIException
@@ -941,6 +942,7 @@ app.include_router(cmdb_router,          prefix="/api")
 app.include_router(ip_locator_router,    prefix="/api")
 app.include_router(device_health_router, prefix="/api")
 app.include_router(access_router,        prefix="/api")
+app.include_router(access_scopes_router, prefix="/api")
 app.include_router(windows_management_router, prefix="/api")
 
 app.include_router(automation_router,     prefix="/api")

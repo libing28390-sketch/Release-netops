@@ -136,22 +136,14 @@ def test_the_auto_filled_allowlist_follows_the_same_rule(isolated_db, monkeypatc
 # ── no deployment allowlist ─────────────────────────────────────────────────
 
 
-def test_without_a_deployment_allowlist_only_the_own_base_url_is_accepted(isolated_db, monkeypatch):
+def test_without_a_deployment_allowlist_cloud_provider_uses_exact_base_url(isolated_db, monkeypatch):
     monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "")
     created = _create()
     assert created.approved_endpoint_patterns == [BASE_URL]
-    assert _update(created.id, approved_endpoint_patterns=[BASE_URL + "/"]).approved_endpoint_patterns == [BASE_URL]
-
-    for patterns in (["https://api.example-a.com/*"], [BASE_URL, "https://api.example-b.com/v1"], ["https://*"]):
-        with pytest.raises(HTTPException) as exc_info:
-            _update(created.id, approved_endpoint_patterns=patterns)
-        detail = _assert_ceiling_error(exc_info, configured=False)
-        assert "Base URL" in detail["message"]
-    assert _stored_patterns(created.id) == [BASE_URL]
-
     with pytest.raises(HTTPException) as exc_info:
-        _create(approved_endpoint_patterns=["https://api.example-a.com/v1*"])
-    _assert_ceiling_error(exc_info, configured=False)
+        _update(created.id, approved_endpoint_patterns=[BASE_URL, "https://*"])
+    assert exc_info.value.detail["code"] == CODE
+    assert exc_info.value.detail["details"]["deployment_allowlist_configured"] is False
 
 
 def test_local_providers_are_not_affected(isolated_db, monkeypatch):

@@ -10,18 +10,33 @@ as a local/degraded model in persisted metadata.
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import math
 import os
 import re
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, List, Mapping, Sequence
 
+from ai.security.sidecar_host import is_deployment_local_host
+from ai.security.provider_proxy import (
+    assert_provider_proxy_allowed,
+    resolve_provider_proxy_url,
+)
+
+logger = logging.getLogger(__name__)
+
 
 class EmbeddingProviderError(RuntimeError):
     """Raised when an embedding provider is unavailable or incompatible."""
+
+    def __init__(self, message: str, *, reason_code: str = "AI_EMBEDDING_PROVIDER_ERROR") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 @dataclass(frozen=True)
@@ -75,6 +90,9 @@ class ExternalEmbeddingProvider(BaseEmbeddingProvider):
     The transport is injected so tests and private deployments do not need a
     live vendor endpoint.  Every request is classified/minimized/DLP-checked
     by ``AISecurityGateway.protect_embedding`` before the transport receives it.
+    This adapter does not load a persisted Provider row: callers must supply
+    the actual base URL and assurance metadata to send INTERNAL data remotely.
+    Missing metadata stays fail-closed at the Gateway boundary.
     """
 
     mode = "external"
@@ -87,6 +105,11 @@ class ExternalEmbeddingProvider(BaseEmbeddingProvider):
         dimensions: int,
         version: str = "v1",
         provider_type: str = "external",
+        base_url: str | None = None,
+        provider_no_training_confirmed: bool = False,
+        provider_retention_days: int | None = None,
+        provider_data_processing_agreement_ref: str | None = None,
+        provider_agreement_reviewed_at: str | None = None,
         security_gateway: Any | None = None,
     ) -> None:
         self.transport = transport
@@ -94,6 +117,11 @@ class ExternalEmbeddingProvider(BaseEmbeddingProvider):
         self.dimensions = int(dimensions)
         self.version = version
         self.provider_type = provider_type
+        self.base_url = base_url
+        self.provider_no_training_confirmed = provider_no_training_confirmed
+        self.provider_retention_days = provider_retention_days
+        self.provider_data_processing_agreement_ref = provider_data_processing_agreement_ref
+        self.provider_agreement_reviewed_at = provider_agreement_reviewed_at
         self.security_gateway = security_gateway
 
     def _gateway(self) -> Any:
@@ -129,12 +157,30 @@ class ExternalEmbeddingProvider(BaseEmbeddingProvider):
             model_id=self.model_id,
             data_region=data_region,
             provider_allowed_classification=allowed_data_classification,
+            provider_no_training_confirmed=self.provider_no_training_confirmed,
+            provider_retention_days=self.provider_retention_days,
+            provider_data_processing_agreement_ref=self.provider_data_processing_agreement_ref,
+            provider_base_url=self.base_url,
+            provider_agreement_reviewed_at=self.provider_agreement_reviewed_at,
         )
         vectors = [list(vector) for vector in self.transport(secure.texts, secure.metadata)]
         if len(vectors) != len(texts):
             raise EmbeddingProviderError("Embedding provider returned an unexpected batch size")
         assert_embedding_compatible(vectors, expected_dimensions=self.dimensions)
         return vectors
+
+    def embed_query(
+        self,
+        text: str,
+        *,
+        tenant_id: str = "tenant-default",
+        task_id: str = "embedding-query",
+        user_id: str | None = None,
+    ) -> List[float]:
+        vectors = self.embed_documents(
+            [text], tenant_id=tenant_id, task_id=task_id, user_id=user_id,
+        )
+        return vectors[0] if vectors else []
 
     def embed_text(self, text: str, dimensions: int | None = None) -> List[float]:
         if dimensions is not None and int(dimensions) != self.dimensions:
@@ -215,8 +261,8 @@ class SidecarEmbeddingProvider(BaseEmbeddingProvider):
     """Semantic embeddings from the in-cluster bge-m3 sidecar.
 
     Text never leaves the deployment: the endpoint host must be on a local
-    allowlist (loopback / the compose service name / AI_EMBEDDING_ALLOWED_HOSTS)
-    and URLs with credentials, query strings or fragments are rejected.
+    allowlist (loopback / the compose service name / deployment-local extra
+    hosts) and URLs with credentials, query strings or fragments are rejected.
 
     Failure handling is built for the query path: a failed call opens a short
     cooldown (AI_EMBEDDING_SIDECAR_COOLDOWN_SECONDS) during which calls fail
@@ -249,15 +295,23 @@ class SidecarEmbeddingProvider(BaseEmbeddingProvider):
             raise EmbeddingProviderError("Embedding sidecar endpoint is too long")
         parsed = urlparse(raw)
         try:
-            host = (parsed.hostname or "").lower()
+            host = (parsed.hostname or "").lower().rstrip(".")
             _ = parsed.port
         except ValueError as exc:
             raise EmbeddingProviderError("Embedding sidecar endpoint is malformed") from exc
         if parsed.scheme not in {"http", "https"} or not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise EmbeddingProviderError("Embedding sidecar endpoint must be an HTTP(S) URL without credentials or query parameters")
-        allowed = set(self._DEFAULT_HOSTS) | {
-            item.strip().lower() for item in os.environ.get("AI_EMBEDDING_ALLOWED_HOSTS", "").split(",") if item.strip()
+        extra_hosts = {
+            item.strip().lower().rstrip(".")
+            for item in os.environ.get("AI_EMBEDDING_ALLOWED_HOSTS", "").split(",")
+            if item.strip()
         }
+        if any(
+            host_name not in self._DEFAULT_HOSTS and not is_deployment_local_host(host_name)
+            for host_name in extra_hosts
+        ):
+            raise EmbeddingProviderError("AI_EMBEDDING_ALLOWED_HOSTS may only contain deployment-local hosts")
+        allowed = set(self._DEFAULT_HOSTS) | extra_hosts
         if host not in allowed:
             raise EmbeddingProviderError("Embedding sidecar host is not in the local allowlist")
         self.endpoint = raw
@@ -418,14 +472,14 @@ embedding_provider: BaseEmbeddingProvider = StableLocalEmbeddingProvider()
 _SEMANTIC_PROVIDER: BaseEmbeddingProvider | None = None
 _SEMANTIC_PROVIDER_KEY: tuple[str, ...] | None = None
 _SEMANTIC_LOCK = threading.Lock()
-_DB_EMBEDDING_CHECKED_AT: float = 0.0
-_DB_EMBEDDING_CACHE: "OpenAICompatibleDBEmbeddingProvider | None" = None
 
 
 class OpenAICompatibleDBEmbeddingProvider(BaseEmbeddingProvider):
     """Semantic embedding provider backed by an enabled DB ai_model (model_type='embedding')."""
 
-    mode = "provider"
+    # Mark DB-backed models as external so local-only consumers (for example
+    # the semantic QA cache) never treat them as a local zero-egress provider.
+    mode = "external"
     version = "v2"
     batch_size = 32
 
@@ -434,21 +488,427 @@ class OpenAICompatibleDBEmbeddingProvider(BaseEmbeddingProvider):
         *,
         model_code: str,
         endpoint: str,
-        api_key: str,
+        api_key: str = "",
+        encrypted_api_key: str | None = None,
         provider_name: str,
+        provider_id: str = "",
+        provider_type: str = "",
+        base_url: str | None = None,
+        approved_endpoint_patterns: Any = None,
         proxy_url: str | None = None,
+        encrypted_proxy_url: str | None = None,
+        data_region: str = "unknown",
+        allowed_data_classification: str = "PUBLIC",
+        no_training_confirmed: bool = False,
+        retention_days: int | None = None,
+        data_processing_agreement_ref: str | None = None,
+        agreement_reviewed_at: str | None = None,
         dimensions: int = 1024,
         timeout_seconds: float = 8.0,
+        security_gateway: Any | None = None,
     ) -> None:
         self.model_id = model_code
         self.endpoint = endpoint
+        self.base_url = str(base_url or endpoint).rstrip("/")
         self._api_key = api_key
+        self._api_key_encrypted = encrypted_api_key
         self.provider_name = provider_name
-        self.proxy_url = proxy_url
+        self.provider_id = str(provider_id or "")
+        self.provider_type = str(provider_type or "").strip().lower().replace("-", "_")
+        self.approved_endpoint_patterns = approved_endpoint_patterns
+        # ``proxy_url`` is the safe, userinfo-free DB summary. Credentials live
+        # in the separately encrypted column and are resolved by the shared
+        # proxy helper immediately before each request.
+        self.safe_proxy_url = proxy_url
+        self.encrypted_proxy_url = encrypted_proxy_url
+        self.data_region = str(data_region or "unknown")
+        self.allowed_data_classification = str(allowed_data_classification or "")
+        self.no_training_confirmed = bool(no_training_confirmed)
+        self.retention_days = retention_days
+        self.data_processing_agreement_ref = data_processing_agreement_ref
+        self.agreement_reviewed_at = agreement_reviewed_at
         self.dimensions = dimensions
         self.timeout_seconds = timeout_seconds
-        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
-        self._cache_lock = threading.Lock()
+        self.security_gateway = security_gateway
+
+    def _refresh_db_metadata(self) -> None:
+        """Recheck provider/model authorization before every outbound request."""
+        if not self.provider_id:
+            raise EmbeddingProviderError(
+                "DB provider identity is missing",
+                reason_code="AI_SECURITY_PROVIDER_METADATA_REQUIRED",
+            )
+        try:
+            from database.core import get_db_connection
+
+            with get_db_connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT m.model_code, p.id, p.name, p.provider_type, p.base_url,
+                           p.api_key_encrypted, p.proxy_url, p.proxy_url_encrypted,
+                           p.approved_endpoint_patterns_json, p.data_region,
+                           p.allowed_data_classification, p.no_training_confirmed,
+                           p.retention_days, p.data_processing_agreement_ref, p.timeout,
+                           p.agreement_reviewed_at
+                    FROM ai_model m
+                    JOIN ai_provider p ON p.id = m.provider_id
+                    WHERE p.id = ?
+                      AND m.model_code = ?
+                      AND LOWER(COALESCE(m.model_type, '')) = 'embedding'
+                      AND m.enabled = 1 AND p.enabled = 1
+                    ORDER BY m.priority DESC, m.updated_at DESC
+                    LIMIT 1
+                    """,
+                    (self.provider_id, self.model_id),
+                ).fetchone()
+        except Exception:
+            raise EmbeddingProviderError(
+                "DB provider authorization metadata is unavailable",
+                reason_code="AI_SECURITY_PROVIDER_METADATA_UNAVAILABLE",
+            ) from None
+        if not row:
+            raise EmbeddingProviderError(
+                "DB provider or embedding model is disabled",
+                reason_code="AI_SECURITY_PROVIDER_DENIED",
+            )
+
+        previous_encrypted_key = self._api_key_encrypted
+        self.provider_name = str(row[2] or "provider")
+        self.provider_type = str(row[3] or "").strip().lower().replace("-", "_")
+        self.base_url = str(row[4] or "").rstrip("/")
+        self.endpoint = self.base_url if self.base_url.endswith("/embeddings") else f"{self.base_url}/embeddings"
+        self._api_key_encrypted = row[5]
+        self.safe_proxy_url = str(row[6]).strip() if row[6] else None
+        self.encrypted_proxy_url = str(row[7]).strip() if row[7] else None
+        self.approved_endpoint_patterns = row[8]
+        self.data_region = str(row[9] or "unknown")
+        self.allowed_data_classification = str(row[10] or "")
+        self.no_training_confirmed = bool(row[11])
+        self.retention_days = int(row[12]) if row[12] is not None else None
+        self.data_processing_agreement_ref = str(row[13]) if row[13] else None
+        self.timeout_seconds = float(row[14] or self.timeout_seconds)
+        self.agreement_reviewed_at = str(row[15]) if row[15] else None
+        if previous_encrypted_key != self._api_key_encrypted:
+            self._api_key = ""
+
+    def _authorization_headers(self) -> dict[str, str]:
+        if not self._api_key and self._api_key_encrypted:
+            try:
+                from ai.security.crypto import decrypt_api_key
+
+                self._api_key = str(decrypt_api_key(self._api_key_encrypted, provider_id=self.provider_id) or "")
+            except Exception:
+                raise EmbeddingProviderError(
+                    "DB provider credentials are unavailable",
+                    reason_code="AI_SECURITY_PROVIDER_CREDENTIALS_UNAVAILABLE",
+                ) from None
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _gateway(self) -> Any:
+        if self.security_gateway is not None:
+            return self.security_gateway
+        from ai.security.gateway import ai_security_gateway
+
+        return ai_security_gateway
+
+    @staticmethod
+    def _has_context_value(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    def _assert_endpoint_allowed(self, target_url: str) -> None:
+        """Require both the provider's saved URL patterns and deployment host allowlist."""
+        try:
+            from ai.services.model_catalog import (
+                _normalize_base_url,
+                _provider_endpoint_patterns,
+                _target_allowed,
+            )
+
+            base_url, _ = _normalize_base_url(self.base_url)
+            patterns = _provider_endpoint_patterns(
+                self.approved_endpoint_patterns,
+                base_url,
+                self.provider_type,
+            )
+            if not _target_allowed(target_url, base_url, patterns):
+                raise ValueError("endpoint target is not approved")
+        except Exception:
+            # Do not surface provider URLs or credentials in policy errors.
+            raise EmbeddingProviderError(
+                "DB provider endpoint is not approved",
+                reason_code="AI_SECURITY_EGRESS_TARGET_DENIED",
+            ) from None
+
+    def _record_audit(
+        self,
+        *,
+        tenant_id: str | None,
+        user_id: str | None,
+        task_id: str,
+        model_id: str,
+        decision: str,
+        disposition: str,
+        payload_bytes: int = 0,
+        error_code: str | None = None,
+        finding_categories: Sequence[str] = (),
+        policy_version: str | None = None,
+        classification: str = "INTERNAL",
+    ) -> None:
+        """Write metadata-only security evidence; never include request text or URLs."""
+        if not self._has_context_value(tenant_id):
+            logger.warning("DB embedding egress blocked code=AI_SECURITY_TENANT_CONTEXT_REQUIRED")
+            return
+        gateway = self._gateway()
+        if not policy_version:
+            try:
+                policy_version = str(gateway.effective_policy().policy_version)
+            except Exception:
+                policy_version = "unknown"
+        try:
+            from ai.security.security_service import record_security_event
+
+            record_security_event(
+                request_id=f"emb_{uuid.uuid4().hex[:20]}",
+                tenant_id=str(tenant_id),
+                user_id=user_id,
+                policy_version=policy_version or "unknown",
+                classification=classification,
+                data_region=self.data_region,
+                decision=decision,
+                disposition=disposition,
+                finding_categories=finding_categories,
+                provider_id=self.provider_id,
+                model_id=model_id,
+                payload_bytes=payload_bytes,
+                error_code=error_code,
+            )
+        except Exception:
+            # As with the LLM gateway, audit-table availability cannot open an
+            # egress path. The in-memory gateway audit remains available.
+            logger.debug("Failed to save embedding security audit code=AI_SECURITY_AUDIT_WRITE_FAILED")
+
+    def _prepare_request(
+        self,
+        *,
+        target_url: str,
+        texts: Sequence[str],
+        tenant_id: str | None,
+        task_id: str | None,
+        user_id: str | None,
+        model_id: str,
+        request_body: Callable[[Sequence[str]], dict[str, Any]],
+    ) -> tuple[dict[str, Any], str | None, dict[str, str]]:
+        if not self._has_context_value(tenant_id):
+            self._record_audit(
+                tenant_id=None,
+                user_id=user_id,
+                task_id=str(task_id or ""),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code="AI_SECURITY_TENANT_CONTEXT_REQUIRED",
+            )
+            raise EmbeddingProviderError("External embedding requires an explicit tenant context")
+        if not self._has_context_value(task_id):
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id="",
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code="AI_SECURITY_TASK_CONTEXT_REQUIRED",
+            )
+            raise EmbeddingProviderError("External embedding requires an explicit task context")
+        if not self._has_context_value(user_id) and not str(task_id).startswith((
+            "knowledge-ingestion-semantic:",
+            "knowledge-reindex-semantic:",
+        )):
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=None,
+                task_id=str(task_id),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code="AI_SECURITY_USER_CONTEXT_REQUIRED",
+            )
+            raise EmbeddingProviderError("External embedding requires an actor context")
+        try:
+            # Re-read the current enabled state and policy metadata before
+            # deciding whether this request may reach an HTTP client.
+            self._refresh_db_metadata()
+        except Exception as exc:
+            error_code = getattr(exc, "reason_code", None) or "AI_SECURITY_PROVIDER_METADATA_UNAVAILABLE"
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=str(task_id),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code=str(error_code),
+            )
+            raise
+        normalized_region = self.data_region.strip().lower()
+        if (
+            not all((self.provider_id, self.provider_type, model_id, self.allowed_data_classification))
+            or normalized_region in {"", "unknown", "unknown_region", "none"}
+        ):
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=str(task_id),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code="AI_SECURITY_PROVIDER_METADATA_REQUIRED",
+            )
+            raise EmbeddingProviderError("DB provider security metadata is incomplete")
+
+        try:
+            self._assert_endpoint_allowed(target_url)
+            proxy_url = resolve_provider_proxy_url(
+                self.safe_proxy_url,
+                self.encrypted_proxy_url,
+                self.provider_id,
+            )
+            assert_provider_proxy_allowed(proxy_url)
+        except Exception as exc:
+            error_code = (
+                getattr(exc, "reason_code", None)
+                or getattr(exc, "code", None)
+                or "AI_SECURITY_EGRESS_TARGET_DENIED"
+            )
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=str(task_id),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code=str(error_code),
+            )
+            if isinstance(exc, EmbeddingProviderError):
+                raise
+            raise EmbeddingProviderError("DB provider proxy is not approved") from None
+
+        gateway = self._gateway()
+        try:
+            secure = gateway.protect_embedding(
+                list(texts),
+                tenant_id=str(tenant_id),
+                task_id=str(task_id),
+                user_id=user_id,
+                provider_type=self.provider_type,
+                idempotency_key=f"{task_id}:{uuid.uuid4().hex[:12]}",
+                provider_id=self.provider_id,
+                model_id=model_id,
+                data_classification="INTERNAL",
+                data_region=self.data_region,
+                provider_allowed_classification=self.allowed_data_classification,
+                provider_no_training_confirmed=self.no_training_confirmed,
+                provider_retention_days=self.retention_days,
+                provider_data_processing_agreement_ref=self.data_processing_agreement_ref,
+                provider_base_url=self.base_url,
+                provider_agreement_reviewed_at=self.agreement_reviewed_at,
+            )
+        except Exception as exc:
+            reason_code = getattr(exc, "reason_code", None) or "AI_SECURITY_EGRESS_DENIED"
+            findings = [getattr(item, "category", "") for item in (getattr(exc, "findings", None) or [])]
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=str(task_id),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code=str(reason_code),
+                finding_categories=findings,
+            )
+            raise
+
+        body = request_body(secure.texts)
+        try:
+            serialized = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+            payload_bytes = len(serialized.encode("utf-8"))
+        except Exception:
+            payload_bytes = 0
+        metadata = getattr(secure, "metadata", {}) or {}
+        decision = str(getattr(getattr(secure, "action", None), "value", "ALLOW")).upper()
+        self._record_audit(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_id=str(task_id),
+            model_id=model_id,
+            decision=decision,
+            disposition="sent",
+            payload_bytes=payload_bytes,
+            finding_categories=metadata.get("finding_categories", ()),
+            policy_version=metadata.get("policy_version"),
+            classification=str(metadata.get("classification") or "INTERNAL"),
+        )
+        try:
+            headers = self._authorization_headers()
+        except EmbeddingProviderError as exc:
+            self._record_audit(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=str(task_id),
+                model_id=model_id,
+                decision="BLOCK",
+                disposition="blocked",
+                error_code=exc.reason_code,
+            )
+            raise
+        return body, proxy_url, headers
+
+    def _post_secure_json(
+        self,
+        *,
+        target_url: str,
+        texts: Sequence[str],
+        tenant_id: str | None,
+        task_id: str | None,
+        user_id: str | None,
+        model_id: str,
+        request_body: Callable[[Sequence[str]], dict[str, Any]],
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        body, proxy_url, headers = self._prepare_request(
+            target_url=target_url,
+            texts=texts,
+            tenant_id=tenant_id,
+            task_id=task_id,
+            user_id=user_id,
+            model_id=model_id,
+            request_body=request_body,
+        )
+        # Validation, proxy resolution and protect_embedding all finish before
+        # httpx.Client exists. Environment proxy variables are never trusted.
+        import httpx
+
+        try:
+            with httpx.Client(
+                timeout=timeout_seconds or self.timeout_seconds,
+                proxy=proxy_url or None,
+                trust_env=False,
+            ) as client:
+                response = client.post(target_url, headers=headers, json=body)
+        except Exception:
+            raise EmbeddingProviderError("DB provider request failed") from None
+        if response.status_code != 200:
+            raise EmbeddingProviderError(f"DB provider HTTP {response.status_code}")
+        try:
+            result = response.json()
+        except Exception:
+            raise EmbeddingProviderError("DB provider returned invalid JSON") from None
+        if not isinstance(result, dict):
+            raise EmbeddingProviderError("DB provider returned an invalid response")
+        return result
 
     def status(self) -> dict[str, Any]:
         return {
@@ -460,63 +920,89 @@ class OpenAICompatibleDBEmbeddingProvider(BaseEmbeddingProvider):
             "status": "ready",
         }
 
-    def embed_documents(self, texts: Sequence[str], **_: Any) -> List[List[float]]:
-        import httpx
-
+    def embed_documents(
+        self,
+        texts: Sequence[str],
+        *,
+        tenant_id: str | None = None,
+        task_id: str | None = None,
+        user_id: str | None = None,
+        **_: Any,
+    ) -> List[List[float]]:
         items = [str(t or "")[:4000] for t in texts]
         if not items:
             return []
-        headers = {"Content-Type": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
         vectors: List[List[float]] = []
-        with httpx.Client(timeout=self.timeout_seconds, proxy=self.proxy_url or None) as client:
-            for i in range(0, len(items), self.batch_size):
-                batch = items[i : i + self.batch_size]
-                resp = client.post(self.endpoint, headers=headers, json={"model": self.model_id, "input": batch})
-                if resp.status_code != 200:
-                    raise EmbeddingProviderError(f"DB embedding HTTP {resp.status_code}")
-                data = resp.json().get("data") or []
-                if len(data) != len(batch):
-                    raise EmbeddingProviderError("DB embedding batch size mismatch")
-                for obj in data:
-                    vec = [float(x) for x in (obj.get("embedding") or [])]
-                    if vec:
-                        self.dimensions = len(vec)
-                    vectors.append(vec)
+        for i in range(0, len(items), self.batch_size):
+            batch = items[i : i + self.batch_size]
+            response = self._post_secure_json(
+                target_url=self.endpoint,
+                texts=batch,
+                tenant_id=tenant_id,
+                task_id=task_id,
+                user_id=user_id,
+                model_id=self.model_id,
+                request_body=lambda secure_texts: {"model": self.model_id, "input": list(secure_texts)},
+            )
+            data = response.get("data") or []
+            if not isinstance(data, list) or len(data) != len(batch):
+                raise EmbeddingProviderError("DB embedding batch size mismatch")
+            for obj in data:
+                vec = [float(x) for x in (obj.get("embedding") or [])] if isinstance(obj, dict) else []
+                if vec and len(vec) != self.dimensions:
+                    raise EmbeddingProviderError("DB embedding dimensions do not match the configured contract")
+                vectors.append(vec)
         return vectors
 
-    def embed_text(self, text: str, dimensions: int | None = None) -> List[float]:
-        key = str(text or "")[:4000]
-        with self._cache_lock:
-            cached = self._query_cache.get(key)
-            if cached is not None:
-                self._query_cache.move_to_end(key)
-                return list(cached)
-        vecs = self.embed_documents([key])
-        vec = vecs[0] if vecs else []
-        if vec:
-            with self._cache_lock:
-                self._query_cache[key] = list(vec)
-                while len(self._query_cache) > 256:
-                    self._query_cache.popitem(last=False)
-        return vec
+    def embed_query(
+        self,
+        text: str,
+        *,
+        tenant_id: str | None = None,
+        task_id: str | None = None,
+        user_id: str | None = None,
+    ) -> List[float]:
+        vectors = self.embed_documents(
+            [str(text or "")[:4000]],
+            tenant_id=tenant_id,
+            task_id=task_id,
+            user_id=user_id,
+        )
+        return vectors[0] if vectors else []
+
+    def embed_text(
+        self,
+        text: str,
+        dimensions: int | None = None,
+        *,
+        tenant_id: str | None = None,
+        task_id: str | None = None,
+        user_id: str | None = None,
+    ) -> List[float]:
+        if dimensions is not None and int(dimensions) != self.dimensions:
+            raise EmbeddingProviderError("DB embedding dimensions are fixed by the model")
+        return self.embed_query(
+            text,
+            tenant_id=tenant_id,
+            task_id=task_id,
+            user_id=user_id,
+        )
 
 
 def _load_db_embedding_provider() -> OpenAICompatibleDBEmbeddingProvider | None:
-    global _DB_EMBEDDING_CHECKED_AT, _DB_EMBEDDING_CACHE
-    now = time.monotonic()
-    if now - _DB_EMBEDDING_CHECKED_AT < 30.0:
-        return _DB_EMBEDDING_CACHE
-    _DB_EMBEDDING_CHECKED_AT = now
+    """Load the currently approved DB provider without a stale-policy cache."""
     try:
         from database.core import get_db_connection
-        from ai.security.crypto import decrypt_api_key
 
         with get_db_connection() as conn:
             row = conn.execute(
                 """
-                SELECT m.model_code, p.id, p.name, p.base_url, p.api_key_encrypted, p.proxy_url
+                SELECT m.model_code, p.id, p.name, p.provider_type, p.base_url,
+                       p.api_key_encrypted, p.proxy_url, p.proxy_url_encrypted,
+                       p.approved_endpoint_patterns_json, p.data_region,
+                       p.allowed_data_classification, p.no_training_confirmed,
+                       p.retention_days, p.data_processing_agreement_ref, p.timeout,
+                       p.agreement_reviewed_at
                 FROM ai_model m
                 JOIN ai_provider p ON p.id = m.provider_id
                 WHERE LOWER(COALESCE(m.model_type, '')) = 'embedding'
@@ -525,37 +1011,47 @@ def _load_db_embedding_provider() -> OpenAICompatibleDBEmbeddingProvider | None:
                 LIMIT 1
                 """
             ).fetchone()
-        if not row or not row[0] or not row[3]:
-            _DB_EMBEDDING_CACHE = None
+        if not row or not row[0] or not row[4]:
             return None
-        base_url = str(row[3]).rstrip("/")
+        base_url = str(row[4]).rstrip("/")
         endpoint = base_url if base_url.endswith("/embeddings") else f"{base_url}/embeddings"
-        api_key = decrypt_api_key(row[4], provider_id=str(row[1])) if row[4] else ""
-        proxy_url = str(row[5]).strip() if row[5] else None
-        _DB_EMBEDDING_CACHE = OpenAICompatibleDBEmbeddingProvider(
+        return OpenAICompatibleDBEmbeddingProvider(
             model_code=str(row[0]),
             endpoint=endpoint,
-            api_key=str(api_key or ""),
+            encrypted_api_key=str(row[5]) if row[5] else None,
             provider_name=str(row[2] or "provider"),
-            proxy_url=proxy_url,
+            provider_id=str(row[1]),
+            provider_type=str(row[3] or ""),
+            base_url=base_url,
+            proxy_url=str(row[6]).strip() if row[6] else None,
+            encrypted_proxy_url=str(row[7]).strip() if row[7] else None,
+            approved_endpoint_patterns=row[8],
+            data_region=str(row[9] or "unknown"),
+            allowed_data_classification=str(row[10] or ""),
+            no_training_confirmed=bool(row[11]),
+            retention_days=int(row[12]) if row[12] is not None else None,
+            data_processing_agreement_ref=str(row[13]) if row[13] else None,
+            agreement_reviewed_at=str(row[15]) if row[15] else None,
+            timeout_seconds=float(row[14] or 8.0),
         )
-        return _DB_EMBEDDING_CACHE
     except Exception:
-        _DB_EMBEDDING_CACHE = None
+        # Missing migrations, invalid metadata and key decryption failures are
+        # a closed provider state; semantic retrieval keeps its local fallback.
         return None
 
 
 def semantic_embedding_provider() -> BaseEmbeddingProvider | None:
     """Configured semantic provider, or None when semantic vectors are off.
 
-    ``AI_SEMANTIC_EMBEDDING_PROVIDER``: ``auto``/``none`` (checks enabled DB
-    embedding model first), ``off``/``disabled`` (strictly off), or ``sidecar``.
+    ``AI_SEMANTIC_EMBEDDING_PROVIDER`` defaults to ``none``. ``auto`` checks
+    the enabled DB embedding model, ``off``/``disabled``/``none`` are strictly
+    off, and ``sidecar`` selects the configured sidecar.
     """
     global _SEMANTIC_PROVIDER, _SEMANTIC_PROVIDER_KEY
-    kind = str(os.environ.get("AI_SEMANTIC_EMBEDDING_PROVIDER", "auto") or "auto").strip().lower()
-    if kind in {"off", "disabled"}:
+    kind = str(os.environ.get("AI_SEMANTIC_EMBEDDING_PROVIDER", "none") or "none").strip().lower()
+    if kind in {"", "none", "off", "disabled"}:
         return None
-    if kind in {"", "none", "auto"}:
+    if kind == "auto":
         return _load_db_embedding_provider()
     if kind != "sidecar":
         raise EmbeddingProviderError("AI_SEMANTIC_EMBEDDING_PROVIDER must be 'auto', 'none', 'off', or 'sidecar'")
@@ -591,6 +1087,9 @@ def rerank_documents(
     top_n: int | None = None,
     model: str | None = None,
     timeout_seconds: float = 5.0,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+    task_id: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Rerank candidate passages via the configured OpenAI-compatible /rerank endpoint (e.g., SiliconFlow BAAI/bge-reranker-v2-m3).
 
@@ -605,30 +1104,33 @@ def rerank_documents(
     provider = _load_db_embedding_provider()
     if provider is None:
         return None
-    base = provider.endpoint
-    if base.endswith("/embeddings"):
-        rerank_url = base[: -len("/embeddings")] + "/rerank"
+    if provider.endpoint.endswith("/embeddings"):
+        rerank_url = provider.endpoint[: -len("/embeddings")] + "/rerank"
     else:
-        rerank_url = base.rstrip("/") + "/rerank"
+        rerank_url = provider.base_url.rstrip("/") + "/rerank"
     rerank_model = str(model or os.environ.get("AI_RERANKER_MODEL") or "BAAI/bge-reranker-v2-m3").strip()
-    headers = {"Content-Type": "application/json"}
-    if getattr(provider, "_api_key", ""):
-        headers["Authorization"] = f"Bearer {provider._api_key}"
-    payload: dict[str, Any] = {
-        "model": rerank_model,
-        "query": str(query)[:1000],
-        "documents": [str(doc or "")[:2000] for doc in documents],
-    }
+    rerank_inputs = [str(query)[:1000], *[str(doc or "")[:2000] for doc in documents]]
     if top_n is not None and top_n > 0:
-        payload["top_n"] = min(int(top_n), len(documents))
+        bounded_top_n = min(int(top_n), len(documents))
+    else:
+        bounded_top_n = None
     try:
-        import httpx
-
-        with httpx.Client(timeout=timeout_seconds, proxy=provider.proxy_url or None) as client:
-            resp = client.post(rerank_url, headers=headers, json=payload)
-        if resp.status_code != 200:
-            return None
-        results = resp.json().get("results")
+        response = provider._post_secure_json(
+            target_url=rerank_url,
+            texts=rerank_inputs,
+            tenant_id=tenant_id,
+            task_id=task_id,
+            user_id=user_id,
+            model_id=rerank_model,
+            request_body=lambda secure_texts: {
+                "model": rerank_model,
+                "query": secure_texts[0],
+                "documents": list(secure_texts[1:]),
+                **({"top_n": bounded_top_n} if bounded_top_n is not None else {}),
+            },
+            timeout_seconds=timeout_seconds,
+        )
+        results = response.get("results")
         if not isinstance(results, list) or not results:
             return None
         ranked = [

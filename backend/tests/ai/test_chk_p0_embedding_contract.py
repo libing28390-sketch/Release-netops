@@ -38,6 +38,11 @@ def test_chk009_provider_contract_distinguishes_local_and_external():
         model_id="managed-test",
         dimensions=2,
         provider_type="test",
+        base_url="https://managed-test.example/v1",
+        provider_no_training_confirmed=True,
+        provider_retention_days=0,
+        provider_data_processing_agreement_ref="managed-test-dpa",
+        provider_agreement_reviewed_at="2025-01-01",
         security_gateway=gateway,
     )
     assert external.contract().mode == "external"
@@ -63,6 +68,11 @@ def test_chk010_external_embedding_redacts_secret_before_transport():
         model_id="managed-test",
         dimensions=2,
         provider_type="test",
+        base_url="https://managed-test.example/v1",
+        provider_no_training_confirmed=True,
+        provider_retention_days=0,
+        provider_data_processing_agreement_ref="managed-test-dpa",
+        provider_agreement_reviewed_at="2025-01-01",
         security_gateway=gateway,
     )
     # Task d1: the value is redacted and the embedding request continues.

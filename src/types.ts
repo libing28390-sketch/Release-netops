@@ -371,6 +371,7 @@ export interface User {
   username: string;
   role: string;
   role_profile?: string;
+  ai_copilot_enabled?: boolean;
   lastLogin?: string;
   status?: string;
   avatar_url?: string;
@@ -391,6 +392,7 @@ export interface SessionUser {
   username: string;
   role?: string;
   role_profile?: string;
+  ai_copilot_enabled?: boolean;
   avatar_url?: string;
   group_name?: string;
   change_groups?: string[];

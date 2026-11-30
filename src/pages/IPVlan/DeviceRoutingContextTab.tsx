@@ -29,6 +29,7 @@ interface AddressSpaceOption {
   id: string;
   name: string;
   kind: RoutingContextType;
+  status: RoutingContextStatus;
   vrf_id: string | null;
   vrf_name: string | null;
 }

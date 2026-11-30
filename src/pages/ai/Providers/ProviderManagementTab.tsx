@@ -514,6 +514,7 @@ export const ProviderManagementTab: React.FC = () => {
   const [noTrainingConfirmed, setNoTrainingConfirmed] = useState(false);
   const [retentionDays, setRetentionDays] = useState<string>('');
   const [dpaRef, setDpaRef] = useState('');
+  const [agreementReviewedAt, setAgreementReviewedAt] = useState('');
   // Egress allowlist, one pattern per line. Only sent on edit when changed:
   // an unchanged list must not block a Base URL change that the server would
   // otherwise extend the allowlist for.
@@ -671,6 +672,7 @@ export const ProviderManagementTab: React.FC = () => {
     setNoTrainingConfirmed(Boolean(provider.no_training_confirmed));
     setRetentionDays(provider.retention_days != null ? String(provider.retention_days) : '');
     setDpaRef(provider.data_processing_agreement_ref || '');
+    setAgreementReviewedAt(provider.agreement_reviewed_at?.slice(0, 10) || '');
     const patterns = Array.isArray(provider.approved_endpoint_patterns) ? provider.approved_endpoint_patterns : [];
     setOriginalEndpointPatterns(parseEndpointPatterns(patterns.join('\n')));
     setEndpointPatternsInput(patterns.join('\n'));
@@ -696,21 +698,16 @@ export const ProviderManagementTab: React.FC = () => {
         // Review item L6-c: on edit every editable field is sent, so a field
         // the user emptied is cleared on the server.  The update API treats
         // `null`/missing as "unchanged", so emptied text fields are sent as
-        // "" and emptied tags as [].  retention_days is an integer: an empty
-        // value is sent as null, which the server currently ignores (keeps
-        // the stored value) until update_provider honours an explicit null
-        // via model_fields_set.
+        // "" and emptied tags as [].  Explicit nulls clear optional compliance
+        // values; omitting one leaves its stored value unchanged.
         const editFields: Record<string, unknown> = {
           max_retries: maxRetries,
           proxy_url: proxyUrl.trim(),
           tags: parsedTags,
-          ...(allowedDataClassification !== 'PUBLIC'
-            ? {
-                no_training_confirmed: noTrainingConfirmed,
-                retention_days: Number.isFinite(parsedRetention) ? parsedRetention : null,
-                data_processing_agreement_ref: dpaRef.trim(),
-              }
-            : {}),
+          no_training_confirmed: noTrainingConfirmed,
+          retention_days: Number.isFinite(parsedRetention) ? parsedRetention : null,
+          data_processing_agreement_ref: dpaRef.trim(),
+          agreement_reviewed_at: agreementReviewedAt || null,
         };
         const nextPatterns = parseEndpointPatterns(endpointPatternsInput);
         if (!isLocalType(providerType) && !sameList(nextPatterns, originalEndpointPatterns)) {
@@ -734,13 +731,10 @@ export const ProviderManagementTab: React.FC = () => {
           max_retries: maxRetries,
           ...(proxyUrl.trim() ? { proxy_url: proxyUrl.trim() } : {}),
           ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
-          ...(allowedDataClassification !== 'PUBLIC'
-            ? {
-                ...(noTrainingConfirmed ? { no_training_confirmed: true } : {}),
-                ...(Number.isFinite(parsedRetention) ? { retention_days: parsedRetention } : {}),
-                ...(dpaRef.trim() ? { data_processing_agreement_ref: dpaRef.trim() } : {}),
-              }
-            : {}),
+          no_training_confirmed: noTrainingConfirmed,
+          retention_days: Number.isFinite(parsedRetention) ? parsedRetention : null,
+          data_processing_agreement_ref: dpaRef.trim(),
+          agreement_reviewed_at: agreementReviewedAt || null,
         };
         await createAIProvider({
           name,
@@ -821,6 +815,7 @@ export const ProviderManagementTab: React.FC = () => {
     setNoTrainingConfirmed(false);
     setRetentionDays('');
     setDpaRef('');
+    setAgreementReviewedAt('');
     setEndpointPatternsInput('');
     setOriginalEndpointPatterns([]);
     setEndpointPatternServerError(null);
@@ -1136,25 +1131,34 @@ export const ProviderManagementTab: React.FC = () => {
                   </div>
                 </div>
 
-                {allowedDataClassification !== 'PUBLIC' && (
-                  <fieldset className="space-y-3 rounded-lg border border-line border-l-[3px] border-l-warning bg-surface px-4 py-3">
-                    <legend className="px-1 text-[13px] font-medium text-fg">{tx('ai.provider.editor.compliance')}</legend>
-                    <label className="flex items-center gap-2 text-[13px] text-fg">
-                      <input type="checkbox" checked={noTrainingConfirmed} onChange={(e) => setNoTrainingConfirmed(e.target.checked)} className="h-4 w-4 rounded border-line-strong accent-[var(--ui-accent)]" />
-                      {language === 'zh' ? '已确认供应商承诺不将 API 数据用于模型训练 (Zero-Training)' : 'Confirmed provider does not train on API data'}
-                    </label>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label htmlFor="provider-retention-days" className={fieldLabelClass}>{language === 'zh' ? '数据留存天数 (天)' : 'Data Retention (days)'}</label>
-                        <input id="provider-retention-days" type="number" min={0} max={365} placeholder="0" value={retentionDays} onChange={(e) => setRetentionDays(e.target.value)} className={fieldInputClass} />
-                      </div>
-                      <div>
-                        <label htmlFor="provider-dpa-ref" className={fieldLabelClass}>{language === 'zh' ? 'DPA 协议编号/链接' : 'DPA Reference'}</label>
-                        <input id="provider-dpa-ref" type="text" placeholder="DPA-2026-001" value={dpaRef} onChange={(e) => setDpaRef(e.target.value)} className={fieldInputClass} />
-                      </div>
+                <fieldset className="space-y-3 rounded-lg border border-line border-l-[3px] border-l-warning bg-surface px-4 py-3">
+                  <legend className="px-1 text-[13px] font-medium text-fg">
+                    {language === 'zh' ? '合规信息（PUBLIC 可不完整保存）' : 'Compliance details (partial evidence is allowed for PUBLIC)'}
+                  </legend>
+                  <p className={fieldHelpClass}>
+                    {language === 'zh'
+                      ? 'PUBLIC 流量可留空或不完整保存。若 INTERNAL 数据会外发到远端 Provider，必须确认不用于训练、填写明确的保留天数、DPA 引用及协议审核日期；任一项缺失时，后端会阻止该请求。'
+                      : 'Evidence may be saved blank or incomplete for PUBLIC traffic. Before INTERNAL data is sent to a remote Provider, confirm no training, specify retention days, provide a DPA reference and review date. The backend blocks the request if any item is missing.'}
+                  </p>
+                  <label className="flex items-center gap-2 text-[13px] text-fg">
+                    <input type="checkbox" checked={noTrainingConfirmed} onChange={(e) => setNoTrainingConfirmed(e.target.checked)} className="h-4 w-4 rounded border-line-strong accent-[var(--ui-accent)]" />
+                    {language === 'zh' ? '已确认供应商承诺不将 API 数据用于模型训练 (Zero-Training)' : 'Confirmed provider does not train on API data'}
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="provider-retention-days" className={fieldLabelClass}>{language === 'zh' ? '数据留存天数 (天)' : 'Data Retention (days)'}</label>
+                      <input id="provider-retention-days" type="number" min={0} max={3650} placeholder="0" value={retentionDays} onChange={(e) => setRetentionDays(e.target.value)} className={fieldInputClass} />
                     </div>
-                  </fieldset>
-                )}
+                    <div>
+                      <label htmlFor="provider-dpa-ref" className={fieldLabelClass}>{language === 'zh' ? 'DPA 协议编号/链接' : 'DPA Reference'}</label>
+                      <input id="provider-dpa-ref" type="text" placeholder="DPA-2026-001" value={dpaRef} onChange={(e) => setDpaRef(e.target.value)} className={fieldInputClass} />
+                    </div>
+                    <div>
+                      <label htmlFor="provider-agreement-reviewed-at" className={fieldLabelClass}>{language === 'zh' ? '协议审核日期' : 'Agreement Review Date'}</label>
+                      <input id="provider-agreement-reviewed-at" type="date" value={agreementReviewedAt} onChange={(e) => setAgreementReviewedAt(e.target.value)} className={fieldInputClass} />
+                    </div>
+                  </div>
+                </fieldset>
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>

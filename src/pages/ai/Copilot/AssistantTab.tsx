@@ -1521,7 +1521,7 @@ export const AssistantTab: React.FC = () => {
                                 const localCount = uniqueSources.length - webCount;
                                 if (webCount && localCount) return `已参考 ${localCount} 个本地来源、${webCount} 个外部网页来源`;
                                 if (webCount) return `已参考 ${webCount} 个外部网页来源`;
-                                return `已参考 ${localCount} 个 Nexora 知识库来源`;
+                                return `已参考 ${localCount} 个本地来源`;
                               })()}
                             </span>
                             <span className="text-[10px] opacity-70 ml-0.5">{isExpanded ? '▲ 收起' : '▼ 展开'}</span>
@@ -1531,7 +1531,7 @@ export const AssistantTab: React.FC = () => {
                             <div className="mt-2 p-3 bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-gray-200/70 dark:border-gray-700 text-xs space-y-1.5 max-w-md shadow-xs transition-all">
                               <div className="font-semibold text-gray-800 dark:text-gray-200 mb-1 flex items-center justify-between">
                                 <span>参考来源清单</span>
-                                <span className="text-[10px] text-gray-400 font-normal">点击条目打开来源</span>
+                                {uniqueSources.some((source) => source.url) && <span className="text-[10px] text-gray-400 font-normal">点击链接打开来源</span>}
                               </div>
                               {uniqueSources.map((src, sIdx) => (
                                 <div key={src.citation_id || sIdx} className="rounded-lg p-2 hover:bg-gray-100 dark:hover:bg-gray-700/50 text-gray-700 dark:text-gray-300 space-y-1.5">

@@ -504,7 +504,29 @@ def import_messages(*, conversation_id: str, tenant_id: str, user_id: str, messa
     return {"conversation": _conversation_result(conversation), "imported": imported, "skipped": skipped}
 
 
-def append_message(*, conversation_id: str, tenant_id: str, user_id: str, role: str, content: str, citations: list[dict[str, Any]] | None = None, reasoning_internal: str | None = None, requested_model_id: str | None = None, actual_model_id: str | None = None, provider_id: str | None = None, route_reason: str | None = None, fallback_used: bool = False, execution_mode: str | None = None, external_egress: bool | None = None, input_tokens: int | None = None, output_tokens: int | None = None, cached_tokens: int | None = None, latency_ms: int | None = None, token_source: str | None = None) -> dict[str, Any]:
+def append_message(
+    *,
+    conversation_id: str,
+    tenant_id: str,
+    user_id: str,
+    role: str,
+    content: str,
+    citations: list[dict[str, Any]] | None = None,
+    reasoning_internal: str | None = None,
+    requested_model_id: str | None = None,
+    actual_model_id: str | None = None,
+    provider_id: str | None = None,
+    route_reason: str | None = None,
+    fallback_used: bool = False,
+    execution_mode: str | None = None,
+    external_egress: bool | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_tokens: int | None = None,
+    latency_ms: int | None = None,
+    token_source: str | None = None,
+    authorization_scope_hash: str | None = None,
+) -> dict[str, Any]:
     if role not in {"system", "user", "assistant", "tool"}:
         raise ValueError("unsupported conversation role")
     readable_content = _readable_message_content(content)
@@ -520,6 +542,9 @@ def append_message(*, conversation_id: str, tenant_id: str, user_id: str, role: 
     safe_cached_tokens = max(0, int(cached_tokens)) if cached_tokens is not None else None
     safe_latency_ms = max(0, int(latency_ms)) if latency_ms is not None else None
     safe_token_source = token_source if token_source in {"provider_reported", "estimated", "local_zero"} else None
+    safe_scope_hash = str(authorization_scope_hash or "").strip().lower()
+    if role != "assistant" or len(safe_scope_hash) != 64 or any(char not in "0123456789abcdef" for char in safe_scope_hash):
+        safe_scope_hash = ""
     message_id = f"msg_{uuid.uuid4().hex[:20]}"
     now = _now()
     with get_db_connection() as conn:
@@ -533,10 +558,10 @@ def append_message(*, conversation_id: str, tenant_id: str, user_id: str, role: 
             conn.execute(
                 """
                 INSERT INTO ai_messages
-                    (id, conversation_id, sequence_no, role, content_safe, reasoning_internal, tool_calls_json, citations_json, token_count, requested_model_id, actual_model_id, provider_id, route_reason, fallback_used, execution_mode, external_egress, input_tokens, output_tokens, cached_tokens, latency_ms, token_source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, conversation_id, sequence_no, role, content_safe, reasoning_internal, tool_calls_json, citations_json, token_count, requested_model_id, actual_model_id, provider_id, route_reason, fallback_used, execution_mode, external_egress, input_tokens, output_tokens, cached_tokens, latency_ms, token_source, authorization_scope_hash, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (message_id, conversation_id, int(next_seq), role, safe_content, (reasoning_internal or "")[:10000] or None, json.dumps(citations or [], ensure_ascii=False), token_count, requested_model_id, actual_model_id, provider_id, route_reason, int(fallback_used), safe_execution_mode, int(external_egress) if external_egress is not None else None, safe_input_tokens, safe_output_tokens, safe_cached_tokens, safe_latency_ms, safe_token_source, now),
+                (message_id, conversation_id, int(next_seq), role, safe_content, (reasoning_internal or "")[:10000] or None, json.dumps(citations or [], ensure_ascii=False), token_count, requested_model_id, actual_model_id, provider_id, route_reason, int(fallback_used), safe_execution_mode, int(external_egress) if external_egress is not None else None, safe_input_tokens, safe_output_tokens, safe_cached_tokens, safe_latency_ms, safe_token_source, safe_scope_hash, now),
             )
         except UndefinedColumn:
             conn.execute("ROLLBACK TO SAVEPOINT ai_message_insert")
@@ -550,7 +575,15 @@ def append_message(*, conversation_id: str, tenant_id: str, user_id: str, role: 
     return {"id": message_id, "conversation_id": conversation_id, "sequence_no": int(next_seq), "role": role, "content": readable_content, "citations": citations or [], "token_count": token_count, "execution_mode": safe_execution_mode, "external_egress": external_egress, "input_tokens": safe_input_tokens, "output_tokens": safe_output_tokens, "cached_tokens": safe_cached_tokens, "latency_ms": safe_latency_ms, "token_source": safe_token_source, "created_at": now}
 
 
-def get_context(*, conversation_id: str, tenant_id: str, user_id: str, max_messages: int = 40) -> dict[str, Any]:
+def get_context(
+    *,
+    conversation_id: str,
+    tenant_id: str,
+    user_id: str,
+    max_messages: int = 40,
+    authorization_scope_hash: str | None = None,
+    hide_out_of_scope_assistant: bool = False,
+) -> dict[str, Any]:
     max_messages = max(1, min(int(max_messages), 100))
     with get_db_connection() as conn:
         conversation = _get_conversation(conn, conversation_id, tenant_id=tenant_id, user_id=user_id)
@@ -559,7 +592,7 @@ def get_context(*, conversation_id: str, tenant_id: str, user_id: str, max_messa
         conn.execute("SAVEPOINT ai_message_read")
         try:
             rows = conn.execute(
-                "SELECT id, sequence_no, role, content_safe, citations_json, token_count, requested_model_id, actual_model_id, provider_id, route_reason, fallback_used, execution_mode, external_egress, input_tokens, output_tokens, cached_tokens, latency_ms, token_source, created_at FROM ai_messages WHERE conversation_id = ? ORDER BY sequence_no DESC LIMIT ?",
+                "SELECT id, sequence_no, role, content_safe, citations_json, token_count, requested_model_id, actual_model_id, provider_id, route_reason, fallback_used, execution_mode, external_egress, input_tokens, output_tokens, cached_tokens, latency_ms, token_source, authorization_scope_hash, created_at FROM ai_messages WHERE conversation_id = ? ORDER BY sequence_no DESC LIMIT ?",
                 (conversation_id, max_messages),
             ).fetchall()
         except UndefinedColumn:
@@ -572,6 +605,13 @@ def get_context(*, conversation_id: str, tenant_id: str, user_id: str, max_messa
     items = []
     for row in reversed(rows):
         item = dict(row)
+        message_scope_hash = str(item.pop("authorization_scope_hash", "") or "")
+        if (
+            hide_out_of_scope_assistant
+            and item.get("role") == "assistant"
+            and message_scope_hash != str(authorization_scope_hash or "")
+        ):
+            continue
         try:
             item["citations"] = json.loads(item.pop("citations_json") or "[]")
         except Exception:

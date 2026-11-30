@@ -143,6 +143,9 @@ class KnowledgeExportService:
         status: str = "active",
         source_trust_level: str = "",
         metadata_governance_status: str = "",
+        acl_user_id: str | None = None,
+        acl_roles: list[str] | None = None,
+        acl_site_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         normalized_scope = str(knowledge_scope or "").strip().lower() or None
         if normalized_scope not in {None, "all", "official", "enterprise"}:
@@ -170,6 +173,9 @@ class KnowledgeExportService:
             "status": normalized_status,
             "source_trust_level": source_trust_level,
             "metadata_governance_status": metadata_governance_status,
+            "acl_user_id": acl_user_id,
+            "acl_roles": acl_roles,
+            "acl_site_ids": acl_site_ids,
         }
 
         first_page = knowledge_service.list_documents(
@@ -200,7 +206,11 @@ class KnowledgeExportService:
         used_paths: set[str] = set()
         for summary in summaries:
             detail = knowledge_service.get_document_detail(
-                str(summary.get("id")), tenant_id=tenant_id, include_inactive=normalized_status != "active"
+                str(summary.get("id")), tenant_id=tenant_id,
+                include_inactive=normalized_status != "active",
+                acl_user_id=acl_user_id,
+                acl_roles=acl_roles,
+                acl_site_ids=acl_site_ids,
             )
             if not detail:
                 continue

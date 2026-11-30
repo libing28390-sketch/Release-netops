@@ -350,8 +350,11 @@ def test_p0_5_usage_daily_atomic_upsert_and_daily_budget_summary(isolated_db, mo
 # --- P0-6: Provider base_url Allowlist Sync & AzureOpenAIProvider Streaming ---
 
 
-def test_p0_6_update_provider_base_url_syncs_allowlist(isolated_db):
+def test_p0_6_update_provider_base_url_syncs_allowlist(isolated_db, monkeypatch):
     from ai.api.providers import create_provider, update_provider
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "api.example-a.com,api.example-b.com")
 
     user = {"username": "admin", "role": "Administrator"}
     created = create_provider(

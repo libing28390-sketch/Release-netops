@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ai.services import entity_context, module_bus
+from ai.services import copilot_scope, entity_context, module_bus
 from ai.services.assistant import AIAssistantService
 from ai.services.local_router import resolve_local_intent
 from core.config import settings
@@ -49,7 +49,10 @@ class _FakeConn:
         if "update ai_conversations set entity_context_json" in s:
             self.saved_entity_json = str(params[0])
             return _FakeCursor([])
-        if "from devices" in s and "select id, hostname, ip_address" in s:
+        if "from devices" in s and (
+            "select id, hostname, ip_address" in s
+            or "select d.id, d.hostname, d.ip_address" in s
+        ):
             devs = self._data.get("devices", [])
             key = str(params[0]).lower() if params else ""
             for d in devs:
@@ -201,6 +204,31 @@ def test_guardrail_3_rbac_enforcement_and_zero_secret_columns():
     )
     for forbidden in ("encrypted_password", "enable_password", "private_key", "snmp_community", "password_hash"):
         assert forbidden not in non_comment_src, f"Forbidden secret column referenced in module_bus: {forbidden}"
+
+
+def test_change_order_read_failure_is_not_reported_as_zero_matches(isolated_db, make_user, monkeypatch):
+    user = make_user("change-order-error-viewer", role="Operator", tenant_id="tenant-default")
+    actor = {
+        "id": user["user_id"], "user_id": user["user_id"],
+        "role": user["role"], "tenant_id": user["tenant_id"],
+    }
+
+    def fail_database():
+        raise RuntimeError("simulated database outage")
+
+    monkeypatch.setattr(module_bus, "get_db_connection", fail_database)
+    with copilot_scope.for_actor(user):
+        report = module_bus.execute_module_bus_query(
+            "change_orders", "待审批变更工单", {"scope_label": "当前授权设备范围"},
+            roles=["Operator"], actor=actor,
+        )
+
+    assert report["status"] == "error"
+    assert report["error_code"] == "CHANGE_ORDER_QUERY_FAILED"
+    assert report["matched_count"] == 0
+    assert report["citations"] == []
+    assert "不能据此认定没有" in report["summary"]
+    assert report["source_evidence"][0]["status"] == "error"
 
 
 def test_guardrail_4_and_6_reasoning_and_howto_escalate_to_llm():

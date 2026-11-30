@@ -125,6 +125,13 @@ def render_asset_analysis(query: str, analysis: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _device_conditions() -> tuple[list[str], list[Any]]:
+    from ai.services.copilot_scope import device_predicate
+
+    predicate, params = device_predicate(alias="d")
+    return ([predicate] if predicate else []), list(params)
+
+
 def render_alert_analysis(query: str, analysis: Dict[str, Any]) -> str:
     """Render alert aggregates without exposing alert records."""
     raw_query = str(query or "")
@@ -151,8 +158,11 @@ def render_alert_analysis(query: str, analysis: Dict[str, Any]) -> str:
     if any(marker in raw_query for marker in ("在线设备", "离线设备", "多少台", "设备数", "设备总数")):
         try:
             with get_db_connection() as conn:
+                conditions, params = _device_conditions()
+                where = " AND ".join(conditions) or "1=1"
                 dev_rows = conn.execute(
-                    "SELECT LOWER(COALESCE(status, 'unknown')), COUNT(*) FROM devices GROUP BY 1"
+                    f"SELECT LOWER(COALESCE(status, 'unknown')), COUNT(*) FROM devices d WHERE {where} GROUP BY 1",
+                    tuple(params),
                 ).fetchall()
             status_counts = {str(r[0]): int(r[1] or 0) for r in dev_rows}
             total_devs = sum(status_counts.values())
@@ -305,8 +315,10 @@ class NaturalQueryService:
         try:
             with get_db_connection() as conn:
                 cursor = conn.cursor()
-                query = "SELECT id, hostname, ip_address, platform, vendor, model, version, role, site, device_category, status FROM devices WHERE 1 = 1"
-                params: list[Any] = []
+                query = "SELECT id, hostname, ip_address, platform, vendor, model, version, role, site, device_category, status FROM devices d WHERE 1 = 1"
+                conditions, params = _device_conditions()
+                if conditions:
+                    query += " AND " + " AND ".join(conditions)
                 
                 if filters.get("vendor"):
                     query += " AND LOWER(vendor) LIKE ?"
@@ -343,8 +355,7 @@ class NaturalQueryService:
     ) -> Dict[str, Any]:
         """Build a deterministic, single-organization CMDB report from PostgreSQL facts."""
         filters = filters or {}
-        conditions: list[str] = []
-        params: List[Any] = []
+        conditions, params = _device_conditions()
 
         for column in ("vendor", "role", "status", "device_category"):
             value = _text(filters.get(column))
@@ -517,8 +528,7 @@ class NaturalQueryService:
     ) -> Dict[str, Any]:
         """Build a deterministic, single-organization alert aggregate from PostgreSQL facts."""
         filters = filters or {}
-        conditions: list[str] = []
-        params: List[Any] = []
+        conditions, params = _device_conditions()
 
         alarm_id = _text(filters.get("alarm_id"))
         if alarm_id:

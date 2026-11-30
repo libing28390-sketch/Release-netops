@@ -40,6 +40,23 @@ describe('IPAM module navigation', () => {
     expect(nav.getByRole('button', { name: '网段' })).toBeTruthy();
   });
 
+  it('shows Copilot to a Viewer only when the dedicated account grant is enabled', () => {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/ai/copilot']}>
+        <ModuleSubNav language="zh" userRole="Viewer" currentUser={{ role: 'Viewer', ai_copilot_enabled: true }} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: 'Copilot 对话' })).toBeTruthy();
+
+    unmount();
+    render(
+      <MemoryRouter initialEntries={['/ai/copilot']}>
+        <ModuleSubNav language="zh" userRole="Viewer" currentUser={{ role: 'Viewer', ai_copilot_enabled: false }} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: 'Copilot 对话' })).toBeNull();
+  });
+
   it('moves IP addresses into the workspace while preserving prefix context', () => {
     const nav = setup();
     const workspace = nav.getByRole('button', { name: 'IPAM 工作台' });

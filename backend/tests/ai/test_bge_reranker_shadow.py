@@ -151,7 +151,11 @@ def test_remote_sidecar_reranker_rejects_unsafe_endpoint_and_response(monkeypatc
         def read(self, _limit):
             return json.dumps({"results": [{"candidate_id": "ghost", "score": 2.0}]}).encode()
 
-    monkeypatch.setattr(contract.urllib.request, "urlopen", lambda *_args, **_kwargs: FakeResponse())
+    class FakeOpener:
+        def open(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(contract.urllib.request, "build_opener", lambda *_args, **_kwargs: FakeOpener())
     remote = RemoteSidecarReranker(endpoint="http://127.0.0.1:8004/v1/rerank")
     with pytest.raises(ValueError):
         remote.rank("query", [{"document_id": "doc-1", "content": "text"}])

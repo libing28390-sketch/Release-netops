@@ -8,6 +8,17 @@ from ai.services import web_retrieval as web_module
 from core.config import settings
 
 
+@pytest.fixture
+def allow_web_egress(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ai.services.assistant import AIAssistantService
+
+    monkeypatch.setattr(
+        AIAssistantService,
+        "_web_lookup_allowed",
+        staticmethod(lambda *, tenant_id: True),
+    )
+
+
 def test_web_query_requested_distinguishes_fresh_questions_from_local_knowledge() -> None:
     assert web_module.web_query_requested("查询北京今天的天气") is True
     assert web_module.web_query_requested("查询下今日黄金价格并告诉我最近一周的趋势") is True
@@ -44,7 +55,10 @@ def test_search_results_become_bounded_untrusted_citations() -> None:
     }]
 
 
-def test_retrieve_uses_one_generic_web_path_and_keeps_urls_in_citations(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retrieve_uses_one_generic_web_path_and_keeps_urls_in_citations(
+    monkeypatch: pytest.MonkeyPatch,
+    allow_web_egress: None,
+) -> None:
     monkeypatch.setattr(settings, "AI_WEB_SEARCH_ENABLED", True)
     monkeypatch.setattr(
         web_module,
@@ -73,7 +87,10 @@ def test_retrieve_uses_one_generic_web_path_and_keeps_urls_in_citations(monkeypa
     assert "page_instructions_untrusted" in result["citations"][0]["warnings"]
 
 
-def test_retrieve_blocks_credentials_and_internal_identifiers_before_search(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retrieve_blocks_credentials_and_internal_identifiers_before_search(
+    monkeypatch: pytest.MonkeyPatch,
+    allow_web_egress: None,
+) -> None:
     # Web search is off by default (AI_WEB_SEARCH_ENABLED=0); enable it so the
     # DLP gate in front of the search is what gets exercised.
     monkeypatch.setattr(settings, "AI_WEB_SEARCH_ENABLED", True)
@@ -102,4 +119,47 @@ def test_retrieve_blocks_credentials_and_internal_identifiers_before_search(monk
     assert bearer_result["error_code"] == "AI_SECURITY_DLP_FAILED"
     assert identifier_result["status"] == "blocked"
     assert identifier_result["error_code"] == "AI_SECURITY_DLP_FAILED"
+    assert called is False
+
+
+@pytest.mark.parametrize("blocked_by", ["deployment_kill_switch", "stored_policy"])
+def test_direct_mcp_web_search_rechecks_assistant_egress_policy_before_http(
+    monkeypatch: pytest.MonkeyPatch,
+    blocked_by: str,
+) -> None:
+    import ai.services.assistant as assistant_module
+    from ai.mcp.registry import call_mcp_tool
+    from ai.security.gateway import SecurityPolicy
+
+    monkeypatch.setattr(settings, "AI_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(settings, "AI_ENABLED", True)
+    monkeypatch.setattr(settings, "EXTERNAL_AI_ENABLED", True)
+    monkeypatch.setattr(settings, "AI_KILL_SWITCH", blocked_by == "deployment_kill_switch")
+    monkeypatch.setattr(
+        assistant_module.llm_gateway.security_gateway,
+        "policy",
+        SecurityPolicy(
+            external_ai_enabled=blocked_by != "stored_policy",
+            allowed_classifications=("PUBLIC",),
+            allowed_data_regions=("global",),
+        ),
+    )
+    called = False
+
+    def forbidden_search(_query: str):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(web_module, "_fetch_search_results", forbidden_search)
+    result = asyncio.run(
+        call_mcp_tool(
+            "nexora_web_search",
+            {"query": "武汉今天的天气"},
+            tenant_id="tenant-a",
+        )
+    )
+
+    assert result["status"] == "blocked"
+    assert result["error_code"] == "AI_SECURITY_POLICY_DISABLED"
     assert called is False

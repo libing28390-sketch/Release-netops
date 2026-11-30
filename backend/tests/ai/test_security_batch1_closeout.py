@@ -18,6 +18,15 @@ from core.config import settings
 from ai.security import crypto
 
 
+@pytest.fixture(autouse=True)
+def _deployment_provider_endpoint_allowlist(monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "AI_PROVIDER_ENDPOINT_ALLOWLIST",
+        "api.example-a.com,api.example-b.com",
+    )
+
+
 # ── M14: ciphertext format ───────────────────────────────────────────────
 
 

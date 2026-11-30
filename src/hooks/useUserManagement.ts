@@ -1,10 +1,11 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 
 import type { User } from '../types';
 import { validateNewUserForm } from '../utils/userValidation';
 
 interface UseUserManagementProps {
   currentUser: { id?: string; username?: string; role?: string; avatar_url?: string };
+  sessionIdentity: string;
   setCurrentUser: React.Dispatch<React.SetStateAction<any>>;
   language: string;
   showToast: (msg: string, type: string) => void;
@@ -12,10 +13,11 @@ interface UseUserManagementProps {
 
 const createEmptyUserForm = () => ({
   username: '', password: '', role: 'Operator', role_profile: '', group_name: '', change_groups: [] as string[],
+  ai_copilot_enabled: false,
   display_name: '\u5f20\u4e09', phone: '', email: '',
 });
 
-export const useUserManagement = ({ currentUser, setCurrentUser, language, showToast }: UseUserManagementProps) => {
+export const useUserManagement = ({ currentUser, sessionIdentity, setCurrentUser, language, showToast }: UseUserManagementProps) => {
   const [users, setUsers] = useState<User[]>([]);
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [showEditUserModal, setShowEditUserModal] = useState(false);
@@ -24,6 +26,20 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [editUserForm, setEditUserForm] = useState(createEmptyUserForm);
   const [newUserForm, setNewUserForm] = useState(createEmptyUserForm);
+  const sessionIdentityRef = useRef(sessionIdentity);
+
+  useLayoutEffect(() => {
+    if (sessionIdentityRef.current === sessionIdentity) return;
+    sessionIdentityRef.current = sessionIdentity;
+    setUsers([]);
+    setShowAddUserModal(false);
+    setShowEditUserModal(false);
+    setShowNewUserPwd(false);
+    setShowEditUserPwd(false);
+    setEditingUser(null);
+    setEditUserForm(createEmptyUserForm());
+    setNewUserForm(createEmptyUserForm());
+  }, [sessionIdentity]);
 
   const handleAddUser = useCallback(async () => {
     const validationErrors = validateNewUserForm({
@@ -44,6 +60,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
       showToast(language === 'zh' ? '请填写用户名和密码' : 'Username and password are required', 'error');
       return;
     }
+    const requestSessionIdentity = sessionIdentityRef.current;
     try {
       const token = localStorage.getItem('netops_token');
       const response = await fetch('/api/users', {
@@ -56,6 +73,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
         }),
       });
       const data = await response.json().catch(() => ({}));
+      if (sessionIdentityRef.current !== requestSessionIdentity) return;
       if (!response.ok) throw new Error(data.detail || response.statusText);
       setUsers((prev) => [...prev, data]);
       setShowAddUserModal(false);
@@ -63,6 +81,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
       setShowNewUserPwd(false);
       showToast(language === 'zh' ? '用户已创建' : 'User created', 'success');
     } catch (error) {
+      if (sessionIdentityRef.current !== requestSessionIdentity) return;
       const message = error instanceof Error ? error.message : 'Unknown error';
       showToast(language === 'zh' ? `创建用户失败: ${message}` : `Failed to create user: ${message}`, 'error');
     }
@@ -74,6 +93,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
       showToast(language === 'zh' ? '请输入用户名' : 'Username is required', 'error');
       return;
     }
+    const requestSessionIdentity = sessionIdentityRef.current;
     try {
       const token = localStorage.getItem('netops_token');
       const response = await fetch(`/api/users/${editingUser.id}`, {
@@ -84,6 +104,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
           password: editUserForm.password,
           role: editUserForm.role,
           role_profile: editUserForm.role_profile,
+          ai_copilot_enabled: editUserForm.ai_copilot_enabled,
           group_name: editUserForm.group_name,
           change_groups: editUserForm.change_groups,
           display_name: editUserForm.display_name,
@@ -94,6 +115,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
         }),
       });
       const data = await response.json().catch(() => ({}));
+      if (sessionIdentityRef.current !== requestSessionIdentity) return;
       if (!response.ok) throw new Error(data.detail || response.statusText);
       setUsers((prev) => prev.map((user) => (String(user.id) === String(editingUser.id) ? { ...user, ...data } : user)));
       if (String(currentUser.id) === String(editingUser.id)) {
@@ -105,6 +127,7 @@ export const useUserManagement = ({ currentUser, setCurrentUser, language, showT
       setShowEditUserPwd(false);
       showToast(language === 'zh' ? '用户已更新' : 'User updated', 'success');
     } catch (error) {
+      if (sessionIdentityRef.current !== requestSessionIdentity) return;
       const message = error instanceof Error ? error.message : 'Unknown error';
       showToast(language === 'zh' ? `更新用户失败: ${message}` : `Failed to update user: ${message}`, 'error');
     }

@@ -22,6 +22,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from ai.services import copilot_scope
 from ai.services.intent_parser import extract_asset_filters
 from database.core import get_db_connection
 
@@ -115,37 +116,52 @@ def save_entity_context(conversation_id: Optional[str], context: Dict[str, Any])
         logger.debug("Save entity context skipped: %s", type(exc).__name__)
 
 
-def lookup_device_in_db(*, ip: Optional[str] = None, hostname: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def lookup_device_in_db(
+    *,
+    ip: Optional[str] = None,
+    hostname: Optional[str] = None,
+    device_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """Resolve a single managed device from PostgreSQL `devices` (read-only)."""
-    if not ip and not hostname:
+    if not ip and not hostname and not device_id:
         return None
     try:
         with get_db_connection() as conn:
             row = None
-            if ip:
+            scope_sql, scope_params = copilot_scope.device_predicate("d")
+            scope_clause = f" AND ({scope_sql})" if scope_sql else ""
+            if device_id:
                 row = conn.execute(
                     """
-                    SELECT id, hostname, ip_address, vendor, platform, model, version, role, status, site
-                    FROM devices WHERE ip_address = ? LIMIT 1
-                    """,
-                    (ip.strip(),),
+                    SELECT d.id, d.hostname, d.ip_address, d.vendor, d.platform, d.model, d.version, d.role, d.status, d.site
+                    FROM devices d WHERE d.id = ?
+                    """ + scope_clause + " LIMIT 1",
+                    (device_id.strip(), *scope_params),
+                ).fetchone()
+            if row is None and ip:
+                row = conn.execute(
+                    """
+                    SELECT d.id, d.hostname, d.ip_address, d.vendor, d.platform, d.model, d.version, d.role, d.status, d.site
+                    FROM devices d WHERE d.ip_address = ?
+                    """ + scope_clause + " LIMIT 1",
+                    (ip.strip(), *scope_params),
                 ).fetchone()
             if row is None and hostname:
                 h = hostname.strip().lower()
                 row = conn.execute(
                     """
-                    SELECT id, hostname, ip_address, vendor, platform, model, version, role, status, site
-                    FROM devices WHERE LOWER(COALESCE(hostname, '')) = ? LIMIT 1
-                    """,
-                    (h,),
+                    SELECT d.id, d.hostname, d.ip_address, d.vendor, d.platform, d.model, d.version, d.role, d.status, d.site
+                    FROM devices d WHERE LOWER(COALESCE(d.hostname, '')) = ?
+                    """ + scope_clause + " LIMIT 1",
+                    (h, *scope_params),
                 ).fetchone()
                 if row is None:
                     matches = conn.execute(
                         """
-                        SELECT id, hostname, ip_address, vendor, platform, model, version, role, status, site
-                        FROM devices WHERE LOWER(COALESCE(hostname, '')) LIKE ? LIMIT 2
-                        """,
-                        (f"%{h}%",),
+                        SELECT d.id, d.hostname, d.ip_address, d.vendor, d.platform, d.model, d.version, d.role, d.status, d.site
+                        FROM devices d WHERE LOWER(COALESCE(d.hostname, '')) LIKE ?
+                        """ + scope_clause + " ORDER BY d.hostname LIMIT 2",
+                        (f"%{h}%", *scope_params),
                     ).fetchall()
                     if len(matches) == 1:
                         row = matches[0]
@@ -165,6 +181,29 @@ def lookup_device_in_db(*, ip: Optional[str] = None, hostname: Optional[str] = N
     except Exception as exc:
         logger.debug("Device lookup skipped: %s", type(exc).__name__)
     return None
+
+
+def _revalidate_context_device(raw: Any) -> Optional[Dict[str, Any]]:
+    """Re-read saved device context when the current actor has a restricted scope."""
+
+    if not isinstance(raw, dict):
+        return None
+    device_id = str(raw.get("id") or raw.get("device_id") or "").strip()
+    if device_id:
+        return lookup_device_in_db(device_id=device_id)
+    return lookup_device_in_db(
+        ip=str(raw.get("ip_address") or "").strip() or None,
+        hostname=str(raw.get("hostname") or "").strip() or None,
+    )
+
+
+def _query_scope_label(parts: List[str]) -> str:
+    """Echo the authorized device boundary alongside any explicit filters."""
+
+    labels = [part for part in parts if part]
+    if copilot_scope.current_scope() is not None:
+        labels.append(copilot_scope.scope_label())
+    return " · ".join(labels) if labels else copilot_scope.scope_label()
 
 
 def _extract_explicit_device_hint(message: str) -> tuple[Optional[str], Optional[str]]:
@@ -221,7 +260,9 @@ def resolve_target_entities(
                 "scope_mode": "explicit",
                 "device": device,
                 "explicit_ip": explicit_ip,
+                "explicit_hostname": explicit_host,
                 "vendor": asset_filters.get("vendor") or (device["vendor"].lower() if device["vendor"] else None),
+                "device_category": asset_filters.get("device_category"),
                 "role": asset_filters.get("role"),
                 "status": asset_filters.get("status"),
                 "site": asset_filters.get("site"),
@@ -229,19 +270,23 @@ def resolve_target_entities(
                 "ambiguous_candidates": [],
                 "scope_label": label,
             }
-        if explicit_ip:
-            return {
-                "scope_mode": "explicit",
-                "device": None,
-                "explicit_ip": explicit_ip,
-                "vendor": asset_filters.get("vendor"),
-                "role": asset_filters.get("role"),
-                "status": asset_filters.get("status"),
-                "site": asset_filters.get("site"),
-                "prefix": prefix,
-                "ambiguous_candidates": [],
-                "scope_label": explicit_ip,
-            }
+        # An unresolved or out-of-scope explicit target must stay explicit;
+        # otherwise downstream module handlers could widen it into a scoped
+        # network query and answer about different devices.
+        return {
+            "scope_mode": "explicit",
+            "device": None,
+            "explicit_ip": explicit_ip,
+            "explicit_hostname": explicit_host,
+            "vendor": asset_filters.get("vendor"),
+            "device_category": asset_filters.get("device_category"),
+            "role": asset_filters.get("role"),
+            "status": asset_filters.get("status"),
+            "site": asset_filters.get("site"),
+            "prefix": prefix,
+            "ambiguous_candidates": [],
+            "scope_label": explicit_ip or explicit_host or "目标设备",
+        }
 
     # 2. Explicit vendor / site / prefix / global marker resets single-device focus.
     if has_global or asset_filters.get("vendor") or asset_filters.get("site") or prefix:
@@ -255,22 +300,35 @@ def resolve_target_entities(
             "device": None,
             "explicit_ip": None,
             "vendor": asset_filters.get("vendor"),
+            "device_category": asset_filters.get("device_category"),
             "role": asset_filters.get("role"),
             "status": asset_filters.get("status"),
             "site": asset_filters.get("site"),
             "prefix": prefix,
             "ambiguous_candidates": [],
-            "scope_label": " · ".join(parts) if parts else "全网",
+            "scope_label": _query_scope_label(parts),
         }
 
     # 3. Neighbor pronoun disambiguation (Guardrail 2: never guess when >1 candidates).
-    candidates = ctx.get("candidate_devices") if isinstance(ctx.get("candidate_devices"), list) else []
+    raw_candidates = ctx.get("candidate_devices") if isinstance(ctx.get("candidate_devices"), list) else []
+    candidates = raw_candidates
+    raw_active_device = ctx.get("active_device") if isinstance(ctx.get("active_device"), dict) else None
+    active_device = raw_active_device
+    if copilot_scope.is_restricted():
+        candidates = [
+            visible
+            for item in raw_candidates
+            if (visible := _revalidate_context_device(item)) is not None
+        ]
+        active_device = _revalidate_context_device(raw_active_device)
+
     if has_neighbor_pronoun and len(candidates) > 1:
         return {
             "scope_mode": "ambiguous",
             "device": None,
             "explicit_ip": None,
             "vendor": None,
+            "device_category": None,
             "role": None,
             "status": None,
             "site": None,
@@ -280,7 +338,6 @@ def resolve_target_entities(
         }
 
     # 4. Inherit active device ONLY on explicit pronoun or omitted-subject single-device attribute query.
-    active_device = ctx.get("active_device") if isinstance(ctx.get("active_device"), dict) else None
     if active_device and (has_device_pronoun or has_omitted_attr):
         host = str(active_device.get("hostname") or "")
         ip_addr = str(active_device.get("ip_address") or "")
@@ -290,6 +347,7 @@ def resolve_target_entities(
             "device": active_device,
             "explicit_ip": None,
             "vendor": str(active_device.get("vendor") or "").lower() or None,
+                "device_category": None,
             "role": None,
             "status": None,
             "site": None,
@@ -298,15 +356,38 @@ def resolve_target_entities(
             "scope_label": label,
         }
 
+    # Never turn a revoked, stale, or otherwise invisible conversation focus
+    # into an unrequested query over the actor's whole authorized scope.
+    if copilot_scope.current_scope() is not None and (has_device_pronoun or has_omitted_attr):
+        had_hidden_target = raw_active_device is not None and active_device is None
+        had_hidden_candidates = (
+            has_neighbor_pronoun and bool(raw_candidates) and not candidates
+        )
+        if had_hidden_target or had_hidden_candidates:
+            return {
+                "scope_mode": "unavailable",
+                "device": None,
+                "explicit_ip": None,
+                "vendor": None,
+                "device_category": None,
+                "role": None,
+                "status": None,
+                "site": None,
+                "prefix": None,
+                "ambiguous_candidates": [],
+                "scope_label": copilot_scope.scope_label(),
+            }
+
     return {
         "scope_mode": "global",
         "device": None,
         "explicit_ip": None,
         "vendor": asset_filters.get("vendor"),
+        "device_category": asset_filters.get("device_category"),
         "role": asset_filters.get("role"),
         "status": asset_filters.get("status"),
         "site": asset_filters.get("site"),
         "prefix": ctx.get("active_prefix") if ("网段" in lower or "子网" in lower) else None,
         "ambiguous_candidates": [],
-        "scope_label": "全网",
+        "scope_label": copilot_scope.scope_label(),
     }

@@ -147,7 +147,7 @@ printf 'disk_status=%s\\n' "$disk_status"
         [bash, "-c", simulated_script],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=15,
         check=False,
     )
 

@@ -52,10 +52,17 @@ def test_passthrough_keeps_raw_identifiers_but_not_credentials(monkeypatch):
     _enable_ai_test_mode(monkeypatch)
     dev_passthrough.disable()
     dev_passthrough.enable(1)
+    assurance = {
+        "provider_no_training_confirmed": True,
+        "provider_retention_days": 0,
+        "provider_data_processing_agreement_ref": "test-dpa",
+        "provider_agreement_reviewed_at": "2025-01-01",
+    }
     try:
         payload = _gateway().protect(
             [{"role": "user", "content": "设备 10.0.0.2 hostname edge-r01"}],
             provider_allowed_classification="INTERNAL",
+            **assurance,
         )
         encoded = payload.as_provider_json()
         assert "10.0.0.2" in encoded
@@ -68,6 +75,7 @@ def test_passthrough_keeps_raw_identifiers_but_not_credentials(monkeypatch):
         redacted = _gateway().protect(
             [{"role": "user", "content": "pass" + "word=NeverExposeThis"}],
             provider_allowed_classification="INTERNAL",
+            **assurance,
         )
         assert "NeverExposeThis" not in redacted.as_provider_json()
         assert "credential_redacted" in redacted.metadata["finding_categories"]

@@ -191,6 +191,12 @@ export interface AISecurityPolicy {
   allowed_data_regions?: string[];
   provider_kill_switches?: Record<string, boolean>;
   tenant_kill_switches?: Record<string, boolean>;
+  deployment?: {
+    provider_type_allowlist_count?: number;
+    provider_endpoint_allowlist_configured?: boolean;
+    provider_endpoint_allowlist_count?: number;
+    outbound_web_proxy_configured?: boolean;
+  };
   dev_passthrough?: {
     supported: boolean;
     configured: boolean;
@@ -2972,8 +2978,8 @@ export interface ParsedCopilotAttachment {
   text: string;
 }
 
-export async function getCopilotTools(): Promise<{ tools: CopilotToolDefinition[]; mcp_endpoint: string }> {
-  return apiRequest<{ tools: CopilotToolDefinition[]; mcp_endpoint: string }>('/api/ai/assistant/tools');
+export async function getCopilotTools(): Promise<{ tools: CopilotToolDefinition[]; mcp_endpoint: string | null }> {
+  return apiRequest<{ tools: CopilotToolDefinition[]; mcp_endpoint: string | null }>('/api/ai/assistant/tools');
 }
 
 export async function parseCopilotAttachment(file: File): Promise<ParsedCopilotAttachment> {

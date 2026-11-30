@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from ai.gateway.exceptions import AIException
 from ai.gateway.llm_gateway import llm_gateway
+from ai.security.provider_proxy import assert_provider_proxy_allowed, resolve_provider_proxy_url
 from core.config import settings
 from database.core import get_db_connection
 
@@ -268,7 +269,7 @@ async def check_model_health(
         with get_db_connection() as conn:
             prov = conn.execute(
                 """
-                SELECT p.base_url, p.api_key_encrypted, p.proxy_url, p.id
+                SELECT p.base_url, p.api_key_encrypted, p.proxy_url, p.id, p.proxy_url_encrypted
                 FROM ai_model m
                 JOIN ai_provider p ON p.id = m.provider_id
                 WHERE m.id = ?
@@ -280,12 +281,22 @@ async def check_model_health(
             endpoint = _authorize_direct_probe(model_id, tenant_id=tenant_id, user_id=user_id,
                                                roles=roles, operation="embeddings",
                                                base_url=base_url, provider_id=str(prov[3]) if prov else "")
+            proxy_url = resolve_provider_proxy_url(
+                prov[2] if prov else None,
+                prov[4] if prov and len(prov) > 4 else None,
+                str(prov[3]) if prov else "",
+            )
+            assert_provider_proxy_allowed(proxy_url)
             api_key = decrypt_api_key(prov[1], provider_id=str(prov[3])) if (prov and prov[1]) else ""
-            proxy_url = str(prov[2]).strip() if (prov and prov[2]) else None
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            async with httpx.AsyncClient(timeout=20.0, proxy=proxy_url or None, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=20.0,
+                proxy=proxy_url or None,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
                 resp = await client.post(endpoint, headers=headers, json={"model": model[2], "input": "ping"})
             latency_ms = max(1, int(round((time.perf_counter() - started) * 1000)))
             if resp.status_code == 200:
@@ -364,7 +375,7 @@ async def check_model_health(
             with get_db_connection() as conn:
                 prov = conn.execute(
                     """
-                    SELECT p.base_url, p.api_key_encrypted, p.proxy_url, p.id
+                    SELECT p.base_url, p.api_key_encrypted, p.proxy_url, p.id, p.proxy_url_encrypted
                     FROM ai_model m
                     JOIN ai_provider p ON p.id = m.provider_id
                     WHERE m.id = ?
@@ -376,10 +387,20 @@ async def check_model_health(
                 endpoint = _authorize_direct_probe(model_id, tenant_id=tenant_id, user_id=user_id,
                                                    roles=roles, operation="models",
                                                    base_url=base_url, provider_id=str(prov[3]) if prov else "")
+                proxy_url = resolve_provider_proxy_url(
+                    prov[2] if prov else None,
+                    prov[4] if prov and len(prov) > 4 else None,
+                    str(prov[3]) if prov else "",
+                )
+                assert_provider_proxy_allowed(proxy_url)
                 api_key = decrypt_api_key(prov[1], provider_id=str(prov[3])) if (prov and prov[1]) else ""
-                proxy_url = str(prov[2]).strip() if (prov and prov[2]) else None
                 headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-                async with httpx.AsyncClient(timeout=10.0, proxy=proxy_url or None, follow_redirects=False) as client:
+                async with httpx.AsyncClient(
+                    timeout=10.0,
+                    proxy=proxy_url or None,
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client:
                     resp = await client.get(endpoint, headers=headers)
                 if resp.status_code == 200:
                     latency_ms = max(1, int((time.perf_counter() - started) * 1000))

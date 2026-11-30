@@ -130,14 +130,15 @@ class Settings(BaseSettings):
     AI_SECURITY_VAULT_TTL_SECONDS: int = 3600
     AI_KNOWN_HOSTNAME_TTL_SECONDS: int = 300
     AI_MAX_PAYLOAD_BYTES: int = 256000
+    # Deployment-level hard ceiling for provider adapters. The stored AI
+    # security policy may narrow this list, but cannot add provider types.
     AI_PROVIDER_ALLOWLIST: str = "anthropic,deepseek,openai,openai_compatible,azure_openai,ollama,local,qwen"
     # Seconds between checks for policy / kill-switch changes made by other
     # worker processes.  Every worker follows a change within this interval.
     AI_POLICY_REFRESH_SECONDS: float = 3.0
-    # Optional deployment-level allowlist of provider host names, e.g.
-    # "api.deepseek.com,*.openai.azure.com".  Empty means no extra limit.
-    # Maintained outside the application so the permission that edits a
-    # Provider cannot also approve where its API key is sent.
+    # Optional deployment-level ceiling for remote Provider hosts, e.g.
+    # "api.deepseek.com,*.openai.azure.com". Explicit Provider proxies require
+    # entries here. With no ceiling, direct Providers use their own rules.
     AI_PROVIDER_ENDPOINT_ALLOWLIST: str = ""
     # Hard limits for the generic /api/v1/ai/chat contract.
     AI_CHAT_MAX_OUTPUT_TOKENS: int = 8192
@@ -155,6 +156,9 @@ class Settings(BaseSettings):
     # scripts/ai_rag_release_config_check.py requires AI_DEBUG_PAYLOAD=0 as a
     # release safe default; remove both together in a later release.
     AI_DEBUG_PAYLOAD: bool = False
+    # Deployment-controlled proxy for public web retrieval only. Web lookup is
+    # separately gated by AI_WEB_SEARCH_ENABLED and the shared AI egress policy;
+    # Provider-model traffic uses each Provider's proxy_url and endpoint list.
     AI_OUTBOUND_PROXY_URL: str = ""
     # One provider-agnostic, read-only web retrieval capability.  It is used
     # for explicitly current/public questions and as a fallback after a

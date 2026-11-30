@@ -26,6 +26,12 @@ TASK = "task-d1"
 PW = "pass" + "word"
 JWT = "eyJ" + "abc12345" + "." + "payload1" + "." + "signature"
 PRIVATE_KEY = "-----BEGIN RSA PRIVATE " + "KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE " + "KEY-----"
+ASSURANCE = {
+    "provider_no_training_confirmed": True,
+    "provider_retention_days": 0,
+    "provider_data_processing_agreement_ref": "test-dpa",
+    "provider_agreement_reviewed_at": "2025-01-01",
+}
 
 
 def gateway() -> AISecurityGateway:
@@ -36,7 +42,7 @@ def gateway() -> AISecurityGateway:
 
 
 def protect(text: str, **kwargs):
-    return gateway().protect([{"role": "user", "content": text}], tenant_id=TENANT, task_id=TASK, **kwargs)
+    return gateway().protect([{"role": "user", "content": text}], tenant_id=TENANT, task_id=TASK, **(ASSURANCE | kwargs))
 
 
 # ── redaction keeps the keyword and VRP modifiers, the request continues ──
@@ -99,7 +105,7 @@ def test_gateway_redacts_and_the_request_continues(text, secret):
 
 
 def test_embedding_input_is_redacted():
-    payload = gateway().protect_embedding(["api_" + "key=sk-test-secret"], tenant_id=TENANT, task_id=TASK)
+    payload = gateway().protect_embedding(["api_" + "key=sk-test-secret"], tenant_id=TENANT, task_id=TASK, **ASSURANCE)
     assert payload.texts == ["api_" + "key=<REDACTED>"]
     assert "credential_redacted" in payload.metadata["finding_categories"]
 
@@ -111,6 +117,7 @@ def test_tools_and_provider_options_are_redacted_too():
         task_id=TASK,
         tools=[{"name": "safe_lookup", "description": "use " + PW + "=" + "ToolSecret1"}],
         provider_options={"note": "token" + "=" + "OptSecret99"},
+        **ASSURANCE,
     )
     body = payload.as_provider_json()
     assert "ToolSecret1" not in body and "OptSecret99" not in body

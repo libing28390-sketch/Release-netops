@@ -10,13 +10,21 @@ import re
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
+from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fnmatch import fnmatchcase
-from urllib.parse import urlparse
 from database.core import get_db_connection
 from ai.security.crypto import encrypt_api_key, mask_api_key, require_configured_master_key
 from ai.security.permissions import require_ai_permission
 from ai.security.gateway import deployment_endpoint_allowed, endpoint_host
+from ai.security.provider_proxy import (
+    ProviderProxySecurityError,
+    ProviderProxyStorageError,
+    assert_provider_proxy_allowed,
+    resolve_provider_proxy_url,
+    safe_provider_proxy_summary,
+    store_provider_proxy_url,
+)
 from ai.schemas.provider import (
     AIProviderCreate,
     AIProviderPageResponse,
@@ -49,12 +57,13 @@ _AUDITED_FIELDS = (
 
 
 def _proxy_summary(proxy_url: str | None) -> str | None:
-    """Proxy URLs can carry credentials (user:pass@host); keep scheme://host:port."""
+    """Return a proxy destination summary without credentials or URL metadata."""
     if not proxy_url:
         return None
-    parsed = urlparse(str(proxy_url))
-    host = parsed.hostname or ""
-    return f"{parsed.scheme}://{host}{':' + str(parsed.port) if parsed.port else ''}" if host else "(set)"
+    try:
+        return safe_provider_proxy_summary(str(proxy_url))
+    except ProviderProxySecurityError:
+        return "(set)"
 
 
 def _provider_snapshot(conn, provider_id: str) -> dict | None:
@@ -180,28 +189,61 @@ def _require_key_storage() -> None:
         raise HTTPException(status_code=503, detail="Provider key storage is unavailable until the master key is configured") from exc
 
 
+def _is_local_loopback_http_endpoint(provider_type: str | None, base_url: str | None) -> bool:
+    """Only an explicit loopback HTTP endpoint may bypass deployment egress policy."""
+    if _normalize_provider_type(provider_type) not in {"ollama", "local"} or not base_url:
+        return False
+    try:
+        parsed = urlparse(str(base_url).strip())
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return parsed.scheme.lower() == "http" and hostname in {"127.0.0.1", "localhost", "::1"}
+
+
 def _validate_provider_endpoint(provider_type: str, base_url: str | None) -> None:
     if not base_url:
-        if provider_type not in {"ollama", "local"}:
-            raise HTTPException(status_code=400, detail="base_url is required for this provider type")
-        return
+        raise HTTPException(
+            status_code=400,
+            detail="base_url is required so the provider endpoint can be checked against egress policy",
+        )
     parsed = urlparse(base_url.rstrip("/"))
     if parsed.scheme == "https":
         return
-    if parsed.scheme == "http" and provider_type in {"ollama", "local"} and parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
+    if _is_local_loopback_http_endpoint(provider_type, base_url):
         return
     raise HTTPException(status_code=400, detail="Provider base_url must use HTTPS; HTTP is allowed only for local Ollama endpoints")
 
 
 def _validate_deployment_endpoint(provider_type: str | None, base_url: str | None) -> None:
-    """Cloud endpoints must also match the deployment-level host allowlist."""
-    if not base_url or str(provider_type or "").lower() in {"local", "ollama"}:
+    """Apply the optional deployment host ceiling to non-loopback endpoints."""
+    if not base_url or _is_local_loopback_http_endpoint(provider_type, base_url):
         return
     if not deployment_endpoint_allowed(base_url):
         raise HTTPException(
             status_code=400,
             detail="Provider endpoint host is not in the deployment allowlist (AI_PROVIDER_ENDPOINT_ALLOWLIST)",
         )
+
+
+def _validate_deployment_proxy(proxy_url: str | None) -> None:
+    """Apply the same fail-closed deployment proxy policy at the API boundary."""
+    try:
+        assert_provider_proxy_allowed(proxy_url)
+    except ProviderProxySecurityError:
+        raise HTTPException(
+            status_code=400,
+            detail="Provider proxy requires a host in the deployment allowlist (AI_PROVIDER_ENDPOINT_ALLOWLIST)",
+        ) from None
+
+
+def _store_proxy_config(proxy_url: str | None, provider_id: str) -> tuple[str | None, str | None]:
+    try:
+        return store_provider_proxy_url(proxy_url, provider_id)
+    except ProviderProxySecurityError:
+        raise HTTPException(status_code=400, detail="Provider proxy URL is invalid") from None
+    except ProviderProxyStorageError:
+        raise HTTPException(status_code=503, detail="Provider proxy encryption is unavailable") from None
 
 
 def _normalize_provider_type(value) -> str:
@@ -254,9 +296,7 @@ def _pattern_host(pattern: str) -> str | None:
 
 def _pattern_within_deployment(pattern: str, base_url: str, deployment: list[str]) -> bool:
     if not deployment:
-        # No deployment ceiling: the Provider may only name its own endpoint,
-        # exactly and without wildcards.
-        return not any(ch in pattern for ch in _FNMATCH_SPECIALS) and pattern == str(base_url).strip().rstrip("/")
+        return pattern == base_url.rstrip("/")
     host = _pattern_host(pattern)
     if not host:
         return False
@@ -284,9 +324,7 @@ def _require_within_deployment_allowlist(base_url: str, patterns: list[str]) -> 
         )
     else:
         message = (
-            "服务器未配置部署级白名单（AI_PROVIDER_ENDPOINT_ALLOWLIST），外发白名单只能填写当前 Base URL 本身，"
-            "不能使用通配或其他地址：" + "、".join(rejected[:5])
-            + "。如需放行更多地址，请先在服务器配置 AI_PROVIDER_ENDPOINT_ALLOWLIST 中添加。"
+            "服务器未启用额外的部署级白名单，Provider 外发白名单请填写当前 Base URL，或留空以自动填充。"
         )
     raise HTTPException(
         status_code=400,
@@ -306,7 +344,7 @@ def _validate_endpoint_allowlist(
     """Validate and normalize the application-level egress endpoint allowlist."""
 
     normalized = [str(item).strip().rstrip("/") for item in (patterns or []) if str(item).strip()]
-    if not base_url or str(provider_type).lower() in {"local", "ollama"}:
+    if not base_url or _is_local_loopback_http_endpoint(provider_type, base_url):
         return normalized
     if not normalized:
         # Existing deployments are backfilled by m0166; a new provider with a
@@ -356,7 +394,7 @@ def _row_to_provider(row) -> AIProviderResponse:
         decoded_patterns = parsed_patterns if isinstance(parsed_patterns, list) else []
     return AIProviderResponse(
         id=row[0], name=row[1], provider_type=row[2], base_url=row[3], api_key_masked=row[4],
-        timeout=row[5], max_retries=row[6], proxy_url=row[7], enabled=bool(row[8]), created_by=row[9],
+        timeout=row[5], max_retries=row[6], proxy_url=_proxy_summary(row[7]), enabled=bool(row[8]), created_by=row[9],
         created_at=row[10], updated_at=row[11], health_status=row[13] or "unknown", last_health_check_at=row[14],
         last_success_at=row[15], last_error_code=row[16], tags=tags, data_region=row[17] or "unknown",
         allowed_data_classification=row[18] or "PUBLIC",
@@ -492,6 +530,7 @@ def create_provider(payload: AIProviderCreate, user=Depends(require_ai_permissio
     """Create a new AI Provider with AES-256-GCM encrypted API key."""
     _validate_provider_endpoint(payload.provider_type, payload.base_url)
     _validate_deployment_endpoint(payload.provider_type, payload.base_url)
+    _validate_deployment_proxy(payload.proxy_url)
     if payload.provider_type == "deepseek" and payload.base_url and payload.base_url.rstrip('/') not in {
         'https://api.deepseek.com', 'https://api.deepseek.com/v1',
     }:
@@ -503,6 +542,7 @@ def create_provider(payload: AIProviderCreate, user=Depends(require_ai_permissio
     )
     now_iso = datetime.now(timezone.utc).isoformat()
     p_id = f"prov_{uuid.uuid4().hex[:12]}"
+    safe_proxy_url, encrypted_proxy_url = _store_proxy_config(payload.proxy_url, p_id)
     
     if payload.api_key:
         _require_key_storage()
@@ -518,15 +558,15 @@ def create_provider(payload: AIProviderCreate, user=Depends(require_ai_permissio
             """
             INSERT INTO ai_provider (
                 id, name, provider_type, base_url, api_key_encrypted, api_key_masked,
-                timeout, max_retries, proxy_url, enabled, created_by, created_at, updated_at,
+                timeout, max_retries, proxy_url, proxy_url_encrypted, enabled, created_by, created_at, updated_at,
                 tags_json, health_status, data_region, allowed_data_classification,
                 no_training_confirmed, retention_days, data_processing_agreement_ref,
                 agreement_reviewed_at, approved_endpoint_patterns_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 p_id, payload.name, payload.provider_type, payload.base_url, None, None,
-                payload.timeout, payload.max_retries, payload.proxy_url, int(payload.enabled),
+                payload.timeout, payload.max_retries, safe_proxy_url, encrypted_proxy_url, int(payload.enabled),
                 username, now_iso, now_iso, json.dumps(payload.tags, ensure_ascii=False), payload.data_region,
                 payload.allowed_data_classification, int(payload.no_training_confirmed), payload.retention_days,
                 payload.data_processing_agreement_ref, payload.agreement_reviewed_at,
@@ -583,7 +623,7 @@ def create_provider(payload: AIProviderCreate, user=Depends(require_ai_permissio
     return AIProviderResponse(
         id=p_id, name=payload.name, provider_type=payload.provider_type, base_url=payload.base_url,
         api_key_masked=masked_key, timeout=payload.timeout, max_retries=payload.max_retries,
-        proxy_url=payload.proxy_url, enabled=payload.enabled, created_by=username,
+        proxy_url=safe_proxy_url, enabled=payload.enabled, created_by=username,
         created_at=now_iso, updated_at=now_iso, tags=payload.tags, data_region=payload.data_region,
         allowed_data_classification=payload.allowed_data_classification,
         no_training_confirmed=payload.no_training_confirmed,
@@ -600,13 +640,36 @@ def update_provider(provider_id: str, payload: AIProviderUpdate, user=Depends(re
     now_iso = datetime.now(timezone.utc).isoformat()
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id, api_key_encrypted, api_key_masked, provider_type, base_url, approved_endpoint_patterns_json FROM ai_provider WHERE id = ?", (provider_id,))
+        cursor.execute("SELECT id, api_key_encrypted, api_key_masked, provider_type, base_url, approved_endpoint_patterns_json, proxy_url, proxy_url_encrypted FROM ai_provider WHERE id = ?", (provider_id,))
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail=f"Provider '{provider_id}' not found.")
         
         next_type = payload.provider_type or row[3]
         next_url = payload.base_url if payload.base_url is not None else row[4]
+        current_proxy_url = row[6] if len(row) > 6 else None
+        current_proxy_cipher = row[7] if len(row) > 7 else None
+        proxy_was_set = "proxy_url" in payload.model_fields_set
+        if proxy_was_set and (payload.proxy_url is None or not str(payload.proxy_url).strip()):
+            next_proxy_url = None
+            next_proxy_cipher = None
+            resolved_proxy_url = None
+        elif proxy_was_set and str(payload.proxy_url).strip() != str(current_proxy_url or ""):
+            resolved_proxy_url = str(payload.proxy_url)
+            _validate_deployment_proxy(resolved_proxy_url)
+            next_proxy_url, next_proxy_cipher = _store_proxy_config(resolved_proxy_url, provider_id)
+        else:
+            try:
+                resolved_proxy_url = resolve_provider_proxy_url(
+                    current_proxy_url,
+                    current_proxy_cipher,
+                    provider_id,
+                )
+            except ProviderProxySecurityError:
+                raise HTTPException(status_code=503, detail="Stored provider proxy configuration is unavailable") from None
+            next_proxy_url = current_proxy_url
+            next_proxy_cipher = current_proxy_cipher
+        _validate_deployment_proxy(resolved_proxy_url)
         _validate_provider_endpoint(next_type, next_url)
         _validate_deployment_endpoint(next_type, next_url)
         if next_type == "deepseek" and next_url and next_url.rstrip('/') not in {'https://api.deepseek.com', 'https://api.deepseek.com/v1'}:
@@ -618,7 +681,7 @@ def update_provider(provider_id: str, payload: AIProviderUpdate, user=Depends(re
                 next_url,
                 payload.approved_endpoint_patterns,
             )
-        elif payload.base_url is not None and str(next_type).lower() not in {"local", "ollama"} and next_url:
+        elif next_url and not _is_local_loopback_http_endpoint(next_type, next_url):
             raw_existing = row[5] if len(row) > 5 else None
             if isinstance(raw_existing, (list, tuple)):
                 existing_patterns = [str(item).strip().rstrip("/") for item in raw_existing if str(item).strip()]
@@ -629,12 +692,20 @@ def update_provider(provider_id: str, payload: AIProviderUpdate, user=Depends(re
                     parsed_existing = []
                 existing_patterns = [str(item).strip().rstrip("/") for item in (parsed_existing if isinstance(parsed_existing, list) else []) if str(item).strip()]
             normalized_next = str(next_url).strip().rstrip("/")
-            if not any(fnmatchcase(normalized_next, pattern) for pattern in existing_patterns):
-                approved_endpoint_patterns = _validate_endpoint_allowlist(
-                    next_type,
-                    next_url,
-                    [normalized_next],
-                )
+            patterns_to_validate = existing_patterns
+            if payload.base_url is not None and not any(
+                fnmatchcase(normalized_next, pattern) for pattern in existing_patterns
+            ):
+                # Moving a Provider endpoint has historically approved that
+                # exact new URL, still bounded by the deployment allowlist.
+                patterns_to_validate = [normalized_next]
+            validated_patterns = _validate_endpoint_allowlist(
+                next_type,
+                next_url,
+                patterns_to_validate,
+            )
+            if payload.base_url is not None:
+                approved_endpoint_patterns = validated_patterns
         if payload.name is not None and cursor.execute("SELECT id FROM ai_provider WHERE name = ? AND id <> ?", (payload.name, provider_id)).fetchone():
             raise HTTPException(status_code=409, detail="Provider name already exists")
         enc_key = row[1]
@@ -688,7 +759,9 @@ def update_provider(provider_id: str, payload: AIProviderUpdate, user=Depends(re
             fields.extend(["health_status = 'unknown'", "last_health_check_at = NULL", "last_success_at = NULL", "last_error_code = NULL", "last_error_at = NULL"])
         if payload.timeout is not None: fields.append("timeout = ?"); params.append(payload.timeout)
         if payload.max_retries is not None: fields.append("max_retries = ?"); params.append(payload.max_retries)
-        if payload.proxy_url is not None: fields.append("proxy_url = ?"); params.append(payload.proxy_url)
+        if proxy_was_set:
+            fields.extend(["proxy_url = ?", "proxy_url_encrypted = ?"])
+            params.extend([next_proxy_url, next_proxy_cipher])
         if payload.enabled is not None: fields.append("enabled = ?"); params.append(int(payload.enabled))
         if payload.tags is not None: fields.append("tags_json = ?"); params.append(json.dumps(payload.tags, ensure_ascii=False))
         if payload.data_region is not None: fields.append("data_region = ?"); params.append(payload.data_region)

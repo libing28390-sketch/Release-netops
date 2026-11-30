@@ -68,6 +68,14 @@ const formatBytes = (bytes: number) => {
   return `${Math.round(bytes / 1024)} KB`;
 };
 
+const formatCount = (count?: number) => (
+  typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count.toLocaleString() : '—'
+);
+
+const configurationLabel = (configured?: boolean) => (
+  configured === true ? '已配置' : configured === false ? '未配置' : '状态未返回'
+);
+
 const decisionTone = (decision: string): StatusTone => {
   if (decision === 'BLOCK') return 'danger';
   if (decision === 'MINIMIZE' || decision === 'TOKENIZE') return 'warning';
@@ -284,10 +292,13 @@ export const SecurityPolicyTab: React.FC = () => {
     setNotice(null);
     try {
       // `dev_passthrough` is runtime status returned by the read endpoint,
-      // not part of the persisted policy update contract.
-      const { dev_passthrough: _devPassthrough, ...policyPayload } = { ...policy, ...patch };
+      // and `deployment` is a read-only environment summary, not part of the
+      // persisted policy update contract.
+      const { dev_passthrough: _devPassthrough, deployment: _deployment, ...policyPayload } = { ...policy, ...patch };
       const nextPolicy = await updateAISecurityPolicy(policyPayload);
-      setPolicy(nextPolicy);
+      // Some update responses omit runtime summaries. Keep the latest GET
+      // values visible until the next explicit refresh in that case.
+      setPolicy({ ...nextPolicy, deployment: nextPolicy.deployment ?? policy.deployment });
       setLastSavedAt(new Date());
       setNotice('安全策略已保存，新的请求会立即按此策略执行。');
     } catch (err) {
@@ -414,6 +425,9 @@ export const SecurityPolicyTab: React.FC = () => {
   const gatewayReady = policy.external_ai_enabled && !policy.kill_switch;
   const devPassthroughActive = Boolean(policy.dev_passthrough?.enabled);
   const tenantPaused = Boolean(policy.tenant_kill_switches?.['tenant-default']);
+  const deployment = policy.deployment;
+  const endpointAllowlistEmpty = deployment?.provider_endpoint_allowlist_configured === false
+    || deployment?.provider_endpoint_allowlist_count === 0;
   const status = useMemo(() => {
     if (policy.kill_switch) {
       return {
@@ -522,6 +536,49 @@ export const SecurityPolicyTab: React.FC = () => {
             {devPassthroughActive ? '临时黑名单 · 定时' : gatewayReady ? '安全网关 · 已就绪' : '策略已阻断'}
           </StatusBadge>
         </div>
+      </Panel>
+
+      <Panel aria-label="部署运行配置">
+        <PanelHeader
+          title="部署级外发配置"
+          description="只读运行摘要；仅显示规则数量和配置状态，不展示主机名或代理凭据。"
+        />
+        <dl className="grid gap-3 p-4 md:grid-cols-3">
+          <div className="rounded-lg border border-line bg-surface p-3">
+            <dt className="text-xs font-medium text-fg-muted">Provider 类型 allowlist</dt>
+            <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-fg">
+              {formatCount(deployment?.provider_type_allowlist_count)} 项
+            </dd>
+            <p className="mt-1 text-xs leading-5 text-fg-muted">部署环境允许的 Provider 类型数量。</p>
+          </div>
+          <div className="rounded-lg border border-line bg-surface p-3">
+            <div className="flex items-start justify-between gap-2">
+              <dt className="text-xs font-medium text-fg-muted">远端 Provider endpoint allowlist</dt>
+              <StatusBadge tone={deployment?.provider_endpoint_allowlist_configured === true ? 'success' : 'neutral'} dot>
+                {endpointAllowlistEmpty ? '未配置' : configurationLabel(deployment?.provider_endpoint_allowlist_configured)}
+              </StatusBadge>
+            </div>
+            <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-fg">
+              {formatCount(deployment?.provider_endpoint_allowlist_count)} 条规则
+            </dd>
+            <p className="mt-1 text-xs leading-5 text-fg-muted">部署级 endpoint host allowlist 项数。</p>
+            {endpointAllowlistEmpty && (
+              <p className="mt-2 text-xs leading-5 text-fg-muted">
+                直连按各 Provider 的端点规则检查。
+              </p>
+            )}
+          </div>
+          <div className="rounded-lg border border-line bg-surface p-3">
+            <div className="flex items-start justify-between gap-2">
+              <dt className="text-xs font-medium text-fg-muted">外发 Web 代理</dt>
+              <StatusBadge tone={deployment?.outbound_web_proxy_configured === true ? 'success' : 'neutral'} dot>
+                {configurationLabel(deployment?.outbound_web_proxy_configured)}
+              </StatusBadge>
+            </div>
+            <dd className="mt-1 text-sm font-semibold text-fg">仅显示配置状态</dd>
+            <p className="mt-1 text-xs leading-5 text-fg-muted">不显示代理地址、认证信息或其他秘密值。</p>
+          </div>
+        </dl>
       </Panel>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(360px,0.85fr)]">

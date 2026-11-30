@@ -18,8 +18,18 @@ from urllib.parse import urlparse
 
 from database.core import get_db_connection
 from ai.security.crypto import ProviderKeyDecryptError, decrypt_api_key, reencrypt_if_needed
-from ai.security.gateway import AISecurityGateway, SecurityBlocked, ai_security_gateway, deployment_endpoint_allowed
+from ai.security.gateway import (
+    AISecurityGateway,
+    SecurityBlocked,
+    ai_security_gateway,
+    deployment_endpoint_allowed,
+)
 from ai.security.output import StreamingOutputResolver
+from ai.security.provider_proxy import (
+    ProviderProxySecurityError,
+    assert_provider_proxy_allowed,
+    resolve_provider_proxy_url,
+)
 from ai.security.tokenization import opaque_user_id
 from ai.security.sanitizer import sanitize_log_text
 from ai.security.security_service import create_security_incident, record_security_event
@@ -66,6 +76,19 @@ def _estimate_tokens(text: str) -> int:
     return estimate_tokens(text)
 
 
+def _is_local_loopback_http_endpoint(provider_type: Any, base_url: Any) -> bool:
+    """Return whether this is the sole local endpoint exempt from egress allowlists."""
+    normalized_type = str(provider_type or "").strip().lower().replace("-", "_")
+    if normalized_type not in {"local", "ollama"} or not base_url:
+        return False
+    try:
+        parsed = urlparse(str(base_url).strip())
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return parsed.scheme.lower() == "http" and hostname in {"127.0.0.1", "localhost", "::1"}
+
+
 def _resolve_approved_endpoint_patterns(raw_patterns: Any, base_url: Any, provider_type: Any) -> list[str]:
     """Normalize the persisted endpoint allowlist with a legacy-safe fallback.
 
@@ -73,8 +96,8 @@ def _resolve_approved_endpoint_patterns(raw_patterns: Any, base_url: Any, provid
     column existed, or may have been written after the one-time backfill ran.
     A configured Base URL is already the operator-selected destination, so an
     empty allowlist can safely fall back to that exact URL.  This never creates
-    a wildcard and does not apply to local providers, which do not use the
-    cloud egress allowlist.
+    a wildcard. Only explicit local loopback HTTP endpoints are exempt from
+    both endpoint allowlists.
     """
 
     if isinstance(raw_patterns, list):
@@ -94,11 +117,10 @@ def _resolve_approved_endpoint_patterns(raw_patterns: Any, base_url: Any, provid
     if patterns:
         return patterns
 
-    normalized_type = str(provider_type or "").lower().replace("-", "_")
     normalized_base_url = str(base_url or "").strip().rstrip("/")
     parsed_base_url = urlparse(normalized_base_url)
     if (
-        normalized_type not in {"local", "ollama"}
+        not _is_local_loopback_http_endpoint(provider_type, normalized_base_url)
         and parsed_base_url.scheme.lower() == "https"
         and parsed_base_url.hostname
     ):
@@ -234,28 +256,65 @@ class LLMGateway:
         getter = getattr(self.security_gateway, "effective_policy", None)
         return getter() if callable(getter) else self.security_gateway.policy
 
-    def _assert_egress(self, model_info: Dict[str, Any], *, tenant_id: str) -> None:
-        """Re-check kill switches, provider allowlist and region for one model.
+    def _assert_egress(
+        self,
+        model_info: Dict[str, Any],
+        *,
+        tenant_id: str,
+        data_classification: str | None = None,
+    ) -> None:
+        """Re-check egress policy and supplier assurance for one model.
 
         Runs for every candidate (primary and fallback) right before the
         provider request, so a fallback or a policy change made mid-request
-        cannot bypass the egress policy.
+        cannot bypass the egress policy or supplier-assurance boundary.
         """
         checker = getattr(self.security_gateway, "assert_egress_allowed", None)
-        if not callable(checker):
-            return
-        try:
-            checker(
-                provider_type=model_info.get("provider_type") or "",
-                provider_id=model_info.get("provider_id"),
-                data_region=model_info.get("data_region"),
-                tenant_id=tenant_id,
-            )
-        except SecurityBlocked as exc:
-            raise AISecurityBlockedException(
-                "AI request blocked by security policy",
-                code=getattr(exc, "reason_code", "AI_SECURITY_BLOCKED"),
-            ) from exc
+        if callable(checker):
+            try:
+                checker(
+                    provider_type=model_info.get("provider_type") or "",
+                    provider_id=model_info.get("provider_id"),
+                    data_region=model_info.get("data_region"),
+                    tenant_id=tenant_id,
+                )
+            except SecurityBlocked as exc:
+                raise AISecurityBlockedException(
+                    "AI request blocked by security policy",
+                    code=getattr(exc, "reason_code", "AI_SECURITY_BLOCKED"),
+                ) from exc
+
+        assurance_checker = getattr(self.security_gateway, "assert_provider_assurance", None)
+        if callable(assurance_checker):
+            try:
+                assurance_checker(
+                    provider_type=model_info.get("provider_type") or "",
+                    base_url=model_info.get("base_url"),
+                    data_classification=data_classification,
+                    provider_no_training_confirmed=model_info.get("no_training_confirmed"),
+                    provider_retention_days=model_info.get("retention_days"),
+                    provider_data_processing_agreement_ref=model_info.get("data_processing_agreement_ref"),
+                    provider_agreement_reviewed_at=model_info.get("agreement_reviewed_at"),
+                )
+            except SecurityBlocked as exc:
+                raise AISecurityBlockedException(
+                    "AI request blocked by security policy",
+                    code=getattr(exc, "reason_code", "AI_SECURITY_BLOCKED"),
+                ) from exc
+
+    @staticmethod
+    def _clear_exception_context(exc: BaseException) -> None:
+        """Keep provider transport details out of errors returned by the gateway.
+
+        HTTP client exceptions can include proxy URLs, including userinfo.
+        Provider adapters expose stable AI errors, so retaining the chained
+        transport exception has no value at this boundary and can leak secrets
+        through a traceback or error reporter.
+        """
+
+        exc.__cause__ = None
+        exc.__context__ = None
+        exc.__suppress_context__ = True
 
     def _generate_request_id(self, request_id: Optional[str] = None) -> str:
         """Reuse the API correlation id, or create one for direct callers."""
@@ -268,7 +327,7 @@ class LLMGateway:
             # approved_endpoint_patterns_json exists since m0165/m0166; the
             # pre-m0139 compatibility query was removed (review L2).
             cursor.execute(
-                "SELECT id, name, provider_type, base_url, api_key_encrypted, timeout, max_retries, proxy_url, enabled, approved_endpoint_patterns_json "
+                "SELECT id, name, provider_type, base_url, api_key_encrypted, timeout, max_retries, proxy_url, enabled, approved_endpoint_patterns_json, proxy_url_encrypted "
                 "FROM ai_provider WHERE id = ?",
                 (provider_id,)
             )
@@ -296,12 +355,31 @@ class LLMGateway:
                 p_data.get("base_url"),
                 provider_type,
             )
-            if provider_type not in {"local", "ollama"}:
+            if not _is_local_loopback_http_endpoint(provider_type, p_data.get("base_url")):
                 base_url = str(p_data.get("base_url") or "").rstrip("/")
+                parsed_base_url = urlparse(base_url)
+                if parsed_base_url.scheme.lower() != "https" or not parsed_base_url.hostname:
+                    raise AIProviderUnsupportedException("Remote provider endpoint must use HTTPS")
                 if not endpoint_patterns or not any(fnmatchcase(base_url, pattern) for pattern in endpoint_patterns):
                     raise AIProviderUnsupportedException("Provider endpoint is not covered by the approved egress allowlist")
                 if not deployment_endpoint_allowed(base_url):
                     raise AIProviderUnsupportedException("Provider endpoint host is not in the deployment allowlist")
+
+            # Proxies can redirect requests independently of the provider
+            # Base URL, so resolve and check them before decrypting credentials
+            # or constructing a provider/HTTP client.
+            try:
+                proxy_url = resolve_provider_proxy_url(
+                    p_data.get("proxy_url"),
+                    row[10] if len(row) > 10 else None,
+                    str(row[0]),
+                )
+                assert_provider_proxy_allowed(proxy_url)
+            except ProviderProxySecurityError:
+                raise AIProviderUnsupportedException(
+                    "Provider proxy is invalid or outside the deployment allowlist"
+                ) from None
+            p_data["proxy_url"] = proxy_url
 
             try:
                 plain_api_key = decrypt_api_key(row[4], provider_id=str(row[0]))
@@ -339,7 +417,7 @@ class LLMGateway:
                 "m.json_supported, m.stream_supported, p.allowed_data_classification, p.data_region, "
                 "p.no_training_confirmed, p.retention_days, p.data_processing_agreement_ref, "
                 "p.agreement_reviewed_at, p.approved_endpoint_patterns_json, "
-                "m.context_length, m.max_output_tokens, m.cost_input_per_1k, m.cost_output_per_1k "
+                "m.context_length, m.max_output_tokens, m.cost_input_per_1k, m.cost_output_per_1k, p.base_url "
                 "FROM ai_model m LEFT JOIN ai_provider p ON p.id = m.provider_id "
                 "WHERE (m.id = ? OR m.model_code = ?) AND m.enabled = 1 AND COALESCE(p.enabled, 0) = 1",
                 (model_id_or_code, model_id_or_code)
@@ -369,6 +447,7 @@ class LLMGateway:
                     "max_output_tokens": int(row[20] or 16384),
                     "cost_input_per_1k": float(row[21] or 0),
                     "cost_output_per_1k": float(row[22] or 0),
+                    "base_url": row[23],
                 }
 
             if str(model_id_or_code or "").strip():
@@ -384,7 +463,7 @@ class LLMGateway:
                 "p.provider_type, m.model_type, m.thinking_supported, m.tool_call_supported, m.json_supported, m.stream_supported, "
                 "p.allowed_data_classification, p.data_region, p.no_training_confirmed, p.retention_days, "
                 "p.data_processing_agreement_ref, p.agreement_reviewed_at, p.approved_endpoint_patterns_json, "
-                "m.context_length, m.max_output_tokens, m.cost_input_per_1k, m.cost_output_per_1k "
+                "m.context_length, m.max_output_tokens, m.cost_input_per_1k, m.cost_output_per_1k, p.base_url "
                 "FROM ai_model m LEFT JOIN ai_provider p ON p.id = m.provider_id "
                 "WHERE m.enabled = 1 AND COALESCE(p.enabled, 0) = 1 ORDER BY m.is_default DESC, m.priority DESC LIMIT 1"
             )
@@ -413,6 +492,7 @@ class LLMGateway:
                     "max_output_tokens": int(def_row[19] or 16384),
                     "cost_input_per_1k": float(def_row[20] or 0),
                     "cost_output_per_1k": float(def_row[21] or 0),
+                    "base_url": def_row[22],
                 }
 
         raise AIModelNotFoundException("No active AI model configured in database.")
@@ -838,7 +918,12 @@ class LLMGateway:
                 # A route fallback is still an external egress: it must pass
                 # the same kill switches, provider allowlist and data-region
                 # policy as the primary model.
-                await self._db(self._assert_egress, fallback_info, tenant_id=tenant)
+                await self._db(
+                    self._assert_egress,
+                    fallback_info,
+                    tenant_id=tenant,
+                    data_classification=data_classification,
+                )
                 if not self._fallback_is_compatible(
                     target_info,
                     fallback_info,
@@ -869,6 +954,8 @@ class LLMGateway:
                 provider_no_training_confirmed=bool(target_info.get("no_training_confirmed")),
                 provider_retention_days=target_info.get("retention_days"),
                 provider_data_processing_agreement_ref=target_info.get("data_processing_agreement_ref"),
+                provider_base_url=target_info.get("base_url"),
+                provider_agreement_reviewed_at=target_info.get("agreement_reviewed_at"),
                 workspace_id=workspace_id,
                 site_id=site_id,
                 department=department,
@@ -930,6 +1017,19 @@ class LLMGateway:
             data_classification=effective_classification,
         ):
             fallback_model_id = None
+        elif fallback_model_id and fallback_info:
+            try:
+                await self._db(
+                    self._assert_egress,
+                    fallback_info,
+                    tenant_id=tenant,
+                    data_classification=effective_classification,
+                )
+            except AIException:
+                # An ineligible fallback does not prevent the primary model
+                # from serving; it must remain unavailable if primary transport
+                # later fails.
+                fallback_model_id = None
 
         await self._db(self._log_security_audit,
             request_id=request_id,
@@ -1024,6 +1124,7 @@ class LLMGateway:
         tenant = prepared.tenant
         task = prepared.task
         secure_payload = prepared.secure_payload
+        effective_classification = prepared.effective_classification
         processed_messages = secure_payload.messages
         processed_tools = secure_payload.tools
         provider_user_id = secure_payload.user_id
@@ -1032,7 +1133,12 @@ class LLMGateway:
         async def _attempt_call(m_id: str) -> Dict[str, Any]:
             model_info = await self._db(self._get_model_details, m_id)
             await self._db(self._authorize_model, model_info, tenant_id=tenant, user_id=user_id, roles=roles)
-            await self._db(self._assert_egress, model_info, tenant_id=tenant)
+            await self._db(
+                self._assert_egress,
+                model_info,
+                tenant_id=tenant,
+                data_classification=effective_classification,
+            )
             if await self._db(self._budget_exceeded, provider_id=model_info["provider_id"], model_id=model_info["id"]):
                 raise AIBudgetExceededException()
             provider_inst = await self._db(self._get_provider_instance, model_info["provider_id"])
@@ -1091,6 +1197,7 @@ class LLMGateway:
                         res["model_id"] = model_info["id"]
                         return res
                     except AIException as exc:
+                        self._clear_exception_context(exc)
                         last_err = exc
                         if isinstance(exc, (AICircuitOpenException, AIQuotaExceededException, AIBudgetExceededException)):
                             break
@@ -1171,6 +1278,7 @@ class LLMGateway:
             logger.warning("Primary AI model failed for scene=%s code=%s", sanitize_log_text(scene, limit=64), sanitize_log_text(getattr(primary_exc, "code", "AI_INTERNAL_ERROR"), limit=64))
 
             if isinstance(primary_exc, AISecurityBlockedException):
+                self._clear_exception_context(primary_exc)
                 primary_exc.request_id = request_id
                 raise primary_exc
 
@@ -1274,6 +1382,7 @@ class LLMGateway:
                 })
 
             if isinstance(primary_exc, AIException):
+                self._clear_exception_context(primary_exc)
                 primary_exc.request_id = request_id
                 raise primary_exc
             raise AIException(code=err_code, message=err_msg, request_id=request_id)
@@ -1442,7 +1551,12 @@ class LLMGateway:
 
         async def _stream_candidate(candidate_info: Dict[str, Any]):
             tracker.update({"model_id": candidate_info.get("id"), "provider_id": None, "usage": None})
-            await self._db(self._assert_egress, candidate_info, tenant_id=tenant)
+            await self._db(
+                self._assert_egress,
+                candidate_info,
+                tenant_id=tenant,
+                data_classification=effective_classification,
+            )
             if await self._db(self._budget_exceeded, provider_id=candidate_info["provider_id"], model_id=candidate_info["id"]):
                 raise AIBudgetExceededException()
             provider_inst = await self._db(self._get_provider_instance, candidate_info["provider_id"])
@@ -1513,6 +1627,7 @@ class LLMGateway:
                         ai_limits.record_success(candidate_info["provider_id"])
                         return
                     except AIException as exc:
+                        self._clear_exception_context(exc)
                         if isinstance(exc, (AICircuitOpenException, AIQuotaExceededException, AIBudgetExceededException)):
                             raise
                         if isinstance(exc, (AIAuthFailedException, AIInvalidRequestException, AIModelNotFoundException, AIOutputTruncatedException)):
@@ -1527,7 +1642,7 @@ class LLMGateway:
                         delay = None if emitted else self._retry_delay(attempt, max_retries, None)
                         if delay is None:
                             ai_limits.record_failure(circuit_provider)
-                            raise AINetworkException("Unexpected streaming provider error") from exc
+                            raise AINetworkException("Unexpected streaming provider error") from None
                         await asyncio.sleep(delay)
                         continue
             finally:
@@ -1610,6 +1725,8 @@ class LLMGateway:
                 )
                 if route_meta is not None:
                     route_meta.update({"status": "success", "security_result": str(secure_payload.action.value)})
+                if isinstance(exc, AIException):
+                    self._clear_exception_context(exc)
                 raise exc
             if fallback_model_id and not full_content and not isinstance(exc, AISecurityBlockedException):
                 ai_metrics.fallback_event(
@@ -1677,6 +1794,8 @@ class LLMGateway:
             )
             if route_meta is not None:
                 route_meta.update({"status": "error", "security_result": str(secure_payload.action.value), "latency_ms": latency_ms, "input_tokens": 0, "output_tokens": 0})
+            if isinstance(exc, AIException):
+                self._clear_exception_context(exc)
             raise exc
 
 

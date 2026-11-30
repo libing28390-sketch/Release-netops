@@ -23,6 +23,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from ai.services.copilot_scope import is_restricted
 from core.config import settings
 from database.core import get_db_connection
 
@@ -132,7 +133,7 @@ def is_cacheable_query(
         return False
     if str(intent or "").strip().lower() not in _CACHEABLE_INTENTS:
         return False
-    if has_history or web_search:
+    if has_history or web_search or is_restricted():
         return False
     norm = _normalize_query(query)
     if len(norm) < 4 or len(norm) > 240:

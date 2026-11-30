@@ -134,7 +134,7 @@ describe('roomSerialization', () => {
       const rack2Mat = (group.children[2] as THREE.Mesh).material as THREE.MeshStandardMaterial;
       expect(rack0Mat.color.getHexString()).not.toBe(rack2Mat.color.getHexString());
 
-      const jsonObj = group.toJSON();
+      const jsonObj = group.toJSON() as { object?: unknown; geometries?: unknown[] };
       expect(jsonObj.object).toBeDefined();
       expect(jsonObj.geometries.length).toBeGreaterThanOrEqual(1);
     } finally {

@@ -96,6 +96,8 @@ describe('ProviderManagementTab browser key paths', () => {
 
     await user.click(screen.getByRole('button', { name: '添加 Provider' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText(/PUBLIC 流量可留空或不完整保存/)).toBeTruthy();
+    expect(screen.getByLabelText('协议审核日期')).toHaveProperty('type', 'date');
     expect(screen.queryByText('云端供应商证明（内部数据必填）')).toBeNull();
     expect(screen.queryByText('供应商无训练条款已核验')).toBeNull();
     expect(screen.queryByText('协议 / DPA 编号')).toBeNull();
@@ -111,11 +113,36 @@ describe('ProviderManagementTab browser key paths', () => {
     await user.selectOptions(screen.getByLabelText('允许数据分类'), 'INTERNAL');
     await user.click(screen.getByRole('button', { name: '确认添加' }));
     await waitFor(() => expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ name: '备用 OpenAI', api_key: 'sk-test-only', data_region: 'global', allowed_data_classification: 'INTERNAL' })));
-    expect(createProvider.mock.calls[0][0]).not.toHaveProperty('no_training_confirmed');
-    expect(createProvider.mock.calls[0][0]).not.toHaveProperty('retention_days');
-    expect(createProvider.mock.calls[0][0]).not.toHaveProperty('data_processing_agreement_ref');
+    expect(createProvider.mock.calls[0][0]).toMatchObject({
+      no_training_confirmed: false,
+      retention_days: null,
+      data_processing_agreement_ref: '',
+      agreement_reviewed_at: null,
+    });
     expect(createProvider.mock.calls[0][0]).not.toHaveProperty('approved_endpoint_patterns');
   }, 20_000);
+
+  it('saves incomplete compliance evidence for PUBLIC traffic', async () => {
+    const user = userEvent.setup();
+    render(<ProviderManagementTab />);
+    await user.click(await screen.findByRole('button', { name: '添加 Provider' }));
+
+    await user.type(screen.getByLabelText('Provider 名称'), 'PUBLIC Provider');
+    await user.type(screen.getByLabelText('API Key'), 'sk-public-test');
+    expect(screen.getByLabelText('数据留存天数 (天)').getAttribute('min')).toBe('0');
+    expect(screen.getByLabelText('数据留存天数 (天)').getAttribute('max')).toBe('3650');
+    await user.type(screen.getByLabelText('协议审核日期'), '2026-11-28');
+    await user.click(screen.getByRole('button', { name: '确认添加' }));
+
+    await waitFor(() => expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'PUBLIC Provider',
+      allowed_data_classification: 'PUBLIC',
+      no_training_confirmed: false,
+      retention_days: null,
+      data_processing_agreement_ref: '',
+      agreement_reviewed_at: '2026-11-28',
+    })));
+  });
 
   it('groups presets and saves the selected supplier with its shared protocol', async () => {
     const user = userEvent.setup();
@@ -336,6 +363,7 @@ describe('ProviderManagementTab browser key paths', () => {
     no_training_confirmed: true,
     retention_days: 30,
     data_processing_agreement_ref: 'DPA-2026-001',
+    agreement_reviewed_at: '2026-09-12T00:00:00Z',
     approved_endpoint_patterns: ['https://api.deepseek.com'],
   };
 
@@ -350,16 +378,36 @@ describe('ProviderManagementTab browser key paths', () => {
     });
   };
 
-  it('sends emptied proxy, tags and DPA so the server clears them', async () => {
+  it('sends an edited agreement review date', async () => {
     mockSingleProvider(compliantProvider);
     const user = userEvent.setup();
     render(<ProviderManagementTab />);
     await screen.findAllByText('DeepSeek 主供应商');
     await user.click(screen.getAllByRole('button', { name: '编辑 DeepSeek 主供应商' })[0]);
 
+    const reviewedAt = screen.getByLabelText('协议审核日期');
+    expect(reviewedAt).toHaveProperty('value', '2026-09-12');
+    await user.clear(reviewedAt);
+    await user.type(reviewedAt, '2026-11-29');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => expect(updateProvider).toHaveBeenCalledWith(provider.id, expect.objectContaining({
+      agreement_reviewed_at: '2026-11-29',
+    })));
+  });
+
+  it('sends emptied proxy, tags and DPA so the server clears them', async () => {
+    mockSingleProvider(compliantProvider);
+    const user = userEvent.setup();
+    render(<ProviderManagementTab />);
+    await screen.findAllByText('DeepSeek 主供应商');
+    await user.click(screen.getAllByRole('button', { name: '编辑 DeepSeek 主供应商' })[0]);
+    expect(screen.getByLabelText('协议审核日期')).toHaveProperty('value', '2026-09-12');
+
     await user.clear(screen.getByLabelText('代理地址 (可选)'));
     await user.clear(screen.getByLabelText('标签 (逗号分隔)'));
     await user.clear(screen.getByLabelText('DPA 协议编号/链接'));
+    await user.clear(screen.getByLabelText('协议审核日期'));
     await user.click(screen.getByLabelText(/Zero-Training/));
     await user.click(screen.getByRole('button', { name: '保存修改' }));
 
@@ -370,6 +418,7 @@ describe('ProviderManagementTab browser key paths', () => {
     expect(payload.data_processing_agreement_ref).toBe('');
     expect(payload.no_training_confirmed).toBe(false);
     expect(payload.retention_days).toBe(30);
+    expect(payload.agreement_reviewed_at).toBeNull();
     expect(payload.api_key).toBeUndefined();
     // The allowlist was not touched, so it is not sent.
     expect(payload).not.toHaveProperty('approved_endpoint_patterns');

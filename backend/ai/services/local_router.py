@@ -356,6 +356,12 @@ def _should_use_agentic_llm_track(msg_clean: str, lower: str) -> bool:
     return False
 
 
+def requires_reasoning_track(message: str) -> bool:
+    """Whether the message asks for causal reasoning that needs an LLM pass."""
+    lower = " ".join(str(message or "").strip().split()).lower()
+    return bool(lower and any(marker in lower for marker in _REASONING_ESCALATION_MARKERS))
+
+
 def resolve_local_intent(
     message: str,
     history: Optional[List[Dict[str, str]]] = None,
@@ -385,7 +391,7 @@ def resolve_local_intent(
     # (deterministic troubleshooting intent skips external intent_parser LLM call
     # and prevents asset_analysis hijacking while keeping network scope & local facts).
     if not msg_clean.startswith("/"):
-        if any(m in lower for m in _REASONING_ESCALATION_MARKERS):
+        if requires_reasoning_track(msg_clean):
             return {
                 "intent": "troubleshooting",
                 "filters": {},

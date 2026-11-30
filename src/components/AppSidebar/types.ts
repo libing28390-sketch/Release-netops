@@ -26,6 +26,8 @@ export interface NavChild {
   activeMatch?: string;
   /** If set, only users with this role (or higher) can see this item */
   requiredRole?: string;
+  /** If set, the navigation item requires this AI permission. */
+  requiredPermission?: string;
   /** Optional nested navigation items rendered below this item */
   children?: NavChild[];
 }

@@ -1120,7 +1120,15 @@ class RAGRetriever:
         if provider is None:
             return {"vector": [], "error_code": "SEMANTIC_PROVIDER_DISABLED"}
         try:
-            vector = list(provider.embed_query(str(request.query or "")) or [])
+            if str(getattr(provider, "mode", "") or "").lower() == "external":
+                vector = list(provider.embed_query(
+                    str(request.query or ""),
+                    tenant_id=request.tenant_id,
+                    task_id="rag-semantic-query",
+                    user_id=request.user_id,
+                ) or [])
+            else:
+                vector = list(provider.embed_query(str(request.query or "")) or [])
         except Exception:
             return {"vector": [], "error_code": "SEMANTIC_QUERY_EMBEDDING_UNAVAILABLE"}
         return {
@@ -1980,7 +1988,14 @@ class RAGRetriever:
                 f"{item.get('document_name') or ''} {item.get('section') or ''}\n{item.get('content') or ''}"
                 for item in final_results
             ]
-            reranked = rerank_documents(request.query, passages, top_n=len(final_results))
+            reranked = rerank_documents(
+                request.query,
+                passages,
+                top_n=len(final_results),
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                task_id="rag-semantic-rerank",
+            )
             if reranked:
                 ordered = []
                 seen_idx = set()
@@ -1998,7 +2013,7 @@ class RAGRetriever:
                 reranker_debug = {
                     "stage": "applied",
                     "provider": "db_openai_compatible",
-                    "model": "BAAI/bge-reranker-v2-m3",
+                    "model": str(os.environ.get("AI_RERANKER_MODEL") or "BAAI/bge-reranker-v2-m3"),
                     "reranked_count": len(final_results),
                     "top_score": round(float(reranked[0]["relevance_score"]), 4),
                 }

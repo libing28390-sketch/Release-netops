@@ -147,6 +147,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 limits=httpx.Limits(max_connections=max_connections, max_keepalive_connections=min(20, max_connections)),
                 proxy=self.proxy_url or None,
                 follow_redirects=False,
+                trust_env=False,
             )
             clients[key] = client
         return client
@@ -270,12 +271,15 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     # it before returning a response to an API/UI caller.
                     "raw": data,
                 }
-        except httpx.TimeoutException as exc:
-            raise AIProviderTimeoutException("AI provider request timed out") from exc
+        except httpx.TimeoutException:
+            # Transport exceptions may include the configured proxy URL.
+            raise AIProviderTimeoutException("AI provider request timed out") from None
         except (AIAuthFailedException, AIInvalidRequestException, AIModelNotFoundException, AIRateLimitException, AINetworkException, AIInvalidResponseException, AIOutputTruncatedException, AIProviderTimeoutException):
             raise
-        except Exception as exc:
-            raise AINetworkException("Network error calling AI provider") from exc
+        except Exception:
+            # Never chain HTTPX errors here: their text can include proxy
+            # userinfo supplied in the Provider configuration.
+            raise AINetworkException("Network error calling AI provider") from None
 
     async def chat_stream(
         self,
@@ -389,11 +393,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                                 yield str(content)
         except (AIAuthFailedException, AIInvalidRequestException, AIModelNotFoundException, AIRateLimitException, AINetworkException, AIInvalidResponseException, AIOutputTruncatedException, AIProviderTimeoutException):
             raise
-        except httpx.TimeoutException as exc:
-            raise AIProviderTimeoutException("AI provider stream timed out") from exc
+        except httpx.TimeoutException:
+            raise AIProviderTimeoutException("AI provider stream timed out") from None
         except Exception as exc:
             logger.error("AI provider stream failed provider=%s error=%s", self.name, type(exc).__name__)
-            raise AINetworkException("Streaming error calling AI provider") from exc
+            raise AINetworkException("Streaming error calling AI provider") from None
 
     async def test_connection(self, test_model: Optional[str] = None) -> Dict[str, Any]:
         start_time = time.perf_counter()

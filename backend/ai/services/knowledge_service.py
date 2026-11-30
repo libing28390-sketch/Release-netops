@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 def _json_db_value(value: Dict[str, Any]) -> Any:
     """Adapt a metadata mapping to PostgreSQL JSONB."""
     return Json(value, dumps=lambda item: json.dumps(item, ensure_ascii=False))
-from ai.services.rag_policy import parse_acl
+from ai.services.rag_policy import document_is_visible, parse_acl
 from ai.services.retrieval_contract import retrieval_cache
 
 
@@ -732,6 +732,9 @@ class KnowledgeService:
         page_size: int = 20,
         sort_by: str = "created_at",
         sort_order: str = "desc",
+        acl_user_id: Optional[str] = None,
+        acl_roles: Optional[List[str]] = None,
+        acl_site_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """List document summaries with semantic server-side filtering.
 
@@ -744,6 +747,9 @@ class KnowledgeService:
         """
         safe_page_size = min(max(int(page_size or 20), 1), 100)
         requested_page = max(int(page or 1), 1)
+        enforce_document_acl = (
+            acl_user_id is not None or acl_roles is not None or acl_site_ids is not None
+        )
         sort_columns = {
             "created_at": "d.created_at",
             "name": "d.name",
@@ -850,11 +856,12 @@ class KnowledgeService:
                 params.extend([search_pattern] * len(search_clauses))
 
             where_sql = " AND ".join(where)
-            cursor.execute(f"SELECT COUNT(*) FROM ai_document d WHERE {where_sql}", params)
-            total = int((cursor.fetchone() or [0])[0] or 0)
-            total_pages = max(1, (total + safe_page_size - 1) // safe_page_size)
-            current_page = min(requested_page, total_pages)
-            offset = (current_page - 1) * safe_page_size
+            if not enforce_document_acl:
+                cursor.execute(f"SELECT COUNT(*) FROM ai_document d WHERE {where_sql}", params)
+                total = int((cursor.fetchone() or [0])[0] or 0)
+                total_pages = max(1, (total + safe_page_size - 1) // safe_page_size)
+                current_page = min(requested_page, total_pages)
+                offset = (current_page - 1) * safe_page_size
 
             query = (
                 "SELECT d.id, d.knowledge_base_id, d.name, d.source, d.vendor, d.platform, "
@@ -865,10 +872,30 @@ class KnowledgeService:
                 f"WHERE {where_sql} "
                 "GROUP BY d.id, d.knowledge_base_id, d.name, d.source, d.vendor, d.platform, "
                 "d.status, d.knowledge_source_type, d.tenant_id, d.acl_json, d.source_trust_level, d.created_at "
-                f"ORDER BY {sort_column} {sort_direction}, d.id ASC LIMIT ? OFFSET ?"
+                f"ORDER BY {sort_column} {sort_direction}, d.id ASC"
             )
-            cursor.execute(query, [*params, safe_page_size, offset])
+            if not enforce_document_acl:
+                query += " LIMIT ? OFFSET ?"
+                query_params = [*params, safe_page_size, offset]
+            else:
+                query_params = params
+            cursor.execute(query, query_params)
             rows = cursor.fetchall()
+            if enforce_document_acl:
+                rows = [
+                    row for row in rows
+                    if document_is_visible(
+                        {"acl_json": row[9]},
+                        user_id=acl_user_id,
+                        roles=acl_roles or [],
+                        site_ids=acl_site_ids or [],
+                    )
+                ]
+                total = len(rows)
+                total_pages = max(1, (total + safe_page_size - 1) // safe_page_size)
+                current_page = min(requested_page, total_pages)
+                offset = (current_page - 1) * safe_page_size
+                rows = rows[offset : offset + safe_page_size]
 
             semantic_lookup: Dict[str, Dict[str, Any]] = {}
             semantic_fields = (
@@ -950,8 +977,14 @@ class KnowledgeService:
         product_family: Optional[str] = None,
         product_series: Optional[str] = None,
         metadata_governance_status: str = "",
+        acl_user_id: Optional[str] = None,
+        acl_roles: Optional[List[str]] = None,
+        acl_site_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Return bounded Vendor/Family/Series browse facets without bodies."""
+        enforce_document_acl = (
+            acl_user_id is not None or acl_roles is not None or acl_site_ids is not None
+        )
         with get_db_connection() as conn:
             cursor = conn.cursor()
             document_columns = self._table_columns(cursor, "ai_document")
@@ -1018,25 +1051,58 @@ class KnowledgeService:
                 f"({incomplete_classification}) OR "
                 "UPPER(TRIM(COALESCE(d.vendor, ''))) = 'ALL'"
             )
-            cursor.execute(
-                "SELECT COUNT(*) FROM ai_document d WHERE "
-                + " AND ".join([*where, f"({incomplete_classification})"]),
-                params,
-            )
-            unknown_count = int((cursor.fetchone() or [0])[0] or 0)
-            cursor.execute(
-                "SELECT d.vendor, d.product_family, d.product_series, COUNT(*) "
-                "FROM ai_document d WHERE " + " AND ".join(where) +
-                " GROUP BY d.vendor, d.product_family, d.product_series "
-                "ORDER BY LOWER(COALESCE(d.vendor, '')), LOWER(COALESCE(d.product_family, '')), LOWER(COALESCE(d.product_series, '')) "
-                "LIMIT 500",
-                params,
-            )
+            if enforce_document_acl:
+                cursor.execute(
+                    "SELECT d.acl_json, d.vendor, d.product_family, d.product_series "
+                    "FROM ai_document d WHERE " + " AND ".join(where),
+                    params,
+                )
+                visible_groups: Dict[tuple[Any, Any, Any], int] = {}
+                unknown_count = 0
+                for acl_json, row_vendor, family, row_series in cursor.fetchall():
+                    if not document_is_visible(
+                        {"acl_json": acl_json},
+                        user_id=acl_user_id,
+                        roles=acl_roles or [],
+                        site_ids=acl_site_ids or [],
+                    ):
+                        continue
+                    values = (row_vendor, family, row_series)
+                    normalized = [str(value or "").strip().upper() for value in values]
+                    if (
+                        any(not value or value == "UNKNOWN" for value in normalized)
+                        or normalized[0] == "ALL"
+                    ):
+                        unknown_count += 1
+                    visible_groups[values] = visible_groups.get(values, 0) + 1
+                facet_rows = [
+                    (*values, count)
+                    for values, count in sorted(
+                        visible_groups.items(),
+                        key=lambda item: tuple(str(value or "").lower() for value in item[0]),
+                    )[:500]
+                ]
+            else:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM ai_document d WHERE "
+                    + " AND ".join([*where, f"({incomplete_classification})"]),
+                    params,
+                )
+                unknown_count = int((cursor.fetchone() or [0])[0] or 0)
+                cursor.execute(
+                    "SELECT d.vendor, d.product_family, d.product_series, COUNT(*) "
+                    "FROM ai_document d WHERE " + " AND ".join(where) +
+                    " GROUP BY d.vendor, d.product_family, d.product_series "
+                    "ORDER BY LOWER(COALESCE(d.vendor, '')), LOWER(COALESCE(d.product_family, '')), LOWER(COALESCE(d.product_series, '')) "
+                    "LIMIT 500",
+                    params,
+                )
+                facet_rows = cursor.fetchall()
             vendors: Dict[str, int] = {}
             families: Dict[str, int] = {}
             series: Dict[str, int] = {}
 
-            for vendor, family, product_series, count in cursor.fetchall():
+            for vendor, family, product_series, count in facet_rows:
                 count_value = int(count or 0)
                 vendor_value = normalize_facet_value(vendor)
                 family_value = normalize_facet_value(family)
@@ -1067,6 +1133,9 @@ class KnowledgeService:
         tenant_id: str | None = None,
         *,
         include_inactive: bool = False,
+        acl_user_id: Optional[str] = None,
+        acl_roles: Optional[List[str]] = None,
+        acl_site_ids: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Return one document's on-demand body, provenance and ordered chunks.
 
@@ -1104,6 +1173,16 @@ class KnowledgeService:
                 return None
 
             row_values = dict(zip(base_columns + selected_optional, row))
+            enforce_document_acl = (
+                acl_user_id is not None or acl_roles is not None or acl_site_ids is not None
+            )
+            if enforce_document_acl and not document_is_visible(
+                {"acl_json": row_values.get("acl_json")},
+                user_id=acl_user_id,
+                roles=acl_roles or [],
+                site_ids=acl_site_ids or [],
+            ):
+                return None
             metadata_value: Dict[str, Any] = {}
             raw_metadata = row_values.get("metadata_json")
             if isinstance(raw_metadata, dict):
@@ -1440,22 +1519,52 @@ class KnowledgeService:
             "reference_scope": "ai_document_revision",
         }
 
-    def get_document_action_impact(self, *, doc_id: str, tenant_id: str | None = None) -> Dict[str, Any]:
+    def get_document_action_impact(
+        self,
+        *,
+        doc_id: str,
+        tenant_id: str | None = None,
+        acl_user_id: Optional[str] = None,
+        acl_roles: Optional[List[str]] = None,
+        acl_site_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         """Return a safe, read-only impact/recovery preview before confirmation."""
         doc_id = self._safe_action_text(doc_id, field="document_id", maximum=256, required=True)
         del tenant_id
+        enforce_document_acl = (
+            acl_user_id is not None or acl_roles is not None or acl_site_ids is not None
+        )
         with get_db_connection() as conn:
             cursor = conn.cursor()
+            document_columns = self._table_columns(cursor, "ai_document")
+            if enforce_document_acl and "acl_json" not in document_columns:
+                # Older/reduced schemas cannot prove an ACL decision. Preserve
+                # the legacy administrative preview path, but never serve a
+                # scoped caller from a schema that cannot express document ACLs.
+                raise KnowledgeDocumentActionError(
+                    "KNOWLEDGE_DOCUMENT_NOT_FOUND",
+                    "document was not found",
+                    status_code=404,
+                )
+            acl_column = "acl_json" if "acl_json" in document_columns else "NULL AS acl_json"
             row = cursor.execute(
-                "SELECT id, name, status, tenant_id, document_id FROM ai_document "
+                f"SELECT id, name, status, tenant_id, document_id, {acl_column} FROM ai_document "
                 "WHERE id = ?",
                 (doc_id,),
             ).fetchone()
             if not row:
                 raise KnowledgeDocumentActionError("KNOWLEDGE_DOCUMENT_NOT_FOUND", "document was not found", status_code=404)
             row_values = dict(row) if hasattr(row, "keys") else {
-                "id": row[0], "name": row[1], "status": row[2], "tenant_id": row[3], "document_id": row[4],
+                "id": row[0], "name": row[1], "status": row[2], "tenant_id": row[3],
+                "document_id": row[4], "acl_json": row[5],
             }
+            if enforce_document_acl and not document_is_visible(
+                {"acl_json": row_values.get("acl_json")},
+                user_id=acl_user_id,
+                roles=acl_roles or [],
+                site_ids=acl_site_ids or [],
+            ):
+                raise KnowledgeDocumentActionError("KNOWLEDGE_DOCUMENT_NOT_FOUND", "document was not found", status_code=404)
             impact = self._document_action_impact(cursor, row_values)
             return {
                 "document_id": doc_id,

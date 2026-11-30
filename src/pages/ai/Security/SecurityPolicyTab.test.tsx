@@ -106,6 +106,56 @@ describe('SecurityPolicyTab browser key paths', () => {
     expect(screen.getByText('尚未运行检查')).toBeTruthy();
   });
 
+  it('shows deployment allowlist counts and fail-closed status without raw endpoint or proxy values', async () => {
+    getPolicy.mockResolvedValueOnce({
+      ...policy,
+      deployment: {
+        provider_type_allowlist_count: 4,
+        provider_endpoint_allowlist_configured: false,
+        provider_endpoint_allowlist_count: 0,
+        outbound_web_proxy_configured: true,
+        provider_endpoint_hosts: ['must-not-render.example.internal'],
+        outbound_web_proxy_url: 'https://proxy-user:proxy-secret@proxy.example.internal',
+      },
+    } as any);
+    const user = userEvent.setup();
+    const { container } = render(<SecurityPolicyTab />);
+
+    const runtime = await screen.findByLabelText('部署运行配置');
+    expect(runtime.textContent).toContain('4 项');
+    expect(runtime.textContent).toContain('0 条规则');
+    expect(within(runtime).getByText('已配置')).toBeTruthy();
+    expect(within(runtime).getByText('直连按各 Provider 的端点规则检查。')).toBeTruthy();
+    expect(container.textContent).not.toContain('must-not-render.example.internal');
+    expect(container.textContent).not.toContain('proxy-user');
+    expect(container.textContent).not.toContain('proxy-secret');
+
+    await user.click(screen.getByRole('switch', { name: '切换外部 AI 出口' }));
+    await waitFor(() => expect(updatePolicy).toHaveBeenCalledWith(expect.objectContaining({ external_ai_enabled: true })));
+    expect(updatePolicy.mock.calls[0]?.[0]).not.toHaveProperty('deployment');
+    expect(await within(screen.getByLabelText('部署运行配置')).findByText('直连按各 Provider 的端点规则检查。')).toBeTruthy();
+  });
+
+  it('shows configured endpoint allowlist state and an unconfigured web proxy', async () => {
+    getPolicy.mockResolvedValueOnce({
+      ...policy,
+      deployment: {
+        provider_type_allowlist_count: 2,
+        provider_endpoint_allowlist_configured: true,
+        provider_endpoint_allowlist_count: 3,
+        outbound_web_proxy_configured: false,
+      },
+    } as any);
+    render(<SecurityPolicyTab />);
+
+    const runtime = await screen.findByLabelText('部署运行配置');
+    expect(runtime.textContent).toContain('2 项');
+    expect(runtime.textContent).toContain('3 条规则');
+    expect(within(runtime).getByText('已配置')).toBeTruthy();
+    expect(within(runtime).getByText('未配置')).toBeTruthy();
+    expect(within(runtime).queryByText('直连按各 Provider 的端点规则检查。')).toBeNull();
+  });
+
   it('shows incident severity and status as badges and resolves an open incident', async () => {
     const user = userEvent.setup();
     getIncidents.mockResolvedValue({

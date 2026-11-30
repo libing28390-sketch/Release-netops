@@ -12,6 +12,10 @@ Ciphertext formats
     the next read through the gateway or by
     ``scripts/ai_provider_key_reencrypt.py``.
 
+Provider proxy URLs use ``aip:v1:<kid>:<base64(nonce || ciphertext || tag)>``.
+They share the configured master keys but use an independent HKDF domain and
+bind the provider id as AES-GCM associated data.
+
 Master keys
 -----------
 ``AI_PROVIDER_KEY_ENCRYPTION_KEYS``  ``kid:secret[,kid:secret...]``; several
@@ -48,8 +52,10 @@ except ImportError:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 PREFIX_V2 = "aik:v2:"
+PROXY_PREFIX_V1 = "aip:v1:"
 DERIVED_KID = "c1"
 _HKDF_SALT = b"nexora-ai-provider-key-v2"
+_PROXY_HKDF_SALT = b"nexora-ai-provider-proxy-v1"
 _NONCE_LEN = 12
 _PLACEHOLDERS = {"change-me-to-a-random-secret", "supersecret", "nexora-ai-default-key"}
 
@@ -65,6 +71,17 @@ class ProviderKeyDecryptError(RuntimeError):
     def __init__(self, reason: str, kid: str | None = None) -> None:
         super().__init__(f"AI provider key decryption failed ({reason})")
         self.code = "AI_KEY_DECRYPT_FAILED"
+        self.reason = reason
+        self.kid = kid
+
+
+class ProviderProxyDecryptError(RuntimeError):
+    """A stored provider proxy URL exists but cannot be decrypted."""
+
+    code = "AI_PROVIDER_PROXY_DECRYPT_FAILED"
+
+    def __init__(self, reason: str, kid: str | None = None) -> None:
+        super().__init__("AI provider proxy decryption failed")
         self.reason = reason
         self.kid = kid
 
@@ -108,6 +125,18 @@ def _derive(kid: str) -> bytes:
     if master is None:
         raise ProviderKeyDecryptError("unknown_kid", kid)
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=_HKDF_SALT, info=b"ai-provider-key:" + kid.encode("ascii")).derive(master)
+
+
+def _derive_proxy_url_key(kid: str) -> bytes:
+    master = _master_keys().get(kid)
+    if master is None:
+        raise ProviderProxyDecryptError("unknown_kid", kid)
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_PROXY_HKDF_SALT,
+        info=b"ai-provider-proxy-url:" + kid.encode("ascii"),
+    ).derive(master)
 
 
 def _legacy_key() -> bytes:
@@ -177,6 +206,74 @@ def decrypt_api_key(token: Optional[str], *, provider_id: str) -> Optional[str]:
         logger.error("AI provider key decrypt failed kid=legacy code=AI_KEY_DECRYPT_FAILED")
         raise ProviderKeyDecryptError("legacy_invalid") from exc
     return plain.decode("utf-8")
+
+
+def encrypt_provider_proxy_url(plaintext: Optional[str], *, provider_id: str) -> Optional[str]:
+    """Encrypt a complete proxy URL, bound to its provider row."""
+    if not plaintext:
+        return None
+    if not _HAS_CRYPTOGRAPHY:
+        raise RuntimeError("cryptography with AES-GCM is required to encrypt AI provider proxy URLs")
+    if not provider_id:
+        raise ValueError("provider_id is required to encrypt a provider proxy URL")
+    require_configured_master_key()
+    kid = current_kid()
+    nonce = os.urandom(_NONCE_LEN)
+    ciphertext = AESGCM(_derive_proxy_url_key(kid)).encrypt(
+        nonce,
+        str(plaintext).encode("utf-8"),
+        str(provider_id).encode("utf-8"),
+    )
+    return f"{PROXY_PREFIX_V1}{kid}:{base64.b64encode(nonce + ciphertext).decode('ascii')}"
+
+
+def decrypt_provider_proxy_url(token: Optional[str], *, provider_id: str) -> Optional[str]:
+    """Decrypt a provider-bound proxy URL ciphertext; never treats plaintext as ciphertext."""
+    if not token:
+        return None
+    if not _HAS_CRYPTOGRAPHY:
+        raise ProviderProxyDecryptError("cryptography_unavailable")
+    text = str(token)
+    if not text.startswith(PROXY_PREFIX_V1):
+        raise ProviderProxyDecryptError("malformed")
+    try:
+        kid, payload = text[len(PROXY_PREFIX_V1):].split(":", 1)
+        if not kid or any(not char.isascii() or not (char.isalnum() or char in "-_") for char in kid):
+            raise ProviderProxyDecryptError("malformed")
+        raw = base64.b64decode(payload.encode("ascii"), validate=True)
+        if len(raw) < _NONCE_LEN + 16:
+            raise ValueError("truncated ciphertext")
+        plain = AESGCM(_derive_proxy_url_key(kid)).decrypt(
+            raw[:_NONCE_LEN],
+            raw[_NONCE_LEN:],
+            str(provider_id).encode("utf-8"),
+        )
+    except ProviderProxyDecryptError:
+        raise
+    except (ValueError, TypeError, InvalidTag) as exc:
+        logger.error("AI provider proxy URL decrypt failed code=AI_PROVIDER_PROXY_DECRYPT_FAILED")
+        raise ProviderProxyDecryptError("invalid_ciphertext") from exc
+    try:
+        return plain.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ProviderProxyDecryptError("invalid_plaintext") from exc
+
+
+def is_current_provider_proxy_format(token: Optional[str]) -> bool:
+    """Whether a proxy URL ciphertext uses the configured current key id."""
+    return bool(token) and str(token).startswith(f"{PROXY_PREFIX_V1}{current_kid()}:")
+
+
+def reencrypt_provider_proxy_url_if_needed(
+    token: Optional[str],
+    *,
+    provider_id: str,
+) -> tuple[Optional[str], bool]:
+    """Return ``(ciphertext, changed)`` after moving an old proxy key to current."""
+    if not token or is_current_provider_proxy_format(token):
+        return token, False
+    plaintext = decrypt_provider_proxy_url(token, provider_id=provider_id)
+    return encrypt_provider_proxy_url(plaintext, provider_id=provider_id), True
 
 
 def reencrypt_if_needed(token: Optional[str], *, provider_id: str) -> tuple[Optional[str], bool]:

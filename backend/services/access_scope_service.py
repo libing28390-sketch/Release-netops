@@ -18,7 +18,7 @@ VALID_ACTIONS = {
 
 def _get_authorized_target_user(conn, user_id: str, actor: dict | None, action: str) -> dict | None:
     row = conn.execute(
-        'SELECT id, username, tenant_id FROM users WHERE id = ?', (user_id,),
+        'SELECT id, username, tenant_id, scope_mode FROM users WHERE id = ?', (user_id,),
     ).fetchone()
     if not row:
         return None
@@ -55,6 +55,23 @@ def list_user_scopes(user_id: str, *, actor: dict | None = None) -> list[dict]:
                 item['actions'] = []
             result.append(item)
         return result
+    finally:
+        conn.close()
+
+
+def get_user_scope_context(user_id: str, *, actor: dict | None = None) -> dict:
+    """Return the authorized target identity fields needed to manage scopes."""
+    conn = get_db_connection()
+    try:
+        target = _get_authorized_target_user(conn, user_id, actor, 'manage_scopes')
+        if not target:
+            raise ValueError('User not found')
+        return {
+            'id': target['id'],
+            'username': target['username'],
+            'tenant_id': target.get('tenant_id') or '',
+            'scope_mode': target.get('scope_mode') or 'legacy',
+        }
     finally:
         conn.close()
 

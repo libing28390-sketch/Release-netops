@@ -5,6 +5,7 @@ FastAPI Router for AI Assistant Copilot, Natural Query, IP/MAC Location, and Kno
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
@@ -14,6 +15,7 @@ from ai.gateway.exceptions import AISecurityBlockedException
 from ai.security.classification import request_policy_findings
 from ai.security.gateway import ai_security_gateway
 from ai.security.permissions import require_ai_permission
+from ai.services import copilot_scope
 from ai.services.assistant import (
     _SSE_CONTEXT as _ASSISTANT_SSE_CONTEXT,
     _SSEEventContext as _AssistantSSEEventContext,
@@ -80,6 +82,7 @@ from api.knowledge_contracts import (
 from api.knowledge_response import DOCUMENT_SUMMARY_FIELDS, PaginationMeta, attach_pagination, project_summary_items
 
 router = APIRouter(prefix="/assistant", tags=["AI Copilot & Knowledge"])
+logger = logging.getLogger(__name__)
 
 
 _SECURITY_BLOCK_MESSAGE = "请求被安全策略拦截，未执行任何设备操作。请减少敏感内容后重试。"
@@ -103,6 +106,82 @@ def _security_block_result(*, request_id: str, code: str = "AI_SECURITY_SENSITIV
         "output_tokens": 0,
         "token_source": "local_zero",
         "fallback_used": False,
+    }
+
+
+def _knowledge_document_acl_context(user: dict[str, Any]) -> dict[str, Any]:
+    """Build the RAG document ACL principals from the actor's current asset scope.
+
+    Site-scoped ACLs must follow the same fresh ``asset:view`` scope used by
+    Copilot. User and role grants remain independent dimensions of the shared
+    ``document_is_visible`` policy. A failed site lookup contributes no sites.
+    """
+
+    user_id = str(user.get("id") or user.get("user_id") or "").strip()
+    roles: list[str] = []
+    role = str(user.get("role") or "").strip()
+    if role:
+        roles.append(role)
+    extra_roles = user.get("roles") or []
+    if isinstance(extra_roles, str):
+        extra_roles = [extra_roles]
+    elif not isinstance(extra_roles, (list, tuple, set)):
+        extra_roles = []
+    roles.extend(str(value).strip() for value in extra_roles if str(value).strip())
+    role_profile = str(user.get("role_profile") or "").strip()
+    if role_profile:
+        roles.append(role_profile)
+    roles = list(dict.fromkeys(roles))
+
+    site_ids: set[str] = set()
+    try:
+        scope = copilot_scope.resolve_scope(user)
+        if scope.site_ids is not None:
+            site_ids.update(str(site).strip() for site in scope.site_ids if str(site).strip())
+
+        # A global/tenant grant authorizes every site in that asset scope. A
+        # device-group grant authorizes the sites of the devices in that
+        # group, so resolve those site IDs from the current CMDB projection.
+        if scope.site_ids is None and scope.device_group_ids is None:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if scope.tenant_id:
+                clauses.append("COALESCE(s.tenant_id, 'tenant-default') = ?")
+                params.append(scope.tenant_id)
+            where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            from database.core import get_db_connection
+
+            with get_db_connection() as conn:
+                rows = conn.execute(
+                    "SELECT s.id FROM sites s" + where_sql + " ORDER BY s.id",
+                    tuple(params),
+                ).fetchall()
+            site_ids.update(str(row[0]).strip() for row in rows if row and row[0])
+        elif scope.device_group_ids:
+            from database.core import get_db_connection
+            from services.rack_scope_service import device_scope_predicate
+
+            scope_sql, scope_params = device_scope_predicate(scope, device_alias="d")
+            clauses = [f"({scope_sql})"] if scope_sql else []
+            params = list(scope_params)
+            if scope.tenant_id:
+                clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+                params.append(scope.tenant_id)
+            where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
+            with get_db_connection() as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT NULLIF(BTRIM(COALESCE(d.site_id, '')), '') "
+                    "FROM devices d" + where_sql + " ORDER BY 1",
+                    tuple(params),
+                ).fetchall()
+            site_ids.update(str(row[0]).strip() for row in rows if row and row[0])
+    except Exception as exc:
+        logger.warning("Knowledge document asset scope lookup failed: %s", type(exc).__name__)
+
+    return {
+        "acl_user_id": user_id,
+        "acl_roles": roles,
+        "acl_site_ids": sorted(site_ids),
     }
 
 
@@ -362,11 +441,13 @@ async def _enforce_copilot_quota(user_id: str) -> None:
         )
 
 @router.post("/chat")
-async def chat_assistant(req: ChatRequest, user=Depends(require_ai_permission("ai.assistant"))):
+async def chat_assistant(req: ChatRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     """AI Assistant Copilot Chat Endpoint."""
     user_id = user.get("username", "user")
     tenant_id = user.get("tenant_id") or "tenant-default"
     request_id = request_id_var.get("-")
+    scope = copilot_scope.resolve_scope(user)
+    scope_hash = copilot_scope.scope_fingerprint(scope)
     history = [item.model_dump() for item in req.history] if req.history else None
     pending_clarification: Optional[Dict[str, Any]] = None
     clarification_response = req.clarification.model_dump(exclude_none=True) if req.clarification else None
@@ -387,7 +468,13 @@ async def chat_assistant(req: ChatRequest, user=Depends(require_ai_permission("a
     await _enforce_copilot_quota(str(user_id))
     if req.conversation_id:
         try:
-            context = get_context(conversation_id=req.conversation_id, tenant_id=tenant_id, user_id=user_id)
+            context = get_context(
+                conversation_id=req.conversation_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                authorization_scope_hash=scope_hash,
+                hide_out_of_scope_assistant=copilot_scope.scope_is_restricted(scope),
+            )
             history = [{"role": item["role"], "content": item["content"]} for item in context["messages"]]
             pending_clarification = context.get("conversation", {}).get("pending_clarification")
             if not requested_model_id and context.get("conversation", {}).get("selected_model_id"):
@@ -410,20 +497,21 @@ async def chat_assistant(req: ChatRequest, user=Depends(require_ai_permission("a
             raise HTTPException(status_code=400, detail="message cannot be stored safely") from exc
 
     try:
-        result = await ai_assistant_service.chat(
-            req.message,
-            history=history,
-            user_id=user_id,
-            tenant_id=tenant_id,
-            roles=[str(user.get("role"))] if user.get("role") else [],
-            site_ids=user.get("site_ids") or [],
-            model_id=requested_model_id,
-            model_selection_source=model_selection_source,
-            context={**req.context.model_dump(exclude_none=True), **({"conversation_id": req.conversation_id} if req.conversation_id else {})},
-            request_id=request_id_var.get("-"),
-            pending_clarification=pending_clarification,
-            clarification_response=clarification_response,
-        )
+        with copilot_scope.use_scope(scope):
+            result = await ai_assistant_service.chat(
+                req.message,
+                history=history,
+                user_id=user_id,
+                tenant_id=tenant_id,
+                roles=[str(user.get("role"))] if user.get("role") else [],
+                site_ids=list(scope.site_ids) if scope.site_ids is not None else user.get("site_ids") or [],
+                model_id=requested_model_id,
+                model_selection_source=model_selection_source,
+                context={**req.context.model_dump(exclude_none=True), **({"conversation_id": req.conversation_id} if req.conversation_id else {})},
+                request_id=request_id_var.get("-"),
+                pending_clarification=pending_clarification,
+                clarification_response=clarification_response,
+            )
     except AISecurityBlockedException as exc:
         return _security_block_result(
             request_id=exc.request_id or request_id,
@@ -457,6 +545,7 @@ async def chat_assistant(req: ChatRequest, user=Depends(require_ai_permission("a
                 output_tokens=result.get("output_tokens"),
                 latency_ms=result.get("latency_ms"),
                 token_source=result.get("token_source"),
+                authorization_scope_hash=scope_hash,
             )
         except (LookupError, ValueError):
             # Do not discard a valid model answer when the safe-history write
@@ -466,7 +555,7 @@ async def chat_assistant(req: ChatRequest, user=Depends(require_ai_permission("a
 
 
 @router.post("/chat-stream")
-async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permission("ai.assistant"))):
+async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permission("ai.copilot.use"))):
     """AI Assistant Copilot Real-time Streaming SSE Endpoint."""
     user_id = str(user.get("username") or "user")
     tenant_id = str(user.get("tenant_id") or "tenant-default")
@@ -474,10 +563,14 @@ async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permis
     pending_clarification: Optional[Dict[str, Any]] = None
     requested_model_id = req.model_id
     model_selection_source = "message_explicit_model" if req.model_id else None
+    scope = copilot_scope.resolve_scope(user)
+    scope_hash = copilot_scope.scope_fingerprint(scope)
     fingerprint = request_fingerprint(
         {
             "message": req.message,
             "history": history or [],
+            "authorized_scope": scope.cache_key,
+            "role": user.get("role"),
             "conversation_id": req.conversation_id,
             "model_id": req.model_id,
             "context": req.context.model_dump(exclude_none=True),
@@ -530,7 +623,13 @@ async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permis
 
     if req.conversation_id and not stream_state.completed:
         try:
-            context = get_context(conversation_id=req.conversation_id, tenant_id=tenant_id, user_id=user_id)
+            context = get_context(
+                conversation_id=req.conversation_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                authorization_scope_hash=scope_hash,
+                hide_out_of_scope_assistant=copilot_scope.scope_is_restricted(scope),
+            )
             pending_clarification = context.get("conversation", {}).get("pending_clarification")
             context_messages = list(context["messages"])
             if stream_state.user_message_persisted and context_messages:
@@ -563,6 +662,11 @@ async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permis
             raise HTTPException(status_code=400, detail="message cannot be stored safely") from exc
 
     async def events():
+        with copilot_scope.use_scope(scope):
+            async for event in scoped_events():
+                yield event
+
+    async def scoped_events():
         route_meta: dict[str, Any] = {}
         last_event_id = req.last_event_id or 0
         try:
@@ -578,7 +682,7 @@ async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permis
                 user_id=user_id,
                 tenant_id=tenant_id,
                 roles=[str(user.get("role"))] if user.get("role") else [],
-                site_ids=user.get("site_ids") or [],
+                site_ids=list(scope.site_ids) if scope.site_ids is not None else user.get("site_ids") or [],
                 model_id=requested_model_id,
                 model_selection_source=model_selection_source,
                 context={**req.context.model_dump(exclude_none=True), **({"conversation_id": req.conversation_id} if req.conversation_id else {})},
@@ -646,6 +750,7 @@ async def chat_assistant_stream(req: ChatRequest, user=Depends(require_ai_permis
                         cached_tokens=route_meta.get("cached_tokens"),
                         latency_ms=route_meta.get("latency_ms") or route_meta.get("duration_ms"),
                         token_source=route_meta.get("token_source"),
+                        authorization_scope_hash=scope_hash,
                     )
                     stream_state.assistant_message_persisted = True
                     if isinstance(persisted_msg, dict) and persisted_msg.get("id"):
@@ -994,6 +1099,7 @@ def list_documents(
     user=Depends(require_ai_permission("ai.view")),
 ):
     """List documents with server-side filtering and pagination."""
+    acl_context = _knowledge_document_acl_context(user)
     result = knowledge_service.list_documents(
         knowledge_source_type=source_type,
         directory_path=directory_path,
@@ -1018,6 +1124,7 @@ def list_documents(
         sort_by=sort_by,
         sort_order=sort_order,
         tenant_id=None,
+        **acl_context,
     )
     allowed_sort_fields = {"created_at", "name", "vendor", "platform", "status", "chunk_count"}
     normalized_sort = sort_by.strip().lower() if sort_by.strip().lower() in allowed_sort_fields else "created_at"
@@ -1071,9 +1178,11 @@ def export_knowledge_documents(
     The bundle intentionally omits embeddings and server-owned ACL/identity
     fields.  Re-importing it must run the normal chunking and embedding path.
     """
+    acl_context = _knowledge_document_acl_context(user)
     try:
         bundle = knowledge_export_service.build_export(
             tenant_id=None,
+            **acl_context,
             source_type=source_type,
             knowledge_scope=knowledge_scope,
             search=search,
@@ -1122,6 +1231,7 @@ def list_document_facets(
     user=Depends(require_ai_permission("ai.view")),
 ):
     """Return bounded product hierarchy facets for the knowledge browser."""
+    acl_context = _knowledge_document_acl_context(user)
     return knowledge_service.list_document_facets(
         knowledge_source_type=source_type,
         directory_path=directory_path,
@@ -1132,6 +1242,7 @@ def list_document_facets(
         product_series=product_series,
         metadata_governance_status=metadata_governance_status,
         tenant_id=None,
+        **acl_context,
     )
 
 
@@ -1245,9 +1356,11 @@ def clear_sample_knowledge(user=Depends(require_ai_permission("ai.knowledge.mana
 @router.get("/documents/{doc_id}")
 def get_document_detail(doc_id: str, user=Depends(require_ai_permission("ai.view"))):
     """Return a document detail view with ordered chunk content."""
+    acl_context = _knowledge_document_acl_context(user)
     document = knowledge_service.get_document_detail(
         doc_id,
         tenant_id=None,
+        **acl_context,
     )
     if not document:
         raise HTTPException(status_code=404, detail="文档不存在或无权查看")
@@ -1258,9 +1371,11 @@ def get_document_detail(doc_id: str, user=Depends(require_ai_permission("ai.view
 def get_document_action_impact(doc_id: str, user=Depends(require_ai_permission("ai.view"))):
     """Return bounded document/Chunk/index/reference impact before confirmation."""
     try:
+        acl_context = _knowledge_document_acl_context(user)
         return knowledge_service.get_document_action_impact(
             doc_id=doc_id,
             tenant_id=None,
+            **acl_context,
         )
     except KnowledgeDocumentActionError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
@@ -1396,14 +1511,13 @@ def batch_delete_documents(payload: KnowledgeBatchDeleteRequest, user=Depends(re
 
 
 @router.get("/tools")
-def get_copilot_tools(user=Depends(require_ai_permission("ai.assistant"))):
+def get_copilot_tools(user=Depends(require_ai_permission("ai.copilot.use"))):
     """Return dynamic Copilot slash-command & built-in MCP tool catalog."""
-    del user
     from ai.mcp import list_copilot_tools
 
     return {
         "tools": list_copilot_tools(),
-        "mcp_endpoint": "/api/ai/assistant/mcp",
+        "mcp_endpoint": None if user.get("role") == "Viewer" else "/api/ai/assistant/mcp",
     }
 
 
@@ -1450,6 +1564,7 @@ async def handle_mcp_jsonrpc(
                 tool_name,
                 arguments,
                 tenant_id=user.get("tenant_id") if isinstance(user, dict) else None,
+                actor=user if isinstance(user, dict) else None,
             )
         except KeyError as exc:
             return {
@@ -1477,7 +1592,7 @@ async def handle_mcp_jsonrpc(
 @router.post("/attachments/parse")
 async def parse_copilot_attachment_file(
     file: UploadFile = File(...),
-    user=Depends(require_ai_permission("ai.assistant")),
+    user=Depends(require_ai_permission("ai.copilot.use")),
 ):
     """Parse an uploaded Word/Excel/PDF/text file locally and run security pre-check."""
     from ai.services.document_security_scan import scan_document_security
@@ -1572,7 +1687,7 @@ def list_ops_memories(
 @router.post("/memories")
 def create_ops_memory(
     req: OpsMemoryCreateRequest,
-    user=Depends(require_ai_permission("ai.assistant")),
+    user=Depends(require_ai_permission("ai.memory.manage")),
 ):
     from ai.services.memory_graph import save_memory_node
 
@@ -1597,7 +1712,7 @@ def create_ops_memory(
 @router.post("/memories/{memory_id}/reinforce")
 def reinforce_ops_memory(
     memory_id: str,
-    user=Depends(require_ai_permission("ai.assistant")),
+    user=Depends(require_ai_permission("ai.memory.manage")),
 ):
     from ai.services.memory_graph import reinforce_memory_node
 
@@ -1611,7 +1726,7 @@ def reinforce_ops_memory(
 @router.delete("/memories/{memory_id}")
 def remove_ops_memory(
     memory_id: str,
-    user=Depends(require_ai_permission("ai.assistant")),
+    user=Depends(require_ai_permission("ai.memory.manage")),
 ):
     from ai.services.memory_graph import delete_memory_node
 

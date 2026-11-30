@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import time
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 from ai.services.langfuse_exporter import (
     LangfuseMetadataExporter,
     hash_identifier,
@@ -101,3 +105,44 @@ def test_exporter_non_blocking_on_network_failure():
     # 验证非阻塞：调用耗时必须在 10 毫秒以内（因为只入队，不阻塞主请求）
     assert accepted is True
     assert elapsed_ms < 20.0
+
+
+def test_metadata_export_uses_allowed_sidecar_when_ambient_proxy_is_configured(monkeypatch):
+    received = []
+
+    class SidecarHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            received.append((self.path, body))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    sidecar = HTTPServer(("127.0.0.1", 0), SidecarHandler)
+    worker = threading.Thread(target=sidecar.serve_forever, daemon=True)
+    worker.start()
+    try:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.setenv(name, "http://ambient-proxy.invalid:8999")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        # If an environment-backed ProxyHandler is used, it must attempt the
+        # configured proxy even for loopback, making this a directness check.
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+
+        endpoint = f"http://127.0.0.1:{sidecar.server_port}/api/public/ingestion"
+        exporter = LangfuseMetadataExporter(endpoint=endpoint, mode="metadata")
+        assert exporter.endpoint == endpoint
+        assert exporter.configuration_error is None
+
+        exporter._send_payload({"request_id": "req-direct-sidecar", "latency_ms": 5})
+
+        assert len(received) == 1
+        assert received[0][0] == "/api/public/ingestion"
+        assert b"req-direct-sidecar" in received[0][1]
+    finally:
+        sidecar.shutdown()
+        sidecar.server_close()
+        worker.join(timeout=2.0)

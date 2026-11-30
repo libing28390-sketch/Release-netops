@@ -26,7 +26,7 @@ const RetrievalTestTab = lazy(() => import('./Knowledge/RetrievalTestTab').then(
 export const ROLE_AI_PERMISSIONS: Record<string, readonly string[]> = {
   Operator: [
     'ai.view', 'ai.use', 'ai.command_explain', 'ai.config_analyze',
-    'ai.diff_analyze', 'ai.alarm_analyze', 'ai.assistant', 'ai.audit.view',
+    'ai.diff_analyze', 'ai.alarm_analyze', 'ai.assistant', 'ai.copilot.use', 'ai.audit.view',
     'ai.agent.use', 'ai.copilot.feedback', 'ai.diagnostics.run',
   ],
   Viewer: ['ai.view', 'ai.command_explain', 'ai.config_analyze', 'ai.diff_analyze', 'ai.alarm_analyze'],
@@ -38,7 +38,7 @@ export const AI_CENTER_TAB_PERMISSIONS: Record<string, string> = {
   models: 'ai.model.manage',
   health: 'ai.view',
   prompts: 'ai.prompt.manage',
-  copilot: 'ai.assistant',
+  copilot: 'ai.copilot.use',
   agents: 'ai.agent.use',
   knowledge: 'ai.knowledge.manage',
   'retrieval-test': 'ai.knowledge.manage',
@@ -57,6 +57,7 @@ const AI_CENTER_LANDING_ORDER = [
 interface AccessUser {
   role?: string | null;
   permissions?: unknown;
+  ai_copilot_enabled?: boolean;
 }
 
 export const hasAiPermission = (user: AccessUser | null | undefined, permission: string): boolean => {
@@ -67,6 +68,7 @@ export const hasAiPermission = (user: AccessUser | null | undefined, permission:
   if (role === 'Administrator') return true;
   const extra = Array.isArray(user?.permissions) ? user?.permissions as unknown[] : [];
   if (extra.includes(permission)) return true;
+  if (role === 'Viewer' && permission === 'ai.copilot.use' && user?.ai_copilot_enabled === true) return true;
   return (ROLE_AI_PERMISSIONS[role] || []).includes(permission);
 };
 

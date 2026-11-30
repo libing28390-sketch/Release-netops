@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import hashlib
+import ipaddress
 import logging
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace as _dataclass_replace
+from datetime import date, datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from typing import Any
 from urllib.parse import urlparse
@@ -33,6 +35,7 @@ from ai.security.minimizer import minimize, minimize_tool_result
 from ai.security.tokenization import ScopedTokenVault, opaque_user_id, tokenize_text, token_vault, provider_user_id
 
 logger = logging.getLogger(__name__)
+_BUSINESS_TIMEZONE = timezone(timedelta(hours=8), "Asia/Shanghai")
 
 
 class SecurityBlocked(Exception):
@@ -55,6 +58,7 @@ class SecurityBlocked(Exception):
             "AI_SECURITY_CLASSIFICATION_DENIED": "当前数据分类不允许发送到该模型。",
             "AI_SECURITY_SCOPE_DENIED": "当前请求超出授权数据范围。",
             "AI_SECURITY_SENSITIVE_DATA": "检测到敏感内容，请移除凭据或缩小上下文后重试。",
+            "AI_SECURITY_PROVIDER_ASSURANCE_REQUIRED": "当前供应商缺少内部数据出站所需的合同保障信息。",
             "AI_SECURITY_UNSAFE_TOOL": "该操作包含未授权的写入或不受限工具。",
             "AI_SECURITY_DLP_FAILED": "安全检查未通过，内容未发送。",
         }.get(reason_code, "请求未通过 AI 安全策略，内容未发送。")
@@ -246,7 +250,14 @@ def deployment_kill_switch() -> bool:
     return bool(getattr(settings, "AI_KILL_SWITCH", False))
 
 
-def deployment_status() -> dict[str, bool]:
+def _configured_csv_entry_count(value: Any) -> int:
+    return sum(bool(item.strip()) for item in str(value or "").split(","))
+
+
+def deployment_status() -> dict[str, bool | int]:
+    provider_allowlist = str(getattr(settings, "AI_PROVIDER_ALLOWLIST", "") or "")
+    endpoint_allowlist = str(getattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "") or "")
+    web_proxy_url = str(getattr(settings, "AI_OUTBOUND_PROXY_URL", "") or "").strip()
     return {
         "ai_enabled": bool(getattr(settings, "AI_ENABLED", False)),
         "external_ai_enabled": bool(getattr(settings, "EXTERNAL_AI_ENABLED", False)),
@@ -254,17 +265,48 @@ def deployment_status() -> dict[str, bool]:
         "egress_allowed": deployment_egress_allowed() and not deployment_kill_switch(),
         "network_write_enabled": bool(getattr(settings, "NETWORK_WRITE_ENABLED", False)),
         "production_credentials_allowed": bool(getattr(settings, "PRODUCTION_CREDENTIALS_ALLOWED", False)),
+        "provider_type_allowlist_count": _configured_csv_entry_count(provider_allowlist),
+        "provider_endpoint_allowlist_configured": bool(_configured_csv_entry_count(endpoint_allowlist)),
+        "provider_endpoint_allowlist_count": _configured_csv_entry_count(endpoint_allowlist),
+        "outbound_web_proxy_configured": bool(web_proxy_url),
     }
 
 
 def apply_deployment_limits(policy: "SecurityPolicy") -> "SecurityPolicy":
-    """Intersect a stored policy with the deployment flags."""
+    """Intersect the stored policy with deployment egress limits."""
 
     external = bool(policy.external_ai_enabled) and deployment_egress_allowed()
     kill = bool(policy.kill_switch) or deployment_kill_switch()
-    if external == policy.external_ai_enabled and kill == policy.kill_switch:
+    deployment_providers = deployment_provider_types()
+    allowed_providers: list[str] = []
+    for provider in policy.allowed_provider_types:
+        normalized = str(provider or "").strip().lower().replace("-", "_")
+        if normalized in deployment_providers and normalized not in allowed_providers:
+            allowed_providers.append(normalized)
+    allowed = tuple(allowed_providers)
+    if (
+        external == policy.external_ai_enabled
+        and kill == policy.kill_switch
+        and allowed == policy.allowed_provider_types
+    ):
         return policy
-    return _dataclass_replace(policy, external_ai_enabled=external, kill_switch=kill)
+    return _dataclass_replace(
+        policy,
+        external_ai_enabled=external,
+        kill_switch=kill,
+        allowed_provider_types=allowed,
+    )
+
+
+def deployment_provider_types() -> frozenset[str]:
+    """Provider types explicitly allowed by the deployment environment."""
+
+    raw = str(getattr(settings, "AI_PROVIDER_ALLOWLIST", "") or "")
+    return frozenset(
+        item.strip().lower().replace("-", "_")
+        for item in raw.split(",")
+        if item.strip()
+    )
 
 
 def endpoint_host(url: Any) -> str:
@@ -280,10 +322,14 @@ def deployment_endpoint_allowed(url: Any) -> bool:
     The setting is a comma-separated list of host names (``*.example.com``
     wildcards allowed).  It is maintained outside the application, so the
     permission that edits a Provider cannot also approve its destination.
-    An empty setting adds no restriction.
+    An empty setting leaves endpoint approval to the Provider's own rules.
+    Explicit Provider proxies separately require an approved deployment host.
     """
 
     raw = str(getattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "") or "")
+    host = endpoint_host(url)
+    if not any(item.strip() for item in raw.split(",")):
+        return bool(host)
     patterns = []
     for item in raw.split(","):
         item = item.strip().lower()
@@ -294,9 +340,56 @@ def deployment_endpoint_allowed(url: Any) -> bool:
         if item:
             patterns.append(item)
     if not patterns:
-        return True
-    host = endpoint_host(url)
+        return False
     return bool(host) and any(fnmatchcase(host, pattern) for pattern in patterns)
+
+
+def _is_private_local_provider_endpoint(provider_type: Any, base_url: Any) -> bool:
+    """Only local/ollama providers on explicitly private hosts are local egress."""
+
+    normalized_provider = str(provider_type or "").strip().lower().replace("-", "_")
+    if normalized_provider not in {"local", "ollama"} or not base_url:
+        return False
+    try:
+        host = (urlparse(str(base_url).strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith((".local", ".internal")):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_private or address.is_loopback or address.is_link_local
+
+
+def _agreement_review_is_current_or_past(value: Any) -> bool:
+    """Accept ISO dates through the Shanghai business date and times through now.
+
+    Date-only and naive timestamp values are interpreted in the UI/business
+    timezone. Values with an explicit offset are compared as absolute instants.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        return False
+    raw = value.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    if "T" not in raw and "t" not in raw and " " not in raw:
+        try:
+            reviewed_date = date.fromisoformat(raw)
+        except ValueError:
+            return False
+        return reviewed_date <= datetime.now(_BUSINESS_TIMEZONE).date()
+    try:
+        reviewed_at = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if reviewed_at.tzinfo is None:
+        reviewed_at = reviewed_at.replace(tzinfo=_BUSINESS_TIMEZONE)
+    return reviewed_at.astimezone(timezone.utc) <= datetime.now(timezone.utc)
 
 
 _UNSET = object()
@@ -434,6 +527,44 @@ class AISecurityGateway:
             raise SecurityBlocked("provider data region is not allowed", reason_code="AI_SECURITY_SCOPE_DENIED")
         return normalized_provider, normalized_region
 
+    def assert_provider_assurance(
+        self,
+        *,
+        provider_type: str | None,
+        base_url: Any,
+        data_classification: str | DataClassification | None,
+        provider_no_training_confirmed: Any,
+        provider_retention_days: Any,
+        provider_data_processing_agreement_ref: Any,
+        provider_agreement_reviewed_at: Any,
+    ) -> None:
+        """Require supplier assurance before remote providers receive INTERNAL data.
+
+        Provider type alone does not establish that an endpoint is local. Only
+        local/ollama providers whose configured endpoint host is an IP private,
+        loopback or link-local address, localhost, or a ``.local``/``.internal``
+        name bypass this requirement. Public data does not need supplier
+        assurance regardless of provider type or endpoint.
+        """
+
+        classification = normalize_classification(data_classification)
+        if classification != DataClassification.INTERNAL:
+            return
+        if _is_private_local_provider_endpoint(provider_type, base_url):
+            return
+        if (
+            provider_no_training_confirmed is not True
+            or type(provider_retention_days) is not int
+            or not 0 <= provider_retention_days <= 3650
+            or not isinstance(provider_data_processing_agreement_ref, str)
+            or not provider_data_processing_agreement_ref.strip()
+            or not _agreement_review_is_current_or_past(provider_agreement_reviewed_at)
+        ):
+            raise SecurityBlocked(
+                "remote provider assurance is missing or invalid for INTERNAL data",
+                reason_code="AI_SECURITY_PROVIDER_ASSURANCE_REQUIRED",
+            )
+
     def _classify(self, value: Any) -> tuple[DataLevel, list[Finding]]:
         return classify(value)
 
@@ -461,6 +592,8 @@ class AISecurityGateway:
         provider_no_training_confirmed: bool = False,
         provider_retention_days: int | None = None,
         provider_data_processing_agreement_ref: str | None = None,
+        provider_base_url: str | None = None,
+        provider_agreement_reviewed_at: str | None = None,
         scene: str | None = None,
     ) -> SecurePayload:
         active_policy = self._resolve_policy(policy)
@@ -574,6 +707,16 @@ class AISecurityGateway:
             and _classification_rank(requested_classification) < _classification_rank(DataClassification.INTERNAL)
         ):
             requested_classification = DataClassification.INTERNAL
+
+        self.assert_provider_assurance(
+            provider_type=normalized_provider,
+            base_url=provider_base_url,
+            data_classification=requested_classification,
+            provider_no_training_confirmed=provider_no_training_confirmed,
+            provider_retention_days=provider_retention_days,
+            provider_data_processing_agreement_ref=provider_data_processing_agreement_ref,
+            provider_agreement_reviewed_at=provider_agreement_reviewed_at,
+        )
 
         has_injection = any(item.category == "prompt_injection" for item in findings)
         if tools and any(_tool_is_unsafe(tool) for tool in tools):
@@ -735,6 +878,8 @@ class AISecurityGateway:
         provider_no_training_confirmed: bool = False,
         provider_retention_days: int | None = None,
         provider_data_processing_agreement_ref: str | None = None,
+        provider_base_url: str | None = None,
+        provider_agreement_reviewed_at: str | None = None,
     ) -> SecureEmbeddingPayload:
         """Apply the same fail-closed controls to external embedding egress."""
 
@@ -772,6 +917,15 @@ class AISecurityGateway:
             and _classification_rank(requested_classification) < _classification_rank(DataClassification.INTERNAL)
         ):
             requested_classification = DataClassification.INTERNAL
+        self.assert_provider_assurance(
+            provider_type=normalized_provider,
+            base_url=provider_base_url,
+            data_classification=requested_classification,
+            provider_no_training_confirmed=provider_no_training_confirmed,
+            provider_retention_days=provider_retention_days,
+            provider_data_processing_agreement_ref=provider_data_processing_agreement_ref,
+            provider_agreement_reviewed_at=provider_agreement_reviewed_at,
+        )
         if passthrough_active and any(item.category in _BLACKLIST_DLP_FINDING_CATEGORIES for item in findings):
             raise SecurityBlocked(
                 "credential DLP blocked the temporary embedding request",

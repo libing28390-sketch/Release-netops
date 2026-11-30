@@ -6,6 +6,9 @@ import { RackSummary } from '../types';
 const sampleRack = (watts: number, pct?: number): RackSummary => ({
   id: 'r1',
   name: 'J-01',
+  datacenter: 'WH-DC-01',
+  room: 'Room A',
+  row: 'Row A',
   total_u: 42,
   used_u: watts > 0 ? 9 : 0,
   available_u: watts > 0 ? 33 : 42,

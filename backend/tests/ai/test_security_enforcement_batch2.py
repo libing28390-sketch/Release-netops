@@ -290,6 +290,46 @@ def test_h8_switches_are_settings_and_reported():
     assert "network_write_enabled" in status and "production_credentials_allowed" in status
 
 
+def test_h8_deployment_status_reports_only_safe_egress_configuration(monkeypatch):
+    from ai.api import security as security_api
+
+    monkeypatch.setattr(settings, "AI_PROVIDER_ALLOWLIST", "deepseek, openai_compatible,,deepseek")
+    monkeypatch.setattr(
+        settings,
+        "AI_PROVIDER_ENDPOINT_ALLOWLIST",
+        "api.example.test, https://other.example.test/v1,",
+    )
+    monkeypatch.setattr(
+        settings,
+        "AI_OUTBOUND_PROXY_URL",
+        "http://proxy-user:proxy-secret@proxy.internal.test:8080",
+    )
+
+    status = deployment_status()
+
+    assert status["provider_type_allowlist_count"] == 3
+    assert status["provider_endpoint_allowlist_configured"] is True
+    assert status["provider_endpoint_allowlist_count"] == 2
+    assert status["outbound_web_proxy_configured"] is True
+    serialized = repr(status)
+    for secret_value in (
+        "api.example.test",
+        "other.example.test",
+        "proxy-user",
+        "proxy-secret",
+        "proxy.internal.test",
+    ):
+        assert secret_value not in serialized
+
+    monkeypatch.setattr(
+        security_api.ai_security_gateway,
+        "effective_policy",
+        lambda: security_api.ai_security_gateway.policy,
+    )
+    response = security_api.get_security_policy(user={})
+    assert response["deployment"] == status
+
+
 def test_h8_ai_approval_shortcut_is_retired():
     with pytest.raises(HTTPException) as exc_info:
         governance_api.approve_change("chg-1", user=OPERATOR)

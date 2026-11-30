@@ -247,7 +247,11 @@ class LangfuseMetadataExporter:
             headers={"Content-Type": "application/json", "Accept": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout_seconds):
+        # This destination is constrained to the configured sidecar host.
+        # Do not let ambient HTTP(S)_PROXY/ALL_PROXY settings redirect the
+        # metadata payload to an unrelated proxy.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=self.timeout_seconds):
             pass
 
 

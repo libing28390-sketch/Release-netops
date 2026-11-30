@@ -249,7 +249,7 @@ export const navConfig: NavGroup[] = [
       { id: 'ai-models',     label: '模型与路由',     labelEn: 'Models & Routing', path: '/ai/models', icon: 'Cpu', requiredRole: 'Administrator' },
       { id: 'ai-health',     label: '健康与 SLA',     labelEn: 'Health & SLA', path: '/ai/health',      icon: 'HeartPulse', requiredRole: 'Administrator' },
       // 应用
-      { id: 'ai-copilot',    label: 'Copilot 对话',   labelEn: 'Copilot',      path: '/ai/copilot',    icon: 'MessageSquare', requiredRole: 'Operator', groupLabel: '应用', groupLabelEn: 'Applications' },
+      { id: 'ai-copilot',    label: 'Copilot 对话',   labelEn: 'Copilot',      path: '/ai/copilot',    icon: 'MessageSquare', requiredPermission: 'ai.copilot.use', groupLabel: '应用', groupLabelEn: 'Applications' },
       { id: 'ai-agents',     label: 'Agent 注册表',    labelEn: 'Agents',       path: '/ai/agents',     icon: 'Bot', requiredRole: 'Administrator' },
       { id: 'ai-prompts',    label: 'Prompt 提示词',   labelEn: 'Prompts',      path: '/ai/prompts',    icon: 'FileCode2', requiredRole: 'Administrator' },
       // 知识

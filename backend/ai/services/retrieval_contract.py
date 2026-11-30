@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from core.bounded_executor import BoundedDaemonExecutor, BoundedExecutorSaturated
+from ai.security.sidecar_host import is_deployment_local_host
 
 
 RETRIEVAL_INDEX_VERSION = "retrieval-v1"
@@ -311,6 +312,7 @@ class RemoteSidecarReranker:
     """Invokes external BGE Reranker Sidecar via HTTP with strict timeouts."""
 
     name = "bge-reranker-sidecar"
+    _DEFAULT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "reranker-sidecar", "netops"})
 
     def __init__(self, endpoint: str | None = None, *, timeout_seconds: float = 0.30) -> None:
         self.endpoint = (
@@ -322,7 +324,7 @@ class RemoteSidecarReranker:
             raise ValueError("Reranker endpoint is too long")
         parsed = urlparse(self.endpoint)
         try:
-            host = (parsed.hostname or "").lower()
+            host = (parsed.hostname or "").lower().rstrip(".")
             _ = parsed.port
         except ValueError as exc:
             raise ValueError("Reranker endpoint is malformed") from exc
@@ -335,11 +337,23 @@ class RemoteSidecarReranker:
             or parsed.fragment
         ):
             raise ValueError("Reranker endpoint must be an HTTP(S) URL without credentials or query parameters")
-        allowed_hosts = {"127.0.0.1", "localhost", "::1", "reranker-sidecar", "netops"}
-        extra = {h.strip().lower() for h in os.environ.get("AI_RERANKER_ALLOWED_HOSTS", "").split(",") if h.strip()}
+        extra = {
+            item.strip().lower().rstrip(".")
+            for item in os.environ.get("AI_RERANKER_ALLOWED_HOSTS", "").split(",")
+            if item.strip()
+        }
+        if any(
+            host_name not in self._DEFAULT_HOSTS and not is_deployment_local_host(host_name)
+            for host_name in extra
+        ):
+            raise ValueError("AI_RERANKER_ALLOWED_HOSTS may only contain deployment-local hosts")
+        allowed_hosts = set(self._DEFAULT_HOSTS)
         allowed_hosts.update(extra)
         if host not in allowed_hosts:
             raise ValueError("Reranker endpoint host is not in the configured allowlist")
+        # Sidecars are constrained to deployment-local hosts. Do not inherit an
+        # HTTP(S)_PROXY environment variable that could redirect their payload.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     @staticmethod
     def _candidate_id(candidate: Mapping[str, Any]) -> str:
@@ -390,7 +404,7 @@ class RemoteSidecarReranker:
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+        with self._opener.open(req, timeout=self.timeout_seconds) as resp:
             raw_body = resp.read(_RERANKER_MAX_PAYLOAD_BYTES + 1)
         if len(raw_body) > _RERANKER_MAX_PAYLOAD_BYTES:
             raise ValueError("Reranker response exceeds the payload limit")

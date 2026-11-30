@@ -428,9 +428,32 @@ def _citation(item: dict[str, str], index: int, fetched_at: str) -> dict[str, An
 class WebRetrievalService:
     """One generic search/read capability shared by all public questions."""
 
+    @staticmethod
+    def _egress_policy_allows(*, tenant_id: str | None) -> bool:
+        """Reuse the assistant's provider-policy gate for every web entry point."""
+
+        try:
+            # The assistant's own orchestration checks this before calling us.
+            # Rechecking here also protects direct MCP/tool callers and future
+            # service callers that do not pass through that orchestration.
+            from ai.services.assistant import AIAssistantService
+
+            return AIAssistantService._web_lookup_allowed(tenant_id=tenant_id)
+        except Exception:
+            logger.warning("Web retrieval policy check failed closed code=AI_SECURITY_POLICY_CHECK_FAILED")
+            return False
+
     async def retrieve(self, query: str, *, tenant_id: str | None = None) -> dict[str, Any]:
         if not bool(getattr(settings, "AI_WEB_SEARCH_ENABLED", False)):
             return {"status": "disabled", "provider": "generic_web", "items": [], "citations": []}
+        if not self._egress_policy_allows(tenant_id=tenant_id):
+            return {
+                "status": "blocked",
+                "provider": "generic_web",
+                "error_code": "AI_SECURITY_POLICY_DISABLED",
+                "items": [],
+                "citations": [],
+            }
         raw_query = _bounded_text(query, 512)
         if not raw_query:
             return {"status": "no_query", "provider": "generic_web", "items": [], "citations": []}

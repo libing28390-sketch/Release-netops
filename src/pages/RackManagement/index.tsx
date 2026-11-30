@@ -1088,7 +1088,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       handleScrollToDevices();
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [layout?.rack_id, viewMode]);
+  }, [layout?.id, viewMode]);
 
   /* -- Download PNG -- */
 
@@ -1972,7 +1972,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                               deviceId={rackDeviceVM?.networkDeviceId || device.asset_id || device.id}
                               deviceName={device.name}
                               deviceRole={device.device_role}
-                              physicalPortProfile={rackDeviceVM?.physicalPortProfile || device.physical_port_profile}
+                              fallbackPortProfile={rackDeviceVM?.physicalPortProfile || device.physical_port_profile}
                               zh={zh}
                             />
 
