@@ -42,6 +42,7 @@ export interface SpatialRackOption {
   id: string;
   name: string;
   site_id?: string;
+  location_id?: string | null;
   rack_code?: string;
   mount_form?: string;
 }
@@ -101,6 +102,13 @@ const ITEM_TYPE_STYLES: Record<
     labelZh: 'UPS电源',
     labelEn: 'UPS',
   },
+  battery: {
+    border: 'border-yellow-500/80',
+    bg: 'bg-yellow-500/15',
+    badge: 'bg-yellow-600 text-white',
+    labelZh: '蓄电池柜',
+    labelEn: 'Battery',
+  },
   column: {
     border: 'border-slate-500/80',
     bg: 'bg-slate-500/25',
@@ -121,6 +129,20 @@ const ITEM_TYPE_STYLES: Record<
     badge: 'bg-zinc-600 text-white',
     labelZh: '墙体隔断',
     labelEn: 'Wall',
+  },
+  fire: {
+    border: 'border-red-500/80',
+    bg: 'bg-red-500/15',
+    badge: 'bg-red-600 text-white',
+    labelZh: '消防灭火柜',
+    labelEn: 'Fire Cabinet',
+  },
+  console: {
+    border: 'border-violet-500/80',
+    bg: 'bg-violet-500/15',
+    badge: 'bg-violet-600 text-white',
+    labelZh: '运维操作台',
+    labelEn: 'Console',
   },
   hotspot: {
     border: 'border-rose-500/70',
@@ -462,6 +484,13 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     () => (plan ? isSpatialPlanCalibrated({ ...plan, calibrated: layout?.calibrated }) : false),
     [plan, layout?.calibrated],
   );
+  const unplacedRoomRacks = useMemo(() => {
+    if (!plan?.location_id) return [] as SpatialRackOption[];
+    const placedIds = new Set(items.filter((i) => i.rack_id).map((i) => i.rack_id!));
+    return siteRacks.filter(
+      (r) => r.location_id === plan.location_id && !placedIds.has(r.id),
+    );
+  }, [items, plan?.location_id, siteRacks]);
 
   const updateItemFields = useCallback(
     (itemId: string, patch: Partial<SpatialLayoutItem>) => {
@@ -678,9 +707,12 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       crac: { w: 1.2, d: 0.9, h: 2.1, z: 0, surface: 'floor' },
       pdu: { w: 0.8, d: 0.8, h: 1.9, z: 0, surface: 'floor' },
       ups: { w: 0.8, d: 1.0, h: 1.8, z: 0, surface: 'floor' },
+      battery: { w: 0.8, d: 0.8, h: 1.8, z: 0, surface: 'floor' },
       column: { w: 0.5, d: 0.5, h: 3.0, z: 0, surface: 'floor' },
       door: { w: 1.0, d: 0.2, h: 2.2, z: 0, surface: 'wall' },
       wall: { w: 2.0, d: 0.2, h: 3.0, z: 0, surface: 'floor' },
+      fire: { w: 0.8, d: 0.6, h: 1.9, z: 0, surface: 'floor' },
+      console: { w: 1.4, d: 0.8, h: 1.2, z: 0, surface: 'floor' },
       hotspot: { w: 0.5, d: 0.5, h: 0.4, z: 2.2, surface: 'ceiling' },
       asset: { w: 0.5, d: 0.5, h: 0.5, z: 0, surface: 'floor' },
     };
@@ -719,6 +751,47 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   const handleAddItem = useCallback(() => {
     addItemOfType(newItemType);
   }, [addItemOfType, newItemType]);
+
+  const placeNextUnplacedRack = useCallback(() => {
+    const target = unplacedRoomRacks[0];
+    if (!target) return;
+    const id = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const placedCount = itemsRef.current.filter((i) => i.item_type === 'rack').length;
+    const col = placedCount % 6;
+    const row = Math.floor(placedCount / 6);
+    const maxW = plan?.width_m ? Math.max(2, plan.width_m - 1) : 12;
+    const maxD = plan?.depth_m ? Math.max(2, plan.depth_m - 1.5) : 8;
+    const xM = snapMetersToGrid(Math.min(maxW, 1.2 + col * 1.1), gridM);
+    const yM = snapMetersToGrid(Math.min(maxD, 1.5 + row * 1.8), gridM);
+    const newItem: SpatialLayoutItem = {
+      id,
+      plan_id: plan?.id,
+      item_type: 'rack',
+      label: target.name,
+      rack_id: target.id,
+      x_m: xM,
+      y_m: yM,
+      z_m: 0,
+      width_m: 0.6,
+      depth_m: 1.0,
+      height_m: 2.1,
+      rotation_deg: 0,
+      mount_surface:
+        target.mount_form === 'wall_mount'
+          ? 'wall'
+          : target.mount_form === 'pillar_mount'
+            ? 'pillar'
+            : 'floor',
+      is_authoritative: 1,
+    };
+    commitHistory([...itemsRef.current, newItem]);
+    setSelectedIds([id]);
+    setStatusNotice(
+      zh
+        ? `已将机柜 ${target.name} 放入平面图，点击“保存布局”即可同步到 3D`
+        : `Placed rack ${target.name}. Click Save Layout to sync 3D.`,
+    );
+  }, [commitHistory, gridM, plan?.depth_m, plan?.id, plan?.width_m, unplacedRoomRacks, zh]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -1048,6 +1121,21 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                 {quickLabel}
               </button>
             ))}
+            {unplacedRoomRacks.length > 0 && (
+              <button
+                type="button"
+                onClick={placeNextUnplacedRack}
+                title={
+                  zh
+                    ? `一键放入本机房尚未在平面图摆放的机柜（下一台：${unplacedRoomRacks[0]?.name}）`
+                    : `Place next unplaced rack (${unplacedRoomRacks[0]?.name})`
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25"
+              >
+                <Plus className="h-3 w-3" />
+                {zh ? `待摆放机柜 (${unplacedRoomRacks.length})` : `Place Rack (${unplacedRoomRacks.length})`}
+              </button>
+            )}
             <select
               aria-label={zh ? '新增对象类型' : 'New item type'}
               value={newItemType}

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../../api/http';
 import {
+  computeMaxContiguousFreeU,
   isIndustrialRack,
   isRackAlerting,
   LOCATION_TYPE_LABELS,
@@ -33,6 +34,8 @@ export interface RoomRackOverviewProps {
   locations: OverviewLocationOption[];
   selectedLocationId: string;
   selectedLocationIds?: Set<string> | null;
+  selectedSiteId?: string;
+  unassignedOnlySiteId?: string;
   siteNameById: Map<string, string>;
   zh?: boolean;
   loading?: boolean;
@@ -82,6 +85,8 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
   locations,
   selectedLocationId,
   selectedLocationIds,
+  selectedSiteId,
+  unassignedOnlySiteId,
   siteNameById,
   zh = true,
   loading = false,
@@ -182,8 +187,18 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
     setOnlyIndustrial(false);
   };
 
-  // Determine base scope before quick filters (respecting hierarchical selectedLocationIds if passed)
+  // Determine base scope before quick filters (hierarchical site / unassigned / location subtree)
   const { scopeRacks, scopeLocations } = useMemo(() => {
+    if (unassignedOnlySiteId) {
+      return {
+        scopeRacks: racks.filter(
+          (r) =>
+            (r.site_id || r.datacenter || 'default') === unassignedOnlySiteId &&
+            (!r.location_id || !locationById.has(r.location_id)),
+        ),
+        scopeLocations: [] as OverviewLocationOption[],
+      };
+    }
     if (selectedLocationIds && selectedLocationIds.size > 0) {
       return {
         scopeRacks: racks.filter((r) => r.location_id && selectedLocationIds.has(r.location_id)),
@@ -196,8 +211,16 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
         scopeLocations: locations.filter((l) => l.id === selectedLocationId),
       };
     }
+    if (selectedSiteId) {
+      return {
+        scopeRacks: racks.filter(
+          (r) => (r.site_id || r.datacenter || 'default') === selectedSiteId,
+        ),
+        scopeLocations: locations.filter((l) => l.site_id === selectedSiteId),
+      };
+    }
     return { scopeRacks: racks, scopeLocations: locations };
-  }, [locations, racks, selectedLocationId, selectedLocationIds]);
+  }, [locationById, locations, racks, selectedLocationId, selectedLocationIds, selectedSiteId, unassignedOnlySiteId]);
 
   // Build grouped rows: Location -> Row/Area -> Racks, applying search & quick filters
   const { groups, matchedDeviceByRackId, visibleRackCount } = useMemo(() => {
@@ -561,7 +584,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
         >
           {/* RackTables-inspired header row */}
           <div
-            className="grid grid-cols-[228px_118px_1fr] rounded-t-xl border-b text-[11px] font-bold tracking-wide"
+            className="grid grid-cols-[180px_112px_minmax(220px,1fr)] rounded-t-xl border-b text-[11px] font-bold tracking-wide"
             style={{
               borderColor: 'var(--card-border)',
               background: 'var(--app-hover-bg)',
@@ -587,7 +610,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
             grp.rows.map((row, rowIdx) => (
               <div
                 key={row.rowKey}
-                className="grid grid-cols-[228px_118px_1fr] border-b last:border-b-0"
+                className="grid grid-cols-[180px_112px_minmax(220px,1fr)] border-b last:border-b-0"
                 style={{
                   borderColor: 'var(--card-border)',
                   background: grpIdx % 2 === 1 ? 'rgba(148, 163, 184, 0.04)' : 'transparent',
@@ -595,7 +618,9 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
               >
                 {/* Location cell (shown on first row of group) */}
                 <div
-                  className="flex flex-col justify-between gap-2.5 border-r px-2.5 py-3.5"
+                  className={`flex flex-col justify-between border-r px-2.5 ${
+                    row.racks.length === 0 ? 'gap-1.5 py-2' : 'gap-2.5 py-3.5'
+                  }`}
                   style={{ borderColor: 'var(--card-border)' }}
                 >
                   {rowIdx === 0 ? (
@@ -615,7 +640,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                           </div>
                         )}
                       </div>
-                      <div className="flex flex-wrap gap-1 pt-1">
+                      <div className="flex flex-wrap gap-1 pt-0.5">
                         <button
                           type="button"
                           onClick={() => onNewRackInLocation(grp.locationId, grp.siteId)}
@@ -657,7 +682,9 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
 
                 {/* Row / Zone cell */}
                 <div
-                  className="flex flex-col justify-start gap-1 border-r px-3 py-3.5"
+                  className={`flex flex-col justify-start gap-1 border-r px-3 ${
+                    row.racks.length === 0 ? 'py-2' : 'py-3.5'
+                  }`}
                   style={{ borderColor: 'var(--card-border)' }}
                 >
                   <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
@@ -672,16 +699,16 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                 </div>
 
                 {/* Miniature Rack Elevations cell */}
-                <div className="px-4 py-3.5">
+                <div className={`px-4 ${row.racks.length === 0 ? 'py-2 flex items-center' : 'py-3.5'}`}>
                   {row.racks.length === 0 ? (
-                    <div className="flex flex-wrap items-center gap-3 py-2 text-xs" style={{ color: 'var(--muted-text)' }}>
-                      <span>{zh ? '该机房尚未添加机柜' : 'No racks in this room yet.'}</span>
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs" style={{ color: 'var(--muted-text)' }}>
+                      <span>{zh ? '该空间暂无机柜' : 'No racks in this space yet.'}</span>
                       <button
                         type="button"
                         onClick={() => onNewRackInLocation(grp.locationId, grp.siteId)}
-                        className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-700"
+                        className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                       >
-                        <Plus size={11} /> {zh ? '在此机房新建机柜' : 'Add Rack Here'}
+                        <Plus size={11} /> {zh ? '在此新建机柜' : 'Add Rack'}
                       </button>
                     </div>
                   ) : (
@@ -690,6 +717,8 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                         const totalU = Math.max(1, rack.total_u || 42);
                         const boxHeight = mountHeightPx(totalU);
                         const rackLayout = layoutsByRackId[rack.id];
+                        const maxFreeU = computeMaxContiguousFreeU(totalU, rackLayout);
+                        const freeU = rack.available_u ?? Math.max(0, totalU - rack.used_u);
                         const uDevices = (rackLayout?.devices || []).filter(
                           (d) => (d.mount_kind || 'u_mount') === 'u_mount' && d.start_u != null,
                         );
@@ -734,7 +763,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                                   color: 'var(--body-text)',
                                 }}
                               >
-                                <div className="flex items-center justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--card-border)' }}>
+                                <div className="flex items-center justify-between gap-2 border-b pb-1" style={{ borderColor: 'var(--card-border)' }}>
                                   <span className="truncate text-[11px] font-bold" style={{ color: 'var(--heading-text)' }}>
                                     {rack.name}
                                   </span>
@@ -742,6 +771,14 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                                     {rack.used_u}/{totalU}U
                                     {rack.power_used_watts > 0 ? ` · ${rack.power_used_watts}W` : ''}
                                   </span>
+                                </div>
+                                <div className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+                                  {zh ? `剩余 ${freeU}U` : `${freeU}U free`}
+                                  {maxFreeU !== null
+                                    ? zh
+                                      ? ` · 最大连续 ${maxFreeU}U`
+                                      : ` · Max contiguous ${maxFreeU}U`
+                                    : ''}
                                 </div>
                                 <div className="mt-1.5 space-y-1">
                                   {!rackLayout ? (

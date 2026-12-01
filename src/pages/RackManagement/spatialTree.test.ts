@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildFlattenedLocationTree,
+  buildUnifiedInfraTree,
+  computeMaxContiguousFreeU,
   getDescendantIds,
   isIndustrialRack,
   isRackAlerting,
@@ -128,5 +130,65 @@ describe('spatialTree helpers', () => {
     expect(isIndustrialRack(makeRack({ id: '4', name: 'P1', mount_form: 'pillar_mount' }))).toBe(true);
     expect(isIndustrialRack(makeRack({ id: '5', name: 'W1' }), treeLocs[4])).toBe(true);
     expect(isIndustrialRack(makeRack({ id: '6', name: 'N1', mount_form: 'floor_standing' }), treeLocs[2])).toBe(false);
+  });
+
+  it('builds unified site -> unassigned/location -> rack tree and supports search auto-expand', () => {
+    const sites = [
+      { id: 'site-1', site_code: 'WH-DC-01', site_name: '武汉主站点' },
+      { id: 'site-2', site_code: 'WH-DC-03', site_name: '武汉分站点' },
+    ];
+    const rackList = [
+      makeRack({ id: 'rk-u1', name: 'J-01', site_id: 'site-1', location_id: null }),
+      makeRack({ id: 'rk-r1', name: 'test', site_id: 'site-1', location_id: 'r1' }),
+      makeRack({ id: 'rk-w1', name: 'P-01', site_id: 'site-2', location_id: 'w1' }),
+    ];
+
+    const full = buildUnifiedInfraTree(sites, treeLocs, rackList, new Set());
+    expect(full.map((row) => `${row.depth}:${row.kind}:${row.key}:${row.rackCount}`)).toEqual([
+      '0:site:site:site-2:1',
+      '1:location:loc:w1:1',
+      '2:rack:rack:rk-w1:1',
+      '0:site:site:site-1:2',
+      '1:unassigned:unassigned:site-1:1',
+      '2:rack:rack:rk-u1:1',
+      '1:location:loc:b1:1',
+      '2:location:loc:f1:1',
+      '3:location:loc:r1:1',
+      '4:rack:rack:rk-r1:1',
+      '3:location:loc:r2:0',
+    ]);
+
+    const collapsed = buildUnifiedInfraTree(sites, treeLocs, rackList, new Set(['site:site-1', 'loc:w1']));
+    expect(collapsed.map((row) => row.key)).toEqual([
+      'site:site-2',
+      'loc:w1',
+      'site:site-1',
+    ]);
+
+    const searched = buildUnifiedInfraTree(sites, treeLocs, rackList, new Set(['site:site-1', 'loc:b1']), 'test');
+    expect(searched.map((row) => row.key)).toEqual([
+      'site:site-1',
+      'loc:b1',
+      'loc:f1',
+      'loc:r1',
+      'rack:rk-r1',
+    ]);
+  });
+
+  it('computes longest contiguous free U run accurately', () => {
+    expect(computeMaxContiguousFreeU(42, undefined)).toBeNull();
+    expect(
+      computeMaxContiguousFreeU(10, { id: 'rk-1', total_u: 10, devices: [] } as unknown as RackLayout),
+    ).toBe(10);
+    expect(
+      computeMaxContiguousFreeU(10, {
+        id: 'rk-1',
+        total_u: 10,
+        devices: [
+          { id: 'd1', mount_kind: 'u_mount', start_u: 3, height_u: 2 },
+          { id: 'd2', mount_kind: 'zero_u', start_u: 8, height_u: 2 },
+        ],
+      } as unknown as RackLayout),
+    ).toBe(6);
   });
 });

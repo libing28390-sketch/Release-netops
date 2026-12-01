@@ -232,3 +232,268 @@ export function isIndustrialRack(
   }
   return false;
 }
+
+export interface SiteTreeInput {
+  id: string;
+  site_code: string;
+  site_name: string;
+}
+
+export interface UnifiedTreeRow {
+  key: string;
+  kind: 'site' | 'unassigned' | 'location' | 'rack';
+  depth: number;
+  siteId: string;
+  hasChildren: boolean;
+  rackCount: number;
+  site?: SiteTreeInput;
+  loc?: SpatialLocationNode;
+  rack?: RackSummary;
+}
+
+export function computeMaxContiguousFreeU(
+  totalU: number,
+  layout?: RackLayout,
+): number | null {
+  if (!layout) return null;
+  const safeTotalU = Math.max(1, totalU || layout.total_u || 42);
+  const occupied = new Array<boolean>(safeTotalU + 1).fill(false);
+  for (const dev of layout.devices || []) {
+    if ((dev.mount_kind || 'u_mount') !== 'u_mount' || dev.start_u == null) continue;
+    const startU = Math.max(1, Math.min(safeTotalU, dev.start_u));
+    const h = Math.max(1, dev.height_u ?? dev.u_height ?? 1);
+    const endU = Math.min(safeTotalU, startU + h - 1);
+    for (let u = startU; u <= endU; u += 1) {
+      occupied[u] = true;
+    }
+  }
+  let maxRun = 0;
+  let currentRun = 0;
+  for (let u = 1; u <= safeTotalU; u += 1) {
+    if (!occupied[u]) {
+      currentRun += 1;
+      if (currentRun > maxRun) maxRun = currentRun;
+    } else {
+      currentRun = 0;
+    }
+  }
+  return maxRun;
+}
+
+interface InternalTreeNode {
+  row: Omit<UnifiedTreeRow, 'depth'>;
+  children: InternalTreeNode[];
+  matchesSelf: boolean;
+  matchesSubtree: boolean;
+}
+
+export function buildUnifiedInfraTree(
+  sites: SiteTreeInput[],
+  locations: SpatialLocationNode[],
+  racks: RackSummary[],
+  collapsedKeys: Set<string>,
+  query = '',
+): UnifiedTreeRow[] {
+  const qLower = query.trim().toLowerCase();
+  const siteMap = new Map<string, SiteTreeInput>();
+  for (const site of sites) {
+    if (site.id) siteMap.set(site.id, site);
+  }
+  for (const loc of locations) {
+    const sid = loc.site_id || 'default';
+    if (!siteMap.has(sid)) {
+      siteMap.set(sid, { id: sid, site_code: sid, site_name: sid });
+    }
+  }
+  for (const rack of racks) {
+    const sid = rack.site_id || rack.datacenter || 'default';
+    if (!siteMap.has(sid)) {
+      siteMap.set(sid, {
+        id: sid,
+        site_code: rack.site_code || rack.datacenter || sid,
+        site_name: rack.site_name || rack.site_label || rack.datacenter || sid,
+      });
+    }
+  }
+
+  const orderedSites = Array.from(siteMap.values()).sort((a, b) =>
+    (a.site_name || a.site_code).localeCompare(b.site_name || b.site_code),
+  );
+
+  const locsBySite = new Map<string, SpatialLocationNode[]>();
+  for (const loc of locations) {
+    const sid = loc.site_id || 'default';
+    const arr = locsBySite.get(sid) || [];
+    arr.push(loc);
+    locsBySite.set(sid, arr);
+  }
+
+  const racksBySite = new Map<string, RackSummary[]>();
+  for (const rack of racks) {
+    const sid = rack.site_id || rack.datacenter || 'default';
+    const arr = racksBySite.get(sid) || [];
+    arr.push(rack);
+    racksBySite.set(sid, arr);
+  }
+
+  const makeRackNode = (rack: RackSummary, siteId: string): InternalTreeNode => {
+    const matchesSelf =
+      !qLower ||
+      rack.name.toLowerCase().includes(qLower) ||
+      (rack.room_name || rack.room || '').toLowerCase().includes(qLower);
+    return {
+      row: {
+        key: `rack:${rack.id}`,
+        kind: 'rack',
+        siteId,
+        hasChildren: false,
+        rackCount: 1,
+        rack,
+      },
+      children: [],
+      matchesSelf,
+      matchesSubtree: matchesSelf,
+    };
+  };
+
+  const out: UnifiedTreeRow[] = [];
+
+  for (const site of orderedSites) {
+    const siteLocs = locsBySite.get(site.id) || [];
+    const siteRacks = racksBySite.get(site.id) || [];
+    const siteLocIds = new Set(siteLocs.map((l) => l.id));
+
+    const racksByLocId = new Map<string, RackSummary[]>();
+    const unassignedRacks: RackSummary[] = [];
+    for (const rack of siteRacks) {
+      if (rack.location_id && siteLocIds.has(rack.location_id)) {
+        const list = racksByLocId.get(rack.location_id) || [];
+        list.push(rack);
+        racksByLocId.set(rack.location_id, list);
+      } else {
+        unassignedRacks.push(rack);
+      }
+    }
+
+    const childrenByParent = new Map<string, SpatialLocationNode[]>();
+    const rootLocs: SpatialLocationNode[] = [];
+    for (const loc of siteLocs) {
+      if (loc.parent_id && siteLocIds.has(loc.parent_id) && loc.parent_id !== loc.id) {
+        const list = childrenByParent.get(loc.parent_id) || [];
+        list.push(loc);
+        childrenByParent.set(loc.parent_id, list);
+      } else {
+        rootLocs.push(loc);
+      }
+    }
+
+    const builtLocIds = new Set<string>();
+    const buildLocNode = (loc: SpatialLocationNode, path: Set<string>): InternalTreeNode => {
+      builtLocIds.add(loc.id);
+      const nextPath = new Set(path);
+      nextPath.add(loc.id);
+
+      const directRacks = (racksByLocId.get(loc.id) || [])
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((r) => makeRackNode(r, site.id));
+
+      const childLocs = (childrenByParent.get(loc.id) || [])
+        .filter((c) => !nextPath.has(c.id))
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((c) => buildLocNode(c, nextPath));
+
+      const children = [...directRacks, ...childLocs];
+      const rackCount = children.reduce((sum, c) => sum + c.row.rackCount, 0);
+      const typeZh = locationTypeLabel(loc.location_type, true).toLowerCase();
+      const matchesSelf =
+        !qLower ||
+        loc.name.toLowerCase().includes(qLower) ||
+        typeZh.includes(qLower);
+      const matchesSubtree = matchesSelf || children.some((c) => c.matchesSubtree);
+
+      return {
+        row: {
+          key: `loc:${loc.id}`,
+          kind: 'location',
+          siteId: site.id,
+          hasChildren: children.length > 0,
+          rackCount,
+          loc,
+        },
+        children,
+        matchesSelf,
+        matchesSubtree,
+      };
+    };
+
+    const siteChildren: InternalTreeNode[] = [];
+    if (unassignedRacks.length > 0) {
+      const rackChildren = unassignedRacks
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((r) => makeRackNode(r, site.id));
+      const matchesSelf =
+        !qLower ||
+        '未归属机柜'.includes(qLower) ||
+        'unassigned'.includes(qLower);
+      siteChildren.push({
+        row: {
+          key: `unassigned:${site.id}`,
+          kind: 'unassigned',
+          siteId: site.id,
+          hasChildren: rackChildren.length > 0,
+          rackCount: rackChildren.length,
+        },
+        children: rackChildren,
+        matchesSelf,
+        matchesSubtree: matchesSelf || rackChildren.some((c) => c.matchesSubtree),
+      });
+    }
+
+    for (const rootLoc of rootLocs.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+      siteChildren.push(buildLocNode(rootLoc, new Set()));
+    }
+    for (const loc of siteLocs.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!builtLocIds.has(loc.id)) {
+        siteChildren.push(buildLocNode(loc, new Set()));
+      }
+    }
+
+    const totalSiteRacks = siteChildren.reduce((sum, c) => sum + c.row.rackCount, 0);
+    const siteMatchesSelf =
+      !qLower ||
+      site.site_code.toLowerCase().includes(qLower) ||
+      site.site_name.toLowerCase().includes(qLower);
+    const siteNode: InternalTreeNode = {
+      row: {
+        key: `site:${site.id}`,
+        kind: 'site',
+        siteId: site.id,
+        hasChildren: siteChildren.length > 0,
+        rackCount: totalSiteRacks,
+        site,
+      },
+      children: siteChildren,
+      matchesSelf: siteMatchesSelf,
+      matchesSubtree: siteMatchesSelf || siteChildren.some((c) => c.matchesSubtree),
+    };
+
+    const emit = (node: InternalTreeNode, depth: number, ancestorMatched: boolean) => {
+      if (qLower && !node.matchesSubtree && !ancestorMatched) return;
+      out.push({ ...node.row, depth });
+      const forceExpand = Boolean(qLower);
+      if (node.children.length > 0 && (forceExpand || !collapsedKeys.has(node.row.key))) {
+        const nextAncestorMatched = ancestorMatched || (Boolean(qLower) && node.matchesSelf);
+        for (const child of node.children) {
+          emit(child, depth + 1, nextAncestorMatched);
+        }
+      }
+    };
+
+    emit(siteNode, 0, false);
+  }
+
+  return out;
+}

@@ -17,6 +17,9 @@ import {
   Download,
   PanelRightOpen,
   PanelRightClose,
+  PanelLeftOpen,
+  PanelLeftClose,
+  FolderOpen,
   ChevronsUpDown,
   AlertTriangle,
   Maximize2,
@@ -62,7 +65,7 @@ import { RoomRackOverview } from './components/RoomRackOverview';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
 import {
-  buildFlattenedLocationTree,
+  buildUnifiedInfraTree,
   getDescendantIds,
   locationTypeLabel,
 } from './spatialTree';
@@ -132,7 +135,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   });
   const [roomFormError, setRoomFormError] = useState('');
   const [roomSaving, setRoomSaving] = useState(false);
-  const [collapsedLocationIds, setCollapsedLocationIds] = useState<Set<string>>(() => new Set());
   const [editingLocation, setEditingLocation] = useState<SpatialLocationOption | null>(null);
   const [confirmDeleteLocation, setConfirmDeleteLocation] = useState<SpatialLocationOption | null>(null);
   const [deleteLocationError, setDeleteLocationError] = useState('');
@@ -140,15 +142,16 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [healthMap, setHealthMap] = useState<HealthMap>({});
   const [error, setError] = useState('');
 
-  const [dcFilter, setDcFilter] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [submittedSearch, setSubmittedSearch] = useState('');
+  const [selectedSiteId, setSelectedSiteId] = useState('');
+  const [unassignedOnlySiteId, setUnassignedOnlySiteId] = useState('');
+  const [treeSearch, setTreeSearch] = useState('');
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [collapsedTreeKeys, setCollapsedTreeKeys] = useState<Set<string>>(() => new Set());
   const [rackPage, setRackPage] = useState(1);
   const [overviewFilterDraft, setOverviewFilterDraft] = useState({ floor: '', room: '', row: '', health: '' });
   const [overviewFilters, setOverviewFilters] = useState({ floor: '', room: '', row: '', health: '' });
-  // Keep page size stable at 50 unless the fleet genuinely exceeds 50 racks
-  // in 3D room overview — eliminates full /racks/summary refetches on every tab toggle.
-  const [rackPageSize, setRackPageSize] = useState(50);
+  // Keep page size stable at 500/50 so the unified site->location->rack tree always sees the full fleet.
+  const [rackPageSize, setRackPageSize] = useState(200);
 
   const {
     racks,
@@ -164,8 +167,8 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   } = useRackReadModel({
     page: rackPage,
     pageSize: rackPageSize,
-    keyword: submittedSearch,
-    siteId: dcFilter,
+    keyword: '',
+    siteId: '',
     floor: overviewFilters.floor,
     room: overviewFilters.room,
     row: overviewFilters.row,
@@ -278,7 +281,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     return getRackSiteLabel(rack, siteById);
   }, [siteById]);
   const siteOptions = useMemo(
-    () => sites.slice().sort((a, b) => (a.site_code || a.site_name).localeCompare(b.site_code || b.site_name)),
+    () => sites.slice().sort((a, b) => (a.site_name || a.site_code).localeCompare(b.site_name || b.site_code)),
     [sites],
   );
   const siteNameById = useMemo(
@@ -299,9 +302,13 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     setSelectedPlanId(matchedPlan?.id || '');
   }, [spatialPlans]);
 
-  const flattenedLocations = useMemo(
-    () => buildFlattenedLocationTree(locations, racks, collapsedLocationIds, dcFilter || undefined),
-    [locations, racks, collapsedLocationIds, dcFilter],
+  const locationById = useMemo(
+    () => new Map(locations.map(loc => [loc.id, loc])),
+    [locations],
+  );
+  const unifiedTreeRows = useMemo(
+    () => buildUnifiedInfraTree(siteOptions, locations, racks, collapsedTreeKeys, treeSearch),
+    [siteOptions, locations, racks, collapsedTreeKeys, treeSearch],
   );
   const selectedLocationDescendantIds = useMemo(
     () => (selectedLocationId ? getDescendantIds(locations, selectedLocationId) : null),
@@ -311,27 +318,47 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     () => (editingLocation ? getDescendantIds(locations, editingLocation.id) : new Set<string>()),
     [locations, editingLocation],
   );
-  const toggleLocationCollapse = useCallback((locId: string) => {
-    setCollapsedLocationIds(prev => {
+  const selectedLocationChain = useMemo(() => {
+    const chain: SpatialLocationOption[] = [];
+    const seen = new Set<string>();
+    let curId = selectedLocationId;
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const loc = locationById.get(curId);
+      if (!loc) break;
+      chain.unshift(loc);
+      curId = loc.parent_id || '';
+    }
+    return chain;
+  }, [locationById, selectedLocationId]);
+  const toggleTreeKey = useCallback((key: string) => {
+    setCollapsedTreeKeys(prev => {
       const next = new Set(prev);
-      if (next.has(locId)) next.delete(locId);
-      else next.add(locId);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   }, []);
+  const workspaceFilteredRacks = useMemo(() => {
+    if (unassignedOnlySiteId) {
+      return racks.filter(
+        r => (r.site_id || r.datacenter || 'default') === unassignedOnlySiteId && (!r.location_id || !locationById.has(r.location_id)),
+      );
+    }
+    if (selectedLocationDescendantIds && selectedLocationDescendantIds.size > 0) {
+      return racks.filter(r => r.location_id && selectedLocationDescendantIds.has(r.location_id));
+    }
+    if (selectedSiteId) {
+      return racks.filter(r => (r.site_id || r.datacenter || 'default') === selectedSiteId);
+    }
+    return racks;
+  }, [locationById, racks, selectedLocationDescendantIds, selectedSiteId, unassignedOnlySiteId]);
 
   const rackTypeById = useMemo(() => {
     const map = new Map<string, RackType>();
     rackTypes.forEach(rt => map.set(rt.id, rt));
     return map;
   }, [rackTypes]);
-
-  const getRackTypeName = useCallback((rackTypeId?: string) => {
-    if (!rackTypeId) return '';
-    return rackTypeById.get(rackTypeId)?.name || '';
-  }, [rackTypeById]);
-
-  const filteredRacks = racks;
 
   /* -- Data Fetchers -- */
 
@@ -829,11 +856,21 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   /* -- Rack CRUD -- */
 
-  const openNewRoomModal = () => {
+  const openNewRoomModal = (presetSiteId?: string | React.MouseEvent, presetParentId?: string) => {
+    const resolvedSiteId =
+      typeof presetSiteId === 'string' && presetSiteId
+        ? presetSiteId
+        : (selectedSiteId || siteOptions[0]?.id || '');
+    const resolvedParentId =
+      typeof presetParentId === 'string' && presetParentId
+        ? presetParentId
+        : (selectedLocationId && (!resolvedSiteId || locationById.get(selectedLocationId)?.site_id === resolvedSiteId)
+          ? selectedLocationId
+          : '');
     setEditingLocation(null);
     setRoomForm({
-      site_id: dcFilter || siteOptions[0]?.id || '',
-      parent_id: '',
+      site_id: resolvedSiteId,
+      parent_id: resolvedParentId,
       location_type: 'server_room',
       plan_kind: 'room',
       name: '',
@@ -984,7 +1021,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     const resolvedSiteId =
       (typeof presetSiteId === 'string' && presetSiteId) ||
       matchedLoc?.site_id ||
-      dcFilter ||
+      selectedSiteId ||
       siteOptions[0]?.id ||
       '';
     setEditingRack(null);
@@ -1577,195 +1614,280 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     <div className="flex flex-col h-full overflow-hidden">
       <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImport} />
       <PageHero
+        compact
         icon={Building2}
         title={zh ? '机房管理' : 'Room Management'}
-        subtitle={zh ? '机房与机柜立面总览 · 2D 机房平面布局 · 单机柜 U 位编排 · 3D 数字孪生' : 'Room & rack elevation overview · 2D floorplan · U-slot mounting · 3D hall'}
-        actions={stats && (
-          <div className="hidden items-center gap-2 md:flex">
-            {[
-              { label: zh ? '机柜' : 'Racks', value: stats.total_racks, color: '#06b6d4', icon: <LayoutGrid size={14} /> },
-              { label: zh ? '设备' : 'Devices', value: stats.total_devices, color: '#6366f1', icon: <Server size={14} /> },
-              { label: zh ? 'U位' : 'U', value: `${stats.used_u}/${stats.total_u}`, color: '#10b981', icon: <Layers size={14} /> },
-              { label: zh ? '利用率' : 'Util', value: `${stats.utilization}%`, color: stats.utilization > 80 ? '#ef4444' : stats.utilization > 60 ? '#f59e0b' : '#10b981', icon: <Eye size={14} /> },
-              ...(stats.total_power_used_watts != null ? [{
-                label: zh ? '总功耗' : 'Power',
-                value: stats.total_power_capacity_watts
-                  ? `${stats.total_power_used_watts}/${stats.total_power_capacity_watts}W`
-                  : `${stats.total_power_used_watts}W`,
-                color: stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 80 ? '#ef4444' : stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 60 ? '#f59e0b' : '#10b981',
-                icon: <Zap size={14} />,
-              }] : []),
-            ].map((s, i) => (
-              <div key={i} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-                <span style={{ color: s.color }}>{s.icon}</span>
-                <span className="text-[11px] font-bold" style={{ color: s.color }}>{s.value}</span>
-                <span className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{s.label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        extras={(
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button onClick={openNewRoomModal} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700">
-                <Plus size={14} /> {zh ? '新增机房' : 'New Room'}
-              </button>
-              <button onClick={openNewRack} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}>
-                <Plus size={14} /> {zh ? '新增机柜' : 'New Rack'}
-              </button>
-              <div className="flex flex-wrap items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
-                {([
-                  { id: 'room-overview', label: zh ? '机房总览' : 'Room Overview', icon: Building2 },
-                  { id: 'room-layout', label: zh ? '机房平面图(2D)' : 'Floorplan 2D', icon: MapIcon },
-                  { id: 'overview', label: zh ? '3D 机房' : '3D Hall', icon: LayoutGrid },
-                  { id: '2d', label: zh ? '机柜布局(2D)' : 'Rack 2D', icon: Columns3 },
-                  { id: '3d', label: zh ? '单机柜 3D' : 'Rack 3D', icon: Box },
-                ] as const).map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      if (id === 'overview') setRackPage(1);
-                      setViewMode(id);
-                    }}
-                    className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${
-                      viewMode === id ? 'bg-cyan-600 text-white shadow-sm' : ''
-                    }`}
-                    style={viewMode !== id ? { color: 'var(--muted-text)' } : {}}
-                  >
-                    <Icon size={13} />
-                    {label}
-                  </button>
+        subtitle={zh ? '物理资源树 · 2D/3D 空间布局 · 单机柜 U 位编排' : 'Infrastructure tree · 2D/3D layout · U-slot mounting'}
+        actions={(
+          <div className="flex items-center gap-2">
+            {stats && (
+              <div className="hidden items-center gap-1.5 lg:flex">
+                {[
+                  { label: zh ? '机柜' : 'Racks', value: stats.total_racks, color: '#06b6d4', icon: <LayoutGrid size={13} /> },
+                  { label: zh ? '设备' : 'Devices', value: stats.total_devices, color: '#6366f1', icon: <Server size={13} /> },
+                  { label: zh ? 'U位' : 'U', value: `${stats.used_u}/${stats.total_u}`, color: '#10b981', icon: <Layers size={13} /> },
+                  { label: zh ? '利用率' : 'Util', value: `${stats.utilization}%`, color: stats.utilization > 80 ? '#ef4444' : stats.utilization > 60 ? '#f59e0b' : '#10b981', icon: <Eye size={13} /> },
+                  ...(stats.total_power_used_watts != null ? [{
+                    label: zh ? '总功耗' : 'Power',
+                    value: stats.total_power_capacity_watts
+                      ? `${stats.total_power_used_watts}/${stats.total_power_capacity_watts}W`
+                      : `${stats.total_power_used_watts}W`,
+                    color: stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 80 ? '#ef4444' : stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 60 ? '#f59e0b' : '#10b981',
+                    icon: <Zap size={13} />,
+                  }] : []),
+                ].map((s, i) => (
+                  <div key={i} className="flex items-center gap-1.5 rounded-lg px-2 py-1" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+                    <span style={{ color: s.color }}>{s.icon}</span>
+                    <span className="text-[11px] font-bold" style={{ color: s.color }}>{s.value}</span>
+                    <span className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{s.label}</span>
+                  </div>
                 ))}
               </div>
-            </div>
-            <div className="ml-auto flex items-center gap-2">
-              <ActionIconGroup label={zh ? '机柜工具' : 'Rack tools'}>
-                <ActionIconButton icon={FileText} label={zh ? '下载导入模板' : 'Download import template'} variant="accent" onClick={handleDownloadTemplate} />
-                <ActionIconButton icon={Upload} label={zh ? '导入机柜' : 'Import racks'} variant="accent" onClick={() => fileInputRef.current?.click()} />
-              </ActionIconGroup>
-            </div>
+            )}
+            <ActionIconGroup label={zh ? '机柜工具' : 'Rack tools'}>
+              <ActionIconButton icon={FileText} label={zh ? '下载导入模板' : 'Download import template'} variant="accent" onClick={handleDownloadTemplate} />
+              <ActionIconButton icon={Upload} label={zh ? '导入机柜' : 'Import racks'} variant="accent" onClick={() => fileInputRef.current?.click()} />
+            </ActionIconGroup>
           </div>
         )}
       />
 
-      <div className="flex-1 flex flex-col gap-3 overflow-hidden px-5 py-3.5 min-h-0">
+      <div className="flex-1 flex flex-col gap-2.5 overflow-hidden px-4 py-2.5 min-h-0">
 
-      {/* -- Main: Rack List + Elevation -- */}
+      {/* -- Main: Unified Left Tree + Context Workspace -- */}
       <div
         ref={rackWorkspaceRef}
         className={`flex gap-3 flex-1 min-h-0 ${isRackFullscreen ? 'p-3 bg-[#090d16]' : ''}`}
       >
-        {/* Left: Room Directory (room modes) or Rack List (rack modes) */}
-        <div className={`${viewMode === '3d' ? 'hidden md:flex' : 'flex'} w-56 flex-shrink-0 rounded-xl overflow-hidden flex-col`} style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-          {viewMode === 'room-overview' || viewMode === 'room-layout' || viewMode === 'overview' ? (
-            <>
-              <div className="p-3 space-y-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
-                    {zh ? '机房 / 空间目录' : 'Rooms & Spaces'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={openNewRoomModal}
-                    className="inline-flex items-center gap-0.5 rounded-md bg-blue-600/15 px-2 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-600/25 dark:text-blue-400"
-                  >
-                    <Plus size={11} /> {zh ? '新增' : 'Add'}
-                  </button>
-                </div>
-                {siteOptions.length > 1 && (
-                  <select value={dcFilter} onChange={e => { setDcFilter(e.target.value); setSelectedLocationId(''); setRackPage(1); }} className="w-full text-[11px] rounded-lg px-2 py-1.5 outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                    <option value="">{zh ? '全部站点' : 'All Sites'}</option>
-                    {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
-                  </select>
-                )}
-              </div>
-              <div className="flex-1 overflow-auto p-1.5 space-y-1">
+        {/* Left: Unified Infrastructure Tree (Site -> Unassigned / Location -> Rack) */}
+        {!treeCollapsed && (
+        <div className={`${viewMode === '3d' ? 'hidden md:flex' : 'flex'} w-64 flex-shrink-0 rounded-xl overflow-hidden flex-col`} style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+          <div className="p-2.5 space-y-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
+                {zh ? '物理资源树' : 'Infrastructure Tree'}
+              </span>
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => selectRoomLocation('')}
-                  className={`w-full rounded-lg px-2.5 py-2 text-left transition-all ${!selectedLocationId ? 'ring-1 ring-cyan-500/60' : ''}`}
-                  style={{ background: !selectedLocationId ? 'var(--app-hover-bg)' : 'transparent', color: 'var(--body-text)' }}
+                  onClick={() => openNewRoomModal()}
+                  className="inline-flex items-center gap-0.5 rounded-md bg-blue-600/15 px-1.5 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-600/25 dark:text-blue-400"
                 >
-                  <div className="flex items-center justify-between text-xs font-semibold">
-                    <span>{zh ? '全部机房 / 空间' : 'All Rooms / Spaces'}</span>
-                    <span className="rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-600 dark:text-cyan-400">
-                      {rackTotal} {zh ? '柜' : ''}
-                    </span>
-                  </div>
+                  <Plus size={11} /> {zh ? '机房' : 'Room'}
                 </button>
-                {flattenedLocations.map((node) => {
-                  const { loc, depth, hasChildren, subtreeRackCount } = node;
-                  const hasPlan = planByLocationId.has(loc.id);
-                  const isSelected = selectedLocationId === loc.id;
-                  const isCollapsed = collapsedLocationIds.has(loc.id);
-                  return (
-                    <div
-                      key={loc.id}
-                      style={{
-                        paddingLeft: `${8 + depth * 12}px`,
-                        background: isSelected ? 'var(--app-hover-bg)' : 'transparent',
-                        color: 'var(--body-text)',
-                      }}
-                      className={`group relative w-full rounded-lg pr-2 py-2 transition-all ${
-                        isSelected ? 'ring-1 ring-cyan-500/60' : 'hover:bg-slate-500/5'
-                      }`}
-                    >
-                      <div className="flex items-start gap-1">
-                        {hasChildren ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleLocationCollapse(loc.id);
-                            }}
-                            title={isCollapsed ? (zh ? '展开下级' : 'Expand') : (zh ? '折叠下级' : 'Collapse')}
-                            className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-slate-500/15"
-                          >
-                            {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                          </button>
-                        ) : (
-                          <span className="mt-0.5 inline-block h-4 w-4 shrink-0" />
-                        )}
+                <button
+                  type="button"
+                  onClick={() => setTreeCollapsed(true)}
+                  title={zh ? '收起资源树' : 'Collapse tree'}
+                  className="rounded p-1 hover:bg-slate-500/15"
+                  style={{ color: 'var(--muted-text)' }}
+                >
+                  <PanelLeftClose size={13} />
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 rounded-lg border px-2 py-1" style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)' }}>
+              <Search size={12} style={{ color: 'var(--muted-text)' }} />
+              <input
+                value={treeSearch}
+                onChange={e => setTreeSearch(e.target.value)}
+                placeholder={zh ? '过滤站点 / 机房 / 机柜…' : 'Filter site, room, rack…'}
+                className="min-w-0 flex-1 bg-transparent text-[11px] outline-none"
+                style={{ color: 'var(--body-text)' }}
+              />
+              {treeSearch && (
+                <button
+                  type="button"
+                  onClick={() => setTreeSearch('')}
+                  title={zh ? '清空' : 'Clear'}
+                  className="rounded p-0.5 hover:bg-slate-500/15"
+                >
+                  <X size={11} style={{ color: 'var(--muted-text)' }} />
+                </button>
+              )}
+            </div>
+          </div>
 
+          <div className="flex-1 overflow-auto p-1.5 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSiteId('');
+                setUnassignedOnlySiteId('');
+                selectRoomLocation('');
+                if (viewMode === '2d' || viewMode === '3d') {
+                  setViewMode('room-overview');
+                }
+              }}
+              className={`w-full rounded-lg px-2.5 py-1.5 text-left transition-all ${
+                !selectedSiteId && !selectedLocationId && !unassignedOnlySiteId && viewMode !== '2d' && viewMode !== '3d'
+                  ? 'ring-1 ring-cyan-500/60'
+                  : 'hover:bg-slate-500/5'
+              }`}
+              style={{
+                background: !selectedSiteId && !selectedLocationId && !unassignedOnlySiteId && viewMode !== '2d' && viewMode !== '3d'
+                  ? 'var(--app-hover-bg)'
+                  : 'transparent',
+                color: 'var(--body-text)',
+              }}
+            >
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>{zh ? '全部资源' : 'All Resources'}</span>
+                <span className="rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-600 dark:text-cyan-400">
+                  {rackTotal} {zh ? '柜' : ''}
+                </span>
+              </div>
+            </button>
+
+            {unifiedTreeRows.map((row) => {
+              const isRackScope = viewMode === '2d' || viewMode === '3d';
+              const isSelected =
+                (row.kind === 'site' && !isRackScope && selectedSiteId === row.siteId && !selectedLocationId && !unassignedOnlySiteId) ||
+                (row.kind === 'unassigned' && !isRackScope && unassignedOnlySiteId === row.siteId) ||
+                (row.kind === 'location' && !isRackScope && selectedLocationId === row.loc?.id) ||
+                (row.kind === 'rack' && isRackScope && selectedRackId === row.rack?.id);
+              const isCollapsed = !treeSearch.trim() && collapsedTreeKeys.has(row.key);
+
+              return (
+                <div
+                  key={row.key}
+                  style={{
+                    paddingLeft: `${6 + row.depth * 12}px`,
+                    background: isSelected ? 'var(--app-hover-bg)' : 'transparent',
+                    color: 'var(--body-text)',
+                  }}
+                  className={`group relative w-full rounded-lg pr-1.5 py-1.5 transition-all ${
+                    isSelected ? 'ring-1 ring-cyan-500/60' : 'hover:bg-slate-500/5'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    {row.hasChildren ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleTreeKey(row.key);
+                        }}
+                        title={isCollapsed ? (zh ? '展开' : 'Expand') : (zh ? '折叠' : 'Collapse')}
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-slate-500/15"
+                      >
+                        {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      </button>
+                    ) : (
+                      <span className="inline-block h-4 w-4 shrink-0" />
+                    )}
+
+                    {row.kind === 'site' && row.site && (
+                      <>
                         <button
                           type="button"
-                          onClick={() => selectRoomLocation(loc.id)}
+                          onClick={() => {
+                            setSelectedSiteId(row.siteId);
+                            setUnassignedOnlySiteId('');
+                            selectRoomLocation('');
+                            if (viewMode === '2d' || viewMode === '3d') setViewMode('room-overview');
+                          }}
                           className="min-w-0 flex-1 text-left focus:outline-none"
                         >
                           <div className="flex items-center justify-between gap-1">
-                            <span className="truncate text-xs font-semibold">{loc.name}</span>
+                            <span className="flex min-w-0 items-center gap-1 text-xs font-bold">
+                              <Building2 size={12} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
+                              <span className="truncate">{row.site.site_name || row.site.site_code}</span>
+                            </span>
                             <span className="shrink-0 text-[10px] font-mono group-hover:hidden" style={{ color: 'var(--muted-text)' }}>
-                              {subtreeRackCount} {zh ? '柜' : 'racks'}
+                              {row.rackCount} {zh ? '柜' : ''}
                             </span>
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
-                            <span className="rounded px-1.5 py-0.2 bg-slate-500/10" style={{ color: 'var(--muted-text)' }}>
-                              {locationTypeLabel(loc.location_type, zh)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openNewRoomModal(row.siteId, '');
+                          }}
+                          title={zh ? '在此站点新建机房' : 'New room in site'}
+                          className="hidden shrink-0 rounded p-1 group-hover:inline-flex hover:bg-slate-500/15 hover:text-cyan-600"
+                        >
+                          <Plus size={11} />
+                        </button>
+                      </>
+                    )}
+
+                    {row.kind === 'unassigned' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSiteId(row.siteId);
+                          setUnassignedOnlySiteId(row.siteId);
+                          selectRoomLocation('');
+                          setViewMode('room-overview');
+                        }}
+                        className="min-w-0 flex-1 text-left focus:outline-none"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            <FolderOpen size={11} className="shrink-0" />
+                            <span className="truncate">{zh ? '未归属机柜' : 'Unassigned'}</span>
+                          </span>
+                          <span className="shrink-0 text-[10px] font-mono text-amber-600 dark:text-amber-400">
+                            {row.rackCount} {zh ? '柜' : ''}
+                          </span>
+                        </div>
+                      </button>
+                    )}
+
+                    {row.kind === 'location' && row.loc && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSiteId(row.siteId);
+                            setUnassignedOnlySiteId('');
+                            selectRoomLocation(row.loc!.id);
+                            if (viewMode === '2d' || viewMode === '3d') {
+                              setViewMode('room-overview');
+                            }
+                          }}
+                          className="min-w-0 flex-1 text-left focus:outline-none"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-xs font-semibold">{row.loc.name}</span>
+                            <span className="shrink-0 text-[10px] font-mono group-hover:hidden" style={{ color: 'var(--muted-text)' }}>
+                              {row.rackCount} {zh ? '柜' : ''}
                             </span>
-                            {depth === 0 && siteNameById.get(loc.site_id) && (
-                              <span className="truncate max-w-[92px]" style={{ color: 'var(--muted-text)' }}>
-                                {siteNameById.get(loc.site_id)}
-                              </span>
-                            )}
-                            {hasPlan && (
-                              <span className="rounded bg-emerald-500/15 px-1 text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9.5px]">
+                            <span className="rounded bg-slate-500/10 px-1" style={{ color: 'var(--muted-text)' }}>
+                              {locationTypeLabel(row.loc.location_type, zh)}
+                            </span>
+                            {planByLocationId.has(row.loc.id) && (
+                              <span className="rounded bg-emerald-500/15 px-1 font-semibold text-emerald-600 dark:text-emerald-400">
                                 2D
                               </span>
                             )}
                           </div>
                         </button>
-
                         <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              openEditRoomModal(loc);
+                              openNewRackFor(row.loc!.id, row.loc!.site_id);
                             }}
-                            title={zh ? `编辑 ${loc.name}` : `Edit ${loc.name}`}
-                            aria-label={zh ? `编辑 ${loc.name}` : `Edit ${loc.name}`}
-                            className="rounded p-1 hover:bg-slate-500/15 hover:text-cyan-600"
+                            title={zh ? `在 ${row.loc.name} 新建机柜` : `New rack in ${row.loc.name}`}
+                            className="rounded p-0.5 hover:bg-slate-500/15 hover:text-cyan-600"
+                          >
+                            <Plus size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditRoomModal(row.loc!);
+                            }}
+                            title={zh ? `编辑 ${row.loc.name}` : `Edit ${row.loc.name}`}
+                            aria-label={zh ? `编辑 ${row.loc.name}` : `Edit ${row.loc.name}`}
+                            className="rounded p-0.5 hover:bg-slate-500/15 hover:text-cyan-600"
                           >
                             <Pencil size={11} />
                           </button>
@@ -1774,215 +1896,317 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                             onClick={(e) => {
                               e.stopPropagation();
                               setDeleteLocationError('');
-                              setConfirmDeleteLocation(loc);
+                              setConfirmDeleteLocation(row.loc!);
                             }}
-                            title={zh ? `删除 ${loc.name}` : `Delete ${loc.name}`}
-                            aria-label={zh ? `删除 ${loc.name}` : `Delete ${loc.name}`}
-                            className="rounded p-1 hover:bg-rose-500/15 hover:text-rose-600"
+                            title={zh ? `删除 ${row.loc.name}` : `Delete ${row.loc.name}`}
+                            aria-label={zh ? `删除 ${row.loc.name}` : `Delete ${row.loc.name}`}
+                            className="rounded p-0.5 hover:bg-rose-500/15 hover:text-rose-600"
                           >
                             <Trash2 size={11} />
                           </button>
                         </div>
-                      </div>
-                    </div>
-                  );
-                })}
-                {flattenedLocations.length === 0 && (
-                  <p className="px-2 py-4 text-center text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                    {zh ? '暂无空间节点，点击“新增机房”即可创建' : 'No rooms yet. Click New Room.'}
-                  </p>
-                )}
-              </div>
-              <div className="flex items-center justify-between border-t px-2.5 py-2 text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
-                <span>{zh ? `${locations.length} 个空间 · ${rackTotal} 个机柜` : `${locations.length} spaces · ${rackTotal} racks`}</span>
-              </div>
-            </>
-          ) : (
-            <>
-          <div className="p-3 space-y-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
-            <div className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5" style={{ background: 'var(--app-hover-bg)' }}>
-              <Search size={14} style={{ color: 'var(--muted-text)' }} />
-              <input
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Enter') {
-                    setRackPage(1);
-                    setSubmittedSearch(searchQuery.trim());
-                  }
-                }}
-                placeholder={zh ? '机柜、设备、型号或序列号' : 'Rack, device, model or serial'}
-                className="min-w-0 flex-1 bg-transparent text-xs outline-none"
-                style={{ color: 'var(--body-text)' }}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSubmittedSearch('');
-                    setRackPage(1);
-                  }}
-                  title={zh ? '清除搜索' : 'Clear search'}
-                >
-                  <X size={12} style={{ color: 'var(--muted-text)' }} />
-                </button>
-              )}
-            </div>
-            {siteOptions.length > 1 && (
-              <select value={dcFilter} onChange={e => { setDcFilter(e.target.value); setRackPage(1); }} className="w-full text-[11px] rounded-lg px-2 py-1.5 outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                <option value="">{zh ? '全部站点' : 'All Sites'}</option>
-                {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
-              </select>
-            )}
-          </div>
-          <div className="flex-1 overflow-auto p-1.5 space-y-0.5">
-            {summaryLoading ? (
-              <div className="flex items-center justify-center gap-2 py-8 text-xs" style={{ color: 'var(--muted-text)' }}>
-                <RefreshCw size={13} className="animate-spin" /> {zh ? '正在加载机柜摘要…' : 'Loading rack summaries…'}
-              </div>
-            ) : summaryError ? (
-              <div className="px-3 py-8 text-center text-xs text-amber-600">
-                <p>{zh ? '机柜摘要加载失败' : 'Rack summaries failed to load'}</p>
-                <button type="button" onClick={reloadSummaries} className="mt-2 rounded border border-amber-500/40 px-2 py-1 text-[10px]">
-                  {zh ? '重试' : 'Retry'}
-                </button>
-              </div>
-            ) : filteredRacks.length === 0 ? (
-              <p className="text-center text-xs py-8" style={{ color: 'var(--muted-text)' }}>
-                {submittedSearch || dcFilter ? (zh ? '当前筛选没有匹配机柜' : 'No racks match the current filters') : (zh ? '暂无机柜' : 'No racks')}
-              </p>
-            ) : filteredRacks.map(rack => {
-              const ly = rack;
-              const pUsed = rack.power_used_watts;
-              const pCap = rack.power_capacity_watts || rack.power_capacity_w || 0;
-              const pPct = rack.power_utilization_pct ?? 0;
-              const rackSiteName = siteLabel(rack);
-              return (
-                <div
-                  key={rack.id}
-                  className={`relative w-full rounded-lg transition-all group ${rack.id === selectedRackId ? 'ring-1 ring-cyan-500/50' : ''}`}
-                  style={{ background: rack.id === selectedRackId ? 'var(--app-hover-bg)' : 'transparent', color: 'var(--body-text)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedRackId(rack.id)}
-                    className={`w-full text-left rounded-lg px-3 py-2 ${viewMode === '2d' ? 'pr-16' : ''}`}
-                    aria-pressed={rack.id === selectedRackId}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[13px] font-semibold truncate">{rack.name}</span>
-                    </div>
-                  <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    {rackSiteName && (
-                      <span
-                        title={rackSiteName}
-                        className="max-w-[112px] shrink-0 truncate whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px]"
-                        style={{ background: '#06b6d415', color: '#06b6d4' }}
-                      >
-                        {rackSiteName}
-                      </span>
+                      </>
                     )}
-                    {rack.floor && <span className="shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px]" style={{ background: '#8b5cf615', color: '#7c3aed' }}>{rack.floor}</span>}
-                    {rack.rack_type_id && <span className="max-w-[120px] truncate whitespace-nowrap text-[10px]" style={{ color: 'var(--muted-text)' }}>{getRackTypeName(rack.rack_type_id)}</span>}
-                    <span className="shrink-0 whitespace-nowrap text-[10px]" style={{ color: 'var(--muted-text)' }}>{rack.total_u}U</span>
-                    {(rack.width_mm || rack.depth_mm) && <span className="shrink-0 whitespace-nowrap text-[10px]" style={{ color: 'var(--muted-text)' }}>{rack.width_mm || '-'}×{rack.depth_mm || '-'}mm</span>}
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[9px]" style={{ color: 'var(--muted-text)' }}>
-                    <span>{rack.device_count} {zh ? '台设备' : 'devices'} · {rack.used_u}/{rack.total_u}U</span>
-                    <span className={rack.data_quality_status === 'complete' ? 'text-emerald-500' : rack.data_quality_status === 'invalid' ? 'text-red-500' : 'text-amber-500'}>
-                      {rack.data_quality_status === 'complete' ? (zh ? '数据完整' : 'Complete') : rack.data_quality_status === 'invalid' ? (zh ? '数据异常' : 'Invalid') : rack.data_quality_status === 'empty' ? (zh ? '空机柜' : 'Empty') : (zh ? '数据部分缺失' : 'Partial')}
-                    </span>
-                  </div>
-                  {ly && (
-                    <div className="mt-1.5 pt-1.5 border-t border-black/5 dark:border-white/5 space-y-1">
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-slate-500 flex items-center gap-1 font-medium">
-                          <Zap size={10} className="text-amber-500" />
-                          {zh ? '功耗' : 'Power'}
-                        </span>
-                        <span className="font-mono font-semibold" style={{ color: pCap > 0 && pPct > 80 ? '#ef4444' : pCap > 0 && pPct > 60 ? '#f59e0b' : '#10b981' }}>
-                          {pCap > 0 ? `${pUsed} / ${pCap} W ( ${pPct}%)` : `${pUsed} W`}
-                        </span>
-                      </div>
-                      {pCap > 0 && (
-                        <div className="w-full bg-slate-200 dark:bg-slate-700 h-1 rounded-full overflow-hidden">
-                          <div
-                            className="h-full transition-all duration-300 rounded-full"
-                            style={{
-                              width: `${Math.min(100, pPct)}%`,
-                              background: pPct > 80 ? '#ef4444' : pPct > 60 ? '#f59e0b' : '#10b981'
+
+                    {row.kind === 'rack' && row.rack && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRackId(row.rack!.id);
+                            setSelectedSiteId(row.rack!.site_id || row.siteId);
+                            setUnassignedOnlySiteId('');
+                            if (row.rack!.location_id) {
+                              selectRoomLocation(row.rack!.location_id);
+                            } else {
+                              selectRoomLocation('');
+                            }
+                            if (viewMode !== '3d') {
+                              setViewMode('2d');
+                            }
+                          }}
+                          className="min-w-0 flex-1 text-left focus:outline-none"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  row.rack.health_status === 'offline' || (row.rack.offline_device_count ?? 0) > 0
+                                    ? 'bg-rose-500'
+                                    : row.rack.health_status === 'partial'
+                                      ? 'bg-amber-500'
+                                      : row.rack.used_u > 0
+                                        ? 'bg-sky-500'
+                                        : 'bg-slate-400'
+                                }`}
+                              />
+                              <span className="truncate">{row.rack.name}</span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[9.5px] group-hover:hidden" style={{ color: 'var(--muted-text)' }}>
+                              {row.rack.used_u}/{row.rack.total_u}U
+                            </span>
+                          </div>
+                        </button>
+                        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditRack(row.rack!);
                             }}
-                          />
+                            title={zh ? `编辑 ${row.rack.name}` : `Edit ${row.rack.name}`}
+                            aria-label={zh ? `编辑 ${row.rack.name}` : `Edit ${row.rack.name}`}
+                            className="rounded p-0.5 hover:bg-slate-500/15 hover:text-cyan-600"
+                          >
+                            <Pencil size={10.5} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteRack(row.rack!.id);
+                            }}
+                            title={zh ? `删除 ${row.rack.name}` : `Delete ${row.rack.name}`}
+                            aria-label={zh ? `删除 ${row.rack.name}` : `Delete ${row.rack.name}`}
+                            className="rounded p-0.5 hover:bg-rose-500/15 hover:text-rose-600"
+                          >
+                            <Trash2 size={10.5} />
+                          </button>
                         </div>
-                      )}
-                    </div>
-                  )}
-                  </button>
-                  {viewMode === '2d' && (
-                    <ActionIconGroup className="absolute right-2 top-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                      <ActionIconButton icon={Pencil} label={zh ? `编辑${rack.name}` : `Edit ${rack.name}`} size="xs" onClick={() => openEditRack(rack)} />
-                      <ActionIconButton icon={Trash2} label={zh ? `删除${rack.name}` : `Delete ${rack.name}`} size="xs" variant="danger" onClick={() => handleDeleteRack(rack.id)} />
-                    </ActionIconGroup>
-                  )}
+                      </>
+                    )}
+                  </div>
                 </div>
               );
             })}
+
+            {unifiedTreeRows.length === 0 && (
+              <p className="px-2 py-4 text-center text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                {treeSearch ? (zh ? '无匹配站点、机房或机柜' : 'No matching tree items') : (zh ? '暂无站点与空间数据' : 'No sites or rooms yet')}
+              </p>
+            )}
           </div>
-          <div className="flex items-center justify-between border-t px-2.5 py-2 text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
-            <span>{zh ? `共 ${rackTotal} 个` : `${rackTotal} total`}</span>
-            <div className="flex items-center gap-1">
+          <div className="flex items-center justify-between border-t px-2.5 py-1.5 text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
+            <span>{zh ? `${locations.length} 空间 · ${rackTotal} 机柜` : `${locations.length} spaces · ${rackTotal} racks`}</span>
+          </div>
+        </div>
+        )}
+
+        {/* Center: Context-Aware Workspace (Breadcrumb + Scope Tabs + View) */}
+        <div className="flex-1 rounded-xl overflow-hidden flex flex-col relative min-w-0" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+          {/* Context Header Bar: Breadcrumb + Level-Aware Tabs + Contextual Create Actions */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2"
+            style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }}
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
+              {treeCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setTreeCollapsed(false)}
+                  title={zh ? '展开物理资源树' : 'Expand tree'}
+                  className="mr-1 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                  style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)', color: 'var(--body-text)' }}
+                >
+                  <PanelLeftOpen size={12} /> {zh ? '目录树' : 'Tree'}
+                </button>
+              )}
               <button
                 type="button"
-                disabled={rackPage <= 1 || summaryLoading}
-                onClick={() => setRackPage(page => Math.max(1, page - 1))}
-                className="rounded border px-1.5 py-0.5 disabled:opacity-35"
-                style={{ borderColor: 'var(--card-border)' }}
+                onClick={() => {
+                  setSelectedSiteId('');
+                  setUnassignedOnlySiteId('');
+                  selectRoomLocation('');
+                  setViewMode('room-overview');
+                }}
+                className="rounded px-1.5 py-0.5 font-semibold hover:bg-slate-500/10"
+                style={{ color: 'var(--heading-text)' }}
               >
-                ‹
+                {zh ? '全部资源' : 'All'}
               </button>
-              <span>{rackPage}/{Math.max(1, Math.ceil(rackTotal / rackPageSize))}</span>
-              <button
-                type="button"
-                disabled={rackPage * rackPageSize >= rackTotal || summaryLoading}
-                onClick={() => setRackPage(page => page + 1)}
-                className="rounded border px-1.5 py-0.5 disabled:opacity-35"
-                style={{ borderColor: 'var(--card-border)' }}
-              >
-                ›
-              </button>
+              {(selectedSiteId || ((viewMode === '2d' || viewMode === '3d') && selectedRack?.site_id)) && (() => {
+                const effSiteId = selectedSiteId || selectedRack?.site_id || '';
+                const siteObj = siteById.get(effSiteId);
+                const label = siteObj?.site_name || siteObj?.site_code || effSiteId;
+                return (
+                  <>
+                    <span style={{ color: 'var(--muted-text)' }}>/</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSiteId(effSiteId);
+                        setUnassignedOnlySiteId('');
+                        selectRoomLocation('');
+                        setViewMode('room-overview');
+                      }}
+                      className="rounded px-1.5 py-0.5 font-medium hover:bg-slate-500/10"
+                      style={{ color: 'var(--body-text)' }}
+                    >
+                      {label}
+                    </button>
+                  </>
+                );
+              })()}
+              {(unassignedOnlySiteId || ((viewMode === '2d' || viewMode === '3d') && selectedRack && !selectedRack.location_id)) && (
+                <>
+                  <span style={{ color: 'var(--muted-text)' }}>/</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sid = unassignedOnlySiteId || selectedRack?.site_id || selectedSiteId;
+                      setSelectedSiteId(sid);
+                      setUnassignedOnlySiteId(sid);
+                      selectRoomLocation('');
+                      setViewMode('room-overview');
+                    }}
+                    className="rounded px-1.5 py-0.5 font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                  >
+                    {zh ? '未归属机柜' : 'Unassigned'}
+                  </button>
+                </>
+              )}
+              {selectedLocationChain.map((loc) => (
+                <React.Fragment key={loc.id}>
+                  <span style={{ color: 'var(--muted-text)' }}>/</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSiteId(loc.site_id);
+                      setUnassignedOnlySiteId('');
+                      selectRoomLocation(loc.id);
+                      if (viewMode === '2d' || viewMode === '3d') {
+                        setViewMode('room-overview');
+                      }
+                    }}
+                    className="rounded px-1.5 py-0.5 font-medium hover:bg-slate-500/10"
+                    style={{ color: 'var(--body-text)' }}
+                  >
+                    {loc.name}
+                  </button>
+                </React.Fragment>
+              ))}
+              {(viewMode === '2d' || viewMode === '3d') && selectedRack && (
+                <>
+                  <span style={{ color: 'var(--muted-text)' }}>/</span>
+                  <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-bold text-cyan-700 dark:text-cyan-300">
+                    {selectedRack.name}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {viewMode === '2d' || viewMode === '3d' ? (
+                <>
+                  <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+                    {([
+                      { id: '2d', label: zh ? 'U位编排 (2D)' : 'Rack 2D', icon: Columns3 },
+                      { id: '3d', label: zh ? '单机柜 3D' : 'Rack 3D', icon: Box },
+                    ] as const).map(({ id, label, icon: Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setViewMode(id)}
+                        className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                          viewMode === id ? 'bg-cyan-600 text-white shadow-sm' : ''
+                        }`}
+                        style={viewMode !== id ? { color: 'var(--muted-text)' } : {}}
+                      >
+                        <Icon size={12} />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('room-overview')}
+                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                    style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                  >
+                    {zh ? '返回机房' : 'Back to Room'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+                    {([
+                      { id: 'room-overview', label: zh ? '立面总览' : 'Overview', icon: Building2 },
+                      { id: 'room-layout', label: zh ? '2D 平面图' : '2D Plan', icon: MapIcon },
+                      { id: 'overview', label: zh ? '3D 机房' : '3D Hall', icon: LayoutGrid },
+                    ] as const).map(({ id, label, icon: Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          if (id === 'overview') setRackPage(1);
+                          setViewMode(id);
+                        }}
+                        className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                          viewMode === id ? 'bg-cyan-600 text-white shadow-sm' : ''
+                        }`}
+                        style={viewMode !== id ? { color: 'var(--muted-text)' } : {}}
+                      >
+                        <Icon size={12} />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openNewRoomModal()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                  >
+                    <Plus size={12} /> {zh ? '新增机房' : 'New Room'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openNewRack}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                    style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                  >
+                    <Plus size={12} /> {zh ? '新增机柜' : 'New Rack'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
-            </>
-          )}
-        </div>
 
-        {/* Center: room overview / floorplan 2D / 3D hall / rack 2D & 3D */}
-        <div className="flex-1 rounded-xl overflow-hidden flex flex-col relative" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
           {viewMode === 'room-overview' ? (
             <RoomRackOverview
               racks={racks}
               locations={locations}
               selectedLocationId={selectedLocationId}
               selectedLocationIds={selectedLocationDescendantIds}
+              selectedSiteId={selectedSiteId}
+              unassignedOnlySiteId={unassignedOnlySiteId}
               siteNameById={siteNameById}
               zh={zh}
               loading={summaryLoading}
               onOpenRack={(rackId) => {
+                const target = racks.find(r => r.id === rackId);
                 setSelectedRackId(rackId);
+                if (target?.site_id) setSelectedSiteId(target.site_id);
+                setUnassignedOnlySiteId('');
+                if (target?.location_id) selectRoomLocation(target.location_id);
                 setViewMode('2d');
               }}
               onNewRackInLocation={(locId, siteId) => openNewRackFor(locId, siteId)}
               onNewRoom={openNewRoomModal}
               onOpenFloorplan={(locId) => {
                 if (locId) {
-                  setSelectedLocationId(locId);
-                  const matchedPlan = spatialPlans.find(sp => sp.location_id === locId);
-                  if (matchedPlan) setSelectedPlanId(matchedPlan.id);
+                  const matchedLoc = locationById.get(locId);
+                  if (matchedLoc) setSelectedSiteId(matchedLoc.site_id);
+                  setUnassignedOnlySiteId('');
+                  selectRoomLocation(locId);
                 }
                 setViewMode('room-layout');
               }}
               onOpen3DRoom={(locId) => {
+                if (locId) {
+                  const matchedLoc = locationById.get(locId);
+                  if (matchedLoc) setSelectedSiteId(matchedLoc.site_id);
+                }
+                setUnassignedOnlySiteId('');
                 selectRoomLocation(locId || '');
                 setRackPage(1);
                 setViewMode('overview');
@@ -2008,8 +2232,10 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       setSelectedPlanId(nextId);
                       const matched = spatialPlans.find(sp => sp.id === nextId);
                       if (matched?.location_id) setSelectedLocationId(matched.location_id);
+                      if (matched?.site_id) setSelectedSiteId(matched.site_id);
+                      setUnassignedOnlySiteId('');
                     }}
-                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    className="rounded-lg border px-2.5 py-1 text-xs outline-none"
                     style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
                   >
                     <option value="">{zh ? '请选择机房或空间平面…' : 'Select room/space plan…'}</option>
@@ -2019,18 +2245,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       </option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    onClick={openNewRoomModal}
-                    className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                  >
-                    <Plus size={12} /> {zh ? '新增机房/空间' : 'New Room/Space'}
-                  </button>
                 </div>
                 <button
                   type="button"
                   onClick={() => { setRackPage(1); setViewMode('overview'); }}
-                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold hover:bg-cyan-500/10"
+                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold hover:bg-cyan-500/10"
                   style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)' }}
                 >
                   <LayoutGrid size={12} className="text-cyan-500" />
@@ -2043,7 +2262,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   zh={zh}
                   availableRacks={racks}
                   onOpenRack={(rackId) => {
+                    const target = racks.find(r => r.id === rackId);
                     setSelectedRackId(rackId);
+                    if (target?.site_id) setSelectedSiteId(target.site_id);
+                    setUnassignedOnlySiteId('');
+                    if (target?.location_id) selectRoomLocation(target.location_id);
                     setViewMode('2d');
                   }}
                   onLayoutSaved={(saved) => setActiveSpatialLayout(saved)}
@@ -2080,6 +2303,8 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       setSelectedPlanId(nextId);
                       const matched = spatialPlans.find(sp => sp.id === nextId);
                       setSelectedLocationId(matched?.location_id || '');
+                      if (matched?.site_id) setSelectedSiteId(matched.site_id);
+                      setUnassignedOnlySiteId('');
                     }}
                     className="rounded-lg border px-2 py-1 text-[11px] font-medium outline-none"
                     style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
@@ -2177,11 +2402,17 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     </div>
                   }>
                     <RackFleetOverview
-                      racks={filteredRacks}
+                      racks={selectedPlanId ? racks : workspaceFilteredRacks}
                       selectedRackId={selectedRackId}
-                      onSelectRack={setSelectedRackId}
-                      onOpenRack={rackId => {
+                      onSelectRack={(rackId) => {
                         setSelectedRackId(rackId);
+                      }}
+                      onOpenRack={rackId => {
+                        const target = racks.find(r => r.id === rackId);
+                        setSelectedRackId(rackId);
+                        if (target?.site_id) setSelectedSiteId(target.site_id);
+                        setUnassignedOnlySiteId('');
+                        if (target?.location_id) selectRoomLocation(target.location_id);
                         setViewMode('3d');
                       }}
                       spatialLayout={selectedPlanId ? activeSpatialLayout : null}
@@ -2193,7 +2424,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
             </>
           ) : selectedRack && layout ? (
             <>
-              <div className="flex items-center justify-between px-4 py-2.5 border-b" style={{ borderColor: 'var(--card-border)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
                 <div className="flex min-w-0 flex-wrap items-center gap-3">
                   <h3 className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}>
                     {selectedRack.name}
@@ -2201,37 +2432,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       {siteLabel(selectedRack)}{selectedRack.floor ? ` / ${selectedRack.floor}` : ''}{selectedRack.room ? ` / ${selectedRack.room}` : ''}
                     </span>
                   </h3>
-                  {/* 2D / 3D Mode Switch */}
-                  <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
-                    <button
-                      onClick={() => setViewMode('2d')}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                        viewMode === '2d' ? 'bg-cyan-600 text-white shadow-sm' : ''
-                      }`}
-                      style={viewMode !== '2d' ? { color: 'var(--muted-text)' } : {}}
-                    >
-                      <Columns3 size={12} />
-                      {zh ? '2D 布局' : '2D Layout'}
-                    </button>
-                    <button
-                      onClick={() => setViewMode('3d')}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
-                        viewMode === '3d' ? 'bg-cyan-600 text-white shadow-sm' : ''
-                      }`}
-                      style={viewMode !== '3d' ? { color: 'var(--muted-text)' } : {}}
-                    >
-                      <Box size={12} />
-                      {zh ? '单机柜 3D' : 'Single 3D'}
-                    </button>
-                    <button
-                      onClick={() => { setRackPage(1); setViewMode('overview'); }}
-                      className="flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all"
-                      style={{ color: 'var(--muted-text)' }}
-                    >
-                      <LayoutGrid size={12} />
-                      {zh ? '3D 机房' : '3D Hall'}
-                    </button>
-                  </div>
 
 
 
@@ -2843,7 +3043,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
                   >
                     <option value="">{zh ? '请选择站点' : 'Select site'}</option>
-                    {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
+                    {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_name || site.site_code}</option>)}
                   </select>
                 </div>
                 <div className={editingLocation ? '' : 'grid grid-cols-2 gap-3'}>
@@ -2998,7 +3198,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '站点' : 'Site'} *</label>
                     <select value={rackForm.site_id} onChange={e => setRackForm({ ...rackForm, site_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
                       <option value="">{zh ? '请选择站点' : 'Select site'}</option>
-                      {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
+                      {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_name || site.site_code}</option>)}
                     </select>
                   </div>
                   <div>
