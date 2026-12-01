@@ -441,3 +441,88 @@ def test_w3_rack_authoritative_location_and_one_way_projection(isolated_db, make
     ).json()["data"]
     assert rack_after["room"] == "Hall-201-Renamed"
     assert rack_after["room_name"] == "Hall-201-Renamed"
+
+
+def test_w3_delete_location_cleans_empty_plan_and_blocks_populated_plan(isolated_db, make_user, monkeypatch):
+    """Deleting a room removes an empty linked spatial plan, or rejects 409 if layout items exist."""
+    env = seed_two_tenant_topology(isolated_db, make_user, monkeypatch)
+
+    empty_room = api_request(
+        "POST",
+        "/api/locations",
+        headers=env.headers(env.admin_a),
+        json={"site_id": env.site_a1, "location_type": "server_room", "name": "Temp-Empty-Room"},
+    ).json()["data"]
+    empty_plan_resp = api_request(
+        "POST",
+        "/api/spatial/plans",
+        headers=env.headers(env.operator_a1),
+        json={
+            "site_id": env.site_a1,
+            "location_id": empty_room["id"],
+            "plan_kind": "room",
+            "name": "Temp-Empty-Room",
+            "width_m": 12,
+            "depth_m": 10,
+        },
+    )
+    assert empty_plan_resp.status_code == 200, empty_plan_resp.text
+
+    del_empty = api_request(
+        "DELETE",
+        f"/api/locations/{empty_room['id']}",
+        headers=env.headers(env.operator_a1),
+    )
+    assert del_empty.status_code == 200, del_empty.text
+
+    # Populated plan blocks deletion with 409 rather than a raw FK 500 error.
+    busy_room = api_request(
+        "POST",
+        "/api/locations",
+        headers=env.headers(env.admin_a),
+        json={"site_id": env.site_a1, "location_type": "server_room", "name": "Temp-Busy-Room"},
+    ).json()["data"]
+    busy_plan = api_request(
+        "POST",
+        "/api/spatial/plans",
+        headers=env.headers(env.operator_a1),
+        json={
+            "site_id": env.site_a1,
+            "location_id": busy_room["id"],
+            "plan_kind": "room",
+            "name": "Temp-Busy-Room",
+            "width_m": 12,
+            "depth_m": 10,
+        },
+    ).json()["data"]
+    save_layout = api_request(
+        "PUT",
+        f"/api/spatial/plans/{busy_plan['id']}/layout",
+        headers=env.headers(env.operator_a1),
+        json={
+            "expected_revision": busy_plan["revision"],
+            "allow_collisions": True,
+            "items": [
+                {
+                    "item_type": "door",
+                    "label": "Door-1",
+                    "x_m": 1.0,
+                    "y_m": 0.5,
+                    "z_m": 0.0,
+                    "width_m": 1.0,
+                    "depth_m": 0.2,
+                    "height_m": 2.1,
+                    "rotation_deg": 0.0,
+                    "mount_surface": "floor",
+                }
+            ],
+        },
+    )
+    assert save_layout.status_code == 200, save_layout.text
+
+    del_busy = api_request(
+        "DELETE",
+        f"/api/locations/{busy_room['id']}",
+        headers=env.headers(env.operator_a1),
+    )
+    assert del_busy.status_code == 409, del_busy.text

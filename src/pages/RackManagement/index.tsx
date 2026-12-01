@@ -27,6 +27,8 @@ import {
   Crosshair,
   Building2,
   Map as MapIcon,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { apiRequest } from '../../api/http';
 import { AssetReadonlyDetailInner, normalizeAssetApiRow } from '../../components/AssetReadonlyDetail';
@@ -59,6 +61,11 @@ import { SpatialRoom2DEditor } from './components/SpatialRoom2DEditor';
 import { RoomRackOverview } from './components/RoomRackOverview';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
+import {
+  buildFlattenedLocationTree,
+  getDescendantIds,
+  locationTypeLabel,
+} from './spatialTree';
 
 import DeviceIcon from './components/DeviceIcon';
 import PowerLed from './components/PowerLed';
@@ -95,6 +102,7 @@ interface SpatialLocationOption {
   location_type: string;
   code: string;
   name: string;
+  revision?: number;
 }
 
 export const RackManagementTab: React.FC<Props> = ({ language }) => {
@@ -124,6 +132,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   });
   const [roomFormError, setRoomFormError] = useState('');
   const [roomSaving, setRoomSaving] = useState(false);
+  const [collapsedLocationIds, setCollapsedLocationIds] = useState<Set<string>>(() => new Set());
+  const [editingLocation, setEditingLocation] = useState<SpatialLocationOption | null>(null);
+  const [confirmDeleteLocation, setConfirmDeleteLocation] = useState<SpatialLocationOption | null>(null);
+  const [deleteLocationError, setDeleteLocationError] = useState('');
+  const [deletingLocation, setDeletingLocation] = useState(false);
   const [healthMap, setHealthMap] = useState<HealthMap>({});
   const [error, setError] = useState('');
 
@@ -285,6 +298,27 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     const matchedPlan = spatialPlans.find(sp => sp.location_id === locId);
     setSelectedPlanId(matchedPlan?.id || '');
   }, [spatialPlans]);
+
+  const flattenedLocations = useMemo(
+    () => buildFlattenedLocationTree(locations, racks, collapsedLocationIds, dcFilter || undefined),
+    [locations, racks, collapsedLocationIds, dcFilter],
+  );
+  const selectedLocationDescendantIds = useMemo(
+    () => (selectedLocationId ? getDescendantIds(locations, selectedLocationId) : null),
+    [locations, selectedLocationId],
+  );
+  const editingDisallowedParentIds = useMemo(
+    () => (editingLocation ? getDescendantIds(locations, editingLocation.id) : new Set<string>()),
+    [locations, editingLocation],
+  );
+  const toggleLocationCollapse = useCallback((locId: string) => {
+    setCollapsedLocationIds(prev => {
+      const next = new Set(prev);
+      if (next.has(locId)) next.delete(locId);
+      else next.add(locId);
+      return next;
+    });
+  }, []);
 
   const rackTypeById = useMemo(() => {
     const map = new Map<string, RackType>();
@@ -796,8 +830,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   /* -- Rack CRUD -- */
 
   const openNewRoomModal = () => {
+    setEditingLocation(null);
     setRoomForm({
-      site_id: siteOptions[0]?.id || '',
+      site_id: dcFilter || siteOptions[0]?.id || '',
       parent_id: '',
       location_type: 'server_room',
       plan_kind: 'room',
@@ -809,9 +844,57 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     setShowRoomModal(true);
   };
 
-  const createRoomAndPlan = async () => {
+  const openEditRoomModal = (loc: SpatialLocationOption) => {
+    setEditingLocation(loc);
+    setRoomForm({
+      site_id: loc.site_id,
+      parent_id: loc.parent_id || '',
+      location_type: loc.location_type || 'server_room',
+      plan_kind: 'room',
+      name: loc.name,
+      width_m: 16,
+      depth_m: 12,
+    });
+    setRoomFormError('');
+    setShowRoomModal(true);
+  };
+
+  const formatLocationDeleteError = (err: any) => {
+    const raw = err?.message || String(err || '');
+    if (/child locations still exist/i.test(raw)) {
+      return zh ? '该节点下仍有下级空间节点，请先移除或删除子节点后再试。' : raw;
+    }
+    if (/racks are assigned to it/i.test(raw)) {
+      return zh ? '该机房内仍有已绑定的机柜，请先通过「移至机房」迁出后再删除。' : raw;
+    }
+    if (/2d floorplan still has layout items|referenced by floorplan items/i.test(raw)) {
+      return zh ? '该机房的 2D 平面图仍包含图元，请先清空平面图布局后再删除。' : raw;
+    }
+    return raw;
+  };
+
+  const confirmDeleteLocationAction = async () => {
+    if (!confirmDeleteLocation || deletingLocation) return;
+    const targetId = confirmDeleteLocation.id;
+    setDeletingLocation(true);
+    setDeleteLocationError('');
+    try {
+      await apiRequest(`${API}/locations/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
+      if (selectedLocationId === targetId) {
+        selectRoomLocation('');
+      }
+      setConfirmDeleteLocation(null);
+      await Promise.all([loadSpatialCatalog(), reloadSummaries(), loadStats()]);
+    } catch (e: any) {
+      setDeleteLocationError(formatLocationDeleteError(e));
+    } finally {
+      setDeletingLocation(false);
+    }
+  };
+
+  const saveRoomOrLocation = async () => {
     if (roomSaving) return;
-    const siteId = roomForm.site_id || siteOptions[0]?.id || '';
+    const siteId = editingLocation?.site_id || roomForm.site_id || siteOptions[0]?.id || '';
     const cleanName = roomForm.name.trim();
     if (!siteId || !cleanName) {
       setRoomFormError(zh ? '请选择站点并输入机房/空间名称' : 'Select site and enter room/space name');
@@ -820,6 +903,39 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     setRoomSaving(true);
     setRoomFormError('');
     try {
+      if (editingLocation) {
+        let nextRevision = editingLocation.revision;
+        if (cleanName !== editingLocation.name || roomForm.location_type !== editingLocation.location_type) {
+          const patchResp = await apiRequest<{ data: SpatialLocationOption }>(
+            `${API}/locations/${encodeURIComponent(editingLocation.id)}`,
+            {
+              method: 'PATCH',
+              body: JSON.stringify({
+                name: cleanName,
+                location_type: roomForm.location_type,
+                ...(nextRevision != null ? { expected_revision: nextRevision } : {}),
+              }),
+            },
+          );
+          nextRevision = patchResp?.data?.revision ?? (nextRevision != null ? nextRevision + 1 : undefined);
+        }
+        const nextParentId = roomForm.parent_id || null;
+        const prevParentId = editingLocation.parent_id || null;
+        if (nextParentId !== prevParentId) {
+          await apiRequest(`${API}/locations/${encodeURIComponent(editingLocation.id)}/move`, {
+            method: 'POST',
+            body: JSON.stringify({
+              new_parent_id: nextParentId,
+              ...(nextRevision != null ? { expected_revision: nextRevision } : {}),
+            }),
+          });
+        }
+        setShowRoomModal(false);
+        setEditingLocation(null);
+        await Promise.all([loadSpatialCatalog(), reloadSummaries(), loadStats()]);
+        return;
+      }
+
       const locResp = await apiRequest<{ data: SpatialLocationOption }>(`${API}/locations`, {
         method: 'POST',
         body: JSON.stringify({
@@ -1578,56 +1694,100 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     </span>
                   </div>
                 </button>
-                {locations
-                  .filter(loc => !dcFilter || loc.site_id === dcFilter)
-                  .map(loc => {
-                    const countInLoc = racks.filter(r => r.location_id === loc.id).length;
-                    const hasPlan = planByLocationId.has(loc.id);
-                    const isSelected = selectedLocationId === loc.id;
-                    return (
-                      <button
-                        key={loc.id}
-                        type="button"
-                        onClick={() => selectRoomLocation(loc.id)}
-                        className={`w-full rounded-lg px-2.5 py-2 text-left transition-all ${isSelected ? 'ring-1 ring-cyan-500/60' : ''}`}
-                        style={{ background: isSelected ? 'var(--app-hover-bg)' : 'transparent', color: 'var(--body-text)' }}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="truncate text-xs font-semibold">{loc.name}</span>
-                          <span className="shrink-0 text-[10px] font-mono" style={{ color: 'var(--muted-text)' }}>
-                            {countInLoc} {zh ? '柜' : 'racks'}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
-                          <span className="rounded px-1.5 py-0.2 bg-slate-500/10" style={{ color: 'var(--muted-text)' }}>
-                            {zh
-                              ? ({
-                                  campus: '园区',
-                                  building: '楼宇/车间',
-                                  floor: '楼层',
-                                  server_room: '机房/设备间',
-                                  telecom_closet: '弱电间',
-                                  workshop_zone: '车间工区',
-                                  pillar_station: '车间立柱',
-                                  outdoor_cabinet_site: '户外点位',
-                                } as Record<string, string>)[loc.location_type] || loc.location_type
-                              : loc.location_type}
-                          </span>
-                          {siteNameById.get(loc.site_id) && (
-                            <span className="truncate max-w-[100px]" style={{ color: 'var(--muted-text)' }}>
-                              {siteNameById.get(loc.site_id)}
+                {flattenedLocations.map((node) => {
+                  const { loc, depth, hasChildren, subtreeRackCount } = node;
+                  const hasPlan = planByLocationId.has(loc.id);
+                  const isSelected = selectedLocationId === loc.id;
+                  const isCollapsed = collapsedLocationIds.has(loc.id);
+                  return (
+                    <div
+                      key={loc.id}
+                      style={{
+                        paddingLeft: `${8 + depth * 12}px`,
+                        background: isSelected ? 'var(--app-hover-bg)' : 'transparent',
+                        color: 'var(--body-text)',
+                      }}
+                      className={`group relative w-full rounded-lg pr-2 py-2 transition-all ${
+                        isSelected ? 'ring-1 ring-cyan-500/60' : 'hover:bg-slate-500/5'
+                      }`}
+                    >
+                      <div className="flex items-start gap-1">
+                        {hasChildren ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleLocationCollapse(loc.id);
+                            }}
+                            title={isCollapsed ? (zh ? '展开下级' : 'Expand') : (zh ? '折叠下级' : 'Collapse')}
+                            className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-slate-500/15"
+                          >
+                            {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                          </button>
+                        ) : (
+                          <span className="mt-0.5 inline-block h-4 w-4 shrink-0" />
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => selectRoomLocation(loc.id)}
+                          className="min-w-0 flex-1 text-left focus:outline-none"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-xs font-semibold">{loc.name}</span>
+                            <span className="shrink-0 text-[10px] font-mono group-hover:hidden" style={{ color: 'var(--muted-text)' }}>
+                              {subtreeRackCount} {zh ? '柜' : 'racks'}
                             </span>
-                          )}
-                          {hasPlan && (
-                            <span className="rounded bg-emerald-500/15 px-1 text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">
-                              2D
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                            <span className="rounded px-1.5 py-0.2 bg-slate-500/10" style={{ color: 'var(--muted-text)' }}>
+                              {locationTypeLabel(loc.location_type, zh)}
                             </span>
-                          )}
+                            {depth === 0 && siteNameById.get(loc.site_id) && (
+                              <span className="truncate max-w-[92px]" style={{ color: 'var(--muted-text)' }}>
+                                {siteNameById.get(loc.site_id)}
+                              </span>
+                            )}
+                            {hasPlan && (
+                              <span className="rounded bg-emerald-500/15 px-1 text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                2D
+                              </span>
+                            )}
+                          </div>
+                        </button>
+
+                        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditRoomModal(loc);
+                            }}
+                            title={zh ? `编辑 ${loc.name}` : `Edit ${loc.name}`}
+                            aria-label={zh ? `编辑 ${loc.name}` : `Edit ${loc.name}`}
+                            className="rounded p-1 hover:bg-slate-500/15 hover:text-cyan-600"
+                          >
+                            <Pencil size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteLocationError('');
+                              setConfirmDeleteLocation(loc);
+                            }}
+                            title={zh ? `删除 ${loc.name}` : `Delete ${loc.name}`}
+                            aria-label={zh ? `删除 ${loc.name}` : `Delete ${loc.name}`}
+                            className="rounded p-1 hover:bg-rose-500/15 hover:text-rose-600"
+                          >
+                            <Trash2 size={11} />
+                          </button>
                         </div>
-                      </button>
-                    );
-                  })}
-                {locations.filter(loc => !dcFilter || loc.site_id === dcFilter).length === 0 && (
+                      </div>
+                    </div>
+                  );
+                })}
+                {flattenedLocations.length === 0 && (
                   <p className="px-2 py-4 text-center text-[11px]" style={{ color: 'var(--muted-text)' }}>
                     {zh ? '暂无空间节点，点击“新增机房”即可创建' : 'No rooms yet. Click New Room.'}
                   </p>
@@ -1804,6 +1964,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               racks={racks}
               locations={locations}
               selectedLocationId={selectedLocationId}
+              selectedLocationIds={selectedLocationDescendantIds}
               siteNameById={siteNameById}
               zh={zh}
               loading={summaryLoading}
@@ -1820,6 +1981,16 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   if (matchedPlan) setSelectedPlanId(matchedPlan.id);
                 }
                 setViewMode('room-layout');
+              }}
+              onOpen3DRoom={(locId) => {
+                selectRoomLocation(locId || '');
+                setRackPage(1);
+                setViewMode('overview');
+              }}
+              onMoveRackToLocation={async (rack, targetLocationId) => {
+                await putJson(`${API}/racks/${rack.id}`, { location_id: targetLocationId });
+                invalidateLayout(rack.id);
+                await Promise.all([reloadSummaries(), loadSpatialCatalog(), loadStats()]);
               }}
             />
           ) : viewMode === 'room-layout' ? (
@@ -2651,73 +2822,138 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         )}
       </AnimatePresence>
 
-      {/* ========== MODAL: Create Room / Space Plan ========== */}
+      {/* ========== MODAL: Create/Edit Room / Space Plan ========== */}
       <AnimatePresence>
         {showRoomModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onClick={() => setShowRoomModal(false)}>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="nx-form-dialog-surface max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }} onClick={e => e.stopPropagation()}>
               <h3 className="text-base font-bold mb-4" style={{ color: 'var(--heading-text)' }}>
-                {zh ? '新增机房 / 空间平面布局' : 'Create Room / Spatial Plan'}
+                {editingLocation
+                  ? (zh ? '编辑机房 / 空间节点' : 'Edit Room / Space')
+                  : (zh ? '新增机房 / 空间平面布局' : 'Create Room / Spatial Plan')}
               </h3>
               <div className="space-y-3 text-sm">
                 <div>
                   <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '所属站点' : 'Site'} *</label>
-                  <select value={roomForm.site_id} onChange={e => setRoomForm({ ...roomForm, site_id: e.target.value, parent_id: '' })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                  <select
+                    disabled={Boolean(editingLocation)}
+                    value={roomForm.site_id}
+                    onChange={e => setRoomForm({ ...roomForm, site_id: e.target.value, parent_id: '' })}
+                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
+                    style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                  >
                     <option value="">{zh ? '请选择站点' : 'Select site'}</option>
                     {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_code} · {site.site_name}</option>)}
                   </select>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className={editingLocation ? '' : 'grid grid-cols-2 gap-3'}>
                   <div>
                     <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '空间类型' : 'Location Type'}</label>
                     <select value={roomForm.location_type} onChange={e => setRoomForm({ ...roomForm, location_type: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
                       <option value="server_room">{zh ? '机房 / 设备间 (server_room)' : 'Server Room'}</option>
-                      <option value="building">{zh ? '建筑物 (building)' : 'Building'}</option>
+                      <option value="building">{zh ? '建筑物 / 车间 (building)' : 'Building'}</option>
                       <option value="floor">{zh ? '楼层 (floor)' : 'Floor'}</option>
                       <option value="telecom_closet">{zh ? '弱电间 (telecom_closet)' : 'Telecom Closet'}</option>
                       <option value="workshop">{zh ? '车间 (workshop)' : 'Workshop'}</option>
+                      <option value="zone">{zh ? '区域 (zone)' : 'Zone'}</option>
                       <option value="column">{zh ? '车间立柱 (column)' : 'Workshop Column'}</option>
-                      <option value="outdoor">{zh ? '园区/室外 (outdoor)' : 'Outdoor / Campus'}</option>
+                      <option value="outdoor">{zh ? '户外点位 (outdoor)' : 'Outdoor / Campus'}</option>
+                      <option value="shaft">{zh ? '弱电井 (shaft)' : 'Shaft'}</option>
+                      <option value="manhole">{zh ? '人孔/手孔 (manhole)' : 'Manhole'}</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面图级别' : 'Plan Kind'}</label>
-                    <select value={roomForm.plan_kind} onChange={e => setRoomForm({ ...roomForm, plan_kind: e.target.value as PlanKind })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                      <option value="room">{zh ? '机房平面 (room)' : 'Room'}</option>
-                      <option value="floor">{zh ? '楼层平面 (floor)' : 'Floor'}</option>
-                      <option value="campus">{zh ? '园区总图 (campus)' : 'Campus'}</option>
-                    </select>
-                  </div>
+                  {!editingLocation && (
+                    <div>
+                      <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面图级别' : 'Plan Kind'}</label>
+                      <select value={roomForm.plan_kind} onChange={e => setRoomForm({ ...roomForm, plan_kind: e.target.value as PlanKind })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                        <option value="room">{zh ? '机房平面 (room)' : 'Room'}</option>
+                        <option value="floor">{zh ? '楼层平面 (floor)' : 'Floor'}</option>
+                        <option value="campus">{zh ? '园区总图 (campus)' : 'Campus'}</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '上级空间(可选)' : 'Parent Location (optional)'}</label>
                   <select value={roomForm.parent_id} onChange={e => setRoomForm({ ...roomForm, parent_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
                     <option value="">{zh ? '无上级(站点根级)' : 'None (site root)'}</option>
-                    {locations.filter(loc => !roomForm.site_id || loc.site_id === roomForm.site_id).map(loc => (
-                      <option key={loc.id} value={loc.id}>{loc.name} ({loc.location_type})</option>
-                    ))}
+                    {locations
+                      .filter(loc => (!roomForm.site_id || loc.site_id === roomForm.site_id) && !editingDisallowedParentIds.has(loc.id))
+                      .map(loc => (
+                        <option key={loc.id} value={loc.id}>{loc.name} ({locationTypeLabel(loc.location_type, zh)})</option>
+                      ))}
                   </select>
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机房/空间名称' : 'Name'} *</label>
                   <input value={roomForm.name} onChange={e => setRoomForm({ ...roomForm, name: e.target.value })} placeholder={zh ? '如 A1核心机房 / 2号车间' : 'e.g. Hall A1'} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面宽度 (m)' : 'Width (m)'}</label>
-                    <input type="number" min={1} step="0.5" value={roomForm.width_m} onChange={e => setRoomForm({ ...roomForm, width_m: Number(e.target.value) || 1 })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                {!editingLocation && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面宽度 (m)' : 'Width (m)'}</label>
+                      <input type="number" min={1} step="0.5" value={roomForm.width_m} onChange={e => setRoomForm({ ...roomForm, width_m: Number(e.target.value) || 1 })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面纵深 (m)' : 'Depth (m)'}</label>
+                      <input type="number" min={1} step="0.5" value={roomForm.depth_m} onChange={e => setRoomForm({ ...roomForm, depth_m: Number(e.target.value) || 1 })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面纵深 (m)' : 'Depth (m)'}</label>
-                    <input type="number" min={1} step="0.5" value={roomForm.depth_m} onChange={e => setRoomForm({ ...roomForm, depth_m: Number(e.target.value) || 1 })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                </div>
+                )}
                 {roomFormError && <p className="text-xs text-red-500">{roomFormError}</p>}
               </div>
               <div className="flex justify-end gap-2 mt-5">
-                <button type="button" onClick={() => setShowRoomModal(false)} className="px-4 py-1.5 rounded-lg text-xs font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '取消' : 'Cancel'}</button>
-                <button type="button" disabled={roomSaving} onClick={() => void createRoomAndPlan()} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50">
-                  {roomSaving ? (zh ? '创建中…' : 'Creating…') : (zh ? '创建并进入 2D 布局' : 'Create & Open 2D Layout')}
+                <button type="button" onClick={() => { setShowRoomModal(false); setEditingLocation(null); }} className="px-4 py-1.5 rounded-lg text-xs font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '取消' : 'Cancel'}</button>
+                <button type="button" disabled={roomSaving} onClick={() => void saveRoomOrLocation()} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50">
+                  {roomSaving
+                    ? (zh ? '保存中…' : 'Saving…')
+                    : editingLocation
+                      ? (zh ? '保存修改' : 'Save Changes')
+                      : (zh ? '创建并进入 2D 布局' : 'Create & Open 2D Layout')}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {confirmDeleteLocation && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onClick={() => { if (!deletingLocation) setConfirmDeleteLocation(null); }}>
+            <motion.div initial={{ scale: 0.97, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.97, opacity: 0 }} transition={{ duration: 0.15 }} className="w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }} onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-start gap-3 border-b p-5" style={{ borderColor: 'var(--card-border)' }}>
+                <div className="rounded-xl bg-rose-500/15 p-2.5 text-rose-600"><AlertTriangle size={20} /></div>
+                <div>
+                  <h3 className="text-base font-semibold" style={{ color: 'var(--heading-text)' }}>
+                    {zh ? '确认删除空间节点' : 'Confirm Delete Space'}
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--body-text)' }}>
+                    {zh
+                      ? `确认删除「${confirmDeleteLocation.name}」吗？仅支持删除不含下级节点、已绑定机柜及非空 2D 平面图元的空机房。`
+                      : `Delete "${confirmDeleteLocation.name}"? Only empty rooms without child locations, racks, or 2D items can be deleted.`}
+                  </p>
+                  {deleteLocationError && (
+                    <p className="mt-2 rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+                      {deleteLocationError}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 px-5 py-3.5" style={{ background: 'var(--app-hover-bg)' }}>
+                <button
+                  type="button"
+                  disabled={deletingLocation}
+                  onClick={() => setConfirmDeleteLocation(null)}
+                  className="rounded-lg border px-3.5 py-1.5 text-xs font-medium"
+                  style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                >
+                  {zh ? '取消' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingLocation}
+                  onClick={() => void confirmDeleteLocationAction()}
+                  className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {deletingLocation ? (zh ? '删除中…' : 'Deleting…') : (zh ? '确认删除' : 'Delete')}
                 </button>
               </div>
             </motion.div>

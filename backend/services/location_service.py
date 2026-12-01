@@ -693,6 +693,41 @@ def delete_location(
             details={"location_id": location_id, "rack_count": rack_cnt},
         )
 
+    plan_rows = conn.execute(
+        "SELECT id FROM spatial_plans WHERE location_id = ?",
+        (location_id,),
+    ).fetchall()
+    for plan_row in plan_rows:
+        plan_id = str(_row_to_dict(plan_row).get("id") or "")
+        if not plan_id:
+            continue
+        item_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM spatial_layout_items WHERE plan_id = ?",
+            (plan_id,),
+        ).fetchone()
+        item_cnt = int(_row_to_dict(item_row).get("cnt") or 0)
+        if item_cnt > 0:
+            raise LocationError(
+                "LOCATION_IN_USE",
+                "Cannot delete location while its 2D floorplan still has layout items",
+                status_code=409,
+                details={"location_id": location_id, "plan_id": plan_id, "plan_item_count": item_cnt},
+            )
+    anchor_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM spatial_layout_items WHERE anchor_location_id = ?",
+        (location_id,),
+    ).fetchone()
+    anchor_cnt = int(_row_to_dict(anchor_row).get("cnt") or 0)
+    if anchor_cnt > 0:
+        raise LocationError(
+            "LOCATION_IN_USE",
+            "Cannot delete location while referenced by floorplan items",
+            status_code=409,
+            details={"location_id": location_id, "anchor_item_count": anchor_cnt},
+        )
+    if plan_rows:
+        conn.execute("DELETE FROM spatial_plans WHERE location_id = ?", (location_id,))
+
     conn.execute("DELETE FROM locations WHERE id = ?", (location_id,))
     _record_change_log(
         conn,

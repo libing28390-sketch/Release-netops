@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildFlattenedLocationTree,
+  getDescendantIds,
+  isIndustrialRack,
+  isRackAlerting,
+  type SpatialLocationNode,
+} from './spatialTree';
+import type { RackLayout, RackSummary } from './types';
+
+function makeLoc(overrides: Partial<SpatialLocationNode> & { id: string; name: string }): SpatialLocationNode {
+  return {
+    site_id: 'site-1',
+    parent_id: null,
+    location_type: 'server_room',
+    code: overrides.id,
+    revision: 1,
+    ...overrides,
+  };
+}
+
+function makeRack(overrides: Partial<RackSummary> & { id: string; name: string }): RackSummary {
+  return {
+    datacenter: 'WH-DC-01',
+    room: '',
+    row: '',
+    total_u: 42,
+    description: '',
+    status: 'active',
+    created_at: '',
+    updated_at: '',
+    site_id: 'site-1',
+    site_label: 'WH-DC-01',
+    device_count: 0,
+    front_used: 0,
+    rear_used: 0,
+    used_u: 0,
+    available_u: 42,
+    u_utilization_pct: 0,
+    power_used_watts: 0,
+    power_utilization_pct: null,
+    monitored_device_count: 0,
+    healthy_device_count: 0,
+    offline_device_count: 0,
+    unknown_monitoring_device_count: 0,
+    unlinked_asset_count: 0,
+    unmonitored_device_count: 0,
+    invalid_device_count: 0,
+    health_status: 'empty',
+    data_quality_status: 'empty',
+    ...overrides,
+  };
+}
+
+describe('spatialTree helpers', () => {
+  const treeLocs: SpatialLocationNode[] = [
+    makeLoc({ id: 'b1', name: '1号生产楼', location_type: 'building' }),
+    makeLoc({ id: 'f1', name: '1F', location_type: 'floor', parent_id: 'b1' }),
+    makeLoc({ id: 'r1', name: 'A1核心机房', location_type: 'server_room', parent_id: 'f1' }),
+    makeLoc({ id: 'r2', name: 'A2弱电间', location_type: 'telecom_closet', parent_id: 'f1' }),
+    makeLoc({ id: 'w1', name: '2号车间立柱', location_type: 'column', site_id: 'site-2' }),
+  ];
+
+  const racks = [
+    { location_id: 'r1' },
+    { location_id: 'r1' },
+    { location_id: 'r2' },
+    { location_id: 'w1' },
+  ];
+
+  it('nests locations by hierarchy and rolls up descendant rack counts', () => {
+    const flat = buildFlattenedLocationTree(treeLocs, racks, new Set());
+    expect(flat.map((n) => `${n.depth}:${n.loc.name}:${n.subtreeRackCount}`)).toEqual([
+      '0:1号生产楼:3',
+      '1:1F:3',
+      '2:A1核心机房:2',
+      '2:A2弱电间:1',
+      '0:2号车间立柱:1',
+    ]);
+    expect(flat[0].hasChildren).toBe(true);
+    expect(flat[0].directRackCount).toBe(0);
+    expect(flat[2].hasChildren).toBe(false);
+    expect(flat[2].directRackCount).toBe(2);
+  });
+
+  it('hides collapsed descendants while keeping rolled-up subtree rack count', () => {
+    const flat = buildFlattenedLocationTree(treeLocs, racks, new Set(['f1']));
+    expect(flat.map((n) => `${n.depth}:${n.loc.name}:${n.subtreeRackCount}`)).toEqual([
+      '0:1号生产楼:3',
+      '1:1F:3',
+      '0:2号车间立柱:1',
+    ]);
+  });
+
+  it('handles site filtering and promotes orphaned children to roots', () => {
+    const partial = treeLocs.filter((l) => l.id !== 'b1');
+    const flat = buildFlattenedLocationTree(partial, racks, new Set(), 'site-1');
+    expect(flat.map((n) => `${n.depth}:${n.loc.id}`)).toEqual([
+      '0:f1',
+      '1:r1',
+      '1:r2',
+    ]);
+  });
+
+  it('collects descendants safely even on cyclic parent links', () => {
+    const cyclic: SpatialLocationNode[] = [
+      makeLoc({ id: 'a', name: 'A', parent_id: 'b' }),
+      makeLoc({ id: 'b', name: 'B', parent_id: 'a' }),
+      makeLoc({ id: 'c', name: 'C', parent_id: 'b' }),
+    ];
+    const desc = getDescendantIds(cyclic, 'a');
+    expect(Array.from(desc).sort()).toEqual(['a', 'b', 'c']);
+    const flat = buildFlattenedLocationTree(cyclic, [{ location_id: 'c' }], new Set());
+    expect(flat).toHaveLength(3);
+  });
+
+  it('detects alerting racks and industrial racks accurately', () => {
+    expect(isRackAlerting(makeRack({ id: '1', name: 'R1', offline_device_count: 1 }))).toBe(true);
+    expect(isRackAlerting(makeRack({ id: '2', name: 'R2', health_status: 'partial' }))).toBe(true);
+    expect(isRackAlerting(makeRack({ id: '3', name: 'R3', health_status: 'healthy' }))).toBe(false);
+
+    const faultLayout = {
+      id: '3',
+      devices: [{ id: 'd1', name: 'SW-1', status: 'offline' }],
+    } as unknown as RackLayout;
+    expect(isRackAlerting(makeRack({ id: '3', name: 'R3', health_status: 'healthy' }), faultLayout)).toBe(true);
+
+    expect(isIndustrialRack(makeRack({ id: '4', name: 'P1', mount_form: 'pillar_mount' }))).toBe(true);
+    expect(isIndustrialRack(makeRack({ id: '5', name: 'W1' }), treeLocs[4])).toBe(true);
+    expect(isIndustrialRack(makeRack({ id: '6', name: 'N1', mount_form: 'floor_standing' }), treeLocs[2])).toBe(false);
+  });
+});
