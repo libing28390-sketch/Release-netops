@@ -1,4 +1,4 @@
-import type { RackLayout, RackSummary } from './types';
+import type { RackLayout, RackSummary, RackType } from './types';
 
 export interface SpatialLocationNode {
   id: string;
@@ -8,6 +8,7 @@ export interface SpatialLocationNode {
   code: string;
   name: string;
   revision?: number;
+  rack_count?: number;
 }
 
 export interface FlattenedLocationNode {
@@ -405,7 +406,9 @@ export function buildUnifiedInfraTree(
         .map((c) => buildLocNode(c, nextPath));
 
       const children = [...directRacks, ...childLocs];
-      const rackCount = children.reduce((sum, c) => sum + c.row.rackCount, 0);
+      const directCount = Math.max(directRacks.length, typeof loc.rack_count === 'number' ? loc.rack_count : 0);
+      const childLocRackCount = childLocs.reduce((sum, c) => sum + c.row.rackCount, 0);
+      const rackCount = directCount + childLocRackCount;
       const typeZh = locationTypeLabel(loc.location_type, true).toLowerCase();
       const matchesSelf =
         !qLower ||
@@ -496,4 +499,78 @@ export function buildUnifiedInfraTree(
   }
 
   return out;
+}
+
+/**
+ * Item 07: Resolve initial site_id & location_id for the New Rack modal strictly from
+ * explicit caller presets or the currently selected tree scope — NEVER from a stale spatial plan.
+ */
+export function resolveNewRackScope(params: {
+  presetLocationId?: string;
+  presetSiteId?: string;
+  selectedSiteId: string;
+  selectedLocationId: string;
+  unassignedOnlySiteId: string;
+  locations: SpatialLocationNode[];
+  fallbackSiteId: string;
+}): { siteId: string; locationId: string; locationName: string } {
+  const locById = new Map(params.locations.map((l) => [l.id, l]));
+  const explicitLoc =
+    typeof params.presetLocationId === 'string' && params.presetLocationId
+      ? locById.get(params.presetLocationId)
+      : undefined;
+
+  const siteId =
+    (typeof params.presetSiteId === 'string' && params.presetSiteId) ||
+    explicitLoc?.site_id ||
+    params.selectedSiteId ||
+    params.fallbackSiteId ||
+    '';
+
+  let candidateLocId = '';
+  if (typeof params.presetLocationId === 'string' && params.presetLocationId) {
+    candidateLocId = params.presetLocationId;
+  } else if (!params.unassignedOnlySiteId && params.selectedLocationId) {
+    candidateLocId = params.selectedLocationId;
+  }
+
+  const matchedLoc = candidateLocId ? locById.get(candidateLocId) : undefined;
+  const locationId = matchedLoc && (!siteId || matchedLoc.site_id === siteId) ? matchedLoc.id : '';
+  return {
+    siteId,
+    locationId,
+    locationName: locationId && matchedLoc ? matchedLoc.name : '',
+  };
+}
+
+/**
+ * Item 06: Validate every non-empty rack_type_name in imported Excel rows against the loaded rackTypes dictionary.
+ */
+export function validateImportRackTypes(
+  rows: Array<{ excelRow: number; rackTypeName?: string }>,
+  rackTypes: RackType[],
+  zh = true,
+): { valid: boolean; errors: string[]; matchedByExcelRow: Map<number, RackType> } {
+  const byLowerName = new Map<string, RackType>();
+  for (const rt of rackTypes) {
+    const key = (rt.name || '').trim().toLowerCase();
+    if (key) byLowerName.set(key, rt);
+  }
+  const errors: string[] = [];
+  const matchedByExcelRow = new Map<number, RackType>();
+  for (const row of rows) {
+    const rawName = (row.rackTypeName || '').trim();
+    if (!rawName) continue;
+    const found = byLowerName.get(rawName.toLowerCase());
+    if (!found) {
+      errors.push(
+        zh
+          ? `第 ${row.excelRow} 行：未知机柜类型「${rawName}」`
+          : `Row ${row.excelRow}: unknown rack type "${rawName}"`,
+      );
+    } else {
+      matchedByExcelRow.set(row.excelRow, found);
+    }
+  }
+  return { valid: errors.length === 0, errors, matchedByExcelRow };
 }

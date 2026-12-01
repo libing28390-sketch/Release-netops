@@ -8,6 +8,8 @@ interface RackSummaryFilters {
   pageSize: number;
   keyword?: string;
   siteId?: string;
+  locationId?: string;
+  unassignedOnly?: boolean;
   floor?: string;
   room?: string;
   row?: string;
@@ -62,6 +64,8 @@ export function useRackReadModel(filters: RackSummaryFilters) {
     });
     if (filters.keyword?.trim()) params.set('keyword', filters.keyword.trim());
     if (filters.siteId) params.set('site_id', filters.siteId);
+    if (filters.unassignedOnly) params.set('unassigned_only', 'true');
+    else if (filters.locationId) params.set('location_id', filters.locationId);
     if (filters.floor) params.set('floor', filters.floor);
     if (filters.room) params.set('room', filters.room);
     if (filters.row) params.set('row', filters.row);
@@ -93,12 +97,14 @@ export function useRackReadModel(filters: RackSummaryFilters) {
     filters.floor,
     filters.health,
     filters.keyword,
+    filters.locationId,
     filters.page,
     filters.pageSize,
     filters.room,
     filters.row,
     filters.siteId,
     filters.status,
+    filters.unassignedOnly,
     summaryReloadKey,
   ]);
 

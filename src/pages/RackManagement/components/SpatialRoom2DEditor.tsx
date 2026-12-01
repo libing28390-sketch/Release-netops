@@ -404,41 +404,75 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     [planId, revokeBgUrl],
   );
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const [planRacks, setPlanRacks] = useState<SpatialRackOption[]>([]);
+
   const loadLayout = useCallback(async () => {
-    if (!planId) return;
-    setLoading(true);
+    const targetPlanId = planId;
+    const reqSeq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+
+    // Item 01: Immediately detach stale plan state so switching A -> B can never save A's items/revision to B.
+    setLayout(null);
+    setItems([]);
+    itemsRef.current = [];
+    setSelectedIds([]);
+    setPast([]);
+    setFuture([]);
+    setDirty(false);
+    setPendingDraft(null);
+    setStatusNotice(null);
     setError(null);
     setConflictBanner(null);
+    setPlanRacks([]);
+    revokeBgUrl();
+
+    if (!targetPlanId) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     try {
       const raw = await apiRequest<unknown>(
-        `/api/spatial/plans/${encodeURIComponent(planId)}/layout`,
+        `/api/spatial/plans/${encodeURIComponent(targetPlanId)}/layout`,
+        { signal: controller.signal },
       );
+      if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
       const normalized = normalizeLayoutResponse(raw);
+      if (normalized.plan?.id !== targetPlanId) return;
       setLayout(normalized);
       setItems(normalized.items);
+      itemsRef.current = normalized.items;
       setPast([]);
       setFuture([]);
       setDirty(false);
       setBgMetersPerPxInput(
         normalized.plan?.meters_per_px != null ? String(normalized.plan.meters_per_px) : '',
       );
-      setSelectedIds((prev) => {
-        const kept = prev.filter((id) => normalized.items.some((item) => item.id === id));
-        if (kept.length > 0) return kept;
-        return normalized.items[0]?.id ? [normalized.items[0].id] : [];
-      });
-      setPendingDraft(readStoredDraft(planId));
+      setSelectedIds(normalized.items[0]?.id ? [normalized.items[0].id] : []);
+      setPendingDraft(readStoredDraft(targetPlanId));
       void loadBackgroundPreview(normalized.plan);
-    } catch (err) {
+    } catch (err: any) {
+      if (controller.signal.aborted || reqSeq !== loadSeqRef.current || err?.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && reqSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [planId, loadBackgroundPreview]);
+  }, [planId, loadBackgroundPreview, revokeBgUrl]);
 
   useEffect(() => {
     void loadLayout();
-    return () => revokeBgUrl();
+    return () => {
+      loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+      revokeBgUrl();
+    };
   }, [loadLayout, revokeBgUrl]);
 
   const liveCollisions: SpatialCollision[] = useMemo(
@@ -472,7 +506,32 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     }
   }, [selectedItem]);
 
-  const plan = layout?.plan;
+  const plan = layout?.plan && layout.plan.id === planId ? layout.plan : undefined;
+  const isPlanReady = Boolean(plan && plan.id === planId && !loading);
+
+  // Item 05 & 08: Load direct racks for the active plan's location from server so large inventories (>200) never miss racks.
+  useEffect(() => {
+    if (!plan?.location_id) {
+      setPlanRacks([]);
+      return;
+    }
+    const controller = new AbortController();
+    const locId = plan.location_id;
+    apiRequest<{ data?: { items?: SpatialRackOption[] } }>(
+      `/api/racks/summary?location_id=${encodeURIComponent(locId)}&direct_only=true&page=1&page_size=500`,
+      { signal: controller.signal },
+    )
+      .then((resp) => {
+        if (controller.signal.aborted) return;
+        const rows = resp?.data?.items || [];
+        setPlanRacks(rows);
+      })
+      .catch(() => {
+        // Fallback cleanly to availableRacks prop if offline/mocked in tests
+      });
+    return () => controller.abort();
+  }, [plan?.location_id]);
+
   const siteRacks = useMemo(
     () =>
       availableRacks.filter(
@@ -480,6 +539,20 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       ),
     [availableRacks, plan?.site_id],
   );
+  // Item 08: Authoritative placement strictly binds racks belonging directly to this plan's location.
+  const directRoomRacks = useMemo(() => {
+    if (!plan?.location_id) return siteRacks;
+    const byId = new Map<string, SpatialRackOption>();
+    for (const r of planRacks) {
+      if (r.location_id === plan.location_id) byId.set(r.id, r);
+    }
+    for (const r of siteRacks) {
+      if (r.location_id === plan.location_id && !byId.has(r.id)) {
+        byId.set(r.id, r);
+      }
+    }
+    return Array.from(byId.values());
+  }, [plan?.location_id, planRacks, siteRacks]);
   const calibrated = useMemo(
     () => (plan ? isSpatialPlanCalibrated({ ...plan, calibrated: layout?.calibrated }) : false),
     [plan, layout?.calibrated],
@@ -487,10 +560,8 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   const unplacedRoomRacks = useMemo(() => {
     if (!plan?.location_id) return [] as SpatialRackOption[];
     const placedIds = new Set(items.filter((i) => i.rack_id).map((i) => i.rack_id!));
-    return siteRacks.filter(
-      (r) => r.location_id === plan.location_id && !placedIds.has(r.id),
-    );
-  }, [items, plan?.location_id, siteRacks]);
+    return directRoomRacks.filter((r) => !placedIds.has(r.id));
+  }, [directRoomRacks, items, plan?.location_id]);
 
   const updateItemFields = useCallback(
     (itemId: string, patch: Partial<SpatialLayoutItem>) => {
@@ -591,28 +662,34 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   }, [marqueeRect, plan?.origin_x_m, plan?.origin_y_m, pxPerMeter]);
 
   const handleSaveLayout = useCallback(async () => {
-    if (!plan) return;
+    if (!plan || plan.id !== planId || loading) return;
+    const targetPlanId = plan.id;
+    const targetRevision = plan.revision;
+    const reqSeq = loadSeqRef.current;
     setSaving(true);
     setError(null);
     setConflictBanner(null);
     setStatusNotice(null);
     try {
       const raw = await apiRequest<unknown>(
-        `/api/spatial/plans/${encodeURIComponent(planId)}/layout`,
+        `/api/spatial/plans/${encodeURIComponent(targetPlanId)}/layout`,
         {
           method: 'PUT',
           body: JSON.stringify({
-            expected_revision: plan.revision,
+            expected_revision: targetRevision,
             allow_collisions: allowCollisionSave,
             items: items.map(toSaveItemPayload),
           }),
         },
       );
+      if (reqSeq !== loadSeqRef.current) return;
       const saved = normalizeLayoutResponse(raw);
+      if (saved.plan?.id !== targetPlanId) return;
       setLayout(saved);
       setItems(saved.items);
+      itemsRef.current = saved.items;
       setDirty(false);
-      writeStoredDraft(planId, null);
+      writeStoredDraft(targetPlanId, null);
       setPendingDraft(null);
       setStatusNotice(
         zh
@@ -621,6 +698,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       );
       onLayoutSaved?.(saved);
     } catch (err) {
+      if (reqSeq !== loadSeqRef.current) return;
       if (err instanceof ApiError && err.status === 409) {
         setConflictBanner(
           zh
@@ -631,9 +709,11 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setSaving(false);
+      if (reqSeq === loadSeqRef.current) {
+        setSaving(false);
+      }
     }
-  }, [allowCollisionSave, items, onLayoutSaved, plan, planId, zh]);
+  }, [allowCollisionSave, items, loading, onLayoutSaved, plan, planId, zh]);
 
   const handleStageDraft = useCallback(() => {
     if (!planId) return;
@@ -718,7 +798,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     };
     const dims = defaultsByType[itemType] ?? { w: 0.6, d: 0.8, h: 1.8, z: 0, surface: 'floor' as MountSurface };
     const unboundRack = itemType === 'rack'
-      ? siteRacks.find((r) => !itemsRef.current.some((existing) => existing.rack_id === r.id))
+      ? directRoomRacks.find((r) => !itemsRef.current.some((existing) => existing.rack_id === r.id))
       : undefined;
     const typeLabel = zh
       ? (ITEM_TYPE_STYLES[itemType]?.labelZh || itemType)
@@ -746,7 +826,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     };
     commitHistory([...itemsRef.current, newItem]);
     setSelectedIds([id]);
-  }, [commitHistory, gridM, plan, siteRacks, zh]);
+  }, [commitHistory, directRoomRacks, gridM, plan, zh]);
 
   const handleAddItem = useCallback(() => {
     addItemOfType(newItemType);
@@ -1076,9 +1156,10 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
             {/* Local Draft Stage, Reload, Save */}
             <button
               type="button"
+              disabled={!isPlanReady}
               onClick={handleStageDraft}
               title={zh ? '暂存当前草稿到浏览器本地，不立即写入服务器' : 'Stage draft locally'}
-              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20"
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-40"
             >
               <Archive className="h-3.5 w-3.5" />
               <span>{zh ? '暂存' : 'Stage'}</span>
@@ -1093,7 +1174,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
             </button>
             <button
               type="button"
-              disabled={saving || !plan}
+              disabled={saving || !isPlanReady}
               onClick={() => void handleSaveLayout()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
             >
@@ -1567,13 +1648,13 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               {selectedItem.item_type === 'rack' && (
                 <label className="block">
                   <span className="mb-1 block text-[11px] text-slate-500">
-                    {zh ? '绑定同站点机柜实体（双击画布直接跳转）' : 'Bound Same-Site Rack (double-click to open)'}
+                    {zh ? '绑定本空间直属机柜实体（双击画布直接跳转）' : 'Bound Direct-Location Rack (double-click to open)'}
                   </span>
                   <select
                     value={selectedItem.rack_id || ''}
                     onChange={(e) => {
                       const nextId = e.target.value || null;
-                      const matched = siteRacks.find((r) => r.id === nextId);
+                      const matched = directRoomRacks.find((r) => r.id === nextId);
                       const nextSurface: MountSurface =
                         matched?.mount_form === 'wall_mount'
                           ? 'wall'
@@ -1590,11 +1671,18 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
                   >
                     <option value="">
-                      {siteRacks.length === 0
-                        ? (zh ? '当前站点暂无可绑定机柜（可先点右上角新增机柜）' : 'No racks in this site yet')
+                      {directRoomRacks.length === 0
+                        ? (zh ? '当前空间暂无直属机柜（请先在此空间新建或移入机柜）' : 'No direct racks in this location yet')
                         : (zh ? '未绑定机柜占位' : 'Unbound placeholder')}
                     </option>
-                    {siteRacks.map((r) => (
+                    {selectedItem.rack_id && !directRoomRacks.some((r) => r.id === selectedItem.rack_id) && (
+                      <option value={selectedItem.rack_id} disabled>
+                        {zh
+                          ? `${selectedItem.label || selectedItem.rack_id}（不属于当前空间，请解绑）`
+                          : `${selectedItem.label || selectedItem.rack_id} (outside this location)`}
+                      </option>
+                    )}
+                    {directRoomRacks.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.name}{r.rack_code ? ` (${r.rack_code})` : ''}
                       </option>

@@ -318,6 +318,9 @@ def list_rack_summaries(
     page_size: int = 50,
     keyword: str = '',
     site_id: str = '',
+    location_id: str = '',
+    direct_only: bool = False,
+    unassigned_only: bool = False,
     floor: str = '',
     room: str = '',
     row: str = '',
@@ -340,6 +343,23 @@ def list_rack_summaries(
     if site_id:
         filters.append("r.site_id = ?")
         params.append(site_id)
+    if unassigned_only:
+        filters.append("(r.location_id IS NULL OR TRIM(COALESCE(r.location_id, '')) = '')")
+    elif location_id and location_id.strip():
+        clean_loc_id = location_id.strip()
+        if direct_only:
+            filters.append("r.location_id = ?")
+            params.append(clean_loc_id)
+        else:
+            try:
+                loc_ids = location_service.get_descendant_ids(conn, clean_loc_id)
+            except location_service.LocationError:
+                return {'items': [], 'total': 0, 'page': page, 'page_size': page_size}
+            if not loc_ids:
+                return {'items': [], 'total': 0, 'page': page, 'page_size': page_size}
+            placeholders = ','.join('?' for _ in loc_ids)
+            filters.append(f"r.location_id IN ({placeholders})")
+            params.extend(loc_ids)
     if tenant_id is not None:
         filters.append("COALESCE(s.tenant_id, 'tenant-default') = ?")
         params.append(tenant_id)
@@ -928,9 +948,11 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
     if 'ip_rating' in fields and fields['ip_rating'] is not None:
         fields['ip_rating'] = str(fields['ip_rating'] or '').strip()
 
-    target_site_id = str(fields.get('site_id') or existing.get('site_id') or '').strip()
+    prev_site_id = str(existing.get('site_id') or '').strip()
+    prev_location_id = str(existing.get('location_id') or '').strip() or None
+    target_site_id = str(fields.get('site_id') or prev_site_id or '').strip()
     unbind_location = False
-    effective_location_id = str(existing.get('location_id') or '').strip() or None
+    effective_location_id = prev_location_id
     if 'location_id' in fields and fields['location_id'] is not None:
         requested_loc_id = str(fields['location_id'] or '').strip()
         if requested_loc_id == '':
@@ -1043,11 +1065,52 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
     }
     if any(key in fields for key in layout_fields):
         updates.append("layout_revision = COALESCE(layout_revision, 0) + 1")
+    now = _utc_now()
     updates.append("updated_at = ?")
-    params.append(_utc_now())
+    params.append(now)
     params.append(rack_id)
     
     conn.execute(f"UPDATE racks SET {', '.join(updates)} WHERE id = ?", params)
+
+    # Item 09: When rack site or spatial location changes, remove stale authoritative
+    # placements on non-matching plans and bump affected plan revisions in the same transaction.
+    if effective_location_id != prev_location_id or target_site_id != prev_site_id:
+        stale_rows = conn.execute(
+            """SELECT sli.id, sli.plan_id, sp.location_id AS plan_location_id
+                 FROM spatial_layout_items sli
+                 JOIN spatial_plans sp ON sp.id = sli.plan_id
+                WHERE sli.rack_id = ? AND sli.is_authoritative = 1""",
+            (rack_id,),
+        ).fetchall()
+        stale_item_ids: list[str] = []
+        affected_plan_ids: list[str] = []
+        for srow in stale_rows:
+            sdict = _row_to_dict(srow)
+            plan_loc = str(sdict.get("plan_location_id") or "").strip() or None
+            if effective_location_id is None or plan_loc != effective_location_id:
+                stale_item_ids.append(str(sdict["id"]))
+                pid = str(sdict["plan_id"])
+                if pid and pid not in affected_plan_ids:
+                    affected_plan_ids.append(pid)
+        if affected_plan_ids:
+            try:
+                from database import _USE_PG
+            except Exception:
+                _USE_PG = False
+            for pid in sorted(affected_plan_ids):
+                if _USE_PG and conn.__class__.__module__.startswith(("database", "psycopg")):
+                    conn.execute("SELECT id FROM spatial_plans WHERE id = ? FOR UPDATE", (pid,))
+            placeholders = ",".join("?" for _ in stale_item_ids)
+            conn.execute(
+                f"DELETE FROM spatial_layout_items WHERE id IN ({placeholders})",
+                tuple(stale_item_ids),
+            )
+            for pid in sorted(affected_plan_ids):
+                conn.execute(
+                    "UPDATE spatial_plans SET revision = COALESCE(revision, 1) + 1, updated_at = ? WHERE id = ?",
+                    (now, pid),
+                )
+
     conn.commit()
     return get_rack(conn, rack_id)
 

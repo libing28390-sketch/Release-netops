@@ -6,9 +6,11 @@ import {
   getDescendantIds,
   isIndustrialRack,
   isRackAlerting,
+  resolveNewRackScope,
+  validateImportRackTypes,
   type SpatialLocationNode,
 } from './spatialTree';
-import type { RackLayout, RackSummary } from './types';
+import type { RackLayout, RackSummary, RackType } from './types';
 
 function makeLoc(overrides: Partial<SpatialLocationNode> & { id: string; name: string }): SpatialLocationNode {
   return {
@@ -190,5 +192,71 @@ describe('spatialTree helpers', () => {
         ],
       } as unknown as RackLayout),
     ).toBe(6);
+  });
+
+  it('Item 07: resolves new rack scope strictly from current selection without leaking stale site/room', () => {
+    // Selecting site-2 with no location selected -> siteId = site-2, locationId = ''
+    expect(
+      resolveNewRackScope({
+        selectedSiteId: 'site-2',
+        selectedLocationId: '',
+        unassignedOnlySiteId: '',
+        locations: treeLocs,
+        fallbackSiteId: 'site-1',
+      }),
+    ).toEqual({ siteId: 'site-2', locationId: '', locationName: '' });
+
+    // Stale selectedLocationId from site-1 while selectedSiteId is site-2 -> locationId cleared!
+    expect(
+      resolveNewRackScope({
+        selectedSiteId: 'site-2',
+        selectedLocationId: 'r1',
+        unassignedOnlySiteId: '',
+        locations: treeLocs,
+        fallbackSiteId: 'site-1',
+      }),
+    ).toEqual({ siteId: 'site-2', locationId: '', locationName: '' });
+
+    // Explicit room button under site-1 -> binds site-1 and r1
+    expect(
+      resolveNewRackScope({
+        presetLocationId: 'r1',
+        selectedSiteId: 'site-2',
+        selectedLocationId: '',
+        unassignedOnlySiteId: '',
+        locations: treeLocs,
+        fallbackSiteId: 'site-2',
+      }),
+    ).toEqual({ siteId: 'site-1', locationId: 'r1', locationName: 'A1核心机房' });
+  });
+
+  it('Item 06: validates imported rack types with exact Excel row numbers and allows blank types', () => {
+    const rackTypes: RackType[] = [
+      { id: 'rt-42', name: '标准42U机柜', total_u: 42 },
+      { id: 'rt-24', name: '壁挂24U', total_u: 24 },
+    ];
+    const ok = validateImportRackTypes(
+      [
+        { excelRow: 2, rackTypeName: '标准42U机柜' },
+        { excelRow: 3, rackTypeName: '' },
+      ],
+      rackTypes,
+      true,
+    );
+    expect(ok.valid).toBe(true);
+    expect(ok.matchedByExcelRow.get(2)?.id).toBe('rt-42');
+    expect(ok.matchedByExcelRow.has(3)).toBe(false);
+
+    const bad = validateImportRackTypes(
+      [
+        { excelRow: 2, rackTypeName: '标准42U机柜' },
+        { excelRow: 4, rackTypeName: '不存在型号X' },
+      ],
+      rackTypes,
+      true,
+    );
+    expect(bad.valid).toBe(false);
+    expect(bad.errors[0]).toContain('第 4 行');
+    expect(bad.errors[0]).toContain('不存在型号X');
   });
 });

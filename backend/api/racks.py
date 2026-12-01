@@ -156,6 +156,9 @@ def api_list_rack_summaries(
     page_size: int = Query(50, ge=1, le=500),
     keyword: str = Query('', max_length=200),
     site_id: str = Query(''),
+    location_id: str = Query('', max_length=128),
+    direct_only: bool = Query(False),
+    unassigned_only: bool = Query(False),
     floor: str = Query('', max_length=100),
     room: str = Query('', max_length=100),
     row: str = Query('', max_length=50),
@@ -170,6 +173,7 @@ def api_list_rack_summaries(
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
         cache_key = ':'.join((
             'summary', scope.cache_key, str(page), str(page_size), keyword, site_id,
+            location_id, str(int(direct_only)), str(int(unassigned_only)),
             floor, room, row, status, health,
         ))
         cache_hit, cached = read_cache.get('rack_page', cache_key)
@@ -181,6 +185,9 @@ def api_list_rack_summaries(
             page_size=page_size,
             keyword=keyword,
             site_id=site_id,
+            location_id=location_id,
+            direct_only=direct_only,
+            unassigned_only=unassigned_only,
             floor=floor,
             room=room,
             row=row,

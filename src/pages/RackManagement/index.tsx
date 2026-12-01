@@ -68,6 +68,8 @@ import {
   buildUnifiedInfraTree,
   getDescendantIds,
   locationTypeLabel,
+  resolveNewRackScope,
+  validateImportRackTypes,
 } from './spatialTree';
 
 import DeviceIcon from './components/DeviceIcon';
@@ -106,6 +108,7 @@ interface SpatialLocationOption {
   code: string;
   name: string;
   revision?: number;
+  rack_count?: number;
 }
 
 export const RackManagementTab: React.FC<Props> = ({ language }) => {
@@ -123,6 +126,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [spatialPlans, setSpatialPlans] = useState<SpatialPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [activeSpatialLayout, setActiveSpatialLayout] = useState<SpatialPlanLayout | null>(null);
+  const [activeSpatialLoading, setActiveSpatialLoading] = useState(false);
+  const [activeSpatialError, setActiveSpatialError] = useState('');
+  const [activeSpatialRetryKey, setActiveSpatialRetryKey] = useState(0);
   const [showRoomModal, setShowRoomModal] = useState(false);
   const [roomForm, setRoomForm] = useState({
     site_id: '',
@@ -144,14 +150,22 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   const [selectedSiteId, setSelectedSiteId] = useState('');
   const [unassignedOnlySiteId, setUnassignedOnlySiteId] = useState('');
+  const [overviewKeyword, setOverviewKeyword] = useState('');
   const [treeSearch, setTreeSearch] = useState('');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [collapsedTreeKeys, setCollapsedTreeKeys] = useState<Set<string>>(() => new Set());
   const [rackPage, setRackPage] = useState(1);
   const [overviewFilterDraft, setOverviewFilterDraft] = useState({ floor: '', room: '', row: '', health: '' });
   const [overviewFilters, setOverviewFilters] = useState({ floor: '', room: '', row: '', health: '' });
-  // Keep page size stable at 500/50 so the unified site->location->rack tree always sees the full fleet.
   const [rackPageSize, setRackPageSize] = useState(200);
+
+  const handleOverviewKeywordChange = useCallback((nextKeyword: string) => {
+    setOverviewKeyword(prev => {
+      if (prev === nextKeyword) return prev;
+      setRackPage(1);
+      return nextKeyword;
+    });
+  }, []);
 
   const {
     racks,
@@ -167,8 +181,10 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   } = useRackReadModel({
     page: rackPage,
     pageSize: rackPageSize,
-    keyword: '',
-    siteId: '',
+    keyword: overviewKeyword,
+    siteId: selectedSiteId,
+    locationId: unassignedOnlySiteId ? '' : selectedLocationId,
+    unassignedOnly: Boolean(unassignedOnlySiteId),
     floor: overviewFilters.floor,
     room: overviewFilters.room,
     row: overviewFilters.row,
@@ -376,11 +392,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       deviceTypesLoadedRef.current = true;
     } catch {}
   }, []);
-  const loadRackTypes = useCallback(async () => {
-    try {
-      setRackTypes(await fetchJson<RackType[]>(`${API}/rack-types`));
-      rackTypesLoadedRef.current = true;
-    } catch {}
+  const loadRackTypes = useCallback(async (): Promise<RackType[]> => {
+    const list = await fetchJson<RackType[]>(`${API}/rack-types`);
+    setRackTypes(list);
+    rackTypesLoadedRef.current = true;
+    return list;
   }, []);
 
   const loadStats = useCallback(async () => {
@@ -512,21 +528,53 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   // Only fetch core stats & sites on initial mount; lazy-load deviceTypes / rackTypes on demand.
   useEffect(() => { loadStats(); loadSites(); void loadSpatialCatalog(); }, [loadStats, loadSites, loadSpatialCatalog]);
+  // Reset page to 1 when tree selection scope changes
+  useEffect(() => {
+    setRackPage(1);
+  }, [selectedSiteId, selectedLocationId, unassignedOnlySiteId]);
+
   useEffect(() => {
     if (!selectedPlanId) {
       setActiveSpatialLayout(null);
+      setActiveSpatialLoading(false);
+      setActiveSpatialError('');
       return;
     }
+    const targetPlanId = selectedPlanId;
+    const controller = new AbortController();
     let cancelled = false;
-    apiRequest<{ data?: SpatialPlanLayout } | SpatialPlanLayout>(`${API}/spatial/plans/${encodeURIComponent(selectedPlanId)}/layout`)
+    // Item 04: Immediately clear previous 3D plan so plan A is never displayed while plan B is loading or failed.
+    setActiveSpatialLayout(null);
+    setActiveSpatialError('');
+    setActiveSpatialLoading(true);
+    apiRequest<{ data?: SpatialPlanLayout } | SpatialPlanLayout>(
+      `${API}/spatial/plans/${encodeURIComponent(targetPlanId)}/layout`,
+      { signal: controller.signal },
+    )
       .then((resp) => {
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
         const data = (resp && typeof resp === 'object' && 'data' in resp && resp.data) ? resp.data : (resp as SpatialPlanLayout);
-        if (data?.plan) setActiveSpatialLayout(data);
+        if (data?.plan && data.plan.id === targetPlanId) {
+          setActiveSpatialLayout(data);
+        } else {
+          setActiveSpatialError(zh ? '返回的平面图数据与当前选择不一致' : 'Loaded layout does not match selected plan');
+        }
       })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [selectedPlanId]);
+      .catch((err: any) => {
+        if (cancelled || controller.signal.aborted || err?.name === 'AbortError') return;
+        setActiveSpatialLayout(null);
+        setActiveSpatialError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled && !controller.signal.aborted) {
+          setActiveSpatialLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedPlanId, activeSpatialRetryKey, zh]);
   useEffect(() => {
     if (showDeviceModal && !deviceTypesLoadedRef.current) {
       void loadDeviceTypes();
@@ -534,7 +582,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   }, [showDeviceModal, loadDeviceTypes]);
   useEffect(() => {
     if ((showRackModal || racks.some(r => Boolean(r.rack_type_id))) && !rackTypesLoadedRef.current) {
-      void loadRackTypes();
+      void loadRackTypes().catch(() => {});
     }
   }, [showRackModal, racks, loadRackTypes]);
   useEffect(() => {
@@ -785,7 +833,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         const ws = wb.Sheets[wsname];
         const raw = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { defval: '' });
 
-        for (const row of raw) {
+        const parsedRows: Array<{ excelRow: number; obj: any }> = [];
+        for (let idx = 0; idx < raw.length; idx += 1) {
+          const row = raw[idx];
           const obj: any = {};
           for (const [col, val] of Object.entries(row)) {
             const key = COL_MAP[col.trim()];
@@ -802,32 +852,66 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
             }
           }
           if (obj.name) {
-            if (obj.rack_type_name) {
-              const rackType = rackTypes.find(rt => rt.name.trim().toLowerCase() === String(obj.rack_type_name).trim().toLowerCase());
-              if (rackType) {
-                obj.rack_type_id = rackType.id;
-                if (!obj.total_u) obj.total_u = rackType.total_u;
-                if (!obj.width_mm) obj.width_mm = rackType.width_mm || 600;
-                if (!obj.depth_mm) obj.depth_mm = rackType.depth_mm || 1000;
-                if (!obj.max_weight_kg) obj.max_weight_kg = rackType.max_weight_kg || 0;
-                if (!obj.power_capacity_watts) obj.power_capacity_watts = rackType.power_capacity_watts || 0;
-                if (obj.allow_front_rear_mount === undefined) {
-                  obj.allow_front_rear_mount = rackType.allow_front_rear_mount === false || rackType.allow_front_rear_mount === 0 ? false : true;
-                }
-              }
-              delete obj.rack_type_name;
-            }
-            if (!obj.total_u) obj.total_u = 42;
-            if (!obj.power_capacity_watts) obj.power_capacity_watts = 0;
-            if (!obj.width_mm) obj.width_mm = 600;
-            if (!obj.depth_mm) obj.depth_mm = 1000;
-            mapped.push(obj);
+            parsedRows.push({ excelRow: idx + 2, obj });
           }
         }
 
-        if (!mapped.length) {
+        if (!parsedRows.length) {
           setError(zh ? '未找到有效的机柜数据' : 'No valid rack data found');
           return;
+        }
+
+        // Item 06: Ensure rack type dictionary is loaded and validate every non-empty rack_type_name.
+        const hasAnyRackTypeName = parsedRows.some(({ obj }) => Boolean((obj.rack_type_name || '').trim()));
+        let effectiveRackTypes = rackTypes;
+        if (!rackTypesLoadedRef.current || effectiveRackTypes.length === 0) {
+          try {
+            effectiveRackTypes = await loadRackTypes();
+          } catch (dictErr: any) {
+            if (hasAnyRackTypeName) {
+              setError(
+                zh
+                  ? `机柜类型字典加载失败，无法校验模板中的机柜类型：${dictErr?.message || '请求失败'}`
+                  : `Failed to load rack type catalog; cannot validate rack types in import: ${dictErr?.message || 'request failed'}`,
+              );
+              return;
+            }
+          }
+        }
+
+        const validation = validateImportRackTypes(
+          parsedRows.map(({ excelRow, obj }) => ({ excelRow, rackTypeName: obj.rack_type_name })),
+          effectiveRackTypes,
+          zh,
+        );
+        if (!validation.valid) {
+          setError(
+            zh
+              ? `导入已中止，请修正机柜类型后重试：${validation.errors.join('；')}`
+              : `Import aborted due to unknown rack type(s): ${validation.errors.join('; ')}`,
+          );
+          return;
+        }
+
+        for (const { excelRow, obj } of parsedRows) {
+          const rackType = validation.matchedByExcelRow.get(excelRow);
+          if (rackType) {
+            obj.rack_type_id = rackType.id;
+            if (!obj.total_u) obj.total_u = rackType.total_u;
+            if (!obj.width_mm) obj.width_mm = rackType.width_mm || 600;
+            if (!obj.depth_mm) obj.depth_mm = rackType.depth_mm || 1000;
+            if (!obj.max_weight_kg) obj.max_weight_kg = rackType.max_weight_kg || 0;
+            if (!obj.power_capacity_watts) obj.power_capacity_watts = rackType.power_capacity_watts || 0;
+            if (obj.allow_front_rear_mount === undefined) {
+              obj.allow_front_rear_mount = rackType.allow_front_rear_mount === false || rackType.allow_front_rear_mount === 0 ? false : true;
+            }
+          }
+          delete obj.rack_type_name;
+          if (!obj.total_u) obj.total_u = 42;
+          if (!obj.power_capacity_watts) obj.power_capacity_watts = 0;
+          if (!obj.width_mm) obj.width_mm = 600;
+          if (!obj.depth_mm) obj.depth_mm = 1000;
+          mapped.push(obj);
         }
 
         const r = await fetch(`${API}/racks/batch`, {
@@ -941,70 +1025,54 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     setRoomFormError('');
     try {
       if (editingLocation) {
-        let nextRevision = editingLocation.revision;
-        if (cleanName !== editingLocation.name || roomForm.location_type !== editingLocation.location_type) {
-          const patchResp = await apiRequest<{ data: SpatialLocationOption }>(
-            `${API}/locations/${encodeURIComponent(editingLocation.id)}`,
-            {
-              method: 'PATCH',
-              body: JSON.stringify({
-                name: cleanName,
-                location_type: roomForm.location_type,
-                ...(nextRevision != null ? { expected_revision: nextRevision } : {}),
-              }),
-            },
-          );
-          nextRevision = patchResp?.data?.revision ?? (nextRevision != null ? nextRevision + 1 : undefined);
-        }
+        // Item 03: Atomic field update + optional parent move in a single backend transaction.
         const nextParentId = roomForm.parent_id || null;
         const prevParentId = editingLocation.parent_id || null;
-        if (nextParentId !== prevParentId) {
-          await apiRequest(`${API}/locations/${encodeURIComponent(editingLocation.id)}/move`, {
-            method: 'POST',
+        await apiRequest<{ data: SpatialLocationOption }>(
+          `${API}/locations/${encodeURIComponent(editingLocation.id)}`,
+          {
+            method: 'PUT',
             body: JSON.stringify({
-              new_parent_id: nextParentId,
-              ...(nextRevision != null ? { expected_revision: nextRevision } : {}),
+              name: cleanName,
+              location_type: roomForm.location_type,
+              parent_id: nextParentId,
+              move_parent: nextParentId !== prevParentId,
+              ...(editingLocation.revision != null ? { expected_revision: editingLocation.revision } : {}),
             }),
-          });
-        }
+          },
+        );
         setShowRoomModal(false);
         setEditingLocation(null);
         await Promise.all([loadSpatialCatalog(), reloadSummaries(), loadStats()]);
         return;
       }
 
-      const locResp = await apiRequest<{ data: SpatialLocationOption }>(`${API}/locations`, {
+      // Item 03: Atomic location + initial spatial plan creation in one backend transaction.
+      const locResp = await apiRequest<{ data: SpatialLocationOption & { plan?: SpatialPlan } }>(`${API}/locations`, {
         method: 'POST',
         body: JSON.stringify({
           site_id: siteId,
           location_type: roomForm.location_type,
           name: cleanName,
           parent_id: roomForm.parent_id || null,
-        }),
-      });
-      const createdLoc = locResp.data;
-      try {
-        const planResp = await apiRequest<{ data: SpatialPlan }>(`${API}/spatial/plans`, {
-          method: 'POST',
-          body: JSON.stringify({
-            site_id: siteId,
-            location_id: createdLoc.id,
+          initial_plan: {
             plan_kind: roomForm.plan_kind,
             name: cleanName,
             width_m: Number(roomForm.width_m) || 16,
             depth_m: Number(roomForm.depth_m) || 12,
-          }),
-        });
-        const createdPlan = planResp.data;
-        await loadSpatialCatalog();
-        setSelectedLocationId(createdLoc.id);
-        setSelectedPlanId(createdPlan.id);
-        setShowRoomModal(false);
-        setViewMode('room-layout');
-      } catch (planErr) {
-        await loadSpatialCatalog();
-        throw planErr;
+          },
+        }),
+      });
+      const createdLoc = locResp.data;
+      await loadSpatialCatalog();
+      setSelectedSiteId(siteId);
+      setUnassignedOnlySiteId('');
+      setSelectedLocationId(createdLoc.id);
+      if (createdLoc.plan?.id) {
+        setSelectedPlanId(createdLoc.plan.id);
       }
+      setShowRoomModal(false);
+      setViewMode('room-layout');
     } catch (e: any) {
       setRoomFormError(e?.message || String(e));
     } finally {
@@ -1013,26 +1081,25 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   };
 
   const openNewRackFor = (presetLocationId?: string, presetSiteId?: string) => {
-    const resolvedLocationId =
-      typeof presetLocationId === 'string' && presetLocationId
-        ? presetLocationId
-        : (selectedLocationId || activeSpatialLayout?.plan?.location_id || '');
-    const matchedLoc = locations.find(l => l.id === resolvedLocationId);
-    const resolvedSiteId =
-      (typeof presetSiteId === 'string' && presetSiteId) ||
-      matchedLoc?.site_id ||
-      selectedSiteId ||
-      siteOptions[0]?.id ||
-      '';
+    // Item 07: Resolve default site & location strictly from explicit preset or current tree scope (never stale spatial plan).
+    const resolved = resolveNewRackScope({
+      presetLocationId: typeof presetLocationId === 'string' ? presetLocationId : undefined,
+      presetSiteId: typeof presetSiteId === 'string' ? presetSiteId : undefined,
+      selectedSiteId,
+      selectedLocationId,
+      unassignedOnlySiteId,
+      locations,
+      fallbackSiteId: siteOptions[0]?.id || '',
+    });
     setEditingRack(null);
     setRackForm({
       name: '',
-      site_id: resolvedSiteId,
-      location_id: resolvedLocationId,
+      site_id: resolved.siteId,
+      location_id: resolved.locationId,
       mount_form: 'floor_standing',
       ip_rating: '',
       floor: '',
-      room: matchedLoc?.name || '',
+      room: resolved.locationName,
       row: '',
       rack_type_id: '',
       total_u: 42,
@@ -2182,6 +2249,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               siteNameById={siteNameById}
               zh={zh}
               loading={summaryLoading}
+              serverTotal={rackTotal}
+              page={rackPage}
+              pageSize={rackPageSize}
+              onPageChange={setRackPage}
+              onServerKeywordChange={handleOverviewKeywordChange}
               onOpenRack={(rackId) => {
                 const target = racks.find(r => r.id === rackId);
                 setSelectedRackId(rackId);
@@ -2317,14 +2389,22 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     ))}
                   </select>
                   <span className={`rounded-full border px-2 py-1 text-[10px] font-semibold ${
-                    selectedPlanId && activeSpatialLayout?.plan
-                      ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-500'
-                      : 'border-amber-500/30 bg-amber-500/10 text-amber-600'
+                    selectedPlanId && activeSpatialError
+                      ? 'border-rose-500/35 bg-rose-500/10 text-rose-500'
+                      : selectedPlanId && activeSpatialLayout?.plan?.id === selectedPlanId
+                        ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-500'
+                        : 'border-amber-500/30 bg-amber-500/10 text-amber-600'
                   }`}>
-                    {selectedPlanId && activeSpatialLayout?.plan
-                      ? (zh
-                        ? `同步自 2D 布局: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} 图元)`
-                        : `Synced from 2D: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} items)`)
+                    {selectedPlanId
+                      ? activeSpatialLoading
+                        ? (zh ? '正在加载 2D 布局…' : 'Loading 2D plan…')
+                        : activeSpatialError
+                          ? (zh ? '2D 布局加载失败' : '2D plan load failed')
+                          : activeSpatialLayout?.plan?.id === selectedPlanId
+                            ? (zh
+                              ? `同步自 2D 布局: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} 图元)`
+                              : `Synced from 2D: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} items)`)
+                            : (zh ? '等待布局同步…' : 'Waiting for layout…')
                       : (zh ? '自动排布 · 只读巡检' : 'Auto layout · read-only inspection')}
                   </span>
                 </div>
@@ -2385,9 +2465,24 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 </div>
               </div>
               <div className="min-h-[460px] flex-1">
-                {summaryLoading ? (
+                {summaryLoading || (selectedPlanId && activeSpatialLoading) ? (
                   <div className="flex h-full items-center justify-center gap-2 text-xs" style={{ color: 'var(--muted-text)' }}>
-                    <RefreshCw size={14} className="animate-spin" /> {zh ? '正在加载机房总览…' : 'Loading data center hall…'}
+                    <RefreshCw size={14} className="animate-spin" />
+                    {selectedPlanId && activeSpatialLoading
+                      ? (zh ? '正在加载当前机房 3D 布局…' : 'Loading selected 3D hall layout…')
+                      : (zh ? '正在加载机房总览…' : 'Loading data center hall…')}
+                  </div>
+                ) : selectedPlanId && activeSpatialError ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2.5 text-xs text-rose-500">
+                    <AlertTriangle size={20} />
+                    <span>{zh ? `当前机房 3D 布局加载失败：${activeSpatialError}` : `Failed to load 3D layout: ${activeSpatialError}`}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSpatialRetryKey(k => k + 1)}
+                      className="rounded border border-rose-500/40 px-3 py-1 text-xs font-medium hover:bg-rose-500/10"
+                    >
+                      {zh ? '重试加载' : 'Retry'}
+                    </button>
                   </div>
                 ) : summaryError ? (
                   <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-amber-600">
@@ -2415,7 +2510,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                         if (target?.location_id) selectRoomLocation(target.location_id);
                         setViewMode('3d');
                       }}
-                      spatialLayout={selectedPlanId ? activeSpatialLayout : null}
+                      spatialLayout={
+                        selectedPlanId && activeSpatialLayout?.plan?.id === selectedPlanId
+                          ? activeSpatialLayout
+                          : null
+                      }
                       zh={zh}
                     />
                   </React.Suspense>
@@ -3196,7 +3295,22 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '站点' : 'Site'} *</label>
-                    <select value={rackForm.site_id} onChange={e => setRackForm({ ...rackForm, site_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                    <select
+                      value={rackForm.site_id}
+                      onChange={e => {
+                        const nextSiteId = e.target.value;
+                        const currentLoc = rackForm.location_id ? locationById.get(rackForm.location_id) : undefined;
+                        const keepLoc = Boolean(currentLoc && (!nextSiteId || currentLoc.site_id === nextSiteId));
+                        setRackForm({
+                          ...rackForm,
+                          site_id: nextSiteId,
+                          location_id: keepLoc ? rackForm.location_id : '',
+                          ...(keepLoc ? {} : { room: '', floor: '' }),
+                        });
+                      }}
+                      className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    >
                       <option value="">{zh ? '请选择站点' : 'Select site'}</option>
                       {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_name || site.site_code}</option>)}
                     </select>

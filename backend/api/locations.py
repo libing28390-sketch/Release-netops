@@ -10,11 +10,18 @@ from core.read_cache import invalidate_read_cache
 from database import get_db_connection
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from services import location_service, rack_scope_service
+from services import location_service, rack_scope_service, spatial_layout_service
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+class InitialSpatialPlanInput(BaseModel):
+    plan_kind: str = Field(default="room", max_length=32)
+    name: Optional[str] = Field(default=None, max_length=128)
+    width_m: float = 16.0
+    depth_m: float = 12.0
 
 
 class LocationCreate(BaseModel):
@@ -25,6 +32,7 @@ class LocationCreate(BaseModel):
     parent_id: Optional[str] = Field(default=None, max_length=128)
     status: str = Field(default="active", max_length=32)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    initial_plan: Optional[InitialSpatialPlanInput] = None
 
 
 class LocationUpdate(BaseModel):
@@ -38,6 +46,17 @@ class LocationUpdate(BaseModel):
     site_id: Optional[str] = None
 
 
+class LocationAtomicEdit(BaseModel):
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    code: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    location_type: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    status: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    metadata: Optional[dict[str, Any]] = None
+    parent_id: Optional[str] = Field(default=None, max_length=128)
+    move_parent: bool = False
+
+
 class LocationMove(BaseModel):
     new_parent_id: Optional[str] = Field(default=None, max_length=128)
     expected_revision: Optional[int] = Field(default=None, ge=1)
@@ -49,7 +68,7 @@ class RackBackfillRequest(BaseModel):
 
 
 def _location_http_exception(exc: ValueError) -> HTTPException:
-    if isinstance(exc, location_service.LocationError):
+    if isinstance(exc, (location_service.LocationError, spatial_layout_service.SpatialLayoutError)):
         return HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "message": exc.message, "details": exc.details},
@@ -105,6 +124,7 @@ def api_create_location(body: LocationCreate, user=require_role("Operator")):
             resource_type="rack",
             allow_single_active_fallback=False,
         )
+        actor = _actor_id(user)
         created = location_service.create_location(
             conn,
             site_id=str(resolved_site["id"]),
@@ -114,14 +134,35 @@ def api_create_location(body: LocationCreate, user=require_role("Operator")):
             parent_id=body.parent_id,
             status=body.status,
             metadata=body.metadata,
-            actor_id=_actor_id(user),
+            actor_id=actor,
+            commit=False,
         )
+        result_data = dict(created)
+        if body.initial_plan is not None:
+            created_plan = spatial_layout_service.create_plan(
+                conn,
+                site_id=str(resolved_site["id"]),
+                location_id=str(created["id"]),
+                plan_kind=body.initial_plan.plan_kind,
+                name=(body.initial_plan.name or created["name"]),
+                width_m=body.initial_plan.width_m,
+                depth_m=body.initial_plan.depth_m,
+                actor_id=actor,
+                commit=False,
+            )
+            result_data["plan"] = created_plan
+        conn.commit()
         invalidate_read_cache("rack_page")
-        return {"success": True, "data": created, "message": "Location created"}
+        return {"success": True, "data": result_data, "message": "Location created"}
     except HTTPException:
+        conn.rollback()
         raise
     except ValueError as exc:
+        conn.rollback()
         raise _location_http_exception(exc) from exc
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -247,6 +288,81 @@ def api_update_location(location_id: str, body: LocationUpdate, user=require_rol
         raise
     except ValueError as exc:
         raise _location_http_exception(exc) from exc
+    finally:
+        conn.close()
+
+
+@router.put("/locations/{location_id}")
+def api_atomic_edit_location(location_id: str, body: LocationAtomicEdit, user=require_role("Operator")):
+    """Atomically apply location field updates and optional parent move in one transaction."""
+    conn = get_db_connection()
+    try:
+        existing = location_service.get_location(conn, location_id)
+        rack_scope_service.enforce_loaded_resource(user, existing, "rack", "update", conn=conn)
+        fields_set = getattr(body, "model_fields_set", set())
+        should_move = bool(body.move_parent or "parent_id" in fields_set)
+        target_parent_id = str(body.parent_id or "").strip() or None
+        if should_move and target_parent_id:
+            target_parent = location_service.get_location(conn, target_parent_id)
+            rack_scope_service.enforce_loaded_resource(user, target_parent, "rack", "update", conn=conn)
+
+        actor = _actor_id(user)
+        current = existing
+        next_expected_rev = body.expected_revision
+
+        has_field_updates = any(
+            k in fields_set for k in ("name", "code", "location_type", "status", "metadata")
+        )
+        if has_field_updates:
+            current = location_service.update_location(
+                conn,
+                location_id,
+                expected_revision=next_expected_rev,
+                name=body.name,
+                code=body.code,
+                location_type=body.location_type,
+                status=body.status,
+                metadata=body.metadata,
+                actor_id=actor,
+                commit=False,
+            )
+            next_expected_rev = int(current["revision"])
+
+        current_parent = str(current.get("parent_id") or "").strip() or None
+        if should_move and target_parent_id != current_parent:
+            current = location_service.move_location(
+                conn,
+                location_id,
+                new_parent_id=target_parent_id,
+                expected_revision=next_expected_rev,
+                actor_id=actor,
+                commit=False,
+            )
+        elif not has_field_updates and next_expected_rev is not None:
+            if int(existing["revision"]) != int(next_expected_rev):
+                raise location_service.LocationError(
+                    "REVISION_CONFLICT",
+                    "Location was modified concurrently; refresh and retry with the latest revision",
+                    status_code=409,
+                    details={
+                        "location_id": location_id,
+                        "expected_revision": next_expected_rev,
+                        "actual_revision": int(existing["revision"]),
+                    },
+                )
+
+        conn.commit()
+        invalidate_read_cache("rack_page")
+        return {"success": True, "data": current, "message": "Location updated"}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except ValueError as exc:
+        conn.rollback()
+        raise _location_http_exception(exc) from exc
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

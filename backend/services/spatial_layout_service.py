@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 PLAN_KINDS = ("room", "floor", "campus")
-ITEM_TYPES = ("rack", "odf", "crac", "pdu", "ups", "column", "door", "wall", "hotspot", "asset")
-COLLIDABLE_ITEM_TYPES = frozenset({"rack", "odf", "crac", "pdu", "ups", "column", "asset"})
+ITEM_TYPES = ("rack", "odf", "crac", "pdu", "ups", "battery", "column", "door", "wall", "fire", "console", "hotspot", "asset")
+COLLIDABLE_ITEM_TYPES = frozenset({"rack", "odf", "crac", "pdu", "ups", "battery", "column", "fire", "console", "asset"})
 MOUNT_SURFACES = ("floor", "wall", "pillar", "ceiling", "rack_mounted")
 AXIS_CONVENTIONS = ("right_forward_up",)
 
@@ -600,7 +600,7 @@ def _normalize_and_validate_items(
 
         if rack_id is not None:
             rack_row = conn.execute(
-                "SELECT id, site_id FROM racks WHERE id = ?",
+                "SELECT id, site_id, location_id FROM racks WHERE id = ?",
                 (rack_id,),
             ).fetchone()
             if not rack_row:
@@ -610,7 +610,8 @@ def _normalize_and_validate_items(
                     status_code=422,
                     details={"rack_id": rack_id},
                 )
-            if str(_row_to_dict(rack_row).get("site_id") or "") != plan_site_id:
+            rack_dict = _row_to_dict(rack_row)
+            if str(rack_dict.get("site_id") or "") != plan_site_id:
                 raise SpatialLayoutError(
                     "CROSS_SITE_RACK",
                     "Rack must belong to the same site as the spatial plan",
@@ -618,6 +619,19 @@ def _normalize_and_validate_items(
                     details={"rack_id": rack_id, "plan_site_id": plan_site_id},
                 )
             if is_auth == 1:
+                plan_location_id = str(plan.get("location_id") or "").strip() or None
+                rack_location_id = str(rack_dict.get("location_id") or "").strip() or None
+                if plan_location_id is not None and rack_location_id != plan_location_id:
+                    raise SpatialLayoutError(
+                        "RACK_LOCATION_MISMATCH",
+                        "Authoritative rack placement requires the rack to belong directly to this spatial plan's location",
+                        status_code=422,
+                        details={
+                            "rack_id": rack_id,
+                            "rack_location_id": rack_location_id,
+                            "plan_location_id": plan_location_id,
+                        },
+                    )
                 if rack_id in seen_auth_racks:
                     raise SpatialLayoutError(
                         "RACK_ALREADY_PLACED",

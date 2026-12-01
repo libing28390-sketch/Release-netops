@@ -39,6 +39,11 @@ export interface RoomRackOverviewProps {
   siteNameById: Map<string, string>;
   zh?: boolean;
   loading?: boolean;
+  serverTotal?: number;
+  page?: number;
+  pageSize?: number;
+  onPageChange?: (nextPage: number) => void;
+  onServerKeywordChange?: (keyword: string) => void;
   onOpenRack: (rackId: string) => void;
   onNewRackInLocation: (locationId?: string, siteId?: string) => void;
   onNewRoom: () => void;
@@ -90,6 +95,11 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
   siteNameById,
   zh = true,
   loading = false,
+  serverTotal,
+  page = 1,
+  pageSize = 200,
+  onPageChange,
+  onServerKeywordChange,
   onOpenRack,
   onNewRackInLocation,
   onNewRoom,
@@ -105,6 +115,15 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
   const [onlyAlerts, setOnlyAlerts] = useState(false);
   const [hideEmptyRooms, setHideEmptyRooms] = useState(false);
   const [onlyIndustrial, setOnlyIndustrial] = useState(false);
+
+  // Item 05: Propagate search keyword to server-side paged query (debounced) so racks beyond page 1 are always reachable.
+  useEffect(() => {
+    if (!onServerKeywordChange) return;
+    const timer = window.setTimeout(() => {
+      onServerKeywordChange(quickSearch.trim());
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [onServerKeywordChange, quickSearch]);
 
   // Item 3 & 4: Hover preview & inline Move Rack to Room state
   const [hoveredRackId, setHoveredRackId] = useState<string | null>(null);
@@ -1023,6 +1042,39 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
               </div>
             )),
           )}
+        </div>
+      )}
+
+      {typeof serverTotal === 'number' && onPageChange && serverTotal > pageSize && (
+        <div
+          className="flex items-center justify-between rounded-xl border px-3 py-2 text-xs"
+          style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)', color: 'var(--muted-text)' }}
+        >
+          <span>
+            {zh
+              ? `当前范围共 ${serverTotal} 台机柜 · 第 ${page} / ${Math.max(1, Math.ceil(serverTotal / pageSize))} 页`
+              : `${serverTotal} racks in scope · Page ${page} / ${Math.max(1, Math.ceil(serverTotal / pageSize))}`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={page <= 1 || loading}
+              onClick={() => onPageChange(Math.max(1, page - 1))}
+              className="rounded border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600 disabled:opacity-40"
+              style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+            >
+              {zh ? '上一页' : 'Prev'}
+            </button>
+            <button
+              type="button"
+              disabled={page * pageSize >= serverTotal || loading}
+              onClick={() => onPageChange(page + 1)}
+              className="rounded border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600 disabled:opacity-40"
+              style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+            >
+              {zh ? '下一页' : 'Next'}
+            </button>
+          </div>
         </div>
       )}
     </div>

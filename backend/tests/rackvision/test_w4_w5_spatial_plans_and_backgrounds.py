@@ -165,8 +165,8 @@ def test_w4_m0352_schema_constraints_and_auth_rack_unique_index(isolated_db):
             ],
         )
 
-        # Authoritative placement of the same rack on plan_2 must fail with 409.
-        with pytest.raises(spatial_layout_service.SpatialLayoutError) as dup_rack:
+        # Authoritative placement of rack_1 (owned by room_1) on room_2's plan_2 must fail with 422.
+        with pytest.raises(spatial_layout_service.SpatialLayoutError) as wrong_loc:
             spatial_layout_service.save_plan_layout(
                 conn,
                 plan_2["id"],
@@ -175,6 +175,39 @@ def test_w4_m0352_schema_constraints_and_auth_rack_unique_index(isolated_db):
                     {
                         "item_type": "rack",
                         "label": "R1-Copy",
+                        "rack_id": rack_1["id"],
+                        "x_m": 1.0,
+                        "y_m": 1.0,
+                        "z_m": 0.0,
+                        "width_m": 0.6,
+                        "depth_m": 1.0,
+                        "height_m": 2.0,
+                        "is_authoritative": 1,
+                    }
+                ],
+            )
+        assert wrong_loc.value.status_code == 422
+        assert wrong_loc.value.code == "RACK_LOCATION_MISMATCH"
+
+        # Authoritative placement of the same rack on a site-level plan (no location_id) must hit the 409 unique index.
+        campus_plan = spatial_layout_service.create_plan(
+            conn,
+            site_id=site_id,
+            location_id=None,
+            plan_kind="campus",
+            name="Campus Plan",
+            width_m=30.0,
+            depth_m=20.0,
+        )
+        with pytest.raises(spatial_layout_service.SpatialLayoutError) as dup_rack:
+            spatial_layout_service.save_plan_layout(
+                conn,
+                campus_plan["id"],
+                expected_revision=1,
+                items=[
+                    {
+                        "item_type": "rack",
+                        "label": "R1-Dup",
                         "rack_id": rack_1["id"],
                         "x_m": 1.0,
                         "y_m": 1.0,
@@ -423,7 +456,7 @@ def test_w4_cross_site_and_duplicate_rack_rejection_via_api(isolated_db, make_us
         "POST",
         "/api/racks",
         headers=env.headers(env.operator_a1),
-        json={"name": unique_id("rk-a1"), "site_id": env.site_a1, "total_u": 42},
+        json={"name": unique_id("rk-a1"), "site_id": env.site_a1, "location_id": room_a1["id"], "total_u": 42},
     ).json()["data"]
     rack_b1 = api_request(
         "POST",
@@ -548,9 +581,48 @@ def test_w4_cross_site_and_duplicate_rack_rejection_via_api(isolated_db, make_us
     )
     assert ok_put.status_code == 200, ok_put.text
 
-    dup_put = api_request(
+    # Same-site different room plan rejects authoritative placement (422 RACK_LOCATION_MISMATCH).
+    wrong_room_put = api_request(
         "PUT",
         f"/api/spatial/plans/{plan_a1_b['id']}/layout",
+        headers=env.headers(env.operator_a1),
+        json={
+            "expected_revision": 1,
+            "items": [
+                {
+                    "item_type": "rack",
+                    "label": "Rack-A1-WrongRoom",
+                    "rack_id": rack_a1["id"],
+                    "x_m": 2.0,
+                    "y_m": 2.0,
+                    "z_m": 0.0,
+                    "width_m": 0.6,
+                    "depth_m": 1.0,
+                    "height_m": 2.0,
+                    "is_authoritative": 1,
+                }
+            ],
+        },
+    )
+    assert wrong_room_put.status_code == 422, wrong_room_put.text
+
+    # Duplicate authoritative placement on a site-level plan (no location_id) hits 409 unique index.
+    campus_a1 = api_request(
+        "POST",
+        "/api/spatial/plans",
+        headers=env.headers(env.operator_a1),
+        json={
+            "site_id": env.site_a1,
+            "location_id": None,
+            "plan_kind": "campus",
+            "name": "Campus A1",
+            "width_m": 20.0,
+            "depth_m": 15.0,
+        },
+    ).json()["data"]
+    dup_put = api_request(
+        "PUT",
+        f"/api/spatial/plans/{campus_a1['id']}/layout",
         headers=env.headers(env.operator_a1),
         json={
             "expected_revision": 1,
