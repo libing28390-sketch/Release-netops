@@ -42,11 +42,11 @@ const MOUNT_FORM_BADGE: Record<string, { zh: string; en: string }> = {
   outdoor_cabinet: { zh: '户外', en: 'Outdoor' },
 };
 
-function statusBarColor(device: RackDevice): string {
+function statusBarColor(device: RackDevice, index = 0): string {
   const s = (device.status || '').toLowerCase();
   if (s === 'fault' || s === 'offline' || s === 'error') return '#ef4444';
-  if (s === 'planned' || s === 'warning' || s === 'degraded') return '#eab308';
-  return '#2d6a76';
+  if (s === 'planned' || s === 'warning' || s === 'degraded') return '#f59e0b';
+  return index % 2 === 0 ? '#0284c7' : '#0ea5e9';
 }
 
 function mountHeightPx(totalU: number): number {
@@ -274,7 +274,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
       >
         {/* RackTables-inspired header row */}
         <div
-          className="grid grid-cols-[190px_160px_1fr] border-b text-[11px] font-bold uppercase tracking-wide"
+          className="grid grid-cols-[190px_150px_1fr] border-b text-[11px] font-bold tracking-wide"
           style={{
             borderColor: 'var(--card-border)',
             background: 'var(--app-hover-bg)',
@@ -282,15 +282,15 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
           }}
         >
           <div className="border-r px-3 py-2" style={{ borderColor: 'var(--card-border)' }}>
-            {zh ? '机房 / 建筑 (Location)' : 'Location'}
+            {zh ? '机房 / 建筑' : 'Location'}
           </div>
           <div className="border-r px-3 py-2" style={{ borderColor: 'var(--card-border)' }}>
-            {zh ? '区域 / 排 (Row)' : 'Row / Area'}
+            {zh ? '房间 / 区域' : 'Row / Area'}
           </div>
-          <div className="flex items-center justify-between px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
             <span>{zh ? '机柜立面总览（点击机柜进入 U 位编辑）' : 'Racks (click to open U-slot layout)'}</span>
-            <span className="font-normal normal-case text-[10px]">
-              {zh ? '机柜高度按 U 数比例显示 · 色块为已上架设备' : 'Proportional by U · Bars indicate mounted devices'}
+            <span className="font-normal text-[10px]">
+              {zh ? '蓝=在运 · 琥珀=规划/告警 · 红=离线故障' : 'Blue=Active · Amber=Planned · Red=Fault'}
             </span>
           </div>
         </div>
@@ -300,7 +300,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
           grp.rows.map((row, rowIdx) => (
             <div
               key={row.rowKey}
-              className="grid grid-cols-[190px_160px_1fr] border-b last:border-b-0"
+              className="grid grid-cols-[190px_150px_1fr] border-b last:border-b-0"
               style={{
                 borderColor: 'var(--card-border)',
                 background: grpIdx % 2 === 1 ? 'rgba(148, 163, 184, 0.04)' : 'transparent',
@@ -308,18 +308,18 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
             >
               {/* Location cell (shown on first row of group) */}
               <div
-                className="flex flex-col justify-between gap-2 border-r px-3 py-3"
+                className="flex flex-col justify-between gap-2.5 border-r px-3 py-3.5"
                 style={{ borderColor: 'var(--card-border)' }}
               >
                 {rowIdx === 0 ? (
                   <>
                     <div className="space-y-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-600 dark:text-cyan-400">
+                        <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
                           {grp.typeLabel}
                         </span>
                       </div>
-                      <div className="text-xs font-bold leading-snug text-blue-600 dark:text-blue-400">
+                      <div className="text-xs font-bold leading-snug text-slate-800 dark:text-slate-100">
                         {grp.locationName}
                       </div>
                       {grp.siteLabel && grp.siteLabel !== grp.locationName && (
@@ -328,11 +328,11 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                         </div>
                       )}
                     </div>
-                    <div className="flex flex-wrap gap-1 pt-1">
+                    <div className="flex flex-wrap gap-1.5 pt-1">
                       <button
                         type="button"
                         onClick={() => onNewRackInLocation(grp.locationId, grp.siteId)}
-                        className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                        className="inline-flex shrink-0 whitespace-nowrap items-center gap-0.5 rounded border px-2 py-1 text-[10px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
                         style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
                       >
                         <Plus size={10} /> {zh ? '加机柜' : 'Rack'}
@@ -341,7 +341,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenFloorplan(grp.locationId)}
-                          className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                          className="inline-flex shrink-0 whitespace-nowrap items-center gap-0.5 rounded border px-2 py-1 text-[10px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
                           style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
                         >
                           <MapIcon size={10} /> {zh ? '2D平面' : 'Floorplan'}
@@ -358,21 +358,21 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
 
               {/* Row / Zone cell */}
               <div
-                className="flex items-start border-r px-3 py-3 text-xs font-medium text-blue-600 dark:text-blue-400"
+                className="flex items-start border-r px-3 py-3.5 text-xs font-medium text-slate-700 dark:text-slate-200"
                 style={{ borderColor: 'var(--card-border)' }}
               >
                 {row.rowLabel}
               </div>
 
               {/* Miniature Rack Elevations cell */}
-              <div className="px-4 py-3">
+              <div className="px-4 py-3.5">
                 {row.racks.length === 0 ? (
-                  <div className="flex items-center gap-3 py-2 text-xs" style={{ color: 'var(--muted-text)' }}>
-                    <span>{zh ? '该机房尚未添加机柜，' : 'No racks in this room yet.'}</span>
+                  <div className="flex flex-wrap items-center gap-3 py-2 text-xs" style={{ color: 'var(--muted-text)' }}>
+                    <span>{zh ? '该机房尚未添加机柜' : 'No racks in this room yet.'}</span>
                     <button
                       type="button"
                       onClick={() => onNewRackInLocation(grp.locationId, grp.siteId)}
-                      className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-700"
+                      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-700"
                     >
                       <Plus size={11} /> {zh ? '在此机房新建机柜' : 'Add Rack Here'}
                     </button>
@@ -392,7 +392,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                           ? 'ring-rose-500/60'
                           : rack.health_status === 'partial'
                             ? 'ring-amber-500/50'
-                            : 'ring-slate-900/20';
+                            : 'ring-slate-900/10';
 
                       return (
                         <button
@@ -404,37 +404,38 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                         >
                           {/* Rack miniature cabinet elevation */}
                           <div
-                            style={{ height: `${boxHeight}px`, width: '54px' }}
-                            className={`relative overflow-hidden rounded-sm border-2 border-slate-700 dark:border-slate-500 bg-[#86afb4] dark:bg-slate-800 shadow-sm transition-transform group-hover:-translate-y-0.5 group-hover:border-cyan-500 group-hover:shadow-md ring-1 ${healthColor}`}
+                            style={{ height: `${boxHeight}px`, width: '56px' }}
+                            className={`relative overflow-hidden rounded border-2 border-slate-400 dark:border-slate-500 bg-slate-50 dark:bg-slate-900 shadow-sm transition-all group-hover:-translate-y-0.5 group-hover:border-cyan-500 group-hover:shadow-md ring-1 ${healthColor}`}
                           >
-                            {/* Faint horizontal U tick lines */}
+                            {/* Top chassis cap & subtle mounting rails */}
+                            <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-slate-500 dark:bg-slate-400" />
                             <div
-                              className="pointer-events-none absolute inset-0 opacity-20"
+                              className="pointer-events-none absolute inset-x-1 bottom-0.5 top-1 opacity-20"
                               style={{
-                                backgroundImage: 'linear-gradient(to bottom, rgba(15,23,42,0.45) 1px, transparent 1px)',
+                                backgroundImage: 'linear-gradient(to bottom, rgba(100,116,139,0.55) 1px, transparent 1px)',
                                 backgroundSize: `100% ${Math.max(2, boxHeight / Math.min(totalU, 24))}px`,
                               }}
                             />
 
                             {/* Actual device U bars if hydrated, otherwise proportional summary fill */}
                             {rackLayout ? (
-                              uDevices.map((dev) => {
+                              uDevices.map((dev, devIdx) => {
                                 const startU = Math.max(1, dev.start_u || 1);
                                 const hU = Math.max(1, dev.height_u || dev.u_height || 1);
                                 const bottomPct = ((startU - 1) / totalU) * 100;
-                                const heightPct = Math.max(3, (hU / totalU) * 100);
+                                const heightPct = Math.max(3.5, (hU / totalU) * 100);
                                 const isHalfLeft = dev.position === 'rear';
                                 return (
                                   <div
                                     key={dev.id}
                                     style={{
-                                      bottom: `${bottomPct}%`,
-                                      height: `${Math.min(100 - bottomPct, heightPct)}%`,
-                                      backgroundColor: statusBarColor(dev),
-                                      left: isHalfLeft ? '4px' : '2px',
-                                      right: '2px',
+                                      bottom: `calc(${bottomPct}% + 1px)`,
+                                      height: `calc(${Math.min(100 - bottomPct, heightPct)}% - 1px)`,
+                                      backgroundColor: statusBarColor(dev, devIdx),
+                                      left: isHalfLeft ? '6px' : '3px',
+                                      right: '3px',
                                     }}
-                                    className="absolute rounded-[1px] border border-slate-900/30"
+                                    className="absolute rounded-[1px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
                                   />
                                 );
                               })
@@ -443,18 +444,18 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
                                 style={{
                                   height: `${Math.min(100, Math.round((rack.used_u / totalU) * 100))}%`,
                                 }}
-                                className="absolute bottom-0.5 left-0.5 right-0.5 rounded-[1px] bg-[#3b6e78]/85"
+                                className="absolute bottom-1 left-1 right-1 rounded-[1px] bg-sky-600/80"
                               />
                             ) : null}
 
                             {/* Top right U badge inside tooltip hover */}
-                            <span className="pointer-events-none absolute right-0.5 top-0.5 rounded bg-slate-950/65 px-1 text-[8px] font-mono text-white opacity-0 transition-opacity group-hover:opacity-100">
+                            <span className="pointer-events-none absolute right-0.5 top-1 rounded bg-slate-900/75 px-1 text-[8px] font-mono text-white opacity-0 transition-opacity group-hover:opacity-100">
                               {totalU}U
                             </span>
                           </div>
 
                           {/* Rack name + concise ops meta below */}
-                          <span className="mt-1.5 max-w-[92px] break-words text-[11px] font-semibold leading-tight text-blue-600 group-hover:text-cyan-600 dark:text-blue-400">
+                          <span className="mt-1.5 max-w-[92px] break-words text-[11px] font-semibold leading-tight text-slate-800 group-hover:text-cyan-600 dark:text-slate-100 dark:group-hover:text-cyan-400">
                             {rack.name}
                           </span>
                           <span className="mt-0.5 flex items-center gap-1 text-[9px]" style={{ color: 'var(--muted-text)' }}>

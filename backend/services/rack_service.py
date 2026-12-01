@@ -445,6 +445,7 @@ def list_rack_summaries(
                 r.max_weight_kg, r.cooling_zone, r.remarks, r.description,
                 r.placement_strategy, r.rack_type_id, r.width_mm, r.depth_mm,
                 r.allow_front_rear_mount, r.mount_policy, r.layout_revision,
+                r.location_id, r.mount_form, r.ip_rating,
                 r.created_at, r.updated_at
             FROM racks r LEFT JOIN sites s ON s.id = r.site_id
             {where_sql}

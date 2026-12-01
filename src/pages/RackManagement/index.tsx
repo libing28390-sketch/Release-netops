@@ -1465,7 +1465,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         title={zh ? '机房管理' : 'Room Management'}
         subtitle={zh ? '机房与机柜立面总览 · 2D 机房平面布局 · 单机柜 U 位编排 · 3D 数字孪生' : 'Room & rack elevation overview · 2D floorplan · U-slot mounting · 3D hall'}
         actions={stats && (
-          <div className="hidden items-center gap-2 lg:flex">
+          <div className="hidden items-center gap-2 md:flex">
             {[
               { label: zh ? '机柜' : 'Racks', value: stats.total_racks, color: '#06b6d4', icon: <LayoutGrid size={14} /> },
               { label: zh ? '设备' : 'Devices', value: stats.total_devices, color: '#6366f1', icon: <Server size={14} /> },
@@ -1533,37 +1533,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         )}
       />
 
-      <div className="flex-1 flex flex-col gap-3 overflow-hidden px-6 py-5">
-
-      {/* -- Stats cards (small screens) -- */}
-      {stats && (
-        <div className="flex-shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2 lg:hidden">
-          {[
-            { label: zh ? '机柜总数' : 'Racks', value: stats.total_racks, color: '#06b6d4', icon: <LayoutGrid size={16} /> },
-            { label: zh ? '已安装设备' : 'Devices', value: stats.total_devices, color: '#6366f1', icon: <Server size={16} /> },
-            { label: zh ? '总U位' : 'Total U', value: `${stats.used_u} / ${stats.total_u}`, color: '#10b981', icon: <Layers size={16} /> },
-            { label: zh ? '利用率' : 'Utilization', value: `${stats.utilization}%`, color: stats.utilization > 80 ? '#ef4444' : stats.utilization > 60 ? '#f59e0b' : '#10b981', icon: <Eye size={16} /> },
-            ...(stats.total_power_used_watts != null ? [{
-              label: zh ? '机柜功率' : 'Power',
-              value: stats.total_power_capacity_watts
-                ? `${stats.total_power_used_watts} / ${stats.total_power_capacity_watts} W`
-                : `${stats.total_power_used_watts} W (${zh ? '未设上限' : 'No cap'})`,
-              color: stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 80 ? '#ef4444' : stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 60 ? '#f59e0b' : '#10b981',
-              icon: <Zap size={16} />,
-            }] : []),
-          ].map((s, i) => (
-            <div key={i} className="rounded-lg px-3 py-2" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-[10px] font-medium" style={{ color: 'var(--muted-text)' }}>{s.label}</p>
-                  <p className="text-lg font-bold" style={{ color: s.color }}>{s.value}</p>
-                </div>
-                <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: s.color + '15', color: s.color }}>{s.icon}</div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="flex-1 flex flex-col gap-3 overflow-hidden px-5 py-3.5 min-h-0">
 
       {/* -- Main: Rack List + Elevation -- */}
       <div
@@ -1630,7 +1600,18 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
                           <span className="rounded px-1.5 py-0.2 bg-slate-500/10" style={{ color: 'var(--muted-text)' }}>
-                            {loc.location_type}
+                            {zh
+                              ? ({
+                                  campus: '园区',
+                                  building: '楼宇/车间',
+                                  floor: '楼层',
+                                  server_room: '机房/设备间',
+                                  telecom_closet: '弱电间',
+                                  workshop_zone: '车间工区',
+                                  pillar_station: '车间立柱',
+                                  outdoor_cabinet_site: '户外点位',
+                                } as Record<string, string>)[loc.location_type] || loc.location_type
+                              : loc.location_type}
                           </span>
                           {siteNameById.get(loc.site_id) && (
                             <span className="truncate max-w-[100px]" style={{ color: 'var(--muted-text)' }}>
@@ -1950,23 +1931,6 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                         : `Synced from 2D: ${activeSpatialLayout.plan.name} (${activeSpatialLayout.items.length} items)`)
                       : (zh ? '自动排布 · 只读巡检' : 'Auto layout · read-only inspection')}
                   </span>
-                  <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
-                    <button type="button" onClick={() => setViewMode('room-overview')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
-                      <Building2 size={11} /> {zh ? '机房总览' : 'Overview'}
-                    </button>
-                    <button type="button" onClick={() => setViewMode('room-layout')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
-                      <MapIcon size={11} /> {zh ? '机房 2D' : 'Room 2D'}
-                    </button>
-                    <button type="button" onClick={() => setViewMode('2d')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
-                      <Columns3 size={11} /> {zh ? '2D 布局' : '2D Layout'}
-                    </button>
-                    <button type="button" onClick={() => setViewMode('3d')} className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
-                      <Box size={11} /> {zh ? '单机柜 3D' : 'Single 3D'}
-                    </button>
-                    <button type="button" className="flex items-center gap-1 rounded-md bg-cyan-600 px-2 py-1 text-[10px] font-semibold text-white shadow-sm">
-                      <LayoutGrid size={11} /> {zh ? '3D 机房' : '3D Hall'}
-                    </button>
-                  </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5">
                   {(['floor', 'room', 'row'] as const).map(field => (
@@ -2015,10 +1979,16 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   >
                     {zh ? '重置' : 'Reset'}
                   </button>
-                  <span className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{rackTotal} {zh ? '个结果' : 'results'}</span>
+                  <span className="text-[10px]" style={{ color: 'var(--muted-text)' }}>
+                    {selectedPlanId && activeSpatialLayout?.plan
+                      ? (zh
+                        ? `${activeSpatialLayout.items.filter(i => i.item_type === 'rack').length} 个机柜`
+                        : `${activeSpatialLayout.items.filter(i => i.item_type === 'rack').length} racks`)
+                      : `${rackTotal} ${zh ? '个结果' : 'results'}`}
+                  </span>
                 </div>
               </div>
-              <div className="min-h-0 flex-1">
+              <div className="min-h-[460px] flex-1">
                 {summaryLoading ? (
                   <div className="flex h-full items-center justify-center gap-2 text-xs" style={{ color: 'var(--muted-text)' }}>
                     <RefreshCw size={14} className="animate-spin" /> {zh ? '正在加载机房总览…' : 'Loading data center hall…'}

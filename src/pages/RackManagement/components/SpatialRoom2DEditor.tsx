@@ -1115,37 +1115,6 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                 <ZoomIn className="h-3.5 w-3.5" />
               </button>
             </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/webp"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleUploadBackground(file);
-                e.target.value = '';
-              }}
-            />
-            <input
-              type="number"
-              step="0.001"
-              min="0.0001"
-              value={bgMetersPerPxInput}
-              onChange={(e) => setBgMetersPerPxInput(e.target.value)}
-              placeholder={zh ? '比例尺(米/px)' : 'm/px'}
-              title={zh ? '底图比例尺 (米/像素)' : 'Background scale (meters/px)'}
-              className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-xs text-slate-700 dark:text-slate-200"
-            />
-            <button
-              type="button"
-              disabled={uploadingBg}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              {uploadingBg ? (zh ? '上传中…' : 'Uploading…') : (zh ? '上传底图' : 'Floorplan')}
-            </button>
           </div>
         </div>
       </div>
@@ -1657,6 +1626,49 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               </details>
             </div>
           )}
+
+          {/* Floorplan Background Image & Scale Calibration (always accessible at bottom of inspector) */}
+          <details className="mt-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-950/60 p-2.5">
+            <summary className="cursor-pointer select-none text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {zh ? '园区 / 楼层底图上传与比例尺校准' : 'Background Floorplan & Scale'}
+            </summary>
+            <div className="mt-2.5 space-y-2 text-xs">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleUploadBackground(file);
+                  e.target.value = '';
+                }}
+              />
+              <label className="block">
+                <span className="mb-1 block text-[10px] text-slate-500">
+                  {zh ? '比例尺（米 / 像素，可选）' : 'Scale (meters/px, optional)'}
+                </span>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0.0001"
+                  value={bgMetersPerPxInput}
+                  onChange={(e) => setBgMetersPerPxInput(e.target.value)}
+                  placeholder="0.02"
+                  className="w-full rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-mono"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={uploadingBg}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingBg ? (zh ? '上传中…' : 'Uploading…') : (zh ? '上传 PNG/WebP 底图' : 'Upload Floorplan')}
+              </button>
+            </div>
+          </details>
         </aside>
       </div>
     </div>

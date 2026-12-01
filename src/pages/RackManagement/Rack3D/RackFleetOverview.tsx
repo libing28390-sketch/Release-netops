@@ -286,10 +286,11 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
       },
     };
   }, [placements, odfFrames, spatialOverrides]);
-  const selected =
-    effectiveRacks.find(rack => rack.id === selectedRackId) ||
-    placements.find(p => p.rack.id === selectedRackId)?.rack ||
-    null;
+  const visibleRacks = useMemo(
+    () => (spatialOverrides ? placements.map(p => p.rack) : effectiveRacks),
+    [spatialOverrides, placements, effectiveRacks],
+  );
+  const selected = visibleRacks.find(rack => rack.id === selectedRackId) || null;
   const selectedPlacement = placements.find(p => p.rack.id === selectedRackId) || null;
   const selectedOdfUnit = useMemo(
     () => (selectedOdfId ? room.odfUnits.find(u => u.id === selectedOdfId) || null : null),
@@ -1121,12 +1122,12 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
           </Canvas>
         ) : (
           <div className="grid h-full content-start grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2 overflow-auto p-4">
-            {effectiveRacks.map(rack => (
+            {visibleRacks.map(rack => (
               <button
                 key={rack.id}
                 type="button"
                 onClick={() => onSelectRack(rack.id)}
-                onDoubleClick={() => onOpenRack(rack.id)}
+                onDoubleClick={() => handleOpenRackSafe(rack.id)}
                 className={`rounded-lg border p-3 text-left ${rack.id === selectedRackId ? 'border-cyan-400 bg-cyan-500/10' : 'border-slate-700 bg-slate-900'}`}
               >
                 <div className="font-semibold">{rack.name}</div>
