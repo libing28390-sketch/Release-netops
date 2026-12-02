@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useSearchParams } from 'react-router-dom';
 import { Activity, AlertTriangle, Bell, CheckCircle2, CheckSquare, Clock, Eye, ExternalLink, MapPin, Network, RefreshCw, Repeat, Search, Square, UserCheck, Wrench, X } from 'lucide-react';
 import type { AlertDetailResponse, AlertListResponse, AlertRecord } from '../types';
 import Pagination from '../components/Pagination';
@@ -55,6 +56,9 @@ interface AlertActivityItem {
 
 type AlertRequestError = 'permission' | 'load';
 
+const ALERT_DESK_STATUS_FILTERS = new Set(['open', 'acknowledged', 'investigating', 'suppressed', 'all_active']);
+const ALERT_DESK_SEVERITY_FILTERS = new Set(['all', 'critical', 'major', 'warning']);
+
 const alertDeskColumnMinWidths = [
   'min-w-[160px]', // Alert title
   'min-w-[250px]', // Alert message
@@ -72,14 +76,21 @@ const alertDeskColumnMinWidths = [
 ] as const;
 
 const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, showToast, onOpenMaintenanceForAlert, onNavigateToDevice, onNavigateToTopology }) => {
+  const [searchParams] = useSearchParams();
+  const requestedStatus = searchParams.get('status') || '';
+  const requestedSeverity = searchParams.get('severity') || '';
   const [rows, setRows] = useState<AlertRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState<AlertRequestError | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [statusFilter, setStatusFilter] = useState('open');
-  const [severityFilter, setSeverityFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState(
+    () => ALERT_DESK_STATUS_FILTERS.has(requestedStatus) ? requestedStatus : 'open',
+  );
+  const [severityFilter, setSeverityFilter] = useState(
+    () => ALERT_DESK_SEVERITY_FILTERS.has(requestedSeverity) ? requestedSeverity : 'all',
+  );
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const alertsRequestSequence = useRef(0);

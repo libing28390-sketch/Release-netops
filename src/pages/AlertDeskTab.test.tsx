@@ -2,6 +2,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
 import AlertDeskTab from './AlertDeskTab';
 
 vi.mock('motion/react', () => ({
@@ -40,14 +41,16 @@ const response = (title: string) => ({
   }),
 }) as unknown as Response;
 
-const renderAlertDesk = (showToast = vi.fn()) => render(
-  <AlertDeskTab
-    language="en"
-    currentUsername="operator"
-    showToast={showToast}
-    activeAlertSection="alerts"
-    onNavigateAlertSection={vi.fn()}
-  />,
+const renderAlertDesk = (showToast = vi.fn(), initialEntry = '/alerts/desk') => render(
+  <MemoryRouter initialEntries={[initialEntry]}>
+    <AlertDeskTab
+      language="en"
+      currentUsername="operator"
+      showToast={showToast}
+      activeAlertSection="alerts"
+      onNavigateAlertSection={vi.fn()}
+    />
+  </MemoryRouter>,
 );
 
 describe('AlertDeskTab search request control', () => {
@@ -60,6 +63,19 @@ describe('AlertDeskTab search request control', () => {
     cleanup();
     localStorage.removeItem('netops_token');
     vi.unstubAllGlobals();
+  });
+
+  it('opens with alert filters encoded in the dashboard link', async () => {
+    vi.mocked(fetch).mockResolvedValue(response('critical-open'));
+
+    renderAlertDesk(vi.fn(), '/alerts/desk?status=open&severity=critical');
+
+    await screen.findByText('critical-open');
+    expect((screen.getByRole('combobox', { name: 'Filter alerts by severity' }) as HTMLSelectElement).value).toBe('critical');
+    expect(screen.getByRole('button', { name: /Open/ }).getAttribute('aria-pressed')).toBe('true');
+    const requestUrl = new URL(String(vi.mocked(fetch).mock.calls[0][0]), window.location.origin);
+    expect(requestUrl.searchParams.get('status')).toBe('open');
+    expect(requestUrl.searchParams.get('severity')).toBe('critical');
   });
 
   it('debounces rapid typing and ignores a stale response after a newer search completes', async () => {

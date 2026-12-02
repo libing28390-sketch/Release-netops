@@ -317,6 +317,7 @@ describe('RackManagementTab — two-step stack mount, search & jump, cross-rack 
     updated_at: '',
     site_id: 'site-1',
     site_label: 'DC-01',
+    location_id: 'room-child',
     device_count: 1,
     front_used: 1,
     rear_used: 0,
@@ -384,19 +385,30 @@ describe('RackManagementTab — two-step stack mount, search & jump, cross-rack 
   let postBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
   let patchBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
   let patchShouldFail = false;
+  let roomChildSummaryItems: typeof rack1Summary[] | null = null;
+  let roomCatalog: Array<Record<string, unknown>> = [];
+  let rackSummaryRequests: string[] = [];
 
   beforeEach(() => {
     postBodies = [];
     patchBodies = [];
     patchShouldFail = false;
+    roomChildSummaryItems = null;
+    roomCatalog = [];
+    rackSummaryRequests = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method || 'GET').toUpperCase();
 
       if (url.includes('/api/racks/summary')) {
+        rackSummaryRequests.push(url);
+        const locationId = new URL(url, 'http://localhost').searchParams.get('location_id');
+        const items = locationId === 'room-child' && roomChildSummaryItems !== null
+          ? roomChildSummaryItems
+          : [rack1Summary, rack2Summary];
         return jsonResponse({
           success: true,
-          data: { items: [rack1Summary, rack2Summary], total: 2, page: 1, page_size: 48 },
+          data: { items, total: items.length, page: 1, page_size: 48 },
         });
       }
       if (url.includes('/api/racks/stats')) {
@@ -408,7 +420,10 @@ describe('RackManagementTab — two-step stack mount, search & jump, cross-rack 
       if (url.includes('/api/cmdb/sites')) {
         return jsonResponse({ success: true, data: [{ id: 'site-1', site_code: 'DC-01', site_name: 'DC-01' }] });
       }
-      if (url.includes('/api/locations') || url.includes('/api/spatial/plans') || url.includes('/api/rack-types')) {
+      if (url.includes('/api/locations')) {
+        return jsonResponse({ success: true, data: roomCatalog });
+      }
+      if (url.includes('/api/spatial/plans') || url.includes('/api/rack-types')) {
         return jsonResponse({ success: true, data: [] });
       }
       if (url.includes('/api/device-types')) {
@@ -669,5 +684,39 @@ describe('RackManagementTab — two-step stack mount, search & jump, cross-rack 
     expect(
       await screen.findByText(/仅解除该物理成员的机柜安装位置，不会删除逻辑设备、其他堆叠成员或已配置的采集监控任务/),
     ).toBeTruthy();
+  });
+
+  it('keeps the opened rack detail when a room scope refresh omits it from the current summary page', async () => {
+    roomCatalog = [
+      { id: 'room-parent', site_id: 'site-1', location_type: 'building', code: 'B1', name: 'Building 1' },
+      { id: 'room-child', site_id: 'site-1', parent_id: 'room-parent', location_type: 'server_room', code: 'R1', name: 'Room 1' },
+    ];
+    // The selected rack falls outside the refreshed page after narrowing the room scope.
+    roomChildSummaryItems = [];
+
+    render(
+      <RackManagementTab
+        language="zh"
+        t={(k) => k}
+        dcimSection="rooms"
+        initialSubRoute={{ subView: 'room-detail', roomId: 'room-parent' }}
+      />,
+    );
+
+    let rackCard: HTMLButtonElement | undefined;
+    await waitFor(() => {
+      rackCard = screen.getAllByRole('button').find((button) =>
+        button.className.includes('w-[86px]') && button.textContent?.includes('R01'),
+      ) as HTMLButtonElement | undefined;
+      expect(rackCard).toBeTruthy();
+    });
+    fireEvent.click(rackCard!);
+
+    expect(await screen.findByRole('heading', { name: /R01/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(rackSummaryRequests.some((url) => url.includes('location_id=room-child'))).toBe(true);
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '返回机房' })).toBeTruthy());
+    expect(screen.getByRole('heading', { name: /R01/ })).toBeTruthy();
   });
 });

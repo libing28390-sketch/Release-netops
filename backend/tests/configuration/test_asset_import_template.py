@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.utils.cell import range_boundaries
 
 from api import assets
 from core.crypto import encrypt_credential
@@ -174,3 +175,39 @@ def test_asset_import_template_without_snmp_profiles_keeps_optional_column(isola
     network = workbook["网络设备"]
     assert network["P1"].value == "SNMP凭据名称（选填）"
     assert not any("P2:P2000" in str(validation.sqref) for validation in network.data_validations.dataValidation)
+
+
+def test_asset_import_template_excludes_reserved_site_from_sample_and_dropdown(isolated_db):
+    with get_db_connection() as conn:
+        if not conn.execute("SELECT 1 FROM sites WHERE id = ?", ("site-default",)).fetchone():
+            conn.execute(
+                """INSERT INTO sites (id, site_code, site_name, status, tenant_id)
+                   VALUES (?, ?, ?, ?, ?)""",
+                ("site-default", "DEFAULT_SITE", "Default Site", "active", "tenant-default"),
+            )
+        conn.execute(
+            """INSERT INTO sites (id, site_code, site_name, status, tenant_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            ("site-template-business", "SITE-TEMPLATE-BUSINESS", "WH-DC-01", "active", "tenant-default"),
+        )
+        conn.commit()
+
+    response = assets.download_asset_import_template(_user={"role": "Operator"})
+    workbook = load_workbook(BytesIO(response.body), data_only=False)
+    network = workbook["网络设备"]
+    server = workbook["服务器"]
+
+    assert network["J2"].value == "WH-DC-01"
+    assert server["N2"].value == "WH-DC-01"
+
+    site_validation = next(
+        validation for validation in network.data_validations.dataValidation
+        if "J2:J2000" in str(validation.sqref)
+    )
+    site_range = site_validation.formula1.lstrip("=").split("!", 1)[1].replace("$", "")
+    min_col, min_row, max_col, max_row = range_boundaries(site_range)
+    site_options = [
+        workbook["_Lists"].cell(row=row, column=min_col).value
+        for row in range(min_row, max_row + 1)
+    ]
+    assert site_options == ["WH-DC-01"]

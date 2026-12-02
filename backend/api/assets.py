@@ -35,7 +35,11 @@ from services import tag_service
 from services import rack_scope_service
 from services.vault_service import credential_is_shared, resolve_collector_credentials
 from services.config_vendor_platform_service import canonical_vendor
-from services.site_identity_service import ReservedSystemSiteError, resolve_canonical_site_id
+from services.site_identity_service import (
+    ReservedSystemSiteError,
+    is_reserved_system_site,
+    resolve_canonical_site_id,
+)
 from services.pam_web_service import replace_asset_web_profiles
 from services.audit_service import log_audit_event
 from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
@@ -3170,6 +3174,22 @@ def _build_asset_import_template(
     return output.getvalue()
 
 
+def _asset_import_template_site_names(conn) -> list[str]:
+    rows = conn.execute(
+        """SELECT id, site_code,
+                  COALESCE(NULLIF(BTRIM(site_name), ''), site_code) AS label
+             FROM sites
+            ORDER BY label"""
+    ).fetchall()
+    return [
+        str(row['label'] or '').strip()
+        for row in rows
+        if not is_reserved_system_site(row['id'])
+        and not is_reserved_system_site(row['site_code'])
+        and str(row['label'] or '').strip()
+    ]
+
+
 @router.get('/assets/import-template', response_class=Response)
 def download_asset_import_template(_user=require_role('Operator')):
     """Download the asset template with credential choices from the current vault."""
@@ -3198,10 +3218,7 @@ def download_asset_import_template(_user=require_role('Operator')):
         ).fetchall()
         credential_names = [str(row['credential_name'] or '').strip() for row in rows]
         try:
-            site_rows = conn.execute(
-                "SELECT COALESCE(NULLIF(BTRIM(site_name), ''), site_code) AS label FROM sites ORDER BY label"
-            ).fetchall()
-            site_names = [str(r['label'] or '').strip() for r in site_rows if str(r['label'] or '').strip()]
+            site_names = _asset_import_template_site_names(conn)
         except Exception:
             site_names = []
         try:

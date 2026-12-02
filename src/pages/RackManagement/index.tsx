@@ -46,6 +46,7 @@ import {
   DeviceType,
   RackDevice,
   RackLayout,
+  RackSummary,
   RackStats,
   Props,
   StackMemberItem,
@@ -232,6 +233,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [stats, setStats] = useState<RackStats | null>(null);
   const [selectedRackId, setSelectedRackId] = useState(() => initialSubRoute?.rackId || '');
+  const [selectedRackSummary, setSelectedRackSummary] = useState<RackSummary | null>(null);
   const [viewSide, setViewSide] = useState<'front' | 'rear' | 'both'>('front');
   const [viewMode, setViewMode] = useState<RackWorkspaceViewMode>(() =>
     resolveDcimInitialViewMode(dcimSection, initialSubRoute),
@@ -927,6 +929,8 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
       }
       return;
     }
+    // A rack detail is an explicit selection; the summary page may change while opening it.
+    if (viewMode === '2d' || viewMode === '3d') return;
     if (racks.length === 0) {
       if (selectedRackId) {
         setSelectedRackId('');
@@ -937,7 +941,16 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     if (!selectedRackId || !racks.some(r => r.id === selectedRackId)) {
       setSelectedRackId(racks[0].id);
     }
-  }, [dcimSection, initialSubRoute?.rackId, loadLayout, racks, selectedRackId, summaryLoading]);
+  }, [dcimSection, initialSubRoute?.rackId, loadLayout, racks, selectedRackId, summaryLoading, viewMode]);
+
+  useEffect(() => {
+    if (!selectedRackId) {
+      setSelectedRackSummary(null);
+      return;
+    }
+    const currentSummary = racks.find(r => r.id === selectedRackId);
+    if (currentSummary) setSelectedRackSummary(currentSummary);
+  }, [racks, selectedRackId]);
 
   useEffect(() => {
     setSelectedDeviceId(null);
@@ -2611,7 +2624,8 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     link.click();
   }, [layout, viewSide, zh]);
 
-  const selectedRack = racks.find(r => r.id === selectedRackId);
+  const selectedRack = racks.find(r => r.id === selectedRackId)
+    || (selectedRackSummary?.id === selectedRackId ? selectedRackSummary : undefined);
 
   // Sync top PageHero KPI badges with currently selected left-tree scope (Site / Room / Floor)
   const heroStats = useMemo(() => {

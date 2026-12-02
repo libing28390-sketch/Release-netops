@@ -151,7 +151,6 @@ const HomePage: React.FC<HomePageProps> = ({
   isAuthenticated,
   autoRefreshEnabled = true,
   jobs,
-  notifications,
   hostResources,
   userCount,
 }) => {
@@ -172,6 +171,8 @@ const HomePage: React.FC<HomePageProps> = ({
   const [deviceSummaryLoading, setDeviceSummaryLoading] = useState(true);
   const [deviceSummaryError, setDeviceSummaryError] = useState<string | null>(null);
   const hasLoadedSummaryRef = useRef(false);
+  const [criticalAlertCount, setCriticalAlertCount] = useState<number | null>(null);
+  const [criticalAlertLoadError, setCriticalAlertLoadError] = useState(false);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -228,6 +229,63 @@ const HomePage: React.FC<HomePageProps> = ({
   }, [isAuthenticated, autoRefreshEnabled]);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setCriticalAlertCount(null);
+      setCriticalAlertLoadError(false);
+      return;
+    }
+
+    let active = true;
+    let requestInFlight = false;
+    const controller = new AbortController();
+    const loadCriticalAlerts = async () => {
+      if (!active || requestInFlight) return;
+      requestInFlight = true;
+      try {
+        const params = new URLSearchParams({
+          page: '1',
+          page_size: '1',
+          status: 'open',
+          severity: 'critical',
+          site: 'all',
+          assignee: 'all',
+          search: '',
+        });
+        const response = await fetch(`/api/alerts?${params.toString()}`, {
+          headers: authHeaders(),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`Failed to load critical alerts (${response.status})`);
+        const payload = await response.json();
+        if (typeof payload?.total !== 'number' || !Number.isFinite(payload.total) || payload.total < 0) {
+          throw new Error('Invalid critical alert count response');
+        }
+        if (!active) return;
+        setCriticalAlertCount(Math.floor(payload.total));
+        setCriticalAlertLoadError(false);
+      } catch (error) {
+        if (!active) return;
+        setCriticalAlertCount(null);
+        setCriticalAlertLoadError(true);
+        console.error('Failed to fetch unresolved critical alerts:', error);
+      } finally {
+        requestInFlight = false;
+      }
+    };
+
+    void loadCriticalAlerts();
+    const refreshTimer = autoRefreshEnabled
+      ? window.setInterval(() => { void loadCriticalAlerts(); }, 30000)
+      : undefined;
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
+    };
+  }, [isAuthenticated, autoRefreshEnabled]);
+
+  useEffect(() => {
     const observer = new MutationObserver(() => {
       setIsDark(document.documentElement.classList.contains('dark'));
     });
@@ -247,8 +305,6 @@ const HomePage: React.FC<HomePageProps> = ({
     const runningJobs = todayJobs.filter(j => j.status === 'running').length;
     const pendingJobs = todayJobs.filter(j => j.status === 'pending').length;
     const successRate = todayJobs.length > 0 ? Math.round((successJobs / todayJobs.length) * 100) : 100;
-    const critical = notifications.filter(n => !n.read && (n.severity === 'critical' || n.severity === 'high')).length;
-
     // Platform distribution
     const platforms = summary.by_platform
       .map(({ platform, count }) => [
@@ -272,17 +328,28 @@ const HomePage: React.FC<HomePageProps> = ({
       dbStatus: hostResources?.database_status ?? null,
       dbOk: hostResources?.database_ok ?? null,
       hostname: hostResources?.hostname ?? null,
-      critical, successRate, userCount,
+      successRate, userCount,
       todayJobs: todayJobs.length,
       successJobs, failedJobs, runningJobs, pendingJobs,
       platforms,
     };
-  }, [deviceSummary, jobs, notifications, hostResources, userCount, zh]);
+  }, [deviceSummary, jobs, hostResources, userCount, zh]);
 
   /* ── Stat blocks data ── */
   const statBlocks = [
     { label: zh ? '在线率' : 'Online Rate',   value: stats.total === 0 ? '0%' : stats.online >= stats.total ? '100%' : `${Math.min(stats.onlineRate, 99.99).toFixed(2)}%`, sub: `${stats.online} / ${stats.total}`, icon: Wifi,          accent: '#1677ff' },
-    { label: zh ? '严重告警' : 'Critical',     value: String(stats.critical), sub: zh ? '未处理' : 'unresolved',       icon: AlertTriangle, accent: stats.critical > 0 ? '#f5222d' : '#52c41a' },
+    {
+      label: zh ? '严重告警' : 'Critical',
+      value: criticalAlertCount === null ? '—' : String(criticalAlertCount),
+      sub: criticalAlertLoadError
+        ? (zh ? '告警统计暂不可用' : 'Alert count unavailable')
+        : criticalAlertCount === null
+          ? (zh ? '加载中' : 'Loading')
+          : (zh ? '待处理' : 'open'),
+      icon: AlertTriangle,
+      accent: criticalAlertCount !== null && criticalAlertCount > 0 ? '#f5222d' : '#52c41a',
+      path: '/alerts/desk?status=open&severity=critical',
+    },
     { label: zh ? '自动化成功率' : 'Success',   value: `${stats.successRate}%`, sub: zh ? `今日 ${stats.todayJobs} 任务` : `${stats.todayJobs} jobs today`, icon: CheckCircle2, accent: '#52c41a' },
     { label: zh ? 'CPU 使用率' : 'CPU Usage',  value: stats.cpuPercent !== null ? `${stats.cpuPercent}%` : '—', sub: zh ? '主机资源' : 'host resource', icon: Cpu, accent: '#722ed1' },
   ];
@@ -323,8 +390,8 @@ const HomePage: React.FC<HomePageProps> = ({
                   ? (zh ? '设备统计刷新失败，显示最近一次数据' : 'Device summary refresh failed; showing the latest data')
                   : (zh ? '设备统计加载失败，请稍后重试' : 'Device summary failed to load; try again later'))
                 : (zh
-                  ? `今日网络 · ${stats.total} 台设备 · ${stats.online} 台在线 · ${stats.critical} 条严重告警`
-                  : `Today · ${stats.total} devices · ${stats.online} online · ${stats.critical} critical alerts`)}
+                  ? `今日网络 · ${stats.total} 台设备 · ${stats.online} 台在线 · ${criticalAlertCount ?? '—'} 条待处理严重告警`
+                  : `Today · ${stats.total} devices · ${stats.online} online · ${criticalAlertCount ?? '—'} open critical alerts`)}
           </p>
         </div>
         <div className="flex min-h-7 shrink-0 items-center gap-2 text-[11px]" style={{ color: 'var(--dim-text)' }}>
@@ -356,12 +423,8 @@ const HomePage: React.FC<HomePageProps> = ({
       >
         {statBlocks.map((block, idx) => {
           const Icon = block.icon;
-          return (
-            <div
-              key={idx}
-              className="rounded-xl p-4 flex flex-col justify-between transition-all duration-150"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' }}
-            >
+          const content = (
+            <>
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-medium" style={{ color: 'var(--muted-text)' }}>
                   {block.label}
@@ -378,6 +441,23 @@ const HomePage: React.FC<HomePageProps> = ({
                   {block.sub}
                 </div>
               </div>
+            </>
+          );
+          const className = 'rounded-xl p-4 flex flex-col justify-between transition-all duration-150';
+          const style = { background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' };
+          return block.path ? (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => navigate(block.path!)}
+              className={`${className} w-full cursor-pointer text-left hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30`}
+              style={style}
+            >
+              {content}
+            </button>
+          ) : (
+            <div key={idx} className={className} style={style}>
+              {content}
             </div>
           );
         })}
