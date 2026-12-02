@@ -6,9 +6,26 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RackSummary } from '../types';
 import { RoomRenderBudget } from './gpuProfile';
 import { OdfCabinetUnit } from './OdfCabinetUnit';
-import { KebosUpsCabinetUnit } from './KebosUpsUnit';
 import { DataCenterMepFireLayer } from './DataCenterMepFireLayer';
+import { RoomFacilityGlbUnit } from './RoomFacilityGlbUnit';
 import { ImportedGlbAsset } from './roomSerialization';
+import type { RackMetricsSnapshot } from './roomMetrics';
+import {
+  calculateRoomCameraPose,
+  layoutScreenSpaceLabels,
+  resolveCutawayWallState,
+  resolveRackLodTier,
+  RoomCameraPresetKey,
+  SmartLabelCandidate,
+} from './CameraController';
+import {
+  configureCrispCanvasTexture,
+  getPerforatedColdTileTexture,
+  getRackRearDoorTextures,
+  getRaisedFloorPbrTextures,
+  getSoftContactShadowTexture,
+  getWallPanelTexture,
+} from './roomTextures';
 import {
   computeRackPowerMetrics,
   computeRackThermalMetrics,
@@ -20,16 +37,11 @@ import {
 } from './fleetLayout';
 
 export { computeRackPowerMetrics, computeRackThermalMetrics };
+
 export type RoomAnalysisMode = 'physical' | 'power' | 'thermal';
-export type RoomCameraPreset =
-  | 'overview'
-  | 'aisle'
-  | 'trays'
-  | 'section'
-  | 'cooling'
-  | 'odf_inside'
-  | 'zone'
-  | 'reset';
+export type RoomBusinessView = 'standard' | 'capacity' | 'power' | 'thermal' | 'alert' | 'optical';
+export type RoomThemeMode = 'light' | 'dark';
+export type RoomCameraPreset = RoomCameraPresetKey;
 
 export interface InterRackLink {
   id: string;
@@ -37,118 +49,394 @@ export interface InterRackLink {
   targetRackId: string;
   linkCount: number;
   label: string;
+  /** ROOM-015: physical CMDB/ODF optical fiber (solid) vs logical LLDP / schematic (dashed) */
+  linkKind?: 'physical' | 'logical' | 'schematic';
+  sourceOdfId?: string;
+  targetOdfId?: string;
 }
 
 export interface RoomLayerVisibility {
-  trays: boolean;
-  cooling: boolean;
+  racks?: boolean;
   odf: boolean;
-  containment: boolean;
+  trays: boolean;
+  coldAisle?: boolean;
+  containment?: boolean;
+  cooling: boolean;
+  fire?: boolean;
+  fireMep?: boolean;
+  walls?: boolean;
+  architecture?: boolean;
   airflow: boolean;
-  architecture: boolean;
-  fireMep: boolean;
+}
+
+export interface ResolvedRoomLayers {
+  racks: boolean;
+  odf: boolean;
+  trays: boolean;
+  coldAisle: boolean;
+  cooling: boolean;
+  fire: boolean;
+  walls: boolean;
+  airflow: boolean;
+}
+
+export const DEFAULT_ROOM_LAYERS: ResolvedRoomLayers = {
+  racks: true,
+  odf: true,
+  trays: true,
+  coldAisle: true,
+  cooling: true,
+  fire: true,
+  walls: true,
+  airflow: false,
+};
+
+export function resolveRoomLayers(layers?: Partial<RoomLayerVisibility>): ResolvedRoomLayers {
+  if (!layers) return { ...DEFAULT_ROOM_LAYERS };
+  return {
+    racks: layers.racks ?? true,
+    odf: layers.odf ?? true,
+    trays: layers.trays ?? true,
+    coldAisle: layers.coldAisle ?? layers.containment ?? true,
+    cooling: layers.cooling ?? true,
+    fire: layers.fire ?? layers.fireMep ?? true,
+    walls: layers.walls ?? layers.architecture ?? true,
+    airflow: layers.airflow ?? false,
+  };
+}
+
+export function resolveCustomFacilityVisible(
+  kind: DataCenterEquipmentPlacement['kind'],
+  layers: ResolvedRoomLayers,
+): boolean {
+  if (kind === 'wall' || kind === 'column' || kind === 'door') return layers.walls;
+  if (kind === 'fire') return layers.fire;
+  if (kind === 'fiber_tray') return layers.trays;
+  if (kind === 'odf') return layers.odf;
+  if (kind === 'crac' || kind === 'pdf' || kind === 'pdu' || kind === 'ups' || kind === 'battery') {
+    return layers.cooling;
+  }
+  return true;
+}
+
+export function resolveEffectiveBusinessView(
+  businessView?: RoomBusinessView,
+  analysisMode?: RoomAnalysisMode,
+): RoomBusinessView {
+  if (businessView) return businessView;
+  if (analysisMode === 'power') return 'power';
+  if (analysisMode === 'thermal') return 'thermal';
+  return 'standard';
+}
+
+export interface RackSyncedDeviceSlot {
+  id: string;
+  name: string;
+  u_position: number;
+  u_height: number;
+  role?: string;
+  status?: string;
+}
+
+/** Optional honest metric hints supplied by roomMetrics.ts / parent workspace */
+export interface RackVisualMetricHint {
+  thermalSource?: 'realtime' | 'cmdb_calc' | 'model_estimate' | 'simulation' | 'no_data' | string;
+  exhaustTempC?: number | null;
+  healthStatus?: 'normal' | 'warning' | 'critical' | 'maintenance' | 'unknown';
+  powerSource?: 'realtime' | 'cmdb_calc' | 'model_estimate' | 'simulation' | 'no_data' | string;
+  powerWatts?: number | null;
+  powerUtilPct?: number | null;
+  isSimulation?: boolean;
+}
+
+export type RackMetricVisualInput = RackVisualMetricHint | RackMetricsSnapshot;
+
+export function normalizeRackMetricHint(input?: RackMetricVisualInput): RackVisualMetricHint | undefined {
+  if (!input) return undefined;
+  if ('exhaustTempC' in input && typeof input.exhaustTempC === 'object' && input.exhaustTempC !== null) {
+    const snap = input as RackMetricsSnapshot;
+    const useMeasured = snap.measuredPowerW.source !== 'no_data' && snap.measuredPowerW.value !== null;
+    return {
+      thermalSource: snap.exhaustTempC.source,
+      exhaustTempC: snap.exhaustTempC.value,
+      healthStatus: snap.healthStatus.value ?? 'unknown',
+      powerSource: useMeasured ? snap.measuredPowerW.source : snap.ratedPowerW.source,
+      powerWatts: useMeasured ? snap.measuredPowerW.value : snap.ratedPowerW.value,
+      powerUtilPct: snap.powerLoadPct.value,
+      isSimulation: snap.isSimulation,
+    };
+  }
+  return input as RackVisualMetricHint;
+}
+
+export const ROOM_THEME_PALETTES: Record<
+  RoomThemeMode,
+  {
+    bg: string;
+    fog: string;
+    plinth: string;
+    wallTint: string;
+    columnColor: string;
+    trussColor: string;
+    glassColor: string;
+    hemiSky: string;
+    hemiGround: string;
+    hemiIntensity: number;
+    ambientColor: string;
+    ambientIntensity: number;
+    keyColor: string;
+    keyIntensity: number;
+    fillColor: string;
+    fillIntensity: number;
+    envIntensity: number;
+    rackShellDefault: string;
+    rackShellSelected: string;
+    rackShellMuted: string;
+    neutralUnknown: string;
+    selectionRing: string;
+  }
+> = {
+  light: {
+    bg: '#f1f5f9',
+    fog: '#f1f5f9',
+    plinth: '#cbd5e1',
+    wallTint: '#f8fafc',
+    columnColor: '#94a3b8',
+    trussColor: '#cbd5e1',
+    glassColor: '#0284c7',
+    hemiSky: '#ffffff',
+    hemiGround: '#cbd5e1',
+    hemiIntensity: 0.95,
+    ambientColor: '#ffffff',
+    ambientIntensity: 0.56,
+    keyColor: '#fffdf9',
+    keyIntensity: 1.28,
+    fillColor: '#dbeafe',
+    fillIntensity: 0.52,
+    envIntensity: 0.42,
+    rackShellDefault: '#334155',
+    rackShellSelected: '#0284c7',
+    rackShellMuted: '#94a3b8',
+    neutralUnknown: '#64748b',
+    selectionRing: '#0284c7',
+  },
+  dark: {
+    bg: '#0b1220',
+    fog: '#0b1220',
+    plinth: '#0a0f18',
+    wallTint: '#cbd5e1',
+    columnColor: '#334155',
+    trussColor: '#1e293b',
+    glassColor: '#38bdf8',
+    hemiSky: '#dbeafe',
+    hemiGround: '#1e293b',
+    hemiIntensity: 0.8,
+    ambientColor: '#dbeafe',
+    ambientIntensity: 0.46,
+    keyColor: '#f8fafc',
+    keyIntensity: 1.32,
+    fillColor: '#93c5fd',
+    fillIntensity: 0.58,
+    envIntensity: 0.78,
+    rackShellDefault: '#1e293b',
+    rackShellSelected: '#2e5a88',
+    rackShellMuted: '#334155',
+    neutralUnknown: '#64748b',
+    selectionRing: '#22d3ee',
+  },
+};
+
+const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
+
+// ---------------------------------------------------------------------------
+// Honest Business-View Metric Helpers (ROOM-013: Zero Fake Green / Zero Fake Heat)
+// ---------------------------------------------------------------------------
+export type HonestHealthState = 'normal' | 'warning' | 'critical' | 'maintenance' | 'unknown';
+
+export function deriveHonestRackHealth(
+  rack: RackSummary,
+  hintInput?: RackMetricVisualInput,
+): HonestHealthState {
+  const hint = normalizeRackMetricHint(hintInput);
+  if (hint?.healthStatus) return hint.healthStatus;
+  const lifecycle = String(rack.status || '').toLowerCase();
+  if (lifecycle === 'maintenance') return 'maintenance';
+  if (
+    rack.data_quality_status === 'invalid'
+    || rack.health_status === 'offline'
+    || (rack.offline_device_count || 0) > 0
+  ) {
+    return 'critical';
+  }
+  if (rack.health_status === 'partial' || (rack.invalid_device_count || 0) > 0) {
+    return 'warning';
+  }
+  if (
+    rack.health_status === 'healthy'
+    && ((rack.monitored_device_count || 0) > 0 || (rack.healthy_device_count || 0) > 0)
+  ) {
+    return 'normal';
+  }
+  return 'unknown';
+}
+
+export function healthStateColor(state: HonestHealthState): string {
+  switch (state) {
+    case 'critical':
+      return '#ef4444';
+    case 'warning':
+      return '#f59e0b';
+    case 'maintenance':
+      return '#3b82f6';
+    case 'normal':
+      return '#10b981';
+    case 'unknown':
+    default:
+      return '#64748b';
+  }
+}
+
+export function capacityTierColor(usedU: number, totalU: number, themeMode: RoomThemeMode): string {
+  if (!Number.isFinite(totalU) || totalU <= 0) return '#64748b';
+  const pct = Math.max(0, Math.min(100, (usedU / totalU) * 100));
+  if (usedU <= 0) return themeMode === 'light' ? '#94a3b8' : '#475569';
+  if (pct >= 85) return '#ef4444';
+  if (pct >= 60) return '#f59e0b';
+  return '#0ea5e9';
+}
+
+export function resolveHonestThermalVisual(
+  rack: RackSummary,
+  hintInput?: RackMetricVisualInput,
+): {
+  hasData: boolean;
+  isEstimated: boolean;
+  exhaustC: number | null;
+  deltaT: number;
+  color: string;
+} {
+  const hint = normalizeRackMetricHint(hintInput);
+  if (hint?.thermalSource === 'no_data') {
+    return { hasData: false, isEstimated: false, exhaustC: null, deltaT: 0, color: '#64748b' };
+  }
+  if (
+    hint
+    && typeof hint.exhaustTempC === 'number'
+    && Number.isFinite(hint.exhaustTempC)
+    && hint.thermalSource
+    && hint.thermalSource !== 'no_data'
+  ) {
+    const temp = hint.exhaustTempC;
+    const isEstimated = hint.thermalSource === 'model_estimate' || hint.thermalSource === 'simulation';
+    const color =
+      temp >= 42 ? '#ef4444'
+        : temp >= 34 ? '#f97316'
+        : temp >= 27 ? '#f59e0b'
+        : temp >= 21 ? '#06b6d4'
+        : '#3b82f6';
+    return {
+      hasData: true,
+      isEstimated,
+      exhaustC: Number(temp.toFixed(1)),
+      deltaT: Math.max(0, temp - 19.5),
+      color,
+    };
+  }
+
+  const watts = Math.max(0, Number(rack.power_used_watts) || 0);
+  if (watts <= 0) {
+    // No sensor AND no rated power load -> honest no_data (NEVER fabricate thermal heatmap!)
+    return { hasData: false, isEstimated: false, exhaustC: null, deltaT: 0, color: '#64748b' };
+  }
+  const est = computeRackThermalMetrics(rack);
+  return {
+    hasData: true,
+    isEstimated: true,
+    exhaustC: est.exhaustC,
+    deltaT: est.deltaT,
+    color: est.color,
+  };
+}
+
+export function resolveHonestPowerVisual(
+  rack: RackSummary,
+  hintInput?: RackMetricVisualInput,
+): {
+  hasData: boolean;
+  watts: number;
+  kw: number;
+  utilizationPct: number;
+  color: string;
+} {
+  const hint = normalizeRackMetricHint(hintInput);
+  if (hint?.powerSource === 'no_data') {
+    return { hasData: false, watts: 0, kw: 0, utilizationPct: 0, color: '#64748b' };
+  }
+  const base = computeRackPowerMetrics(rack);
+  const watts = hint && typeof hint.powerWatts === 'number' && Number.isFinite(hint.powerWatts)
+    ? Math.max(0, hint.powerWatts)
+    : base.watts;
+  if (watts <= 0) {
+    return { hasData: false, watts: 0, kw: 0, utilizationPct: 0, color: '#64748b' };
+  }
+  const utilizationPct = hint && typeof hint.powerUtilPct === 'number' && Number.isFinite(hint.powerUtilPct)
+    ? Math.max(0, Math.min(100, Math.round(hint.powerUtilPct)))
+    : base.utilizationPct;
+  const color =
+    utilizationPct >= 80 ? '#ef4444'
+      : utilizationPct >= 60 ? '#f59e0b'
+      : utilizationPct >= 35 ? '#10b981'
+      : '#38bdf8';
+  return {
+    hasData: true,
+    watts,
+    kw: Number((watts / 1000).toFixed(2)),
+    utilizationPct,
+    color,
+  };
 }
 
 // ---------------------------------------------------------------------------
-// Procedural Data Center Textures (offline, cached once, zero network dependency)
+// Procedural Facade & Stencil Textures (cached once, crisp mipmaps + sRGB)
 // ---------------------------------------------------------------------------
-let raisedFloorTexCache: THREE.CanvasTexture | null = null;
-let perforatedTileTexCache: THREE.CanvasTexture | null = null;
+let emptyRackFacadeCache: THREE.CanvasTexture | null = null;
 let standardRackFacadeCache: THREE.CanvasTexture | null = null;
 let chassisCoreFacadeCache: THREE.CanvasTexture | null = null;
 let serverRackFacadeCache: THREE.CanvasTexture | null = null;
 const hmiTexCache = new Map<string, THREE.CanvasTexture>();
 const zoneFloorTexCache = new Map<string, THREE.CanvasTexture>();
 
-function getRaisedFloorTexture(): THREE.CanvasTexture {
-  if (raisedFloorTexCache) return raisedFloorTexCache;
+function getEmptyRackFacadeTexture(): THREE.CanvasTexture {
+  if (emptyRackFacadeCache) return emptyRackFacadeCache;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
+  canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#182230';
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillStyle = '#0e1623';
+  ctx.fillRect(0, 0, 256, 512);
 
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.045)';
-  for (let y = 0; y < 512; y += 8) {
-    ctx.fillRect(0, y, 512, 2);
+  ctx.fillStyle = '#253244';
+  ctx.fillRect(0, 0, 18, 512);
+  ctx.fillRect(238, 0, 18, 512);
+
+  for (let u = 0; u < 42; u++) {
+    const y = 14 + (u * 484) / 42;
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(6, y, 5, 3);
+    ctx.fillRect(245, y, 5, 3);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.fillRect(20, y + 4, 216, 1.5);
   }
 
-  const tile = 256;
-  for (let gx = 0; gx < 2; gx++) {
-    for (let gy = 0; gy < 2; gy++) {
-      const x = gx * tile;
-      const y = gy * tile;
-      const grad = ctx.createLinearGradient(x, y, x + tile, y + tile);
-      grad.addColorStop(0, '#1e2a3a');
-      grad.addColorStop(1, '#141c28');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x + 3, y + 3, tile - 6, tile - 6);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 250, 506);
 
-      ctx.strokeStyle = '#0a0f18';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(x + 2, y + 2, tile - 4, tile - 4);
-
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(x + 5, y + 5, tile - 10, tile - 10);
-
-      ctx.fillStyle = '#334155';
-      for (const cx of [x + 14, x + tile - 14]) {
-        for (const cy of [y + 14, y + tile - 14]) {
-          ctx.beginPath();
-          ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  raisedFloorTexCache = tex;
-  return tex;
+  emptyRackFacadeCache = configureCrispCanvasTexture(new THREE.CanvasTexture(canvas), { anisotropy: 8 });
+  return emptyRackFacadeCache;
 }
 
-function getPerforatedColdTileTexture(): THREE.CanvasTexture {
-  if (perforatedTileTexCache) return perforatedTileTexCache;
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#192a3d';
-  ctx.fillRect(0, 0, 256, 256);
-
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 248, 248);
-
-  ctx.fillStyle = '#060c14';
-  for (let row = 0; row < 12; row++) {
-    for (let col = 0; col < 10; col++) {
-      ctx.fillRect(18 + col * 22, 18 + row * 19, 15, 11);
-    }
-  }
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
-  ctx.fillRect(10, 10, 236, 236);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  perforatedTileTexCache = tex;
-  return tex;
-}
-
-/**
- * Baked 2D front elevation for Standard Network Switch Cabinets (LOD Level 1):
- * renders brushed-silver 1U switches, dark 2U firewall/AC shelves, active green
- * port LEDs, and side vertical cable managers with zero extra 3D polygons.
- */
 function getStandardNetworkFacadeTexture(): THREE.CanvasTexture {
   if (standardRackFacadeCache) return standardRackFacadeCache;
   const canvas = document.createElement('canvas');
@@ -156,30 +444,27 @@ function getStandardNetworkFacadeTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Cabinet inner dark frame + side mounting rails
-  ctx.fillStyle = '#0d1420';
+  ctx.fillStyle = '#0f1726';
   ctx.fillRect(0, 0, 256, 512);
-  ctx.fillStyle = '#1e293b';
+  ctx.fillStyle = '#243245';
   ctx.fillRect(0, 0, 16, 512);
   ctx.fillRect(240, 0, 16, 512);
-  // Subtle rail U ticks
-  ctx.fillStyle = '#475569';
+
+  ctx.fillStyle = '#64748b';
   for (let y = 14; y < 500; y += 11) {
     ctx.fillRect(5, y, 5, 3);
     ctx.fillRect(246, y, 5, 3);
   }
 
-  // Top perforated blanking bays (upper unoccupied U space)
   for (let y = 20; y < 290; y += 14) {
-    ctx.fillStyle = '#131c2b';
+    ctx.fillStyle = '#162030';
     ctx.fillRect(20, y, 216, 10);
-    ctx.fillStyle = 'rgba(148,163,184,0.14)';
-    for (let x = 26; x < 230; x += 10) {
-      ctx.fillRect(x, y + 3, 5, 4);
+    ctx.fillStyle = 'rgba(148,163,184,0.16)';
+    for (let x = 26; x < 230; x += 12) {
+      ctx.fillRect(x, y + 3, 6, 4);
     }
   }
 
-  // Lower active 1U silver H3C/Cisco/Huawei style switch stack (U4-U10 silhouette)
   for (let idx = 0; idx < 7; idx++) {
     const y = 300 + idx * 20;
     const isSilver = idx < 5;
@@ -188,52 +473,33 @@ function getStandardNetworkFacadeTexture(): THREE.CanvasTexture {
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 1;
     ctx.strokeRect(20, y, 216, 16);
-    // Left green SYS/PSU LEDs
-    ctx.fillStyle = '#00e632';
-    ctx.fillRect(26, y + 5, 4, 4);
-    ctx.fillRect(33, y + 5, 4, 4);
-    // Dense SFP/RJ45 port grid
+    ctx.fillStyle = '#10b981';
+    ctx.fillRect(26, y + 5, 5, 4);
     ctx.fillStyle = '#0b1120';
-    for (let p = 0; p < 16; p++) {
-      ctx.fillRect(46 + p * 9, y + 3, 6, 4);
-      ctx.fillRect(46 + p * 9, y + 9, 6, 4);
+    for (let p = 0; p < 14; p++) {
+      ctx.fillRect(44 + p * 10, y + 4, 7, 8);
     }
-    // Right uplinks + yellow/cyan patch accents
-    ctx.fillStyle = idx % 2 === 0 ? '#facc15' : '#22d3ee';
-    ctx.fillRect(196, y + 4, 8, 8);
-    ctx.fillStyle = '#00e632';
-    ctx.fillRect(208, y + 5, 4, 4);
+    ctx.fillStyle = idx % 2 === 0 ? '#f59e0b' : '#0ea5e9';
+    ctx.fillRect(194, y + 4, 10, 8);
   }
 
-  // Bottom 2U AC/Firewall appliance
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(20, 444, 216, 38);
   ctx.fillStyle = '#38bdf8';
   ctx.fillRect(28, 456, 34, 14);
   ctx.fillStyle = '#0f172a';
   for (let p = 0; p < 10; p++) {
-    ctx.fillRect(74 + p * 14, 452, 10, 8);
-    ctx.fillRect(74 + p * 14, 464, 10, 8);
+    ctx.fillRect(74 + p * 14, 452, 10, 20);
   }
-  ctx.fillStyle = '#00e632';
-  ctx.fillRect(220, 456, 5, 5);
 
-  // Outer door trim frame
-  ctx.strokeStyle = '#334155';
+  ctx.strokeStyle = '#475569';
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 506);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
-  standardRackFacadeCache = tex;
-  return tex;
+  standardRackFacadeCache = configureCrispCanvasTexture(new THREE.CanvasTexture(canvas), { anisotropy: 8 });
+  return standardRackFacadeCache;
 }
 
-/**
- * Baked 2D front elevation for Carrier Modular Core Router/Switch Cabinets
- * (N610E / NE40E / S10500X / C9407R silhouette with top filter grill, high-density
- * vertical/horizontal line-card bays, MPU supervisors, and bottom fan/PSU shelves).
- */
 function getChassisCoreFacadeTexture(): THREE.CanvasTexture {
   if (chassisCoreFacadeCache) return chassisCoreFacadeCache;
   const canvas = document.createElement('canvas');
@@ -241,24 +507,21 @@ function getChassisCoreFacadeTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#101723';
+  ctx.fillStyle = '#101826';
   ctx.fillRect(0, 0, 256, 512);
 
-  // Top exhaust / air-intake honeycomb crown (carrier style)
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(14, 14, 228, 72);
   ctx.fillStyle = '#090e17';
-  for (let x = 22; x < 234; x += 14) {
-    ctx.fillRect(x, 22, 8, 56);
+  for (let x = 22; x < 234; x += 16) {
+    ctx.fillRect(x, 22, 9, 56);
   }
-  // Carrier red/blue top accent brand band
   ctx.fillStyle = '#ef4444';
   ctx.fillRect(18, 90, 62, 5);
-  ctx.fillStyle = '#94a3b8';
+  ctx.fillStyle = '#cbd5e1';
   ctx.font = 'bold 14px monospace';
   ctx.fillText('CORE CHASSIS', 92, 97);
 
-  // Upper vertical service line-card bay (silver anodized aluminum frontplates)
   ctx.fillStyle = '#d1d8e0';
   ctx.fillRect(18, 106, 220, 152);
   ctx.strokeStyle = '#334155';
@@ -268,15 +531,14 @@ function getChassisCoreFacadeTexture(): THREE.CanvasTexture {
     ctx.fillStyle = s === 3 || s === 4 ? '#94a3b8' : '#e2e8f0';
     ctx.fillRect(sx, 110, 23, 144);
     ctx.strokeRect(sx, 110, 23, 144);
-    ctx.fillStyle = '#00e632';
+    ctx.fillStyle = '#10b981';
     ctx.fillRect(sx + 8, 116, 6, 4);
     ctx.fillStyle = '#0f172a';
-    for (let py = 128; py < 240; py += 12) {
-      ctx.fillRect(sx + 5, py, 13, 7);
+    for (let py = 128; py < 240; py += 14) {
+      ctx.fillRect(sx + 5, py, 13, 8);
     }
   }
 
-  // Horizontal high-density QSFP28/SFP28 line-card shelves
   for (let row = 0; row < 6; row++) {
     const ry = 268 + row * 24;
     ctx.fillStyle = row % 2 === 0 ? '#cbd5e1' : '#b8c4d2';
@@ -285,18 +547,17 @@ function getChassisCoreFacadeTexture(): THREE.CanvasTexture {
     for (let c = 0; c < 14; c++) {
       ctx.fillRect(34 + c * 13, ry + 5, 9, 10);
     }
-    ctx.fillStyle = '#00e632';
+    ctx.fillStyle = '#10b981';
     ctx.fillRect(22, ry + 7, 6, 5);
   }
 
-  // Bottom modular PSU + fan tray bay
   ctx.fillStyle = '#1f2937';
   ctx.fillRect(18, 418, 220, 76);
   for (let p = 0; p < 4; p++) {
     const px = 24 + p * 53;
     ctx.fillStyle = '#334155';
     ctx.fillRect(px, 424, 47, 64);
-    ctx.fillStyle = '#00e632';
+    ctx.fillStyle = '#10b981';
     ctx.fillRect(px + 6, 430, 8, 5);
     ctx.fillStyle = p < 2 ? '#dc2626' : '#2563eb';
     ctx.fillRect(px + 6, 476, 35, 5);
@@ -306,13 +567,10 @@ function getChassisCoreFacadeTexture(): THREE.CanvasTexture {
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 506);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
-  chassisCoreFacadeCache = tex;
-  return tex;
+  chassisCoreFacadeCache = configureCrispCanvasTexture(new THREE.CanvasTexture(canvas), { anisotropy: 8 });
+  return chassisCoreFacadeCache;
 }
 
-/** Baked 2D front elevation for Compute / Server Cabinets (2U NVMe drive bay stacks). */
 function getServerRackFacadeTexture(): THREE.CanvasTexture {
   if (serverRackFacadeCache) return serverRackFacadeCache;
   const canvas = document.createElement('canvas');
@@ -320,38 +578,35 @@ function getServerRackFacadeTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#0c131f';
+  ctx.fillStyle = '#0f1726';
   ctx.fillRect(0, 0, 256, 512);
 
   for (let i = 0; i < 12; i++) {
     const y = 24 + i * 38;
-    ctx.fillStyle = '#1a2332';
+    ctx.fillStyle = '#1f2b3d';
     ctx.fillRect(18, y, 220, 32);
-    ctx.strokeStyle = '#334155';
+    ctx.strokeStyle = '#475569';
     ctx.strokeRect(18, y, 220, 32);
-    // 8 front drive caddies
     for (let d = 0; d < 8; d++) {
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(26 + d * 24, y + 5, 20, 22);
       ctx.fillStyle = d % 3 === 0 ? '#10b981' : '#38bdf8';
       ctx.fillRect(28 + d * 24, y + 7, 3, 4);
     }
-    ctx.fillStyle = '#00e632';
+    ctx.fillStyle = '#10b981';
     ctx.fillRect(222, y + 12, 6, 6);
   }
 
-  ctx.strokeStyle = '#334155';
+  ctx.strokeStyle = '#475569';
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 506);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
-  serverRackFacadeCache = tex;
-  return tex;
+  serverRackFacadeCache = configureCrispCanvasTexture(new THREE.CanvasTexture(canvas), { anisotropy: 8 });
+  return serverRackFacadeCache;
 }
 
 function getEquipmentHmiTexture(
-  kind: 'crac' | 'pdf' | 'ups' | 'battery' | 'odf',
+  kind: DataCenterEquipmentPlacement['kind'],
   title: string,
   metric: string,
 ): THREE.CanvasTexture {
@@ -362,14 +617,14 @@ function getEquipmentHmiTexture(
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = kind === 'odf' ? '#0b172a' : '#06111e';
+  ctx.fillStyle = kind === 'odf' ? '#0b172a' : '#0b1320';
   ctx.fillRect(0, 0, 320, 128);
   const accent =
-    kind === 'crac' ? '#38bdf8'
+    kind === 'crac' ? '#0ea5e9'
       : kind === 'pdf' ? '#f59e0b'
       : kind === 'battery' ? '#fb923c'
-      : kind === 'odf' ? '#facc15'
-      : '#22c55e';
+      : kind === 'odf' ? '#eab308'
+      : '#10b981';
   ctx.strokeStyle = accent;
   ctx.lineWidth = 5;
   ctx.strokeRect(4, 4, 312, 120);
@@ -380,28 +635,34 @@ function getEquipmentHmiTexture(
   ctx.fillText(title, 18, 44);
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 26px monospace';
+  ctx.font = 'bold 24px monospace';
   ctx.fillText(metric, 18, 86);
 
-  ctx.fillStyle = kind === 'odf' ? '#38bdf8' : '#22c55e';
+  ctx.fillStyle = '#94a3b8';
   ctx.font = 'bold 14px system-ui, sans-serif';
-  ctx.fillText(kind === 'odf' ? '● LC/UPC OPTICAL TRUNK' : '● AUTO NORMAL', 18, 114);
+  ctx.fillText(kind === 'odf' ? 'LC/UPC OPTICAL TRUNK' : 'FACILITY MODULE', 18, 114);
 
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = configureCrispCanvasTexture(new THREE.CanvasTexture(canvas), { anisotropy: 8 });
   hmiTexCache.set(key, tex);
   return tex;
 }
 
-function getZoneFloorStencilTexture(label: string, sublabel: string, accentColor: string): THREE.CanvasTexture {
-  const key = `${label}:${sublabel}:${accentColor}`;
+function getZoneFloorStencilTexture(
+  label: string,
+  sublabel: string,
+  accentColor: string,
+  themeMode: RoomThemeMode,
+): THREE.CanvasTexture {
+  const key = `${themeMode}:${label}:${sublabel}:${accentColor}`;
   if (zoneFloorTexCache.has(key)) return zoneFloorTexCache.get(key)!;
+  const isLight = themeMode === 'light';
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 96;
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, 512, 96);
-  ctx.fillStyle = 'rgba(8, 15, 28, 0.82)';
+  ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.88)' : 'rgba(15, 23, 42, 0.84)';
   ctx.fillRect(8, 10, 496, 76);
   ctx.strokeStyle = accentColor;
   ctx.lineWidth = 4;
@@ -410,43 +671,88 @@ function getZoneFloorStencilTexture(label: string, sublabel: string, accentColor
   ctx.fillStyle = accentColor;
   ctx.fillRect(8, 10, 14, 76);
 
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
   ctx.font = 'bold 34px system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText(label, 36, 50);
 
-  ctx.fillStyle = accentColor;
+  ctx.fillStyle = isLight ? '#475569' : accentColor;
   ctx.font = 'bold 20px monospace';
   ctx.fillText(sublabel, 36, 76);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
+  const tex = configureCrispCanvasTexture(new THREE.CanvasTexture(canvas), { anisotropy: 8 });
   zoneFloorTexCache.set(key, tex);
   return tex;
 }
 
 // ---------------------------------------------------------------------------
-// Studio IBL Environment
+// Studio IBL Environment + Complete Dual-Theme Lighting Rig (ROOM-009 & ROOM-018)
 // ---------------------------------------------------------------------------
-export const RoomStudioEnvironment: React.FC = () => {
+export const RoomStudioEnvironment: React.FC<{ themeMode?: RoomThemeMode }> = ({
+  themeMode = 'light',
+}) => {
   const { gl, scene } = useThree();
   useEffect(() => {
     const pmrem = new THREE.PMREMGenerator(gl);
     const env = new RoomEnvironment();
     const rt = pmrem.fromScene(env, 0.04);
     scene.environment = rt.texture;
+    if ('environmentIntensity' in scene) {
+      (scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity =
+        ROOM_THEME_PALETTES[themeMode].envIntensity;
+    }
     return () => {
       scene.environment = null;
       rt.dispose();
       env.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene]);
+  }, [gl, scene, themeMode]);
   return null;
 };
 
+export const RoomLightingRig: React.FC<{
+  themeMode?: RoomThemeMode;
+  span?: number;
+  shadows?: boolean;
+  useIbl?: boolean;
+}> = ({ themeMode = 'light', span = 16, shadows = false, useIbl = true }) => {
+  const palette = ROOM_THEME_PALETTES[themeMode];
+  const shadowExtent = Math.max(12, Math.min(48, span * 0.75));
+
+  return (
+    <>
+      <color attach="background" args={[palette.bg]} />
+      <fog attach="fog" args={[palette.fog, Math.max(40, span * 2.2), Math.max(110, span * 5.2)]} />
+      {useIbl && <RoomStudioEnvironment themeMode={themeMode} />}
+      <hemisphereLight
+        args={[palette.hemiSky, palette.hemiGround, palette.hemiIntensity]}
+      />
+      <ambientLight intensity={palette.ambientIntensity} color={palette.ambientColor} />
+      <directionalLight
+        position={[14, 22, 16]}
+        intensity={palette.keyIntensity}
+        color={palette.keyColor}
+        castShadow={shadows}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-camera-left={-shadowExtent}
+        shadow-camera-right={shadowExtent}
+        shadow-camera-top={shadowExtent}
+        shadow-camera-bottom={-shadowExtent}
+        shadow-bias={-0.0004}
+      />
+      <directionalLight
+        position={[-14, 12, -10]}
+        intensity={palette.fillIntensity}
+        color={palette.fillColor}
+      />
+    </>
+  );
+};
+
 // ---------------------------------------------------------------------------
-// Smooth Camera Controller (Overview, Functional Zones, ODF Internal, Side Section, Click-to-Fly)
+// Smooth Oblique Cutaway Room Camera Controller (ROOM-005)
 // ---------------------------------------------------------------------------
 export const RoomCameraController: React.FC<{
   room: DataCenterRoomModel;
@@ -456,37 +762,73 @@ export const RoomCameraController: React.FC<{
   presetNonce: number;
   selectedPlacement: RackFleetPlacement | null;
   controlsRef: React.RefObject<any>;
-}> = ({ room, preset, activeZoneId, selectedOdfId, presetNonce, selectedPlacement, controlsRef }) => {
-  const { camera } = useThree();
+  lowFovMode?: boolean;
+  viewportWidth?: number;
+}> = ({
+  room,
+  preset = 'cutaway',
+  activeZoneId,
+  selectedOdfId,
+  presetNonce,
+  selectedPlacement,
+  controlsRef,
+  lowFovMode = false,
+  viewportWidth,
+}) => {
+  const { camera, size } = useThree();
   const goalPos = useRef<THREE.Vector3 | null>(null);
   const goalTarget = useRef<THREE.Vector3 | null>(null);
   const animating = useRef(false);
+  const userHasOrbitedRef = useRef(false);
+  const lastPresetNonceRef = useRef<number>(-1);
   const lastFlownRackId = useRef<string | null>(selectedPlacement?.rack.id ?? null);
 
+  // Cancel animation on manual drag and ensure autoRotate stays strictly OFF (ROOM-005)
   useEffect(() => {
     const ctrl = controlsRef.current;
     if (!ctrl) return;
+    ctrl.autoRotate = false;
     const onStart = () => {
       animating.current = false;
+      userHasOrbitedRef.current = true;
     };
     ctrl.addEventListener('start', onStart);
     return () => ctrl.removeEventListener('start', onStart);
   }, [controlsRef]);
 
+  // Apply low-FOV / pseudo-orthographic toggle cleanly
   useEffect(() => {
-    const { centerX, centerZ, width, depth, maxX } = room.bounds;
-    const span = Math.max(10, Math.max(width, depth));
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const targetFov = lowFovMode ? 22 : 38;
+      if (Math.abs(camera.fov - targetFov) > 0.1) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
+    }
+  }, [camera, lowFovMode]);
+
+  useEffect(() => {
+    const isExplicitPreset = lastPresetNonceRef.current !== presetNonce;
+    if (isExplicitPreset) {
+      lastPresetNonceRef.current = presetNonce;
+      userHasOrbitedRef.current = false;
+    } else if (userHasOrbitedRef.current) {
+      // Container resized (e.g. right panel toggled) while user manually positioned camera:
+      // preserve user's orbit angle instead of snapping back aggressively.
+      return;
+    }
+
+    const aspect = Math.max(0.35, size.width / Math.max(1, size.height));
+    const { centerX, centerZ } = room.bounds;
 
     if (preset === 'zone' && activeZoneId) {
       const zone = room.zones.find(z => z.id === activeZoneId);
       if (zone) {
         const zSpan = Math.max(3.6, Math.max(zone.bounds.width, zone.bounds.depth));
         if (zone.kind === 'odf') {
-          // Face the parallel ODF row straight from the 1.80m main service corridor (+Z)
           goalPos.current = new THREE.Vector3(zone.bounds.centerX + 0.55, 1.55, zone.bounds.maxZ + 2.45);
           goalTarget.current = new THREE.Vector3(zone.bounds.centerX, 1.08, zone.bounds.centerZ);
         } else if (zone.kind === 'power_cooling') {
-          // Frame the parallel KEBOS UPS + CRAC-W row straight from the main service corridor (+Z)
           const upsMidX = room.upsUnits.length
             ? room.upsUnits.reduce((s, u) => s + u.position[0], 0) / room.upsUnits.length
             : zone.bounds.centerX;
@@ -506,24 +848,13 @@ export const RoomCameraController: React.FC<{
     }
 
     if (preset === 'odf_inside' && room.odfUnits.length > 0) {
-      // Flattering 3/4 slightly-elevated close-up facing the front (+Z) of the selected ODF
       const odf = (selectedOdfId && room.odfUnits.find(u => u.id === selectedOdfId)) || room.odfUnits[0];
       goalPos.current = new THREE.Vector3(odf.position[0] + 0.55, 1.42, odf.position[2] + 1.78);
       goalTarget.current = new THREE.Vector3(odf.position[0], 1.1, odf.position[2]);
-    } else if (preset === 'section') {
-      // Side elevation cutaway showing raised floor, cabinet depth, A/B power ladder vs fiber tray elevation, and drops
-      const refRow = room.rows[0];
-      const refZ = refRow ? refRow.z : centerZ;
-      goalPos.current = new THREE.Vector3(maxX + Math.max(3.6, width * 0.28), 1.85, refZ + 0.55);
-      goalTarget.current = new THREE.Vector3(centerX, 1.55, refZ + 0.05);
     } else if (preset === 'aisle' && room.coldAisles.length > 0) {
       const firstAisle = room.coldAisles[0];
       goalPos.current = new THREE.Vector3(firstAisle.centerX - firstAisle.spanX / 2 - 2.2, 1.82, firstAisle.z + 0.35);
       goalTarget.current = new THREE.Vector3(firstAisle.centerX + 0.8, 1.15, firstAisle.z);
-    } else if (preset === 'trays') {
-      // Top-down overhead routing inspection view
-      goalPos.current = new THREE.Vector3(centerX + span * 0.14, Math.min(20, Math.max(9.5, span * 0.85)), centerZ + span * 0.34);
-      goalTarget.current = new THREE.Vector3(centerX, 2.35, centerZ);
     } else if (preset === 'cooling') {
       const crac = room.cracUnits[0];
       const tx = crac ? crac.position[0] : centerX + 2.5;
@@ -531,39 +862,60 @@ export const RoomCameraController: React.FC<{
       goalPos.current = new THREE.Vector3(tx + 4.8, 3.4, tz + 5.6);
       goalTarget.current = new THREE.Vector3(centerX + 0.8, 1.2, centerZ);
     } else {
-      goalPos.current = new THREE.Vector3(
-        centerX + Math.min(28, Math.max(7.6, span * 0.58)),
-        Math.min(22, Math.max(6.0, span * 0.44)),
-        centerZ + Math.min(34, Math.max(9.0, span * 0.68)),
-      );
-      goalTarget.current = new THREE.Vector3(centerX, 1.2, centerZ);
+      const pose = calculateRoomCameraPose(room.bounds, preset, aspect, { lowFovMode });
+      goalPos.current = new THREE.Vector3(...pose.position);
+      goalTarget.current = new THREE.Vector3(...pose.target);
     }
     animating.current = true;
-  }, [preset, activeZoneId, selectedOdfId, presetNonce, room.bounds.centerX, room.bounds.centerZ, room.bounds.width, room.bounds.depth, room.bounds.maxX]);
+  }, [
+    preset,
+    activeZoneId,
+    selectedOdfId,
+    presetNonce,
+    lowFovMode,
+    size.width,
+    size.height,
+    viewportWidth,
+    room.bounds.centerX,
+    room.bounds.centerZ,
+    room.bounds.width,
+    room.bounds.depth,
+    room.bounds.maxX,
+    room.bounds.ceilingY,
+  ]);
 
   useEffect(() => {
     const nextId = selectedPlacement?.rack.id ?? null;
     if (!nextId || nextId === lastFlownRackId.current) return;
     lastFlownRackId.current = nextId;
     const [rx, ry, rz] = selectedPlacement!.position;
-    goalPos.current = new THREE.Vector3(rx + 2.6, ry + 1.75, rz + 4.4);
-    goalTarget.current = new THREE.Vector3(rx, ry + 0.15, rz);
+    const dir = selectedPlacement!.facing ?? 1;
+    goalPos.current = new THREE.Vector3(rx + 2.4, ry + 1.85, rz + dir * 3.9);
+    goalTarget.current = new THREE.Vector3(rx, ry + 0.1, rz);
     animating.current = true;
   }, [selectedPlacement?.rack.id]);
 
   useFrame((_, delta) => {
-    if (!animating.current || !goalPos.current || !goalTarget.current) return;
     const ctrl = controlsRef.current;
-    const step = 1 - Math.exp(-5.8 * Math.min(delta, 0.05));
+    if (ctrl && ctrl.autoRotate) {
+      ctrl.autoRotate = false;
+    }
+    if (!animating.current || !goalPos.current || !goalTarget.current) return;
+    const step = 1 - Math.exp(-6.2 * Math.min(delta, 0.05));
     camera.position.lerp(goalPos.current, step);
     if (ctrl) {
       ctrl.target.lerp(goalTarget.current, step);
       ctrl.update();
     }
     if (
-      camera.position.distanceTo(goalPos.current) < 0.035
-      && (!ctrl || ctrl.target.distanceTo(goalTarget.current) < 0.035)
+      camera.position.distanceTo(goalPos.current) < 0.03
+      && (!ctrl || ctrl.target.distanceTo(goalTarget.current) < 0.03)
     ) {
+      camera.position.copy(goalPos.current);
+      if (ctrl) {
+        ctrl.target.copy(goalTarget.current);
+        ctrl.update();
+      }
       animating.current = false;
     }
   });
@@ -572,27 +924,43 @@ export const RoomCameraController: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
-// 1. Raised Floor + Mode-Aware Cold-Aisle Grilles
+// 1. Anti-Aliased Raised Floor + Cold-Aisle Grilles (Light & Dark Themes)
 // ---------------------------------------------------------------------------
-const DataCenterFloor: React.FC<{ room: DataCenterRoomModel; analysisMode: RoomAnalysisMode }> = ({
-  room,
-  analysisMode,
-}) => {
+const DataCenterFloor: React.FC<{
+  room: DataCenterRoomModel;
+  businessView: RoomBusinessView;
+  themeMode: RoomThemeMode;
+  hasAnyThermalData: boolean;
+}> = ({ room, businessView, themeMode, hasAnyThermalData }) => {
   const { width, depth, centerX, centerZ } = room.bounds;
+  const palette = ROOM_THEME_PALETTES[themeMode];
 
-  const floorTex = useMemo(() => {
-    const base = getRaisedFloorTexture().clone();
-    base.needsUpdate = true;
-    base.repeat.set(Math.max(4, Math.round(width / 1.2)), Math.max(4, Math.round(depth / 1.2)));
-    return base;
-  }, [width, depth]);
+  const { floorMap, floorRoughness } = useMemo(() => {
+    const base = getRaisedFloorPbrTextures(themeMode);
+    const repeatX = Math.max(4, Math.round(width / 1.2));
+    const repeatZ = Math.max(4, Math.round(depth / 1.2));
 
-  const perfTex = useMemo(() => getPerforatedColdTileTexture(), []);
+    const map = base.map.clone();
+    map.repeat.set(repeatX, repeatZ);
+    map.needsUpdate = true;
 
-  useEffect(() => () => floorTex.dispose(), [floorTex]);
+    const roughnessMap = base.roughnessMap.clone();
+    roughnessMap.repeat.set(repeatX, repeatZ);
+    roughnessMap.needsUpdate = true;
 
-  const isThermal = analysisMode === 'thermal';
-  const isPower = analysisMode === 'power';
+    return { floorMap: map, floorRoughness: roughnessMap };
+  }, [width, depth, themeMode]);
+
+  const perfTex = useMemo(() => getPerforatedColdTileTexture(themeMode), [themeMode]);
+
+  useEffect(() => () => {
+    floorMap.dispose();
+    floorRoughness.dispose();
+  }, [floorMap, floorRoughness]);
+
+  const isThermalGlow = businessView === 'thermal' && hasAnyThermalData;
+  const isPower = businessView === 'power';
+  const isLight = themeMode === 'light';
 
   return (
     <group>
@@ -600,42 +968,57 @@ const DataCenterFloor: React.FC<{ room: DataCenterRoomModel; analysisMode: RoomA
       <mesh position={[centerX, 0, centerZ]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[width, depth]} />
         <meshStandardMaterial
-          map={floorTex}
-          color={isPower ? '#94a3b8' : '#ffffff'}
-          roughness={0.42}
-          metalness={0.35}
+          map={floorMap}
+          roughnessMap={floorRoughness}
+          color={isPower && !isLight ? '#94a3b8' : '#ffffff'}
+          roughness={isLight ? 0.78 : 0.56}
+          metalness={isLight ? 0.08 : 0.22}
         />
       </mesh>
 
       {/* Outer perimeter floor plinth lip */}
-      <mesh position={[centerX, -0.06, centerZ]}>
-        <boxGeometry args={[width + 0.3, 0.12, depth + 0.3]} />
-        <meshStandardMaterial color="#0b111c" roughness={0.6} metalness={0.4} />
+      <mesh position={[centerX, -0.06, centerZ]} raycast={NOOP_RAYCAST}>
+        <boxGeometry args={[width + 0.28, 0.12, depth + 0.28]} />
+        <meshStandardMaterial
+          color={palette.plinth}
+          roughness={0.65}
+          metalness={isLight ? 0.12 : 0.35}
+        />
       </mesh>
 
-      {/* Cold-aisle perforated air supply floor tiles (1.20m GB 50174-2017 cold aisle module) */}
+      {/* Cold-aisle perforated air supply floor tiles */}
       {room.coldAisles.map(aisle => {
         const stripW = aisle.spanX;
         return (
           <group key={`cold-floor-${aisle.id}`} position={[aisle.centerX, 0.008, aisle.z]}>
-            <mesh rotation={[-Math.PI / 2, 0, 0]}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
               <planeGeometry args={[stripW, aisle.width - 0.08]} />
               <meshStandardMaterial
                 map={perfTex}
-                roughness={0.35}
-                metalness={0.55}
-                emissive={isThermal ? '#0ea5e9' : '#0284c7'}
-                emissiveIntensity={isThermal ? 0.78 : isPower ? 0.1 : 0.24}
+                roughness={isLight ? 0.58 : 0.42}
+                metalness={isLight ? 0.22 : 0.48}
+                emissive={isThermalGlow ? '#0ea5e9' : '#0284c7'}
+                emissiveIntensity={isThermalGlow ? 0.45 : isLight ? 0.04 : 0.16}
               />
             </mesh>
-            {/* Cyan cold-aisle floor guide borders */}
-            <mesh position={[0, 0.004, aisle.width / 2 - 0.02]} rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[stripW + 0.08, 0.036]} />
-              <meshBasicMaterial color={isThermal ? '#38bdf8' : '#0ea5e9'} toneMapped={false} />
+            {/* Subtle cold-aisle floor guide borders */}
+            <mesh position={[0, 0.004, aisle.width / 2 - 0.02]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+              <planeGeometry args={[stripW + 0.08, 0.032]} />
+              <meshBasicMaterial
+                color={isThermalGlow ? '#0ea5e9' : isLight ? '#38bdf8' : '#0284c7'}
+                transparent
+                opacity={isLight ? 0.65 : 0.85}
+                toneMapped={isLight}
+              />
             </mesh>
-            <mesh position={[0, 0.004, -aisle.width / 2 + 0.02]} rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[stripW + 0.08, 0.036]} />
-              <meshBasicMaterial color={isThermal ? '#38bdf8' : '#0ea5e9'} toneMapped={false} />
+            <mesh position={[0, 0.004, -aisle.width / 2 + 0.02]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+              <planeGeometry args={[stripW + 0.08, 0.032]} />
+              <meshBasicMaterial
+                color={isThermalGlow ? '#0ea5e9' : isLight ? '#38bdf8' : '#0284c7'}
+                transparent
+                opacity={isLight ? 0.65 : 0.85}
+                toneMapped={isLight}
+              />
             </mesh>
           </group>
         );
@@ -645,58 +1028,56 @@ const DataCenterFloor: React.FC<{ room: DataCenterRoomModel; analysisMode: RoomA
 };
 
 // ---------------------------------------------------------------------------
-// 1b. Functional Zone Floor Demarcation & Stencil Signage (zero DOM overlap!)
+// 1b. Functional Zone Floor Demarcation & Stencil Signage
 // ---------------------------------------------------------------------------
 const DataCenterZonesLayer: React.FC<{
   zones: DataCenterZoneModel[];
   activeZoneId?: string | null;
+  themeMode: RoomThemeMode;
   zh: boolean;
-}> = ({ zones, activeZoneId, zh }) => (
+}> = ({ zones, activeZoneId, themeMode, zh }) => (
   <group>
     {zones.map(zone => {
       const { centerX, centerZ, width, depth, maxZ } = zone.bounds;
       const isFocused = activeZoneId === zone.id;
       const label = zh ? zone.labelZh : zone.labelEn;
       const sub = `${zone.labelEn.toUpperCase()} · ${zone.rackCount}${zh ? '柜/架' : ' UNITS'}`;
-      const stencilTex = getZoneFloorStencilTexture(label, sub, zone.accentColor);
-      const borderT = isFocused ? 0.055 : 0.032;
+      const stencilTex = getZoneFloorStencilTexture(label, sub, zone.accentColor, themeMode);
+      const borderT = isFocused ? 0.05 : 0.028;
       const stencilW = Math.min(2.2, Math.max(1.25, width * 0.52));
 
       return (
         <group key={zone.id}>
-          {/* Subtle floor zone tint wash */}
-          <mesh position={[centerX, 0.004, centerZ]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[centerX, 0.004, centerZ]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
             <planeGeometry args={[width, depth]} />
             <meshBasicMaterial
               color={zone.accentColor}
               transparent
-              opacity={isFocused ? 0.14 : 0.05}
+              opacity={isFocused ? 0.12 : themeMode === 'light' ? 0.045 : 0.055}
               depthWrite={false}
             />
           </mesh>
 
-          {/* 4-sided painted floor boundary lines */}
-          <mesh position={[centerX, 0.012, zone.bounds.minZ]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[centerX, 0.011, zone.bounds.minZ]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
             <planeGeometry args={[width, borderT]} />
-            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.95 : 0.55} toneMapped={false} />
+            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.9 : 0.48} />
           </mesh>
-          <mesh position={[centerX, 0.012, maxZ]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[centerX, 0.011, maxZ]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
             <planeGeometry args={[width, borderT]} />
-            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.95 : 0.55} toneMapped={false} />
+            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.9 : 0.48} />
           </mesh>
-          <mesh position={[zone.bounds.minX, 0.012, centerZ]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[zone.bounds.minX, 0.011, centerZ]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
             <planeGeometry args={[borderT, depth]} />
-            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.95 : 0.55} toneMapped={false} />
+            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.9 : 0.48} />
           </mesh>
-          <mesh position={[zone.bounds.maxX, 0.012, centerZ]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[zone.bounds.maxX, 0.011, centerZ]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
             <planeGeometry args={[borderT, depth]} />
-            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.95 : 0.55} toneMapped={false} />
+            <meshBasicMaterial color={zone.accentColor} transparent opacity={isFocused ? 0.9 : 0.48} />
           </mesh>
 
-          {/* Native 3D floor stencil nameplate flush outside zone front edge */}
-          <mesh position={[centerX, 0.014, maxZ + 0.24]} rotation={[-Math.PI / 2, 0, 0]}>
+          <mesh position={[centerX, 0.014, maxZ + 0.24]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
             <planeGeometry args={[stencilW, stencilW * (96 / 512)]} />
-            <meshBasicMaterial map={stencilTex} transparent toneMapped={false} depthWrite={false} />
+            <meshBasicMaterial map={stencilTex} transparent depthWrite={false} />
           </mesh>
         </group>
       );
@@ -705,10 +1086,43 @@ const DataCenterZonesLayer: React.FC<{
 );
 
 // ---------------------------------------------------------------------------
-// 2. Architectural Hall Shell (Cutaway Walls, Columns, Ceiling Trusses, FM-200)
+// 2. Dynamic Cutaway Architectural Hall Shell (ROOM-005 & ROOM-008 & ROOM-018)
+//    - Near-side walls & roof dynamically cut away in cutaway/top/overview modes
+//    - ALL wall/column/truss meshes use NOOP_RAYCAST so clicks always reach racks
 // ---------------------------------------------------------------------------
-const DataCenterArchitecture: React.FC<{ room: DataCenterRoomModel }> = ({ room }) => {
-  const { minX, minZ, width, depth, centerX, centerZ, ceilingY } = room.bounds;
+const DataCenterArchitecture: React.FC<{
+  room: DataCenterRoomModel;
+  cameraPreset: RoomCameraPreset;
+  themeMode: RoomThemeMode;
+}> = ({ room, cameraPreset, themeMode }) => {
+  const { minX, maxX, minZ, maxZ, width, depth, centerX, centerZ, ceilingY } = room.bounds;
+  const palette = ROOM_THEME_PALETTES[themeMode];
+  const isLight = themeMode === 'light';
+
+  const backWallRef = useRef<THREE.Group>(null);
+  const leftWallRef = useRef<THREE.Group>(null);
+  const frontWallRef = useRef<THREE.Group>(null);
+  const rightWallRef = useRef<THREE.Group>(null);
+  const ceilingRef = useRef<THREE.Group>(null);
+
+  const wallTexX = useMemo(() => {
+    const tex = getWallPanelTexture(themeMode).clone();
+    tex.repeat.set(Math.max(2, Math.round(width / 2.4)), 1);
+    tex.needsUpdate = true;
+    return tex;
+  }, [width, themeMode]);
+
+  const wallTexZ = useMemo(() => {
+    const tex = getWallPanelTexture(themeMode).clone();
+    tex.repeat.set(Math.max(2, Math.round(depth / 2.4)), 1);
+    tex.needsUpdate = true;
+    return tex;
+  }, [depth, themeMode]);
+
+  useEffect(() => () => {
+    wallTexX.dispose();
+    wallTexZ.dispose();
+  }, [wallTexX, wallTexZ]);
 
   const columnXs = useMemo(() => {
     const count = Math.min(14, Math.max(3, Math.round(width / 4.5) + 1));
@@ -720,61 +1134,214 @@ const DataCenterArchitecture: React.FC<{ room: DataCenterRoomModel }> = ({ room 
     return Array.from({ length: count }, (_, i) => minZ + (i / (count - 1)) * depth);
   }, [minZ, depth]);
 
+  useFrame(({ camera }) => {
+    const state = resolveCutawayWallState(
+      cameraPreset,
+      [camera.position.x, camera.position.y, camera.position.z],
+      [centerX, 1, centerZ],
+    );
+    if (backWallRef.current) backWallRef.current.visible = state.showBackWall;
+    if (leftWallRef.current) leftWallRef.current.visible = state.showLeftWall;
+    if (frontWallRef.current) frontWallRef.current.visible = state.showFrontWall;
+    if (rightWallRef.current) rightWallRef.current.visible = state.showRightWall;
+    if (ceilingRef.current) ceilingRef.current.visible = state.showCeiling;
+  });
+
+  const initialCutaway = resolveCutawayWallState(cameraPreset, undefined, [centerX, 1, centerZ]);
+
   return (
     <group>
-      {/* Back acoustic steel + glass viewing wall (at minZ) */}
-      <mesh position={[centerX, ceilingY / 2, minZ - 0.08]}>
-        <boxGeometry args={[width + 0.2, ceilingY, 0.14]} />
-        <meshStandardMaterial color="#121a28" roughness={0.55} metalness={0.45} />
+      {/* Low 0.14m perimeter architectural curb (stays visible as spatial boundary even when tall walls cut away) */}
+      <mesh position={[centerX, 0.07, minZ - 0.07]} raycast={NOOP_RAYCAST}>
+        <boxGeometry args={[width + 0.18, 0.14, 0.12]} />
+        <meshStandardMaterial color={palette.columnColor} roughness={0.55} metalness={0.25} />
       </mesh>
-      <mesh position={[centerX, 0.14, minZ + 0.01]}>
-        <boxGeometry args={[width, 0.05, 0.03]} />
-        <meshBasicMaterial color="#0284c7" toneMapped={false} />
+      <mesh position={[centerX, 0.07, maxZ + 0.07]} raycast={NOOP_RAYCAST}>
+        <boxGeometry args={[width + 0.18, 0.14, 0.12]} />
+        <meshStandardMaterial color={palette.columnColor} roughness={0.55} metalness={0.25} />
       </mesh>
-
-      {/* Left power-corridor acoustic wall (at minX) */}
-      <mesh position={[minX - 0.08, ceilingY / 2, centerZ]}>
-        <boxGeometry args={[0.14, ceilingY, depth + 0.2]} />
-        <meshStandardMaterial color="#101826" roughness={0.55} metalness={0.45} />
+      <mesh position={[minX - 0.07, 0.07, centerZ]} raycast={NOOP_RAYCAST}>
+        <boxGeometry args={[0.12, 0.14, depth + 0.18]} />
+        <meshStandardMaterial color={palette.columnColor} roughness={0.55} metalness={0.25} />
       </mesh>
-      <mesh position={[minX + 0.01, 2.35, centerZ]}>
-        <boxGeometry args={[0.04, 1.2, depth * 0.72]} />
-        <meshStandardMaterial
-          color="#38bdf8"
-          transparent
-          opacity={0.14}
-          roughness={0.12}
-          metalness={0.2}
-        />
+      <mesh position={[maxX + 0.07, 0.07, centerZ]} raycast={NOOP_RAYCAST}>
+        <boxGeometry args={[0.12, 0.14, depth + 0.18]} />
+        <meshStandardMaterial color={palette.columnColor} roughness={0.55} metalness={0.25} />
       </mesh>
 
-      {/* Structural steel columns along back & left walls */}
-      {columnXs.map((cx, i) => (
-        <mesh key={`col-b-${i}`} position={[cx, ceilingY / 2, minZ + 0.05]}>
-          <boxGeometry args={[0.24, ceilingY, 0.24]} />
-          <meshStandardMaterial color="#263244" roughness={0.38} metalness={0.72} />
+      {/* Back wall (-Z) */}
+      <group ref={backWallRef} visible={initialCutaway.showBackWall}>
+        <mesh position={[centerX, ceilingY / 2, minZ - 0.08]} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[width + 0.2, ceilingY, 0.14]} />
+          <meshStandardMaterial
+            map={wallTexX}
+            color={palette.wallTint}
+            roughness={isLight ? 0.7 : 0.55}
+            metalness={isLight ? 0.12 : 0.35}
+          />
         </mesh>
-      ))}
-      {columnZs.map((cz, i) => (
-        <mesh key={`col-l-${i}`} position={[minX + 0.05, ceilingY / 2, cz]}>
-          <boxGeometry args={[0.24, ceilingY, 0.24]} />
-          <meshStandardMaterial color="#263244" roughness={0.38} metalness={0.72} />
-        </mesh>
-      ))}
+        {columnXs.map((cx, i) => (
+          <mesh key={`col-b-${i}`} position={[cx, ceilingY / 2, minZ + 0.04]} raycast={NOOP_RAYCAST}>
+            <boxGeometry args={[0.22, ceilingY, 0.22]} />
+            <meshStandardMaterial color={palette.columnColor} roughness={0.45} metalness={isLight ? 0.28 : 0.65} />
+          </mesh>
+        ))}
+      </group>
 
-      {/* Overhead steel ceiling trusses & linear LED light bars */}
-      {columnXs.slice(0, -1).map((cx, i) => {
-        const nextX = columnXs[i + 1];
-        const midX = (cx + nextX) / 2;
+      {/* Left wall (-X) */}
+      <group ref={leftWallRef} visible={initialCutaway.showLeftWall}>
+        <mesh position={[minX - 0.08, ceilingY / 2, centerZ]} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[0.14, ceilingY, depth + 0.2]} />
+          <meshStandardMaterial
+            map={wallTexZ}
+            color={palette.wallTint}
+            roughness={isLight ? 0.7 : 0.55}
+            metalness={isLight ? 0.12 : 0.35}
+          />
+        </mesh>
+        <mesh position={[minX + 0.01, 2.35, centerZ]} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[0.04, 1.15, depth * 0.7]} />
+          <meshStandardMaterial
+            color={palette.glassColor}
+            transparent
+            opacity={isLight ? 0.1 : 0.14}
+            roughness={0.14}
+            metalness={0.2}
+          />
+        </mesh>
+        {columnZs.map((cz, i) => (
+          <mesh key={`col-l-${i}`} position={[minX + 0.04, ceilingY / 2, cz]} raycast={NOOP_RAYCAST}>
+            <boxGeometry args={[0.22, ceilingY, 0.22]} />
+            <meshStandardMaterial color={palette.columnColor} roughness={0.45} metalness={isLight ? 0.28 : 0.65} />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Front wall (+Z, shown ONLY when user orbits behind the hall) */}
+      <group ref={frontWallRef} visible={initialCutaway.showFrontWall}>
+        <mesh position={[centerX, ceilingY / 2, maxZ + 0.08]} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[width + 0.2, ceilingY, 0.14]} />
+          <meshStandardMaterial
+            map={wallTexX}
+            color={palette.wallTint}
+            roughness={isLight ? 0.7 : 0.55}
+            metalness={isLight ? 0.12 : 0.35}
+          />
+        </mesh>
+      </group>
+
+      {/* Right wall (+X, shown ONLY when user orbits to the -X side) */}
+      <group ref={rightWallRef} visible={initialCutaway.showRightWall}>
+        <mesh position={[maxX + 0.08, ceilingY / 2, centerZ]} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[0.14, ceilingY, depth + 0.2]} />
+          <meshStandardMaterial
+            map={wallTexZ}
+            color={palette.wallTint}
+            roughness={isLight ? 0.7 : 0.55}
+            metalness={isLight ? 0.12 : 0.35}
+          />
+        </mesh>
+      </group>
+
+      {/* Overhead steel ceiling trusses (hidden in cutaway/top/overview so zero occlusion!) */}
+      <group ref={ceilingRef} visible={initialCutaway.showCeiling}>
+        {columnXs.slice(0, -1).map((cx, i) => {
+          const nextX = columnXs[i + 1];
+          const midX = (cx + nextX) / 2;
+          return (
+            <group key={`truss-${i}`} position={[midX, ceilingY - 0.12, centerZ]}>
+              <mesh raycast={NOOP_RAYCAST}>
+                <boxGeometry args={[0.12, 0.14, depth]} />
+                <meshStandardMaterial color={palette.trussColor} roughness={0.45} metalness={0.5} />
+              </mesh>
+              <mesh position={[0, -0.09, 0]} raycast={NOOP_RAYCAST}>
+                <boxGeometry args={[0.16, 0.03, depth * 0.76]} />
+                <meshBasicMaterial color="#e0f2fe" />
+              </mesh>
+            </group>
+          );
+        })}
+      </group>
+    </group>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// 3. Cold-Aisle Containment Canopy & Glass End-Doors (Non-Raycasting!)
+// ---------------------------------------------------------------------------
+const ColdAisleContainment: React.FC<{
+  room: DataCenterRoomModel;
+  themeMode: RoomThemeMode;
+}> = ({ room, themeMode }) => {
+  const isLight = themeMode === 'light';
+  return (
+    <group>
+      {room.coldAisles.map(aisle => {
+        const canopyW = aisle.spanX;
+        const aisleZ = aisle.z;
+        const aisleW = aisle.width;
+        const canopyY = 2.02;
         return (
-          <group key={`truss-${i}`} position={[midX, ceilingY - 0.12, centerZ]}>
-            <mesh>
-              <boxGeometry args={[0.12, 0.14, depth]} />
-              <meshStandardMaterial color="#1e293b" roughness={0.45} metalness={0.7} />
+          <group key={`contain-${aisle.id}`}>
+            <mesh position={[aisle.centerX, canopyY, aisleZ]} raycast={NOOP_RAYCAST}>
+              <boxGeometry args={[canopyW, 0.03, aisleW]} />
+              <meshStandardMaterial
+                color={isLight ? '#38bdf8' : '#7dd3fc'}
+                transparent
+                opacity={isLight ? 0.14 : 0.18}
+                roughness={0.12}
+                metalness={0.2}
+                depthWrite={false}
+              />
             </mesh>
-            <mesh position={[0, -0.09, 0]}>
-              <boxGeometry args={[0.16, 0.03, depth * 0.76]} />
-              <meshBasicMaterial color="#e0f2fe" toneMapped={false} />
+            {[-aisleW / 2, aisleW / 2].map(dz => (
+              <mesh key={dz} position={[aisle.centerX, canopyY, aisleZ + dz]} raycast={NOOP_RAYCAST}>
+                <boxGeometry args={[canopyW + 0.06, 0.055, 0.055]} />
+                <meshStandardMaterial color={isLight ? '#94a3b8' : '#64748b'} roughness={0.35} metalness={0.72} />
+              </mesh>
+            ))}
+            <mesh position={[aisle.centerX, canopyY - 0.025, aisleZ]} raycast={NOOP_RAYCAST}>
+              <boxGeometry args={[canopyW - 0.25, 0.02, 0.05]} />
+              <meshBasicMaterial color={isLight ? '#e0f2fe' : '#bae6fd'} />
+            </mesh>
+
+            {[-1, 1].map(side => {
+              const endX = aisle.centerX + side * (canopyW / 2);
+              return (
+                <group key={side} position={[endX, 0, aisleZ]}>
+                  {[-aisleW / 2 + 0.04, aisleW / 2 - 0.04].map(dz => (
+                    <mesh key={dz} position={[0, canopyY / 2, dz]} raycast={NOOP_RAYCAST}>
+                      <boxGeometry args={[0.055, canopyY, 0.055]} />
+                      <meshStandardMaterial color={isLight ? '#64748b' : '#334155'} roughness={0.35} metalness={0.72} />
+                    </mesh>
+                  ))}
+                  <mesh position={[0, canopyY - 0.02, 0]} raycast={NOOP_RAYCAST}>
+                    <boxGeometry args={[0.075, 0.14, aisleW]} />
+                    <meshStandardMaterial color={isLight ? '#475569' : '#1e293b'} roughness={0.4} metalness={0.68} />
+                  </mesh>
+                  {[-0.34, 0.34].map(dz => (
+                    <mesh key={dz} position={[0, 0.96, dz]} raycast={NOOP_RAYCAST}>
+                      <boxGeometry args={[0.024, 1.9, 0.42]} />
+                      <meshStandardMaterial
+                        color="#38bdf8"
+                        transparent
+                        opacity={isLight ? 0.11 : 0.14}
+                        roughness={0.1}
+                        metalness={0.2}
+                        depthWrite={false}
+                      />
+                    </mesh>
+                  ))}
+                </group>
+              );
+            })}
+
+            <mesh position={[aisle.centerX, canopyY + 0.09, aisleZ + aisleW / 2 + 0.01]} raycast={NOOP_RAYCAST}>
+              <planeGeometry args={[Math.min(1.6, canopyW * 0.65), 0.15]} />
+              <meshBasicMaterial
+                map={getEquipmentHmiTexture('crac', aisle.label, 'COLD AISLE 1.2m')}
+                toneMapped={false}
+              />
             </mesh>
           </group>
         );
@@ -784,90 +1351,12 @@ const DataCenterArchitecture: React.FC<{ room: DataCenterRoomModel }> = ({ room 
 };
 
 // ---------------------------------------------------------------------------
-// 3. Cold-Aisle Containment Canopy, Glass End-Doors & Illuminated Row Signage
-// ---------------------------------------------------------------------------
-const ColdAisleContainment: React.FC<{ room: DataCenterRoomModel }> = ({ room }) => (
-  <group>
-    {room.coldAisles.map(aisle => {
-      const canopyW = aisle.spanX;
-      const aisleZ = aisle.z;
-      const aisleW = aisle.width;
-      const canopyY = 2.02;
-      return (
-        <group key={`contain-${aisle.id}`}>
-          <mesh position={[aisle.centerX, canopyY, aisleZ]}>
-            <boxGeometry args={[canopyW, 0.03, aisleW]} />
-            <meshStandardMaterial
-              color="#7dd3fc"
-              transparent
-              opacity={0.18}
-              roughness={0.12}
-              metalness={0.3}
-            />
-          </mesh>
-          {[-aisleW / 2, aisleW / 2].map(dz => (
-            <mesh key={dz} position={[aisle.centerX, canopyY, aisleZ + dz]}>
-              <boxGeometry args={[canopyW + 0.06, 0.055, 0.055]} />
-              <meshStandardMaterial color="#64748b" roughness={0.32} metalness={0.82} />
-            </mesh>
-          ))}
-          <mesh position={[aisle.centerX, canopyY - 0.025, aisleZ]}>
-            <boxGeometry args={[canopyW - 0.25, 0.02, 0.06]} />
-            <meshBasicMaterial color="#bae6fd" toneMapped={false} />
-          </mesh>
-
-          {[-1, 1].map(side => {
-            const endX = aisle.centerX + side * (canopyW / 2);
-            return (
-              <group key={side} position={[endX, 0, aisleZ]}>
-                {[-aisleW / 2 + 0.04, aisleW / 2 - 0.04].map(dz => (
-                  <mesh key={dz} position={[0, canopyY / 2, dz]}>
-                    <boxGeometry args={[0.055, canopyY, 0.055]} />
-                    <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.8} />
-                  </mesh>
-                ))}
-                <mesh position={[0, canopyY - 0.02, 0]}>
-                  <boxGeometry args={[0.075, 0.14, aisleW]} />
-                  <meshStandardMaterial color="#1e293b" roughness={0.4} metalness={0.75} />
-                </mesh>
-                {[-0.34, 0.34].map(dz => (
-                  <mesh key={dz} position={[0, 0.96, dz]}>
-                    <boxGeometry args={[0.024, 1.9, 0.42]} />
-                    <meshStandardMaterial
-                      color="#38bdf8"
-                      transparent
-                      opacity={0.14}
-                      roughness={0.1}
-                      metalness={0.2}
-                    />
-                  </mesh>
-                ))}
-              </group>
-            );
-          })}
-
-          <mesh position={[aisle.centerX, canopyY + 0.09, aisleZ + aisleW / 2 + 0.01]}>
-            <planeGeometry args={[Math.min(1.6, canopyW * 0.65), 0.15]} />
-            <meshBasicMaterial
-              map={getEquipmentHmiTexture('crac', aisle.label, 'COLD AISLE 1.2m')}
-              toneMapped={false}
-            />
-          </mesh>
-        </group>
-      );
-    })}
-  </group>
-);
-
-// ---------------------------------------------------------------------------
-// 4. Dual-Layer Overhead Cable Trays + Instanced Curved Top Drops
-//    All ladder rungs, hanger rods, waterfall drops & curved trunk whips are
-//    GPU-instanced (5 draw calls total for up to 500 racks).
+// 4. Dual-Layer Overhead Cable Trays + Instanced Drops (Non-Raycasting!)
 // ---------------------------------------------------------------------------
 const TraySegmentMesh: React.FC<{
   segment: DataCenterTraySegment;
-  analysisMode: RoomAnalysisMode;
-}> = ({ segment, analysisMode }) => {
+  businessView: RoomBusinessView;
+}> = ({ segment, businessView }) => {
   const dx = segment.end[0] - segment.start[0];
   const dz = segment.end[2] - segment.start[2];
   const length = Math.max(0.2, Math.hypot(dx, dz));
@@ -877,86 +1366,100 @@ const TraySegmentMesh: React.FC<{
   const angle = Math.atan2(dx, dz);
   const isFiber = segment.kind === 'fiber';
   const w = segment.width;
-  const isPowerMode = analysisMode === 'power';
+  const isPowerMode = businessView === 'power';
+  const isOpticalMode = businessView === 'optical';
 
   return (
     <group position={[midX, midY, midZ]} rotation={[0, angle, 0]}>
       {isFiber ? (
         <>
-          <mesh position={[0, -0.04, 0]}>
+          <mesh position={[0, -0.04, 0]} raycast={NOOP_RAYCAST}>
             <boxGeometry args={[w, 0.025, length]} />
             <meshStandardMaterial
               color="#eab308"
+              emissive={isOpticalMode ? '#ca8a04' : '#000000'}
+              emissiveIntensity={isOpticalMode ? 0.45 : 0}
               roughness={0.35}
               metalness={0.25}
               transparent={isPowerMode}
-              opacity={isPowerMode ? 0.26 : 1}
+              opacity={isPowerMode ? 0.24 : 1}
             />
           </mesh>
           {[-w / 2, w / 2].map(sx => (
-            <mesh key={sx} position={[sx, 0.01, 0]}>
+            <mesh key={sx} position={[sx, 0.01, 0]} raycast={NOOP_RAYCAST}>
               <boxGeometry args={[0.024, 0.11, length]} />
               <meshStandardMaterial
                 color="#facc15"
+                emissive={isOpticalMode ? '#eab308' : '#000000'}
+                emissiveIntensity={isOpticalMode ? 0.35 : 0}
                 roughness={0.32}
                 metalness={0.28}
                 transparent={isPowerMode}
-                opacity={isPowerMode ? 0.26 : 1}
+                opacity={isPowerMode ? 0.24 : 1}
               />
             </mesh>
           ))}
-          <mesh position={[-w * 0.18, -0.008, 0]}>
+          <mesh position={[-w * 0.18, -0.008, 0]} raycast={NOOP_RAYCAST}>
             <boxGeometry args={[0.055, 0.036, length - 0.08]} />
             <meshStandardMaterial
               color="#06b6d4"
               emissive="#0891b2"
-              emissiveIntensity={isPowerMode ? 0.05 : 0.3}
+              emissiveIntensity={isOpticalMode ? 0.75 : isPowerMode ? 0.05 : 0.25}
               roughness={0.35}
               transparent={isPowerMode}
-              opacity={isPowerMode ? 0.25 : 1}
+              opacity={isPowerMode ? 0.24 : 1}
             />
           </mesh>
-          <mesh position={[w * 0.16, -0.01, 0]}>
+          <mesh position={[w * 0.16, -0.01, 0]} raycast={NOOP_RAYCAST}>
             <boxGeometry args={[0.048, 0.032, length - 0.08]} />
             <meshStandardMaterial
               color="#fde047"
               emissive="#ca8a04"
-              emissiveIntensity={isPowerMode ? 0.04 : 0.24}
+              emissiveIntensity={isOpticalMode ? 0.65 : isPowerMode ? 0.04 : 0.2}
               roughness={0.35}
               transparent={isPowerMode}
-              opacity={isPowerMode ? 0.25 : 1}
+              opacity={isPowerMode ? 0.24 : 1}
             />
           </mesh>
         </>
       ) : (
         <>
           {[-w / 2, w / 2].map(sx => (
-            <mesh key={sx} position={[sx, 0, 0]}>
+            <mesh key={sx} position={[sx, 0, 0]} raycast={NOOP_RAYCAST}>
               <boxGeometry args={[0.026, 0.08, length]} />
-              <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.85} />
+              <meshStandardMaterial
+                color="#94a3b8"
+                roughness={0.34}
+                metalness={0.78}
+                transparent={isOpticalMode}
+                opacity={isOpticalMode ? 0.28 : 1}
+              />
             </mesh>
           ))}
-          {/* Dual A/B Heavy Power Busway Feeds (glow vividly in Power Analysis Mode!) */}
-          <mesh position={[-w * 0.22, 0.006, 0]}>
+          <mesh position={[-w * 0.22, 0.006, 0]} raycast={NOOP_RAYCAST}>
             <boxGeometry args={[0.052, 0.044, length - 0.06]} />
             <meshStandardMaterial
               color="#ef4444"
               emissive={isPowerMode ? '#ef4444' : '#7f1d1d'}
-              emissiveIntensity={isPowerMode ? 1.55 : 0.18}
+              emissiveIntensity={isPowerMode ? 1.35 : 0.15}
               toneMapped={!isPowerMode}
               roughness={0.36}
               metalness={0.45}
+              transparent={isOpticalMode}
+              opacity={isOpticalMode ? 0.25 : 1}
             />
           </mesh>
-          <mesh position={[w * 0.22, 0.006, 0]}>
+          <mesh position={[w * 0.22, 0.006, 0]} raycast={NOOP_RAYCAST}>
             <boxGeometry args={[0.052, 0.044, length - 0.06]} />
             <meshStandardMaterial
               color="#3b82f6"
               emissive={isPowerMode ? '#3b82f6' : '#1e3a8a'}
-              emissiveIntensity={isPowerMode ? 1.55 : 0.18}
+              emissiveIntensity={isPowerMode ? 1.35 : 0.15}
               toneMapped={!isPowerMode}
               roughness={0.36}
               metalness={0.45}
+              transparent={isOpticalMode}
+              opacity={isOpticalMode ? 0.25 : 1}
             />
           </mesh>
         </>
@@ -978,15 +1481,14 @@ interface InstancedTransform {
 const OverheadCableTrays: React.FC<{
   room: DataCenterRoomModel;
   placements: RackFleetPlacement[];
-  analysisMode: RoomAnalysisMode;
-}> = ({ room, placements, analysisMode }) => {
+  businessView: RoomBusinessView;
+}> = ({ room, placements, businessView }) => {
   const fiberDropRef = useRef<THREE.InstancedMesh>(null);
   const curvedBundleRef = useRef<THREE.InstancedMesh>(null);
   const powerDropRef = useRef<THREE.InstancedMesh>(null);
   const rungRef = useRef<THREE.InstancedMesh>(null);
   const hangerRef = useRef<THREE.InstancedMesh>(null);
 
-  // Shared curved trunk cable whip geometry arching gracefully from fiber tray into rack roof
   const curvedDropGeo = useMemo(() => {
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0.0, 0.74, 0.0),
@@ -1063,19 +1565,16 @@ const OverheadCableTrays: React.FC<{
       placements.forEach((p, i) => {
         const [x, , z] = p.position;
         const dir = p.facing ?? 1;
-        // Yellow waterfall spout right below front fiber raceway
         dummy.position.set(x + dir * 0.14, 2.55, z + dir * 0.24);
         dummy.rotation.set(0, dir === -1 ? Math.PI : 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         fd.setMatrixAt(i, dummy.matrix);
 
-        // Smooth curved optical cable bundle arching from waterfall into cabinet roof entry (Y=2.0m)
         dummy.position.set(x + dir * 0.14, 1.98, z + dir * 0.24);
         dummy.updateMatrix();
         cb.setMatrixAt(i, dummy.matrix);
 
-        // Rear power tap-off box + conduit descending from Y=2.34m to rack roof Y=2.0m
         dummy.position.set(x - dir * 0.18, 2.16, z - dir * 0.24);
         dummy.updateMatrix();
         pd.setMatrixAt(i, dummy.matrix);
@@ -1110,79 +1609,82 @@ const OverheadCableTrays: React.FC<{
     }
   }, [placements, rungs, hangers]);
 
-  const isPowerMode = analysisMode === 'power';
+  const isPowerMode = businessView === 'power';
+  const isOpticalMode = businessView === 'optical';
 
   return (
     <group>
       {room.trays.map(seg => (
-        <TraySegmentMesh key={seg.id} segment={seg} analysisMode={analysisMode} />
+        <TraySegmentMesh key={seg.id} segment={seg} businessView={businessView} />
       ))}
 
-      {/* Instanced yellow fiber waterfall spouts */}
-      <instancedMesh ref={fiberDropRef} args={[undefined, undefined, Math.max(1, placements.length)]}>
-        <boxGeometry args={[0.18, 0.22, 0.12]} />
-        <meshStandardMaterial
-          color="#facc15"
-          roughness={0.32}
-          metalness={0.28}
-          transparent={isPowerMode}
-          opacity={isPowerMode ? 0.28 : 1}
-        />
-      </instancedMesh>
+      {placements.length > 0 && (
+        <>
+          <instancedMesh ref={fiberDropRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, placements.length]}>
+            <boxGeometry args={[0.18, 0.22, 0.12]} />
+            <meshStandardMaterial
+              color="#facc15"
+              roughness={0.32}
+              metalness={0.28}
+              transparent={isPowerMode}
+              opacity={isPowerMode ? 0.26 : 1}
+            />
+          </instancedMesh>
 
-      {/* Instanced smooth curved trunk whips arching into cabinet tops */}
-      <instancedMesh ref={curvedBundleRef} args={[curvedDropGeo, undefined, Math.max(1, placements.length)]}>
-        <meshStandardMaterial
-          color="#06b6d4"
-          emissive="#0891b2"
-          emissiveIntensity={isPowerMode ? 0.05 : 0.32}
-          roughness={0.38}
-          transparent={isPowerMode}
-          opacity={isPowerMode ? 0.24 : 1}
-        />
-      </instancedMesh>
+          <instancedMesh ref={curvedBundleRef} raycast={NOOP_RAYCAST} args={[curvedDropGeo, undefined, placements.length]}>
+            <meshStandardMaterial
+              color="#06b6d4"
+              emissive="#0891b2"
+              emissiveIntensity={isOpticalMode ? 0.65 : isPowerMode ? 0.05 : 0.26}
+              roughness={0.38}
+              transparent={isPowerMode}
+              opacity={isPowerMode ? 0.24 : 1}
+            />
+          </instancedMesh>
 
-      {/* Instanced A/B power busway drop tap-off whips */}
-      <instancedMesh ref={powerDropRef} args={[undefined, undefined, Math.max(1, placements.length)]}>
-        <boxGeometry args={[0.14, 0.44, 0.1]} />
-        <meshStandardMaterial
-          color={isPowerMode ? '#f59e0b' : '#475569'}
-          emissive={isPowerMode ? '#d97706' : '#000000'}
-          emissiveIntensity={isPowerMode ? 1.1 : 0}
-          roughness={0.35}
-          metalness={0.75}
-        />
-      </instancedMesh>
+          <instancedMesh ref={powerDropRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, placements.length]}>
+            <boxGeometry args={[0.14, 0.44, 0.1]} />
+            <meshStandardMaterial
+              color={isPowerMode ? '#f59e0b' : '#475569'}
+              emissive={isPowerMode ? '#d97706' : '#000000'}
+              emissiveIntensity={isPowerMode ? 1.0 : 0}
+              roughness={0.35}
+              metalness={0.75}
+              transparent={isOpticalMode}
+              opacity={isOpticalMode ? 0.25 : 1}
+            />
+          </instancedMesh>
+        </>
+      )}
 
       {rungs.length > 0 && (
-        <instancedMesh ref={rungRef} args={[undefined, undefined, rungs.length]}>
+        <instancedMesh ref={rungRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, rungs.length]}>
           <boxGeometry args={[1, 1, 1]} />
           <meshStandardMaterial color="#64748b" roughness={0.35} metalness={0.82} />
         </instancedMesh>
       )}
 
       {hangers.length > 0 && (
-        <instancedMesh ref={hangerRef} args={[undefined, undefined, hangers.length]}>
+        <instancedMesh ref={hangerRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, hangers.length]}>
           <boxGeometry args={[1, 1, 1]} />
           <meshStandardMaterial color="#64748b" roughness={0.35} metalness={0.85} />
         </instancedMesh>
       )}
 
-      {/* PDF Column-Head A/B Vertical Power Risers (Y=2.00m roof -> Y=2.34m overhead power ladder) */}
       {room.pdfCabinets.map(pdf => {
         const dir = Math.abs(pdf.rotationY) > Math.PI / 2 ? -1 : 1;
         const riserZ = pdf.position[2] - dir * 0.24;
         return (
           <group key={`pdf-riser-${pdf.id}`} position={[pdf.position[0], 2.17, riserZ]}>
-            <mesh>
+            <mesh raycast={NOOP_RAYCAST}>
               <boxGeometry args={[0.3, 0.34, 0.14]} />
               <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.78} />
             </mesh>
-            <mesh position={[-0.07, 0, 0.072]}>
+            <mesh position={[-0.07, 0, 0.072]} raycast={NOOP_RAYCAST}>
               <boxGeometry args={[0.05, 0.34, 0.025]} />
               <meshBasicMaterial color={isPowerMode ? '#ef4444' : '#dc2626'} toneMapped={!isPowerMode} />
             </mesh>
-            <mesh position={[0.07, 0, 0.072]}>
+            <mesh position={[0.07, 0, 0.072]} raycast={NOOP_RAYCAST}>
               <boxGeometry args={[0.05, 0.34, 0.025]} />
               <meshBasicMaterial color={isPowerMode ? '#3b82f6' : '#2563eb'} toneMapped={!isPowerMode} />
             </mesh>
@@ -1190,7 +1692,6 @@ const OverheadCableTrays: React.FC<{
         );
       })}
 
-      {/* DC Busway Bridges connecting KEBOS Battery Banks -> nearest KEBOS UPS Cabinet (Y=2.18m) */}
       {room.batteryUnits.map(batt => {
         if (!room.upsUnits.length) return null;
         const pairedUps = room.upsUnits.reduce((best, cand) =>
@@ -1203,11 +1704,11 @@ const OverheadCableTrays: React.FC<{
         const bridgeZ = batt.position[2] - 0.12;
         return (
           <group key={`dc-bridge-${batt.id}`} position={[midX, 2.18, bridgeZ]}>
-            <mesh>
+            <mesh raycast={NOOP_RAYCAST}>
               <boxGeometry args={[spanX, 0.07, 0.14]} />
               <meshStandardMaterial color="#334155" roughness={0.38} metalness={0.76} />
             </mesh>
-            <mesh position={[0, 0.04, 0]}>
+            <mesh position={[0, 0.04, 0]} raycast={NOOP_RAYCAST}>
               <boxGeometry args={[spanX - 0.06, 0.018, 0.05]} />
               <meshBasicMaterial color="#fb923c" toneMapped={!isPowerMode} />
             </mesh>
@@ -1218,171 +1719,8 @@ const OverheadCableTrays: React.FC<{
   );
 };
 
-// 5. Dedicated Carrier 576-Core ODF Optical Distribution Frame lives in ./OdfCabinetUnit.tsx
-
 // ---------------------------------------------------------------------------
-// 6. Precision CRAC Air Conditioners, PDF Power Cabinets & UPS Units
-// ---------------------------------------------------------------------------
-const InfraCabinetUnit: React.FC<{
-  item: DataCenterEquipmentPlacement;
-  showLabel: boolean;
-  analysisMode: RoomAnalysisMode;
-}> = ({ item, showLabel, analysisMode }) => {
-  const hmiTex = useMemo(
-    () => getEquipmentHmiTexture(item.kind, item.label, item.sublabel),
-    [item.kind, item.label, item.sublabel],
-  );
-  const { width: w, height: h, depth: d } = item;
-  const isInRowCrac = item.kind === 'crac' && item.cracRole === 'inrow';
-  const isBattery = item.kind === 'battery';
-  const bodyColor =
-    item.kind === 'crac' ? '#cbd5e1'
-      : item.kind === 'pdf' ? '#1e293b'
-      : isBattery ? '#26292e'
-      : '#182230';
-  const accentColor =
-    item.kind === 'crac' ? '#0ea5e9'
-      : item.kind === 'pdf' ? '#f59e0b'
-      : isBattery ? '#fb923c'
-      : '#22c55e';
-  const highlightPower = analysisMode === 'power' && (item.kind === 'pdf' || item.kind === 'ups' || isBattery);
-  const highlightCooling = analysisMode === 'thermal' && item.kind === 'crac';
-
-  return (
-    <group position={item.position} rotation={[0, item.rotationY, 0]}>
-      <mesh castShadow receiveShadow>
-        <boxGeometry args={[w, h, d]} />
-        <meshStandardMaterial
-          color={bodyColor}
-          emissive={highlightPower ? '#92400e' : highlightCooling ? '#0369a1' : '#000000'}
-          emissiveIntensity={highlightPower || highlightCooling ? 0.35 : 0}
-          roughness={isBattery ? 0.44 : 0.36}
-          metalness={0.62}
-        />
-      </mesh>
-      <mesh position={[0, h / 2 - 0.05, d / 2 + 0.012]}>
-        <boxGeometry args={[w - 0.08, 0.045, 0.02]} />
-        <meshBasicMaterial color={accentColor} toneMapped={false} />
-      </mesh>
-      <mesh position={[0, h * 0.22, d / 2 + 0.01]}>
-        <planeGeometry args={[w * 0.66, 0.24]} />
-        <meshBasicMaterial map={hmiTex} toneMapped={false} />
-      </mesh>
-
-      {item.kind === 'crac' && (
-        <>
-          {(isInRowCrac ? [0.02, -0.16, -0.34, -0.52, -0.7] : [-0.22, -0.38, -0.54, -0.7]).map((ly, i) => (
-            <mesh key={i} position={[0, ly, d / 2 + 0.008]}>
-              <boxGeometry args={[w * 0.8, 0.09, 0.02]} />
-              <meshStandardMaterial color="#1e293b" roughness={0.5} metalness={0.65} />
-            </mesh>
-          ))}
-          {isInRowCrac ? (
-            /* Flush 2.00m flat-top In-Row CRAC: clears Y=2.34m overhead power ladder cleanly (0.34m gap) */
-            <mesh position={[0, h / 2 - 0.015, 0]}>
-              <boxGeometry args={[w * 0.9, 0.03, d * 0.86]} />
-              <meshStandardMaterial color="#94a3b8" roughness={0.35} metalness={0.72} />
-            </mesh>
-          ) : (
-            /* Perimeter Downflow CRAC-W: low-profile top return-air plenum + base supply grille */
-            <>
-              <mesh position={[0, h / 2 + 0.08, 0]}>
-                <boxGeometry args={[w * 0.92, 0.16, d * 0.88]} />
-                <meshStandardMaterial color="#94a3b8" roughness={0.35} metalness={0.72} />
-              </mesh>
-              <mesh position={[0, h / 2 + 0.08, d * 0.45]}>
-                <boxGeometry args={[w * 0.78, 0.1, 0.03]} />
-                <meshStandardMaterial
-                  color="#0c4a6e"
-                  emissive="#0ea5e9"
-                  emissiveIntensity={highlightCooling ? 1.15 : 0.35}
-                  roughness={0.4}
-                />
-              </mesh>
-            </>
-          )}
-        </>
-      )}
-
-      {isBattery && (
-        <>
-          {/* 4-tier ventilated VRLA battery tray bays + DC circuit breaker */}
-          {[-0.08, -0.3, -0.52, -0.74].map((ly, i) => (
-            <mesh key={i} position={[0, ly, d / 2 + 0.009]}>
-              <boxGeometry args={[w * 0.82, 0.15, 0.02]} />
-              <meshStandardMaterial color="#111419" roughness={0.48} metalness={0.55} />
-            </mesh>
-          ))}
-          {/* DC 480V main breaker switch handle */}
-          <mesh position={[-w * 0.24, h * 0.04, d / 2 + 0.016]}>
-            <boxGeometry args={[0.11, 0.06, 0.025]} />
-            <meshStandardMaterial color="#ea580c" roughness={0.35} metalness={0.45} />
-          </mesh>
-          {/* Top DC bus conduit stub climbing to Y=2.18m DC bridge */}
-          <mesh position={[0, h / 2 + 0.06, -0.12]}>
-            <cylinderGeometry args={[0.028, 0.028, 0.12, 10]} />
-            <meshStandardMaterial color="#f97316" roughness={0.4} metalness={0.55} />
-          </mesh>
-        </>
-      )}
-
-      {item.kind === 'pdf' && (
-        <>
-          <mesh position={[-w * 0.22, -0.25, d / 2 + 0.012]}>
-            <boxGeometry args={[w * 0.28, 0.9, 0.025]} />
-            <meshStandardMaterial
-              color="#991b1b"
-              emissive={highlightPower ? '#ef4444' : '#000000'}
-              emissiveIntensity={highlightPower ? 0.6 : 0}
-              roughness={0.4}
-              metalness={0.5}
-            />
-          </mesh>
-          <mesh position={[w * 0.22, -0.25, d / 2 + 0.012]}>
-            <boxGeometry args={[w * 0.28, 0.9, 0.025]} />
-            <meshStandardMaterial
-              color="#1d4ed8"
-              emissive={highlightPower ? '#3b82f6' : '#000000'}
-              emissiveIntensity={highlightPower ? 0.6 : 0}
-              roughness={0.4}
-              metalness={0.5}
-            />
-          </mesh>
-          <mesh position={[-w * 0.22, 0.02, d / 2 + 0.026]}>
-            <boxGeometry args={[0.1, 0.03, 0.01]} />
-            <meshBasicMaterial color="#ef4444" toneMapped={false} />
-          </mesh>
-          <mesh position={[w * 0.22, 0.02, d / 2 + 0.026]}>
-            <boxGeometry args={[0.1, 0.03, 0.01]} />
-            <meshBasicMaterial color="#3b82f6" toneMapped={false} />
-          </mesh>
-        </>
-      )}
-
-      {item.kind === 'ups' && (
-        <>
-          {[-0.1, -0.35, -0.6].map((ly, i) => (
-            <mesh key={i} position={[0, ly, d / 2 + 0.01]}>
-              <boxGeometry args={[w * 0.82, 0.16, 0.02]} />
-              <meshStandardMaterial color="#0f172a" roughness={0.45} metalness={0.6} />
-            </mesh>
-          ))}
-        </>
-      )}
-
-      {showLabel && (
-        <Html position={[0, h / 2 + (item.kind === 'crac' && !isInRowCrac ? 0.32 : 0.18), 0]} center>
-          <div className="pointer-events-none whitespace-nowrap rounded border border-slate-700/80 bg-slate-950/92 px-1.5 py-0.5 text-[9px] font-semibold tracking-tight text-slate-200 shadow">
-            <span style={{ color: accentColor }}>●</span> {item.label}
-          </div>
-        </Html>
-      )}
-    </group>
-  );
-};
-
-// ---------------------------------------------------------------------------
-// 7. Animated Cold Supply / Hot Exhaust Airflow Particles (Throttled for iGPU)
+// 5. Animated Cold Supply / Hot Exhaust Airflow Particles (Throttled for iGPU)
 // ---------------------------------------------------------------------------
 interface AirflowParticle {
   origin: THREE.Vector3;
@@ -1424,7 +1762,7 @@ const DataCenterAirflowStreams: React.FC<{
           phase: (idx * 0.31 + k * 0.33) % 1,
           isHot: false,
         });
-        if (isPowered || sampledRacks.length <= 2) {
+        if (isPowered) {
           hot.push({
             origin: new THREE.Vector3(rx + offsetX, 0.55 + k * 0.35, rz - dir * 0.55),
             dir: new THREE.Vector3(0, 0.85, -dir * 0.45).normalize(),
@@ -1440,7 +1778,6 @@ const DataCenterAirflowStreams: React.FC<{
     room.cracUnits.slice(0, budget?.mode === 'eco' ? 6 : 10).forEach((crac, idx) => {
       const cracStreams = budget?.mode === 'eco' ? 2 : 4;
       if (crac.cracRole === 'inrow') {
-        // Horizontal cold supply out of In-Row CRAC front louvers toward the paired cold aisle
         const cracDir = Math.abs(crac.rotationY) > Math.PI / 2 ? -1 : 1;
         for (let k = 0; k < cracStreams; k++) {
           const yOff = 0.62 + (k / Math.max(1, cracStreams - 1)) * 0.95;
@@ -1458,7 +1795,6 @@ const DataCenterAirflowStreams: React.FC<{
           });
         }
       } else {
-        // Perimeter CRAC-W: under-floor cold plenum supply (+Z) + top warm air return intake
         for (let k = 0; k < cracStreams; k++) {
           const xOff = (k - (cracStreams - 1) / 2) * 0.24;
           cold.push({
@@ -1512,129 +1848,329 @@ const DataCenterAirflowStreams: React.FC<{
 
   return (
     <group userData={{ excludeFromExport: true }}>
-      <instancedMesh ref={coldMeshRef} args={[undefined, undefined, Math.max(1, coldParticles.length)]}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial color="#38bdf8" transparent opacity={0.78} toneMapped={false} />
-      </instancedMesh>
-      <instancedMesh ref={hotMeshRef} args={[undefined, undefined, Math.max(1, hotParticles.length)]}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial color="#fb7185" transparent opacity={0.74} toneMapped={false} />
-      </instancedMesh>
+      {coldParticles.length > 0 && (
+        <instancedMesh ref={coldMeshRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, coldParticles.length]}>
+          <boxGeometry args={[1, 1, 1]} />
+          <meshBasicMaterial color="#0ea5e9" transparent opacity={0.72} />
+        </instancedMesh>
+      )}
+      {hotParticles.length > 0 && (
+        <instancedMesh ref={hotMeshRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, hotParticles.length]}>
+          <boxGeometry args={[1, 1, 1]} />
+          <meshBasicMaterial color="#f43f5e" transparent opacity={0.68} />
+        </instancedMesh>
+      )}
     </group>
   );
 };
 
 // ---------------------------------------------------------------------------
-// 8. Real Inter-Rack Overhead Fiber Trunk Cables (along Yellow Fiber Raceway)
+// 6. ROOM-015 Optical & Inter-Rack Links Layer
+//    - Verified physical ODF / optical fiber: SOLID glowing amber/cyan tube + ferrules
+//    - Logical LLDP / schematic links: DASHED line (LineDashedMaterial)
 // ---------------------------------------------------------------------------
 const InterRackTrunkCables: React.FC<{
   links: InterRackLink[];
   placements: RackFleetPlacement[];
+  odfUnits: DataCenterEquipmentPlacement[];
   selectedRackId: string;
-}> = ({ links, placements, selectedRackId }) => {
+  selectedOdfId?: string | null;
+  businessView: RoomBusinessView;
+}> = ({ links, placements, odfUnits, selectedRackId, selectedOdfId, businessView }) => {
   const placementMap = useMemo(() => {
     const m = new Map<string, RackFleetPlacement>();
     placements.forEach(p => m.set(p.rack.id, p));
     return m;
   }, [placements]);
 
-  const curves = useMemo(() => {
-    return links
-      .map(link => {
-        const src = placementMap.get(link.sourceRackId);
-        const dst = placementMap.get(link.targetRackId);
-        if (!src || !dst) return null;
-        const [sx, , sz] = src.position;
-        const [dx, , dz] = dst.position;
-        const trayY = 2.7;
-        const points = [
-          new THREE.Vector3(sx + 0.14, 1.9, sz + 0.22),
-          new THREE.Vector3(sx + 0.14, trayY, sz + 0.22),
-          new THREE.Vector3((sx + dx) / 2, trayY + 0.06, (sz + dz) / 2 + 0.22),
-          new THREE.Vector3(dx + 0.14, trayY, dz + 0.22),
-          new THREE.Vector3(dx + 0.14, 1.9, dz + 0.22),
-        ];
-        const curve = new THREE.CatmullRomCurve3(points);
-        const geo = new THREE.TubeGeometry(curve, 32, 0.028, 8, false);
-        const highlighted = link.sourceRackId === selectedRackId || link.targetRackId === selectedRackId;
-        return { link, geo, highlighted };
-      })
-      .filter(Boolean) as Array<{ link: InterRackLink; geo: THREE.TubeGeometry; highlighted: boolean }>;
-  }, [links, placementMap, selectedRackId]);
+  const odfMap = useMemo(() => {
+    const m = new Map<string, DataCenterEquipmentPlacement>();
+    odfUnits.forEach(u => {
+      m.set(u.id, u);
+      if (u.odfFrame?.id) m.set(u.odfFrame.id, u);
+    });
+    return m;
+  }, [odfUnits]);
 
-  useEffect(() => () => curves.forEach(c => c.geo.dispose()), [curves]);
+  const builtLinks = useMemo(() => {
+    const physical: Array<{
+      id: string;
+      geo: THREE.TubeGeometry;
+      start: [number, number, number];
+      end: [number, number, number];
+      highlighted: boolean;
+      isOdfAnchored: boolean;
+    }> = [];
+    const dashed: Array<{
+      id: string;
+      lineObj: THREE.Line;
+      geo: THREE.BufferGeometry;
+      mat: THREE.LineDashedMaterial;
+    }> = [];
+
+    const isOpticalView = businessView === 'optical';
+
+    for (const link of links) {
+      const srcOdf = link.sourceOdfId ? odfMap.get(link.sourceOdfId) : undefined;
+      const dstOdf = link.targetOdfId ? odfMap.get(link.targetOdfId) : undefined;
+      const srcRack = placementMap.get(link.sourceRackId);
+      const dstRack = placementMap.get(link.targetRackId);
+
+      const srcPos = srcOdf?.position ?? srcRack?.position;
+      const dstPos = dstOdf?.position ?? dstRack?.position;
+      if (!srcPos || !dstPos) continue;
+
+      const isOdfAnchored = Boolean(srcOdf || dstOdf);
+      // Explicit physical linkKind OR ODF-terminated physical link -> solid; LLDP/logical/schematic -> dashed!
+      const isPhysical = link.linkKind === 'physical' || (link.linkKind == null && isOdfAnchored);
+      const highlighted =
+        link.sourceRackId === selectedRackId
+        || link.targetRackId === selectedRackId
+        || Boolean(selectedOdfId && (link.sourceOdfId === selectedOdfId || link.targetOdfId === selectedOdfId));
+
+      const [sx, , sz] = srcPos;
+      const [dx, , dz] = dstPos;
+      const trayY = isPhysical ? 2.72 : 2.86;
+      const pts = [
+        new THREE.Vector3(sx + 0.12, 1.98, sz + 0.18),
+        new THREE.Vector3(sx + 0.12, trayY, sz + 0.18),
+        new THREE.Vector3((sx + dx) / 2, trayY + (isPhysical ? 0.06 : 0.14), (sz + dz) / 2 + 0.18),
+        new THREE.Vector3(dx + 0.12, trayY, dz + 0.18),
+        new THREE.Vector3(dx + 0.12, 1.98, dz + 0.18),
+      ];
+      const curve = new THREE.CatmullRomCurve3(pts);
+
+      if (isPhysical) {
+        const radius = highlighted || isOpticalView ? 0.032 : 0.024;
+        const geo = new THREE.TubeGeometry(curve, 32, radius, 8, false);
+        physical.push({
+          id: link.id,
+          geo,
+          start: [sx + 0.12, 2.02, sz + 0.18],
+          end: [dx + 0.12, 2.02, dz + 0.18],
+          highlighted: highlighted || isOpticalView,
+          isOdfAnchored,
+        });
+      } else {
+        const sampled = curve.getPoints(36);
+        const geo = new THREE.BufferGeometry().setFromPoints(sampled);
+        const mat = new THREE.LineDashedMaterial({
+          color: highlighted ? '#0284c7' : isOpticalView ? '#6366f1' : '#38bdf8',
+          dashSize: 0.22,
+          gapSize: 0.14,
+          transparent: true,
+          opacity: highlighted || isOpticalView ? 0.95 : 0.65,
+        });
+        const lineObj = new THREE.Line(geo, mat);
+        lineObj.computeLineDistances();
+        lineObj.raycast = NOOP_RAYCAST;
+        dashed.push({ id: link.id, lineObj, geo, mat });
+      }
+    }
+
+    return { physical, dashed };
+  }, [links, placementMap, odfMap, selectedRackId, selectedOdfId, businessView]);
+
+  useEffect(() => () => {
+    builtLinks.physical.forEach(c => c.geo.dispose());
+    builtLinks.dashed.forEach(d => {
+      d.geo.dispose();
+      d.mat.dispose();
+    });
+  }, [builtLinks]);
 
   return (
     <group>
-      {curves.map(({ link, geo, highlighted }) => (
-        <mesh key={link.id} geometry={geo}>
-          <meshStandardMaterial
-            color={highlighted ? '#22d3ee' : '#06b6d4'}
-            emissive={highlighted ? '#06b6d4' : '#0e7490'}
-            emissiveIntensity={highlighted ? 1.4 : 0.65}
-            toneMapped={false}
-          />
-        </mesh>
+      {/* Solid verified physical optical fiber links */}
+      {builtLinks.physical.map(({ id, geo, start, end, highlighted, isOdfAnchored }) => (
+        <group key={`phys-${id}`}>
+          <mesh geometry={geo} raycast={NOOP_RAYCAST}>
+            <meshStandardMaterial
+              color={isOdfAnchored ? '#f59e0b' : highlighted ? '#06b6d4' : '#0891b2'}
+              emissive={isOdfAnchored ? '#d97706' : '#06b6d4'}
+              emissiveIntensity={highlighted ? 0.85 : 0.35}
+              roughness={0.3}
+              metalness={0.25}
+            />
+          </mesh>
+          <mesh position={start} raycast={NOOP_RAYCAST}>
+            <sphereGeometry args={[0.05, 10, 10]} />
+            <meshBasicMaterial color={isOdfAnchored ? '#f59e0b' : '#22d3ee'} />
+          </mesh>
+          <mesh position={end} raycast={NOOP_RAYCAST}>
+            <sphereGeometry args={[0.05, 10, 10]} />
+            <meshBasicMaterial color={isOdfAnchored ? '#f59e0b' : '#22d3ee'} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Dashed logical LLDP / schematic links (visibly distinct from verified physical ODF fibers!) */}
+      {builtLinks.dashed.map(({ id, lineObj }) => (
+        <primitive key={`dash-${id}`} object={lineObj} />
       ))}
     </group>
   );
 };
 
 // ---------------------------------------------------------------------------
-// 9. High-Craft Instanced 42U Cabinet Fleet (Multi-Archetype Facades + Real Power & Thermal Modes)
-//    IMPORTANT: Never set `vertexColors` on InstancedMesh BoxGeometry (has no vertex color attr);
-//    use `color="#ffffff"` so Three.js `setColorAt()` instanceColor renders vividly!
+// 7. Instanced 42U Cabinet Fleet with LOD, Front/Rear Orientation, Honest 6 Views
+//    & Collision-Free Smart Billboard Labels (ROOM-008, ROOM-011, ROOM-013, ROOM-017)
 // ---------------------------------------------------------------------------
-const physicalHealthAccent = (rack: RackSummary): string => {
-  if (rack.data_quality_status === 'invalid') return '#ef4444';
-  if (rack.health_status === 'offline') return '#f97316';
-  if (rack.health_status === 'healthy') return '#10b981';
-  if (rack.health_status === 'partial') return '#eab308';
-  if (rack.health_status === 'empty') return '#475569';
-  return '#64748b';
-};
-
 export const DataCenterRackFleet: React.FC<{
   placements: RackFleetPlacement[];
+  rackDeviceSlots?: Record<string, RackSyncedDeviceSlot[]>;
   selectedRackId: string;
-  analysisMode: RoomAnalysisMode;
+  hoveredRackId?: string | null;
+  analysisMode?: RoomAnalysisMode;
+  businessView?: RoomBusinessView;
+  themeMode?: RoomThemeMode;
+  rackMetricsById?: Record<string, RackMetricVisualInput>;
+  visibleLabels?: Map<string, number>;
+  showLabels?: boolean;
   maxHtmlLabels?: number;
   castShadow?: boolean;
   zh: boolean;
   onSelectRack: (rackId: string) => void;
   onOpenRack: (rackId: string) => void;
+  onHoverRack?: (rackId: string | null) => void;
 }> = ({
   placements,
+  rackDeviceSlots,
   selectedRackId,
+  hoveredRackId: externalHoveredRackId,
   analysisMode,
+  businessView: explicitBusinessView,
+  themeMode = 'light',
+  rackMetricsById,
+  visibleLabels,
+  showLabels = true,
   maxHtmlLabels = 16,
   castShadow = false,
   zh,
   onSelectRack,
   onOpenRack,
+  onHoverRack,
 }) => {
+  const businessView = resolveEffectiveBusinessView(explicitBusinessView, analysisMode);
+  const lodTier = resolveRackLodTier(placements.length);
+  const palette = ROOM_THEME_PALETTES[themeMode];
+  const isLight = themeMode === 'light';
+
   const shellRef = useRef<THREE.InstancedMesh>(null);
+  const emptyDoorRef = useRef<THREE.InstancedMesh>(null);
   const standardDoorRef = useRef<THREE.InstancedMesh>(null);
   const coreDoorRef = useRef<THREE.InstancedMesh>(null);
   const serverDoorRef = useRef<THREE.InstancedMesh>(null);
+  const rearDoorRef = useRef<THREE.InstancedMesh>(null);
+  const frontCueRef = useRef<THREE.InstancedMesh>(null);
+  const shadowRef = useRef<THREE.InstancedMesh>(null);
+  const syncedDeviceRef = useRef<THREE.InstancedMesh>(null);
+  const syncedLedRef = useRef<THREE.InstancedMesh>(null);
   const fillRef = useRef<THREE.InstancedMesh>(null);
   const stripRef = useRef<THREE.InstancedMesh>(null);
   const heatPlumeRef = useRef<THREE.InstancedMesh>(null);
-  const [hoveredRackId, setHoveredRackId] = useState<string | null>(null);
 
+  const [internalHoveredRackId, setInternalHoveredRackId] = useState<string | null>(null);
+  const hoveredRackId = externalHoveredRackId !== undefined ? externalHoveredRackId : internalHoveredRackId;
+
+  const setHovered = (id: string | null) => {
+    setInternalHoveredRackId(id);
+    onHoverRack?.(id);
+  };
+
+  // Shared GPU geometries disposed cleanly on unmount (ROOM-017)
+  const sharedGeos = useMemo(() => ({
+    shell: new THREE.BoxGeometry(0.82, 2.0, 0.96),
+    door: new THREE.PlaneGeometry(0.74, 1.86),
+    unitBox: new THREE.BoxGeometry(1, 1, 1),
+    crown: new THREE.BoxGeometry(0.76, 0.055, 0.042),
+    frontCue: new THREE.BoxGeometry(0.74, 0.026, 0.024),
+    shadowPlane: new THREE.PlaneGeometry(1.12, 1.24),
+    selectionRing: new THREE.RingGeometry(0.64, 0.76, 32),
+  }), []);
+
+  useEffect(() => () => {
+    Object.values(sharedGeos).forEach(g => g.dispose());
+  }, [sharedGeos]);
+
+  const emptyTex = useMemo(() => getEmptyRackFacadeTexture(), []);
   const standardTex = useMemo(() => getStandardNetworkFacadeTexture(), []);
   const coreTex = useMemo(() => getChassisCoreFacadeTexture(), []);
   const serverTex = useMemo(() => getServerRackFacadeTexture(), []);
+  const rearDoorTex = useMemo(() => getRackRearDoorTextures(), []);
+  const contactShadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+
+  // Only build per-U synced device instances at 'high' LOD (<=30 racks) for crisp close-up fidelity + zero lag at 100+
+  const syncedDeviceInstances = useMemo(() => {
+    if (lodTier !== 'high' || !rackDeviceSlots) return [];
+    const list: Array<{
+      x: number;
+      y: number;
+      z: number;
+      dir: 1 | -1;
+      height: number;
+      chassisColor: string;
+      ledColor: string;
+    }> = [];
+    for (const placement of placements) {
+      const devices = rackDeviceSlots[placement.rack.id];
+      if (!devices || devices.length === 0) continue;
+      const [rx, ry, rz] = placement.position;
+      const dir = placement.facing ?? 1;
+      const totalU = Math.max(1, placement.rack.total_u || 42);
+      const slotH = 1.84 / totalU;
+      for (const dev of devices) {
+        const uPos = Math.max(1, Math.min(totalU, Number(dev.u_position) || 1));
+        const uHeight = Math.max(1, Math.min(totalU - uPos + 1, Number(dev.u_height) || 1));
+        const h = Math.max(0.032, uHeight * slotH - 0.005);
+        const centerY = ry - 0.92 + (uPos - 1 + uHeight / 2) * slotH;
+        const role = String(dev.role || '').toLowerCase();
+        const chassisColor = role.includes('switch')
+          ? '#cbd5e1'
+          : role.includes('firewall') || role.includes('security')
+            ? '#334155'
+            : role.includes('router') || role.includes('core')
+              ? '#475569'
+              : role.includes('server') || role.includes('storage')
+                ? '#1e293b'
+                : '#64748b';
+        const st = String(dev.status || '').toLowerCase();
+        const ledColor =
+          st === 'offline' || st === 'down' || st === 'critical'
+            ? '#ef4444'
+            : st === 'warning' || st === 'degraded'
+              ? '#f59e0b'
+              : st === 'online' || st === 'up' || st === 'healthy'
+                ? '#10b981'
+                : '#64748b'; // unknown stays neutral slate!
+        list.push({
+          x: rx,
+          y: centerY,
+          z: rz + dir * 0.494,
+          dir,
+          height: h,
+          chassisColor,
+          ledColor,
+        });
+      }
+    }
+    return list;
+  }, [lodTier, placements, rackDeviceSlots]);
 
   useEffect(() => {
     const shell = shellRef.current;
+    const strip = stripRef.current;
+    if (!shell || !strip) return;
+
+    const emptyDoor = emptyDoorRef.current;
     const stdDoor = standardDoorRef.current;
     const coreDoor = coreDoorRef.current;
     const srvDoor = serverDoorRef.current;
+    const rearDoor = rearDoorRef.current;
+    const frontCue = frontCueRef.current;
+    const shadow = shadowRef.current;
     const fill = fillRef.current;
-    const strip = stripRef.current;
     const plume = heatPlumeRef.current;
-    if (!shell || !stdDoor || !coreDoor || !srvDoor || !fill || !strip || !plume) return;
 
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
@@ -1643,120 +2179,256 @@ export const DataCenterRackFleet: React.FC<{
     placements.forEach((placement, index) => {
       const [x, y, z] = placement.position;
       const dir = placement.facing ?? 1;
-      const rotY = dir === -1 ? Math.PI : 0;
+      const rotY = typeof placement.rotationY === 'number' && Number.isFinite(placement.rotationY)
+        ? placement.rotationY
+        : (dir === -1 ? Math.PI : 0);
+      const rearRotY = rotY + Math.PI;
+      const fx = Math.sin(rotY);
+      const fz = Math.cos(rotY);
+      const rx = Math.cos(rotY);
+      const rz = -Math.sin(rotY);
       const selected = placement.rack.id === selectedRackId;
-      const power = computeRackPowerMetrics(placement.rack);
-      const thermal = computeRackThermalMetrics(placement.rack);
-      const uUtil = Math.max(0.06, Math.min(1, (placement.rack.used_u || 0) / Math.max(1, placement.rack.total_u || 42)));
+      const hovered = placement.rack.id === hoveredRackId;
+      // Only unbound 2D floorplan placeholders (`__preview__:`) use the blank frosted-shell override;
+      // simulation racks (`sim-rack-*`) keep full facades & respond to all 6 business views cleanly.
+      const isUnboundPlaceholder = placement.rack.id.startsWith('__preview__:');
+      const hint = rackMetricsById?.[placement.rack.id];
 
-      // 1. Cabinet outer shell body (unified 2.00m height datum, flush with PDF & In-Row CRAC)
+      const health = deriveHonestRackHealth(placement.rack, hint);
+      const power = resolveHonestPowerVisual(placement.rack, hint);
+      const thermal = resolveHonestThermalVisual(placement.rack, hint);
+      const usedU = Math.max(0, placement.rack.used_u || 0);
+      const totalU = Math.max(0, placement.rack.total_u || 0);
+      const deviceCount = placement.rack.device_count || 0;
+      const isEmptyRack = usedU <= 0 && deviceCount <= 0;
+      const hasSyncedDevices = Boolean(lodTier === 'high' && rackDeviceSlots && rackDeviceSlots[placement.rack.id]?.length);
+      const uUtil = totalU > 0 ? Math.max(0.05, Math.min(1, usedU / totalU)) : 0;
+
+      // 1. Cabinet outer shell
       dummy.position.set(x, y, z);
       dummy.rotation.set(0, rotY, 0);
-      dummy.scale.set(selected ? 1.02 : 1, 1, selected ? 1.02 : 1);
+      dummy.scale.set(selected ? 1.025 : hovered ? 1.012 : 1, 1, selected ? 1.025 : hovered ? 1.012 : 1);
       dummy.updateMatrix();
       shell.setMatrixAt(index, dummy.matrix);
 
-      if (analysisMode === 'thermal') {
-        shell.setColorAt(index, color.set(thermal.color));
-      } else if (analysisMode === 'power') {
-        shell.setColorAt(index, color.set(selected ? '#38bdf8' : '#1e293b'));
+      let shellColor: string;
+      if (isUnboundPlaceholder) {
+        shellColor = isLight ? '#cbd5e1' : '#334155';
+      } else if (businessView === 'thermal') {
+        shellColor = thermal.hasData ? thermal.color : palette.neutralUnknown;
+      } else if (businessView === 'capacity') {
+        shellColor = capacityTierColor(usedU, totalU, themeMode);
+      } else if (businessView === 'alert') {
+        shellColor = healthStateColor(health);
+      } else if (businessView === 'power') {
+        shellColor = selected ? palette.rackShellSelected : palette.rackShellDefault;
+      } else if (businessView === 'optical') {
+        shellColor = selected ? palette.rackShellSelected : palette.rackShellMuted;
       } else {
-        shell.setColorAt(index, color.set(selected ? '#2e415c' : '#1e293b'));
+        // 'standard' BIM/DCIM neutral titanium/graphite
+        shellColor = selected ? palette.rackShellSelected : hovered ? '#475569' : palette.rackShellDefault;
       }
+      shell.setColorAt(index, color.set(shellColor));
 
-      // 2. Archetype-specific baked front elevation facade (respects GB 50174 face-to-face cold aisle facing!)
-      dummy.position.set(x, y, z + dir * 0.486);
-      dummy.rotation.set(0, rotY, 0);
-      dummy.scale.set(selected ? 1.02 : 1, 1, 1);
-      dummy.updateMatrix();
-      stdDoor.setMatrixAt(index, placement.archetype === 'standard' || placement.archetype === 'odf' ? dummy.matrix : zeroMatrix);
-      coreDoor.setMatrixAt(index, placement.archetype === 'chassis_core' ? dummy.matrix : zeroMatrix);
-      srvDoor.setMatrixAt(index, placement.archetype === 'server' ? dummy.matrix : zeroMatrix);
-
-      // 3. Mode-aware Fill Column
-      if (analysisMode === 'power') {
-        const loadFrac = power.watts > 0 ? Math.max(0.18, power.utilizationPct / 100) : 0.08;
-        const barH = 1.8 * loadFrac;
-        dummy.position.set(x, y - 0.92 + barH / 2, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(0.68, barH, 0.76);
-        dummy.updateMatrix();
-        fill.setMatrixAt(index, dummy.matrix);
-        fill.setColorAt(index, color.set(power.color));
-      } else if (analysisMode === 'physical') {
-        const barH = 1.74 * uUtil;
-        dummy.position.set(x + dir * 0.355, y - 0.88 + barH / 2, z + dir * 0.494);
+      // 2. Front door facades (rendered at 'high' & 'medium' LOD, supports arbitrary 2D/3D rotationY!)
+      if (emptyDoor && stdDoor && coreDoor && srvDoor) {
+        dummy.position.set(x + fx * 0.486, y, z + fz * 0.486);
         dummy.rotation.set(0, rotY, 0);
-        dummy.scale.set(0.052, barH, 0.024);
+        dummy.scale.set(selected ? 1.025 : 1, 1, 1);
         dummy.updateMatrix();
-        fill.setMatrixAt(index, dummy.matrix);
-        fill.setColorAt(index, color.set(selected ? '#22d3ee' : physicalHealthAccent(placement.rack)));
-      } else {
-        fill.setMatrixAt(index, zeroMatrix);
-        fill.setColorAt(index, color.set('#000000'));
+        const useEmptyInterior = isEmptyRack || hasSyncedDevices || isUnboundPlaceholder;
+        emptyDoor.setMatrixAt(index, useEmptyInterior ? dummy.matrix : zeroMatrix);
+        stdDoor.setMatrixAt(index, !useEmptyInterior && (placement.archetype === 'standard' || placement.archetype === 'odf') ? dummy.matrix : zeroMatrix);
+        coreDoor.setMatrixAt(index, !useEmptyInterior && placement.archetype === 'chassis_core' ? dummy.matrix : zeroMatrix);
+        srvDoor.setMatrixAt(index, !useEmptyInterior && placement.archetype === 'server' ? dummy.matrix : zeroMatrix);
       }
 
-      // 4. Top Crown LED Status Bar
+      // 2b. Distinct rear split double-door (ROOM-008 front vs rear distinguishability, 'high' LOD)
+      if (rearDoor) {
+        dummy.position.set(x - fx * 0.486, y, z - fz * 0.486);
+        dummy.rotation.set(0, rearRotY, 0);
+        dummy.scale.set(selected ? 1.025 : 1, 1, 1);
+        dummy.updateMatrix();
+        rearDoor.setMatrixAt(index, dummy.matrix);
+      }
+
+      // 2c. Crisp front-intake orientation bar at lower front edge (+front, 'high' & 'medium' LOD)
+      if (frontCue) {
+        dummy.position.set(x + fx * 0.494, y - 0.945, z + fz * 0.494);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        frontCue.setMatrixAt(index, dummy.matrix);
+        frontCue.setColorAt(index, color.set(isUnboundPlaceholder ? '#94a3b8' : '#38bdf8'));
+      }
+
+      // 2d. Soft ambient contact shadow beneath each cabinet ('high' & 'medium' LOD)
+      if (shadow) {
+        dummy.position.set(x, 0.006, z);
+        dummy.rotation.set(-Math.PI / 2, 0, rotY);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        shadow.setMatrixAt(index, dummy.matrix);
+      }
+
+      // 3. Mode-aware Fill Column (Power / Capacity / Standard U-bar)
+      if (fill) {
+        if (businessView === 'power') {
+          if (power.hasData) {
+            const loadFrac = Math.max(0.14, power.utilizationPct / 100);
+            const barH = 1.8 * loadFrac;
+            dummy.position.set(x, y - 0.92 + barH / 2, z);
+            dummy.rotation.set(0, rotY, 0);
+            dummy.scale.set(0.66, barH, 0.74);
+            dummy.updateMatrix();
+            fill.setMatrixAt(index, dummy.matrix);
+            fill.setColorAt(index, color.set(power.color));
+          } else {
+            fill.setMatrixAt(index, zeroMatrix);
+            fill.setColorAt(index, color.set('#64748b'));
+          }
+        } else if ((businessView === 'standard' || businessView === 'capacity') && !isEmptyRack && totalU > 0) {
+          const barH = 1.74 * uUtil;
+          dummy.position.set(x + rx * 0.355 + fx * 0.494, y - 0.88 + barH / 2, z + rz * 0.355 + fz * 0.494);
+          dummy.rotation.set(0, rotY, 0);
+          dummy.scale.set(0.052, barH, 0.024);
+          dummy.updateMatrix();
+          fill.setMatrixAt(index, dummy.matrix);
+          const barColor =
+            businessView === 'capacity'
+              ? capacityTierColor(usedU, totalU, themeMode)
+              : selected
+                ? palette.selectionRing
+                : healthStateColor(health);
+          fill.setColorAt(index, color.set(barColor));
+        } else {
+          fill.setMatrixAt(index, zeroMatrix);
+          fill.setColorAt(index, color.set('#000000'));
+        }
+      }
+
+      // 4. Top Crown Status Bar (always rendered across ALL LODs!)
       const crownColor =
-        analysisMode === 'power'
-          ? power.color
-          : analysisMode === 'thermal'
-            ? thermal.color
-            : selected
-              ? '#22d3ee'
-              : physicalHealthAccent(placement.rack);
-      dummy.position.set(x, y + 0.955, z + dir * 0.496);
+        isUnboundPlaceholder
+          ? '#94a3b8'
+          : businessView === 'power'
+            ? power.color
+            : businessView === 'thermal'
+              ? thermal.color
+              : businessView === 'capacity'
+                ? capacityTierColor(usedU, totalU, themeMode)
+                : businessView === 'alert'
+                  ? healthStateColor(health)
+                  : businessView === 'optical'
+                    ? (selected ? '#f59e0b' : '#64748b')
+                    : selected
+                      ? palette.selectionRing
+                      : healthStateColor(health);
+      dummy.position.set(x + fx * 0.496, y + 0.955, z + fz * 0.496);
       dummy.rotation.set(0, rotY, 0);
-      dummy.scale.set(selected ? 1.02 : 1, 1, 1);
+      dummy.scale.set(selected ? 1.025 : 1, 1, 1);
       dummy.updateMatrix();
       strip.setMatrixAt(index, dummy.matrix);
       strip.setColorAt(index, color.set(crownColor));
 
-      // 5. Rear Hot-Aisle Volumetric Exhaust Heat Plume (Thermal mode only, powered racks only!)
-      if (analysisMode === 'thermal' && thermal.watts > 0) {
-        const plumeH = Math.min(2.1, 0.85 + (thermal.deltaT / 20) * 1.15);
-        dummy.position.set(x, 0.25 + plumeH / 2, z - dir * 0.66);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(0.76, plumeH, 0.44);
-        dummy.updateMatrix();
-        plume.setMatrixAt(index, dummy.matrix);
-        plume.setColorAt(index, color.set(thermal.color));
-      } else {
-        plume.setMatrixAt(index, zeroMatrix);
-        plume.setColorAt(index, color.set('#000000'));
+      // 5. Rear Hot-Aisle Volumetric Plume (ONLY in thermal mode AND ONLY when real/valid thermal data exists!)
+      if (plume) {
+        if (businessView === 'thermal' && thermal.hasData && thermal.deltaT > 0.5) {
+          const plumeH = Math.min(2.0, 0.78 + (thermal.deltaT / 20) * 1.1);
+          dummy.position.set(x - fx * 0.66, 0.25 + plumeH / 2, z - fz * 0.66);
+          dummy.rotation.set(0, rotY, 0);
+          dummy.scale.set(0.74, plumeH, 0.42);
+          dummy.updateMatrix();
+          plume.setMatrixAt(index, dummy.matrix);
+          plume.setColorAt(index, color.set(thermal.color));
+        } else {
+          plume.setMatrixAt(index, zeroMatrix);
+          plume.setColorAt(index, color.set('#000000'));
+        }
       }
     });
 
-    for (const mesh of [shell, stdDoor, coreDoor, srvDoor, fill, strip, plume]) {
+    const meshes = [shell, emptyDoor, stdDoor, coreDoor, srvDoor, rearDoor, frontCue, shadow, fill, strip, plume];
+    for (const mesh of meshes) {
+      if (!mesh) continue;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
-  }, [placements, selectedRackId, analysisMode]);
+  }, [placements, rackDeviceSlots, selectedRackId, hoveredRackId, businessView, themeMode, lodTier, rackMetricsById, palette, isLight]);
+
+  useEffect(() => {
+    const devMesh = syncedDeviceRef.current;
+    const ledMesh = syncedLedRef.current;
+    if (!devMesh || !ledMesh || syncedDeviceInstances.length === 0) return;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    syncedDeviceInstances.forEach((inst, idx) => {
+      const rotY = inst.dir === -1 ? Math.PI : 0;
+      dummy.position.set(inst.x, inst.y, inst.z);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(0.66, inst.height, 0.032);
+      dummy.updateMatrix();
+      devMesh.setMatrixAt(idx, dummy.matrix);
+      devMesh.setColorAt(idx, color.set(inst.chassisColor));
+
+      dummy.position.set(inst.x - inst.dir * 0.27, inst.y, inst.z + inst.dir * 0.018);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(0.022, Math.min(0.016, inst.height * 0.45), 0.006);
+      dummy.updateMatrix();
+      ledMesh.setMatrixAt(idx, dummy.matrix);
+      ledMesh.setColorAt(idx, color.set(inst.ledColor));
+    });
+    devMesh.instanceMatrix.needsUpdate = true;
+    if (devMesh.instanceColor) devMesh.instanceColor.needsUpdate = true;
+    ledMesh.instanceMatrix.needsUpdate = true;
+    if (ledMesh.instanceColor) ledMesh.instanceColor.needsUpdate = true;
+  }, [syncedDeviceInstances]);
 
   const selectedPlacement = placements.find(p => p.rack.id === selectedRackId) || null;
+  const schematicPlacements = useMemo(
+    () => placements.filter(p => p.rack.id.startsWith('__preview__:')),
+    [placements],
+  );
+
+  // Use collision-free smart label set if provided; fallback cleanly to priority cap
   const labeledPlacements = useMemo(() => {
+    if (!showLabels) return [];
+    if (visibleLabels) {
+      return placements.filter(
+        p =>
+          p.rack.id === selectedRackId
+          || p.rack.id === hoveredRackId
+          || visibleLabels.has(`rack:${p.rack.id}`),
+      );
+    }
     if (placements.length <= maxHtmlLabels) return placements;
     return placements.filter(p => p.rack.id === selectedRackId || p.rack.id === hoveredRackId);
-  }, [placements, maxHtmlLabels, selectedRackId, hoveredRackId]);
+  }, [placements, showLabels, visibleLabels, maxHtmlLabels, selectedRackId, hoveredRackId]);
 
-  const isPower = analysisMode === 'power';
-  const isThermal = analysisMode === 'thermal';
+  const isPower = businessView === 'power';
+  const isThermal = businessView === 'thermal';
+  const isCapacity = businessView === 'capacity';
+  const isAlert = businessView === 'alert';
+  const isOptical = businessView === 'optical';
+  const fadeDoors = isPower || isThermal || isCapacity || isAlert;
+
+  if (placements.length === 0) return null;
 
   return (
     <group>
-      {/* 1. Cabinet Chassis Shells (color="#ffffff" + NO vertexColors => crisp instanceColor!) */}
+      {/* 1. Instanced Cabinet Chassis Shells (shared geometry, works at all LODs incl. 1000+ racks!) */}
       <instancedMesh
         ref={shellRef}
-        args={[undefined, undefined, placements.length]}
-        castShadow={castShadow && !isPower}
-        receiveShadow={castShadow && !isPower}
+        args={[sharedGeos.shell, undefined, placements.length]}
+        castShadow={castShadow && lodTier === 'high' && !isPower}
+        receiveShadow={castShadow && lodTier === 'high' && !isPower}
         onPointerMove={(e: any) => {
           e.stopPropagation();
           const nextId = e.instanceId != null && placements[e.instanceId] ? placements[e.instanceId].rack.id : null;
-          if (nextId !== hoveredRackId) setHoveredRackId(nextId);
+          if (nextId !== hoveredRackId) setHovered(nextId);
         }}
         onPointerOut={() => {
-          if (hoveredRackId !== null) setHoveredRackId(null);
+          if (hoveredRackId !== null) setHovered(null);
         }}
         onClick={(e: any) => {
           e.stopPropagation();
@@ -1771,123 +2443,267 @@ export const DataCenterRackFleet: React.FC<{
           }
         }}
       >
-        <boxGeometry args={[0.82, 2.0, 0.96]} />
-        {isThermal ? (
-          <meshBasicMaterial color="#ffffff" transparent opacity={0.92} toneMapped={false} />
+        {isThermal || isCapacity || isAlert ? (
+          <meshStandardMaterial
+            color="#ffffff"
+            roughness={0.45}
+            metalness={0.18}
+            transparent={isThermal}
+            opacity={isThermal ? 0.92 : 1}
+          />
         ) : (
           <meshStandardMaterial
             color="#ffffff"
-            roughness={0.34}
-            metalness={0.68}
-            transparent={isPower}
-            opacity={isPower ? 0.22 : 1}
+            roughness={isLight ? 0.44 : 0.36}
+            metalness={isLight ? 0.38 : 0.62}
+            transparent={isPower || isOptical}
+            opacity={isPower ? 0.22 : isOptical ? 0.48 : 1}
             depthWrite={!isPower}
           />
         )}
       </instancedMesh>
 
-      {/* 2. Multi-Archetype Baked Front Facades (Standard Network / Modular Core Chassis / Compute Server) */}
-      <instancedMesh ref={standardDoorRef} args={[undefined, undefined, placements.length]}>
-        <planeGeometry args={[0.74, 1.86]} />
-        <meshStandardMaterial
-          map={standardTex}
-          roughness={0.38}
-          metalness={0.48}
-          transparent={isPower || isThermal}
-          opacity={isPower ? 0.14 : isThermal ? 0.28 : 1}
-          depthWrite={!isPower && !isThermal}
-        />
-      </instancedMesh>
-      <instancedMesh ref={coreDoorRef} args={[undefined, undefined, placements.length]}>
-        <planeGeometry args={[0.74, 1.86]} />
-        <meshStandardMaterial
-          map={coreTex}
-          roughness={0.34}
-          metalness={0.55}
-          transparent={isPower || isThermal}
-          opacity={isPower ? 0.14 : isThermal ? 0.28 : 1}
-          depthWrite={!isPower && !isThermal}
-        />
-      </instancedMesh>
-      <instancedMesh ref={serverDoorRef} args={[undefined, undefined, placements.length]}>
-        <planeGeometry args={[0.74, 1.86]} />
-        <meshStandardMaterial
-          map={serverTex}
-          roughness={0.4}
-          metalness={0.5}
-          transparent={isPower || isThermal}
-          opacity={isPower ? 0.14 : isThermal ? 0.28 : 1}
-          depthWrite={!isPower && !isThermal}
-        />
+      {/* 2. Front Perforated Mesh Facades & Orientation Cues ('high' & 'medium' LOD) */}
+      {lodTier !== 'low' && (
+        <>
+          <instancedMesh ref={emptyDoorRef} name="RackEmptyInterior" raycast={NOOP_RAYCAST} args={[sharedGeos.door, undefined, placements.length]}>
+            <meshStandardMaterial
+              map={emptyTex}
+              roughness={0.48}
+              metalness={0.35}
+              transparent={fadeDoors || isOptical}
+              opacity={isPower ? 0.14 : fadeDoors ? 0.28 : isOptical ? 0.45 : 1}
+              depthWrite={!fadeDoors}
+            />
+          </instancedMesh>
+          <instancedMesh ref={standardDoorRef} name="RackStandardFacade" raycast={NOOP_RAYCAST} args={[sharedGeos.door, undefined, placements.length]}>
+            <meshStandardMaterial
+              map={standardTex}
+              roughness={0.4}
+              metalness={0.42}
+              transparent={fadeDoors || isOptical}
+              opacity={isPower ? 0.14 : fadeDoors ? 0.28 : isOptical ? 0.45 : 1}
+              depthWrite={!fadeDoors}
+            />
+          </instancedMesh>
+          <instancedMesh ref={coreDoorRef} name="RackCoreFacade" raycast={NOOP_RAYCAST} args={[sharedGeos.door, undefined, placements.length]}>
+            <meshStandardMaterial
+              map={coreTex}
+              roughness={0.36}
+              metalness={0.48}
+              transparent={fadeDoors || isOptical}
+              opacity={isPower ? 0.14 : fadeDoors ? 0.28 : isOptical ? 0.45 : 1}
+              depthWrite={!fadeDoors}
+            />
+          </instancedMesh>
+          <instancedMesh ref={serverDoorRef} name="RackServerFacade" raycast={NOOP_RAYCAST} args={[sharedGeos.door, undefined, placements.length]}>
+            <meshStandardMaterial
+              map={serverTex}
+              roughness={0.42}
+              metalness={0.44}
+              transparent={fadeDoors || isOptical}
+              opacity={isPower ? 0.14 : fadeDoors ? 0.28 : isOptical ? 0.45 : 1}
+              depthWrite={!fadeDoors}
+            />
+          </instancedMesh>
+
+          {/* Front intake orientation bar so front vs rear is instantly readable */}
+          <instancedMesh ref={frontCueRef} raycast={NOOP_RAYCAST} args={[sharedGeos.frontCue, undefined, placements.length]}>
+            <meshBasicMaterial color="#ffffff" />
+          </instancedMesh>
+
+          {/* Subtle ambient contact shadow grounding every cabinet onto the raised floor */}
+          <instancedMesh ref={shadowRef} raycast={NOOP_RAYCAST} args={[sharedGeos.shadowPlane, undefined, placements.length]}>
+            <meshBasicMaterial
+              map={contactShadowTex}
+              transparent
+              opacity={isLight ? 0.28 : 0.48}
+              depthWrite={false}
+            />
+          </instancedMesh>
+        </>
+      )}
+
+      {/* 2b. Distinct Rear Double-Door Frame ('high' LOD <=30 racks) */}
+      {lodTier === 'high' && (
+        <instancedMesh ref={rearDoorRef} name="RackRearDoor" raycast={NOOP_RAYCAST} args={[sharedGeos.door, undefined, placements.length]}>
+          <meshStandardMaterial
+            map={rearDoorTex.map}
+            roughness={0.5}
+            metalness={0.45}
+            transparent={fadeDoors || isOptical}
+            opacity={isPower ? 0.14 : fadeDoors ? 0.26 : isOptical ? 0.45 : 1}
+            depthWrite={!fadeDoors}
+          />
+        </instancedMesh>
+      )}
+
+      {/* 2c. Real Asset-Synced Devices Mounted at Exact U Positions ('high' LOD) */}
+      {lodTier === 'high' && syncedDeviceInstances.length > 0 && (
+        <>
+          <instancedMesh
+            key={`synced-dev-${syncedDeviceInstances.length}`}
+            ref={syncedDeviceRef}
+            name="RackSyncedDevices"
+            raycast={NOOP_RAYCAST}
+            args={[sharedGeos.unitBox, undefined, syncedDeviceInstances.length]}
+          >
+            <meshStandardMaterial
+              color="#ffffff"
+              roughness={0.38}
+              metalness={0.55}
+              transparent={fadeDoors || isOptical}
+              opacity={isPower ? 0.2 : fadeDoors ? 0.35 : isOptical ? 0.5 : 1}
+              depthWrite={!fadeDoors}
+            />
+          </instancedMesh>
+          <instancedMesh
+            key={`synced-led-${syncedDeviceInstances.length}`}
+            ref={syncedLedRef}
+            name="RackSyncedDeviceLeds"
+            raycast={NOOP_RAYCAST}
+            args={[sharedGeos.unitBox, undefined, syncedDeviceInstances.length]}
+          >
+            <meshBasicMaterial color="#ffffff" toneMapped={false} />
+          </instancedMesh>
+        </>
+      )}
+
+      {/* 3. Mode-aware Fill Column (Power / Capacity / Standard U-meter, 'high' & 'medium' LOD) */}
+      {lodTier !== 'low' && (
+        <instancedMesh ref={fillRef} raycast={NOOP_RAYCAST} args={[sharedGeos.unitBox, undefined, placements.length]}>
+          <meshBasicMaterial
+            color="#ffffff"
+            transparent
+            opacity={isPower ? 0.9 : 0.85}
+            toneMapped={isLight}
+          />
+        </instancedMesh>
+      )}
+
+      {/* 4. Top Crown Status Bar (all LODs) */}
+      <instancedMesh ref={stripRef} raycast={NOOP_RAYCAST} args={[sharedGeos.crown, undefined, placements.length]}>
+        <meshBasicMaterial color="#ffffff" toneMapped={isLight} />
       </instancedMesh>
 
-      {/* 3. Volumetric Power Load Column (Power Mode) / Slim U-Occupancy Meter (Physical Mode) */}
-      <instancedMesh ref={fillRef} args={[undefined, undefined, placements.length]}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial
-          color="#ffffff"
-          transparent
-          opacity={isPower ? 0.92 : 0.85}
-          toneMapped={false}
-        />
-      </instancedMesh>
+      {/* 5. Honest Rear Heat Plume (Thermal mode only, populated ONLY for racks with valid thermal data) */}
+      {lodTier !== 'low' && (
+        <instancedMesh ref={heatPlumeRef} raycast={NOOP_RAYCAST} args={[sharedGeos.unitBox, undefined, placements.length]}>
+          <meshBasicMaterial
+            color="#ffffff"
+            transparent
+            opacity={0.32}
+            depthWrite={false}
+          />
+        </instancedMesh>
+      )}
 
-      {/* 4. Top Crown LED Status Bar */}
-      <instancedMesh ref={stripRef} args={[undefined, undefined, placements.length]}>
-        <boxGeometry args={[0.76, 0.055, 0.04]} />
-        <meshBasicMaterial color="#ffffff" toneMapped={false} />
-      </instancedMesh>
+      {/* Distinct Wireframe Cue for Schematic/2D-Placeholder Unbound Racks (ROOM-008) */}
+      {schematicPlacements.map(p => (
+        <mesh key={`wire-${p.rack.id}`} position={p.position} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[0.85, 2.02, 0.99]} />
+          <meshBasicMaterial color="#64748b" wireframe transparent opacity={0.45} />
+        </mesh>
+      ))}
 
-      {/* 5. Rear Hot-Aisle Volumetric Exhaust Heat Plume (Thermal Mode, 1 draw call for all racks) */}
-      <instancedMesh ref={heatPlumeRef} args={[undefined, undefined, placements.length]}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial
-          color="#ffffff"
-          transparent
-          opacity={0.36}
-          depthWrite={false}
-          toneMapped={false}
-        />
-      </instancedMesh>
-
-      {/* Glowing cyan floor beacon around the currently selected rack */}
+      {/* Floor Selection Beacon around selected rack */}
       {selectedPlacement && (
         <mesh
+          geometry={sharedGeos.selectionRing}
           position={[selectedPlacement.position[0], 0.02, selectedPlacement.position[2]]}
           rotation={[-Math.PI / 2, 0, 0]}
+          raycast={NOOP_RAYCAST}
         >
-          <ringGeometry args={[0.66, 0.78, 32]} />
-          <meshBasicMaterial color="#22d3ee" side={THREE.DoubleSide} toneMapped={false} />
+          <meshBasicMaterial color={palette.selectionRing} side={THREE.DoubleSide} />
         </mesh>
       )}
 
-      {/* Zero-blur screen-space cabinet badges dynamically displaying U-usage, Power kW/%, or Exhaust °C */}
+      {/* Collision-Free Smart Billboard Badges (ROOM-011 & ROOM-013 & ROOM-018) */}
       {labeledPlacements.map(p => {
-        const power = computeRackPowerMetrics(p.rack);
-        const thermal = computeRackThermalMetrics(p.rack);
+        const hint = rackMetricsById?.[p.rack.id];
+        const power = resolveHonestPowerVisual(p.rack, hint);
+        const thermal = resolveHonestThermalVisual(p.rack, hint);
+        const health = deriveHonestRackHealth(p.rack, hint);
         const isSelected = p.rack.id === selectedRackId;
-        const badgeMetric = isPower
-          ? (power.watts > 0 ? `${power.kw}kW · ${power.utilizationPct}%` : (zh ? '空载 0kW' : 'Idle 0kW'))
-          : isThermal
-            ? `${thermal.exhaustC}°C`
-            : `${p.rack.used_u}/${p.rack.total_u}U`;
-        const metricColor = isPower
-          ? (power.watts > 0 ? 'text-amber-300' : 'text-slate-500')
-          : isThermal
-            ? (thermal.exhaustC >= 34 ? 'text-rose-300' : thermal.exhaustC >= 27 ? 'text-amber-300' : 'text-sky-300')
+        const isHovered = p.rack.id === hoveredRackId;
+        const isSchematic = p.rack.id.startsWith('__preview__:');
+        const offsetY = visibleLabels?.get(`rack:${p.rack.id}`) ?? 0;
+
+        let badgeMetric: string;
+        let metricColor: string;
+        if (isSchematic) {
+          badgeMetric = zh ? '规划占位' : 'Placeholder';
+          metricColor = isLight ? 'text-slate-500' : 'text-slate-400';
+        } else if (isPower) {
+          badgeMetric = power.hasData
+            ? `${power.kw}kW · ${power.utilizationPct}%`
+            : (zh ? '无电力数据' : 'No Power');
+          metricColor = power.hasData
+            ? (isLight ? 'text-amber-700' : 'text-amber-300')
             : 'text-slate-400';
+        } else if (isThermal) {
+          badgeMetric = thermal.hasData && thermal.exhaustC !== null
+            ? `${thermal.isEstimated ? '≈' : ''}${thermal.exhaustC}°C`
+            : (zh ? '暂无温度' : 'No Temp');
+          metricColor = !thermal.hasData
+            ? 'text-slate-400'
+            : (thermal.exhaustC ?? 0) >= 34
+              ? (isLight ? 'text-rose-600' : 'text-rose-300')
+              : (thermal.exhaustC ?? 0) >= 27
+                ? (isLight ? 'text-amber-700' : 'text-amber-300')
+                : (isLight ? 'text-sky-700' : 'text-sky-300');
+        } else if (isAlert) {
+          const labels: Record<HonestHealthState, string> = zh
+            ? { normal: '正常', warning: '告警', critical: '严重', maintenance: '维护', unknown: '未知' }
+            : { normal: 'OK', warning: 'Warn', critical: 'Crit', maintenance: 'Maint', unknown: 'Unknown' };
+          badgeMetric = labels[health];
+          metricColor =
+            health === 'critical' ? (isLight ? 'text-rose-600' : 'text-rose-300')
+              : health === 'warning' ? (isLight ? 'text-amber-700' : 'text-amber-300')
+              : health === 'normal' ? (isLight ? 'text-emerald-700' : 'text-emerald-300')
+              : health === 'maintenance' ? (isLight ? 'text-blue-700' : 'text-blue-300')
+              : 'text-slate-400';
+        } else if (isCapacity) {
+          const totalU = p.rack.total_u || 0;
+          const pct = totalU > 0 ? Math.round(((p.rack.used_u || 0) / totalU) * 100) : null;
+          badgeMetric = totalU > 0 ? `${p.rack.used_u}/${totalU}U (${pct}%)` : (zh ? '无U位' : 'N/A');
+          metricColor = pct === null
+            ? 'text-slate-400'
+            : pct >= 85 ? (isLight ? 'text-rose-600' : 'text-rose-300')
+              : pct >= 60 ? (isLight ? 'text-amber-700' : 'text-amber-300')
+              : (isLight ? 'text-sky-700' : 'text-sky-300');
+        } else {
+          badgeMetric = `${p.rack.used_u}/${p.rack.total_u}U`;
+          metricColor = isLight ? 'text-slate-500' : 'text-slate-400';
+        }
+
+        const pillStyle = isSelected
+          ? isLight
+            ? 'border-sky-500 bg-sky-50/95 text-sky-950 ring-1 ring-sky-400/50'
+            : 'border-cyan-400 bg-cyan-950/95 text-cyan-100 ring-1 ring-cyan-400/50'
+          : isHovered
+            ? isLight
+              ? 'border-slate-400 bg-white/98 text-slate-900'
+              : 'border-slate-400 bg-slate-900/95 text-white'
+            : isSchematic
+              ? isLight
+                ? 'border-dashed border-slate-400 bg-white/88 text-slate-600'
+                : 'border-dashed border-slate-500 bg-slate-900/88 text-slate-400'
+              : isLight
+                ? 'border-slate-300/90 bg-white/92 text-slate-800'
+                : 'border-slate-700/85 bg-slate-950/92 text-slate-200';
 
         return (
           <Html
             key={`lbl-${p.rack.id}`}
-            position={[p.position[0], p.position[1] + 1.08, p.position[2]]}
+            position={[p.position[0], p.position[1] + 1.12, p.position[2]]}
             center
+            zIndexRange={isSelected || isHovered ? [40, 20] : [10, 0]}
           >
-            <div className={`pointer-events-none whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold shadow ${
-              isSelected
-                ? 'border border-cyan-400 bg-cyan-950/95 text-cyan-200'
-                : 'border border-slate-700/85 bg-slate-950/92 text-slate-200'
-            }`}>
+            <div
+              style={offsetY ? { transform: `translateY(${offsetY}px)` } : undefined}
+              className={`pointer-events-none whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] font-bold shadow-sm ${pillStyle}`}
+            >
               <span>{p.rack.name}</span>
               <span className={`ml-1 text-[8px] font-semibold ${metricColor}`}>
                 {badgeMetric}
@@ -1901,124 +2717,439 @@ export const DataCenterRackFleet: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
-// Complete Data Center Room Composite Scene
+// 8. Smart Screen-Space Label Collision Controller (ROOM-011)
+//    Throttled projection in useFrame -> updates visible label set ONLY on change
+// ---------------------------------------------------------------------------
+const SmartRoomLabelLayoutEngine: React.FC<{
+  placements: RackFleetPlacement[];
+  odfUnits: DataCenterEquipmentPlacement[];
+  showRacks: boolean;
+  showOdf: boolean;
+  selectedRackId: string;
+  hoveredRackId: string | null;
+  selectedOdfId?: string | null;
+  hoveredOdfId: string | null;
+  businessView: RoomBusinessView;
+  rackMetricsById?: Record<string, RackMetricVisualInput>;
+  maxLabels: number;
+  onLayoutChange: (next: Map<string, number>) => void;
+}> = ({
+  placements,
+  odfUnits,
+  showRacks,
+  showOdf,
+  selectedRackId,
+  hoveredRackId,
+  selectedOdfId,
+  hoveredOdfId,
+  businessView,
+  rackMetricsById,
+  maxLabels,
+  onLayoutChange,
+}) => {
+  const { camera, size } = useThree();
+  const lastCamKeyRef = useRef('');
+  const lastResultKeyRef = useRef('');
+  const lastRunMsRef = useRef(0);
+  const scratchVec = useMemo(() => new THREE.Vector3(), []);
+
+  useFrame(() => {
+    const now = performance.now();
+    if (now - lastRunMsRef.current < 110) return;
+
+    const camKey = [
+      camera.position.x.toFixed(2),
+      camera.position.y.toFixed(2),
+      camera.position.z.toFixed(2),
+      camera.quaternion.x.toFixed(3),
+      camera.quaternion.y.toFixed(3),
+      camera.quaternion.z.toFixed(3),
+      size.width,
+      size.height,
+      placements.length,
+      odfUnits.length,
+      showRacks ? 1 : 0,
+      showOdf ? 1 : 0,
+      selectedRackId,
+      hoveredRackId ?? '',
+      selectedOdfId ?? '',
+      hoveredOdfId ?? '',
+      businessView,
+      maxLabels,
+    ].join('|');
+
+    if (camKey === lastCamKeyRef.current) return;
+    lastCamKeyRef.current = camKey;
+    lastRunMsRef.current = now;
+
+    const candidates: SmartLabelCandidate[] = [];
+    const lodTier = resolveRackLodTier(placements.length);
+    const effectiveMax = lodTier === 'low' ? Math.min(8, maxLabels) : maxLabels;
+
+    if (showRacks) {
+      for (const p of placements) {
+        const isSelected = p.rack.id === selectedRackId;
+        const isHovered = p.rack.id === hoveredRackId;
+        // At 'low' LOD (>100 racks), only project pinned or alert racks to keep frame time < 0.2ms
+        if (lodTier === 'low' && !isSelected && !isHovered && businessView !== 'alert') continue;
+
+        scratchVec.set(p.position[0], p.position[1] + 1.12, p.position[2]);
+        const dist = camera.position.distanceTo(scratchVec);
+        scratchVec.project(camera);
+        if (!isSelected && !isHovered && (scratchVec.z < -1 || scratchVec.z > 1)) continue;
+
+        const sx = (scratchVec.x * 0.5 + 0.5) * size.width;
+        const sy = (-scratchVec.y * 0.5 + 0.5) * size.height;
+        const health = deriveHonestRackHealth(p.rack, rackMetricsById?.[p.rack.id]);
+        const priority = isSelected
+          ? 1000
+          : isHovered
+            ? 950
+            : health === 'critical'
+              ? 600
+              : health === 'warning'
+                ? 480
+                : 200;
+
+        candidates.push({
+          id: `rack:${p.rack.id}`,
+          screenX: sx,
+          screenY: sy,
+          width: Math.min(148, Math.max(76, p.rack.name.length * 7 + 44)),
+          height: 20,
+          priority,
+          distance: dist,
+        });
+      }
+    }
+
+    if (showOdf) {
+      for (const odf of odfUnits) {
+        const isSelected = odf.id === selectedOdfId;
+        const isHovered = odf.id === hoveredOdfId;
+        scratchVec.set(odf.position[0], odf.position[1] + odf.height / 2 + 0.24, odf.position[2]);
+        const dist = camera.position.distanceTo(scratchVec);
+        scratchVec.project(camera);
+        if (!isSelected && !isHovered && (scratchVec.z < -1 || scratchVec.z > 1)) continue;
+
+        const sx = (scratchVec.x * 0.5 + 0.5) * size.width;
+        const sy = (-scratchVec.y * 0.5 + 0.5) * size.height;
+        const priority = isSelected
+          ? 1000
+          : isHovered
+            ? 950
+            : businessView === 'optical'
+              ? 550
+              : odf.isPlaceholder
+                ? 260
+                : 340;
+
+        candidates.push({
+          id: `odf:${odf.id}`,
+          screenX: sx,
+          screenY: sy,
+          width: Math.min(156, Math.max(88, odf.label.length * 7 + 48)),
+          height: 20,
+          priority,
+          distance: dist,
+        });
+      }
+    }
+
+    const placed = layoutScreenSpaceLabels(candidates, size.width, size.height, effectiveMax, 6);
+    const resultKey = placed.map(item => `${item.id}:${item.offsetY}`).join(',');
+    if (resultKey !== lastResultKeyRef.current) {
+      lastResultKeyRef.current = resultKey;
+      const map = new Map<string, number>();
+      for (const item of placed) {
+        map.set(item.id, item.offsetY);
+      }
+      onLayoutChange(map);
+    }
+  });
+
+  return null;
+};
+
+const SchematicFacilityCue: React.FC<{ unit: DataCenterEquipmentPlacement }> = ({ unit }) => {
+  if (!unit.isPlaceholder && unit.entitySource !== 'schematic') return null;
+  return (
+    <mesh
+      position={unit.position}
+      rotation={[0, unit.rotationY, 0]}
+      raycast={NOOP_RAYCAST}
+    >
+      <boxGeometry args={[unit.width + 0.03, unit.height + 0.02, unit.depth + 0.03]} />
+      <meshBasicMaterial color="#94a3b8" wireframe transparent opacity={0.34} />
+    </mesh>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// 9. Complete Data Center Room Composite Scene
 // ---------------------------------------------------------------------------
 export const DataCenterRoomContent: React.FC<{
   room: DataCenterRoomModel;
   placements: RackFleetPlacement[];
+  rackDeviceSlots?: Record<string, RackSyncedDeviceSlot[]>;
   selectedRackId: string;
   selectedOdfId?: string | null;
   odfDoorOpen?: boolean;
   activeZoneId?: string | null;
-  analysisMode: RoomAnalysisMode;
+  analysisMode?: RoomAnalysisMode;
+  businessView?: RoomBusinessView;
+  themeMode?: RoomThemeMode;
+  cameraPreset?: RoomCameraPreset;
   layers: RoomLayerVisibility;
   interRackLinks: InterRackLink[];
   renderBudget?: RoomRenderBudget;
   roomRootRef?: React.RefObject<THREE.Group | null>;
   customModels?: ImportedGlbAsset[];
+  hoveredRackId?: string | null;
+  rackMetricsById?: Record<string, RackMetricVisualInput>;
   zh: boolean;
   onSelectRack: (rackId: string) => void;
   onOpenRack: (rackId: string) => void;
   onInspectOdf?: (unit?: DataCenterEquipmentPlacement) => void;
+  onHoverRack?: (rackId: string | null) => void;
+  onSelectFacility?: (unit: DataCenterEquipmentPlacement) => void;
 }> = ({
   room,
   placements,
+  rackDeviceSlots,
   selectedRackId,
   selectedOdfId,
   odfDoorOpen = false,
   activeZoneId,
   analysisMode,
+  businessView: explicitBusinessView,
+  themeMode = 'light',
+  cameraPreset = 'cutaway',
   layers,
   interRackLinks,
   renderBudget,
   roomRootRef,
   customModels,
+  hoveredRackId: externalHoveredRackId,
+  rackMetricsById,
   zh,
   onSelectRack,
   onOpenRack,
   onInspectOdf,
+  onHoverRack,
+  onSelectFacility,
 }) => {
+  const effectiveLayers = useMemo(() => resolveRoomLayers(layers), [layers]);
+  const businessView = resolveEffectiveBusinessView(explicitBusinessView, analysisMode);
+  const legacyAnalysisMode: RoomAnalysisMode =
+    businessView === 'power' ? 'power' : businessView === 'thermal' ? 'thermal' : 'physical';
+
   const maxHtmlLabels = renderBudget?.maxHtmlLabels ?? 16;
-  const showInfraLabels = placements.length <= maxHtmlLabels;
-  const showAirflowEffective = layers.airflow || analysisMode === 'thermal';
+  const [internalHoveredRackId, setInternalHoveredRackId] = useState<string | null>(null);
+  const [hoveredOdfId, setHoveredOdfId] = useState<string | null>(null);
+  const [visibleLabels, setVisibleLabels] = useState<Map<string, number>>(() => new Map());
+
+  const hoveredRackId = externalHoveredRackId !== undefined ? externalHoveredRackId : internalHoveredRackId;
+  const handleHoverRack = (id: string | null) => {
+    setInternalHoveredRackId(id);
+    onHoverRack?.(id);
+  };
+
+  const hasAnyThermalData = useMemo(
+    () => placements.some(p => resolveHonestThermalVisual(p.rack, rackMetricsById?.[p.rack.id]).hasData),
+    [placements, rackMetricsById],
+  );
+
+  // Only show facility GLB labels when fleet is compact and cooling layer is visible
+  const showFacilityLabels = effectiveLayers.cooling && placements.length <= Math.min(12, maxHtmlLabels);
+  const showAirflowEffective = effectiveLayers.airflow;
+  const showOpticalLinks =
+    interRackLinks.length > 0 && (effectiveLayers.trays || businessView === 'optical');
 
   return (
     <group ref={roomRootRef} name="DataCenterHall3D">
-      <DataCenterFloor room={room} analysisMode={analysisMode} />
-      {layers.architecture && (
-        <>
-          <DataCenterZonesLayer zones={room.zones} activeZoneId={activeZoneId} zh={zh} />
-          <DataCenterArchitecture room={room} />
-        </>
-      )}
-      {layers.containment && <ColdAisleContainment room={room} />}
-      {layers.trays && (
+      {/* Screen-space collision-free label engine (ROOM-011) */}
+      <SmartRoomLabelLayoutEngine
+        placements={placements}
+        odfUnits={room.odfUnits}
+        showRacks={effectiveLayers.racks}
+        showOdf={effectiveLayers.odf}
+        selectedRackId={selectedRackId}
+        hoveredRackId={hoveredRackId}
+        selectedOdfId={selectedOdfId}
+        hoveredOdfId={hoveredOdfId}
+        businessView={businessView}
+        rackMetricsById={rackMetricsById}
+        maxLabels={maxHtmlLabels}
+        onLayoutChange={setVisibleLabels}
+      />
+
+      {/* Base Anti-Static Raised Floor */}
+      <DataCenterFloor
+        room={room}
+        businessView={businessView}
+        themeMode={themeMode}
+        hasAnyThermalData={hasAnyThermalData}
+      />
+
+      {/* Independent Layer: Architectural Walls & Zones (toggle via visible — zero remount!) */}
+      <group name="LayerWallsArchitecture" visible={effectiveLayers.walls}>
+        <DataCenterZonesLayer
+          zones={room.zones}
+          activeZoneId={activeZoneId}
+          themeMode={themeMode}
+          zh={zh}
+        />
+        <DataCenterArchitecture
+          room={room}
+          cameraPreset={cameraPreset}
+          themeMode={themeMode}
+        />
+      </group>
+
+      {/* Independent Layer: Cold Aisle Containment */}
+      <group name="LayerColdAisle" visible={effectiveLayers.coldAisle}>
+        <ColdAisleContainment room={room} themeMode={themeMode} />
+      </group>
+
+      {/* Independent Layer: Overhead Cable Trays */}
+      <group name="LayerOverheadTrays" visible={effectiveLayers.trays}>
         <OverheadCableTrays
           room={room}
           placements={placements}
-          analysisMode={analysisMode}
+          businessView={businessView}
         />
-      )}
-      {layers.trays && interRackLinks.length > 0 && (
+      </group>
+
+      {/* ROOM-015 Physical vs Logical Inter-Rack / ODF Optical Links */}
+      {showOpticalLinks && (
         <InterRackTrunkCables
           links={interRackLinks}
           placements={placements}
+          odfUnits={room.odfUnits}
           selectedRackId={selectedRackId}
+          selectedOdfId={selectedOdfId}
+          businessView={businessView}
         />
       )}
-      {layers.odf && room.odfUnits.length > 0 && (
-        <group>
-          {room.odfUnits.map((unit, idx) => {
-            const isSelectedOdf = selectedOdfId === unit.id;
-            const openThisDoor = Boolean(
-              odfDoorOpen && (selectedOdfId ? isSelectedOdf : idx === 0),
-            );
+
+      {/* Independent Layer: ODF Optical Distribution Frames */}
+      <group name="LayerOdfFrames" visible={effectiveLayers.odf}>
+        {room.odfUnits.length > 0 && room.odfUnits.map((unit, idx) => {
+          const isSelectedOdf = selectedOdfId === unit.id;
+          const isHoveredOdf = hoveredOdfId === unit.id;
+          const openThisDoor = Boolean(
+            odfDoorOpen && (selectedOdfId ? isSelectedOdf : idx === 0),
+          );
+          const showThisOdfLabel =
+            effectiveLayers.odf
+            && (isSelectedOdf || isHoveredOdf || visibleLabels.has(`odf:${unit.id}`));
+          const labelOffsetY = visibleLabels.get(`odf:${unit.id}`) ?? 0;
+
+          if (!unit.odfFrame) {
             return (
-              <OdfCabinetUnit
-                key={unit.id}
-                item={unit}
-                showLabel={showInfraLabels}
-                isSelected={isSelectedOdf}
-                isDoorOpen={openThisDoor}
-                onInspectOdf={() => onInspectOdf?.(unit)}
-              />
+              <group key={unit.id}>
+                <RoomFacilityGlbUnit
+                  item={unit}
+                  showLabel={showThisOdfLabel}
+                  analysisMode={legacyAnalysisMode}
+                  castShadow={Boolean(renderBudget?.shadows)}
+                  onSelect={() => onInspectOdf?.(unit)}
+                />
+                <SchematicFacilityCue unit={unit} />
+              </group>
+            );
+          }
+          return (
+            <OdfCabinetUnit
+              key={unit.id}
+              item={unit}
+              showLabel={showThisOdfLabel}
+              isSelected={isSelectedOdf}
+              isDoorOpen={openThisDoor}
+              themeMode={themeMode}
+              opticalHighlight={businessView === 'optical'}
+              labelOffsetY={labelOffsetY}
+              onHoverChange={hov => setHoveredOdfId(hov ? unit.id : (prev => (prev === unit.id ? null : prev)))}
+              onInspectOdf={() => onInspectOdf?.(unit)}
+            />
+          );
+        })}
+      </group>
+
+      {/* Independent Layer: Cooling & Power Facilities (CRAC / PDF / Battery / UPS) */}
+      <group name="LayerCoolingPower" visible={effectiveLayers.cooling}>
+        {[...room.cracUnits, ...room.pdfCabinets, ...room.batteryUnits, ...room.upsUnits].map(unit => (
+          <group key={unit.id}>
+            <RoomFacilityGlbUnit
+              item={unit}
+              showLabel={showFacilityLabels}
+              analysisMode={legacyAnalysisMode}
+              castShadow={Boolean(renderBudget?.shadows)}
+              onSelect={onSelectFacility}
+            />
+            <SchematicFacilityCue unit={unit} />
+          </group>
+        ))}
+      </group>
+
+      {/* Spatial Custom Facilities (2D-plan placed columns/doors/walls/fire/trays gated by independent layers, zero remount) */}
+      {room.customFacilities && room.customFacilities.length > 0 && (
+        <group name="SpatialCustomFacilities">
+          {room.customFacilities.map(unit => {
+            const unitVisible = resolveCustomFacilityVisible(unit.kind, effectiveLayers);
+            return (
+              <group key={unit.id} visible={unitVisible}>
+                <RoomFacilityGlbUnit
+                  item={unit}
+                  showLabel={showFacilityLabels && unitVisible}
+                  analysisMode={legacyAnalysisMode}
+                  castShadow={Boolean(renderBudget?.shadows)}
+                  onSelect={onSelectFacility}
+                />
+                <SchematicFacilityCue unit={unit} />
+              </group>
             );
           })}
         </group>
       )}
-      {layers.cooling && (
-        <group>
-          {room.cracUnits.map(unit => (
-            <InfraCabinetUnit key={unit.id} item={unit} showLabel={showInfraLabels} analysisMode={analysisMode} />
-          ))}
-          {room.pdfCabinets.map(unit => (
-            <InfraCabinetUnit key={unit.id} item={unit} showLabel={showInfraLabels} analysisMode={analysisMode} />
-          ))}
-          {room.batteryUnits.map(unit => (
-            <InfraCabinetUnit key={unit.id} item={unit} showLabel={showInfraLabels} analysisMode={analysisMode} />
-          ))}
-          {room.upsUnits.map(unit => (
-            <KebosUpsCabinetUnit
-              key={unit.id}
-              item={unit}
-              showLabel={showInfraLabels}
-              highlightPower={analysisMode === 'power'}
-            />
-          ))}
-        </group>
+
+      {/* Independent Layer: Fire Suppression & MEP */}
+      <group name="LayerFireMep" visible={effectiveLayers.fire}>
+        <DataCenterMepFireLayer
+          room={room}
+          zh={zh}
+          hideOverhead={cameraPreset === 'top'}
+        />
+      </group>
+
+      {/* Independent Layer: Animated Airflow (mounted only when active so zero idle CPU cost) */}
+      {showAirflowEffective && (
+        <DataCenterAirflowStreams room={room} placements={placements} budget={renderBudget} />
       )}
-      {layers.fireMep && <DataCenterMepFireLayer room={room} zh={zh} />}
-      {showAirflowEffective && <DataCenterAirflowStreams room={room} placements={placements} budget={renderBudget} />}
-      <DataCenterRackFleet
-        placements={placements}
-        selectedRackId={selectedRackId}
-        analysisMode={analysisMode}
-        maxHtmlLabels={maxHtmlLabels}
-        castShadow={Boolean(renderBudget?.shadows)}
-        zh={zh}
-        onSelectRack={onSelectRack}
-        onOpenRack={onOpenRack}
-      />
+
+      {/* Independent Layer: IT Rack Cabinet Fleet (toggle via visible + label gate) */}
+      <group name="LayerRackFleet" visible={effectiveLayers.racks}>
+        <DataCenterRackFleet
+          placements={placements}
+          rackDeviceSlots={rackDeviceSlots}
+          selectedRackId={selectedRackId}
+          hoveredRackId={hoveredRackId}
+          businessView={businessView}
+          themeMode={themeMode}
+          rackMetricsById={rackMetricsById}
+          visibleLabels={visibleLabels}
+          showLabels={effectiveLayers.racks}
+          maxHtmlLabels={effectiveLayers.racks ? maxHtmlLabels : 0}
+          castShadow={Boolean(renderBudget?.shadows)}
+          zh={zh}
+          onSelectRack={onSelectRack}
+          onOpenRack={onOpenRack}
+          onHoverRack={handleHoverRack}
+        />
+      </group>
+
+      {/* Imported External GLB Models */}
       {customModels && customModels.length > 0 && (
         <group name="ImportedGlbModels">
           {customModels.map(model => (

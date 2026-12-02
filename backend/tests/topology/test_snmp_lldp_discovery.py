@@ -2,6 +2,7 @@ import asyncio
 import pytest
 from unittest.mock import patch, AsyncMock
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.snmp_service import collect_snmp_lldp_neighbors
 from services.topology_service import (
     _NeighborCollectionBatch,
@@ -145,7 +146,7 @@ def test_topology_service_collects_snmp_first_without_cli_probe(platform):
         'asset-template-community',
         port=1161,
         version='2c',
-        timeout=30.0,
+        timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
         max_rows=None,
     )
 

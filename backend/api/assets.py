@@ -38,6 +38,9 @@ from services.config_vendor_platform_service import canonical_vendor
 from services.site_identity_service import ReservedSystemSiteError, resolve_canonical_site_id
 from services.pam_web_service import replace_asset_web_profiles
 from services.audit_service import log_audit_event
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
+from core.read_cache import invalidate_read_cache
+from schemas.schemas import StackMemberCreate, StackMemberUpdate
 from schemas.web import WebAccessProfileInput
 
 import ping3
@@ -464,6 +467,12 @@ def _asset_placement_map(
         f'''SELECT rd.id AS placement_id, rd.asset_id, rd.rack_id,
                    r.rack_code, r.rack_name, r.name AS rack_display_name,
                    r.site_id AS rack_site_id,
+                   r.location_id AS rack_location_id,
+                   rl.name AS rack_location_name,
+                   r.room AS rack_room,
+                   r.row AS rack_row,
+                   r.mount_form AS rack_mount_form,
+                   r.ip_rating AS rack_ip_rating,
                    rs.site_code AS rack_site_code,
                    rs.site_name AS rack_site_name,
                    rd.device_type_id, rd.start_u, rd.position, rd.mount_kind,
@@ -474,6 +483,7 @@ def _asset_placement_map(
               JOIN physical_assets pa ON pa.id = rd.asset_id
               JOIN racks r ON r.id = rd.rack_id
               LEFT JOIN sites rs ON rs.id = r.site_id
+              LEFT JOIN locations rl ON rl.id = r.location_id
              WHERE {' AND '.join(clauses)}
              ORDER BY rd.asset_id, rd.updated_at DESC, rd.id''',
         params,
@@ -503,6 +513,12 @@ def _asset_placement_map(
             'rack_site_id': source.get('rack_site_id') or '',
             'rack_site_code': source.get('rack_site_code') or '',
             'rack_site_name': source.get('rack_site_name') or '',
+            'rack_location_id': source.get('rack_location_id') or '',
+            'rack_location_name': source.get('rack_location_name') or source.get('rack_room') or '',
+            'rack_room': source.get('rack_room') or '',
+            'rack_row': source.get('rack_row') or '',
+            'rack_mount_form': source.get('rack_mount_form') or '',
+            'rack_ip_rating': source.get('rack_ip_rating') or '',
             'device_type_id': source.get('device_type_id'),
             'start_u': start_u,
             'end_u': end_u,
@@ -2637,11 +2653,19 @@ def list_assets(
             _user,
         )
         from services.asset_chassis_serial_service import get_asset_chassis_members_map
+        from services.stack_member_service import get_stack_member_counts_map
 
-        chassis_map = get_asset_chassis_members_map(conn, [str(item.get('id') or '') for item in items])
+        item_asset_ids = [str(item.get('id') or '') for item in items]
+        chassis_map = get_asset_chassis_members_map(conn, item_asset_ids)
+        stack_counts_map = get_stack_member_counts_map(conn, item_asset_ids)
         for item in items:
-            item['placement'] = placement_map.get(str(item.get('id') or ''))
-            item['chassis_members'] = chassis_map.get(str(item.get('id') or ''), [])
+            aid = str(item.get('id') or '')
+            item['placement'] = placement_map.get(aid)
+            item['chassis_members'] = chassis_map.get(aid, [])
+            sc = stack_counts_map.get(aid) or {}
+            item['stack_member_count'] = int(sc.get('stack_member_count') or 0)
+            item['placed_member_count'] = int(sc.get('placed_member_count') or 0)
+            item['unplaced_member_count'] = int(sc.get('unplaced_member_count') or 0)
 
         # Return tag definitions alongside assets so the asset inventory can
         # filter and display the same tags managed under /assets/tags.
@@ -2731,241 +2755,415 @@ def asset_tree(_user=require_role("Viewer")):
         conn.close()
 
 
-def _build_asset_import_template(snmp_credential_names: list[str]) -> bytes:
-    """Build the distributable asset workbook with this vault's SNMP profiles."""
+def _build_asset_import_template(
+    snmp_credential_names: list[str],
+    *,
+    site_names: list[str] | None = None,
+    rack_names: list[str] | None = None,
+    access_credential_names: list[str] | None = None,
+) -> bytes:
+    """Build the streamlined 6-sheet asset import workbook with refined styling and direct column dropdowns."""
     from io import BytesIO
-    from copy import copy
 
     import openpyxl
-    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.datavalidation import DataValidation
 
-    template_path = (
-        Path(__file__).resolve().parents[2]
-        / 'public'
-        / 'templates'
-        / 'asset_import_template.xlsx'
+    workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)
+
+    # Refined modern executive palette: deep slate-navy optional headers + royal blue required headers
+    header_fill_optional = PatternFill(start_color='1E293B', end_color='1E293B', fill_type='solid')
+    header_fill_required = PatternFill(start_color='1D4ED8', end_color='1D4ED8', fill_type='solid')
+    example_fill = PatternFill(start_color='F1F5F9', end_color='F1F5F9', fill_type='solid')
+    header_border = Border(
+        left=Side(style='thin', color='334155'),
+        right=Side(style='thin', color='334155'),
+        top=Side(style='thin', color='1E293B'),
+        bottom=Side(style='medium', color='0F172A'),
     )
-    if not template_path.is_file():
-        raise FileNotFoundError('Asset import template file is missing')
-
-    workbook = openpyxl.load_workbook(template_path)
-    asset_header_labels = {
-        '主机名 *': '主机名',
-        '主机名': '主机名',
-        '资产编号': '资产编号 *',
-        '资产编号 *': '资产编号 *',
-        '序列号 *': '序列号',
-        '序列号': '序列号',
-        '型号 *': '型号',
-        '型号': '型号',
-        '管理IP': '管理IP *',
-        '管理IP *': '管理IP *',
-    }
-    for sheet_name in ('网络设备', '服务器'):
-        asset_sheet = workbook[sheet_name]
-        for cell in asset_sheet[1]:
-            label = str(cell.value or '').strip()
-            if label in asset_header_labels:
-                cell.value = asset_header_labels[label]
-
-        header_cells = {
-            str(cell.value or '').strip().removesuffix(' *').strip(): cell
-            for cell in asset_sheet[1]
-        }
-        optional_header_font = copy(header_cells['型号'].font)
-        optional_header_font.color = copy(header_cells['型号'].font.color)
-        hostname_font = copy(header_cells['主机名'].font)
-        hostname_font.color = copy(optional_header_font.color)
-        header_cells['主机名'].font = hostname_font
-
-        asset_tag_font = copy(header_cells['资产编号'].font)
-        asset_tag_font.color = 'FFFF0000'
-        header_cells['资产编号'].font = asset_tag_font
-        management_ip_font = copy(header_cells['管理IP'].font)
-        management_ip_font.color = copy(asset_tag_font.color)
-        header_cells['管理IP'].font = management_ip_font
-
-    instructions = workbook['填写说明']
-    instructions['A6'] = '必填标识'
-    instructions['B6'] = '资产编号 + 管理IP'
-    instructions['C6'] = '网络设备和服务器均必须填写资产编号与有效管理 IP。'
-    instructions['A15'] = '主机名/序列号/型号'
-    instructions['B15'] = '选填'
-    instructions['C15'] = (
-        '三项都可留空。网络设备配置有效 SNMP Profile 时，系统会尝试补充主机名和型号；'
-        '是否成功取决于设备响应，不保证获取。整机 SN 按实体关系自动读取，已确认的堆叠成员分别保存；不支持或归属不明时需人工核验。'
-        '服务器主机名和型号按需手工填写；其余未标 * 的字段可留空。'
+    body_border = Border(
+        left=Side(style='thin', color='E2E8F0'),
+        right=Side(style='thin', color='E2E8F0'),
+        top=Side(style='thin', color='E2E8F0'),
+        bottom=Side(style='thin', color='E2E8F0'),
     )
-    instructions.row_dimensions[15].height = 100
-    note_alignment = copy(instructions['C15'].alignment)
-    note_alignment.wrap_text = True
-    instructions['C15'].alignment = note_alignment
+    header_font = Font(name='Microsoft YaHei', size=10, bold=True, color='FFFFFF')
+    body_font = Font(name='Microsoft YaHei', size=10, color='0F172A')
+    example_font = Font(name='Microsoft YaHei', size=10, color='334155')
+    header_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    body_align = Alignment(horizontal='left', vertical='center', wrap_text=True)
 
-    network_sheet = workbook['网络设备']
-    credential_headers = {
-        'SNMPv2凭据名称（选填）',
-        'SNMP凭据名称（选填）',
-        'SNMP凭据（推荐）',
-        'SNMP Credential Name (optional)',
-        'SNMPv2 Credential Name (optional)',
-    }
-    credential_column = next(
-        (
-            cell.column
-            for cell in network_sheet[1]
-            if str(cell.value or '').strip() in credential_headers
-        ),
-        None,
+    clean_sites = sorted({str(s).strip() for s in (site_names or []) if str(s or '').strip()}, key=str.casefold)
+    clean_racks = sorted({str(r).strip() for r in (rack_names or []) if str(r or '').strip()}, key=str.casefold)
+    clean_access_creds = sorted({str(c).strip() for c in (access_credential_names or []) if str(c or '').strip()}, key=str.casefold)
+    sample_site = clean_sites[0] if clean_sites else 'WH-DC-01'
+    sample_rack = clean_racks[0] if clean_racks else 'JG-01'
+
+    def init_sheet(
+        title: str,
+        columns: list[tuple[str, int, bool]],
+        example_row: list[object] | None = None,
+    ):
+        ws = workbook.create_sheet(title)
+        ws.views.sheetView[0].showGridLines = True
+        ws.row_dimensions[1].height = 28
+        for col_idx, (label, width, is_required) in enumerate(columns, start=1):
+            cell = ws.cell(row=1, column=col_idx, value=label)
+            cell.fill = header_fill_required if is_required else header_fill_optional
+            cell.font = header_font
+            cell.alignment = header_align
+            cell.border = header_border
+            ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
+        if example_row is not None:
+            ws.row_dimensions[2].height = 24
+            for col_idx, value in enumerate(example_row, start=1):
+                cell = ws.cell(row=2, column=col_idx, value=value)
+                cell.fill = example_fill
+                cell.font = example_font
+                cell.alignment = body_align
+                cell.border = body_border
+        ws.freeze_panes = 'A2'
+        return ws
+
+    # 1. 网络设备 (20 clean core columns, 1 example row)
+    network_columns: list[tuple[str, int, bool]] = [
+        ('资产编号 *', 18, True),
+        ('管理IP *', 16, True),
+        ('主机名', 16, False),
+        ('厂商', 16, False),
+        ('型号', 18, False),
+        ('平台', 22, False),
+        ('序列号', 20, False),
+        ('设备分类', 14, False),
+        ('角色', 14, False),
+        ('站点', 16, False),
+        ('机柜', 14, False),
+        ('起始U位', 10, False),
+        ('U高度', 10, False),
+        ('绑定普通凭据', 18, False),
+        ('绑定特权凭据', 18, False),
+        ('SNMP凭据名称（选填）', 22, False),
+        ('录入来源 *', 14, True),
+        ('投产状态 *', 14, True),
+        ('免上收投产原因', 22, False),
+        ('备注', 28, False),
+    ]
+    network_example = [
+        'NET-DC01-001', '192.168.10.11', 'sw-core-01', 'Huawei', 'CE6865', 'Huawei VRPv8',
+        '2102351ABC001', '交换机', '核心层', sample_site, sample_rack, 10, 1,
+        '', '', '', '新设备', '待投产', '', '核心交换机示例（导入前请替换或删除）',
+    ]
+    network_sheet = init_sheet('网络设备', network_columns, network_example)
+
+    # 2. 服务器 (23 clean core columns, 1 example row)
+    server_columns: list[tuple[str, int, bool]] = [
+        ('资产编号 *', 18, True),
+        ('管理IP *', 16, True),
+        ('业务IP', 16, False),
+        ('主机名', 16, False),
+        ('厂商', 16, False),
+        ('型号', 18, False),
+        ('平台', 18, False),
+        ('序列号', 20, False),
+        ('设备分类', 16, False),
+        ('角色', 14, False),
+        ('VLAN', 12, False),
+        ('上联交换机', 16, False),
+        ('上联端口', 14, False),
+        ('站点', 16, False),
+        ('机柜', 14, False),
+        ('起始U位', 10, False),
+        ('U高度', 10, False),
+        ('绑定普通凭据', 18, False),
+        ('绑定特权凭据', 18, False),
+        ('录入来源 *', 14, True),
+        ('投产状态 *', 14, True),
+        ('免上收投产原因', 22, False),
+        ('备注', 28, False),
+    ]
+    server_example = [
+        'SRV-DC01-001', '10.0.1.10', '192.168.1.10', 'web-srv-01', 'Dell', 'PowerEdge R750',
+        'Linux (Generic)', 'CZJ2345G0HN', '机架式服务器', '业务服务器', 'VLAN100', 'sw-core-01', 'GE0/0/1',
+        sample_site, sample_rack, 12, 2, '', '', '新设备', '待投产', '', '业务服务器示例（导入前请替换或删除）',
+    ]
+    server_sheet = init_sheet('服务器', server_columns, server_example)
+
+    # 3. 管理入口 (optional: unconfigured assets default to SSH:22 automatically; 1 plain-text example row)
+    mgmt_columns: list[tuple[str, int, bool]] = [
+        ('资产编号', 18, False),
+        ('主机名', 16, False),
+        ('管理协议', 14, False),
+        ('端口', 10, False),
+        ('登录路径', 18, False),
+        ('是否启用', 12, False),
+        ('凭据模式', 16, False),
+        ('绑定凭据', 18, False),
+        ('绑定特权凭据', 18, False),
+        ('备注', 38, False),
+    ]
+    mgmt_example = [
+        'SRV-DC01-001', 'web-srv-01', 'HTTPS', 443, '/login', '是', '继承资产凭据', '', '',
+        '仅需额外配置 Web/NETCONF/NONE 时填写；默认已自动开通 SSH:22',
+    ]
+    mgmt_sheet = init_sheet('管理入口', mgmt_columns, mgmt_example)
+
+    # 4. 远程桌面 (optional; 1 concise example row)
+    rdp_columns: list[tuple[str, int, bool]] = [
+        ('资产编号 *', 18, True),
+        ('主机名 *', 16, True),
+        ('远程桌面协议 *', 16, True),
+        ('是否启用', 12, False),
+        ('端口', 10, False),
+        ('RDP 域', 14, False),
+        ('RDP 安全模式', 16, False),
+        ('RDP 证书 SHA-256 指纹', 28, False),
+        ('允许剪贴板', 14, False),
+        ('配置名称', 18, False),
+    ]
+    rdp_example = [
+        'SRV-DC01-001', 'web-srv-01', 'RDP', '是', 3389, '', 'nla', '', '否', 'RDP 管理示例',
+    ]
+    rdp_sheet = init_sheet('远程桌面', rdp_columns, rdp_example)
+
+    # 5. Telemetry采集 (optional; 1 concise example row)
+    telemetry_columns: list[tuple[str, int, bool]] = [
+        ('资产编号 *', 18, True),
+        ('协议档 ID *', 24, True),
+        ('采集器 ID *', 20, True),
+        ('TLS 配置 ID *', 22, True),
+        ('设备上送源 IP（可选）', 22, False),
+        ('接收端允许来源 IP *', 22, True),
+        ('订阅名称 *', 20, True),
+        ('模板 ID *', 22, True),
+        ('模板版本 *', 12, True),
+        ('周期秒 *', 12, True),
+        ('采集路径（可选）', 28, False),
+        ('启用设备配置', 14, False),
+    ]
+    telemetry_example = [
+        'NET-DC01-001', 'huawei-grpc-dialout', 'collector-01', 'tls-prod-01', '',
+        '192.168.10.11', 'if-traffic-30s', 'tpl-huawei-if', 1, 30, '', '否',
+    ]
+    telemetry_sheet = init_sheet('Telemetry采集', telemetry_columns, telemetry_example)
+    telemetry_notes = (
+        '按资产编号关联“网络设备”工作表。',
+        '来自 Telemetry 管理页的官方协议档 ID。',
+        '来自 Telemetry 管理页的专用接收器 ID；不能填写 SNMP 采集器 ID。',
+        '来自 Telemetry 管理页的活动 TLS 配置 ID；不得填写证书或私钥内容。',
+        '设备侧配置的 Telemetry 上送源 IP；可留空。',
+        '接收端实际观察到的来源 IP 白名单（必填），多个地址以逗号分隔。',
+        '此资产下的订阅名称；同一设备内必须唯一。',
+        '已发布订阅模板的 ID。',
+        '订阅模板的已发布版本号（正整数）。',
+        '采样周期秒数（5~86400）。',
+        '可选；多个路径以逗号分隔，留空使用模板全部路径。',
+        '留空默认“否”（保持停用），完成设备侧 gRPC Dial-out 配置后再启用。',
     )
-    if credential_column is None:
-        raise ValueError('SNMP credential column is missing from the asset template')
-    network_sheet.cell(row=1, column=credential_column, value='SNMP凭据名称（选填）')
+    for col_idx, note in enumerate(telemetry_notes, start=1):
+        telemetry_sheet.cell(row=1, column=col_idx).comment = Comment(note, 'NetOps')
 
-    # The public workbook carries vendor-dependent dropdowns in named ranges.
-    # Keep the API-distributed copy current even when an older static workbook
-    # is present; the fallback is still a visible Huawei choice in both the
-    # vendor-specific and all-network lists.
-    helper_sheet = workbook['下拉选项'] if '下拉选项' in workbook.sheetnames else None
-    if helper_sheet is not None:
-        import re
+    # 6. 填写说明 (placed last, concise 10-row quick guide)
+    guide_sheet = workbook.create_sheet('填写说明')
+    guide_headers = [('项目', 20), ('规则', 16), ('说明', 82)]
+    guide_sheet.row_dimensions[1].height = 28
+    for col_idx, (label, width) in enumerate(guide_headers, start=1):
+        cell = guide_sheet.cell(row=1, column=col_idx, value=label)
+        cell.fill = header_fill_optional
+        cell.font = header_font
+        cell.alignment = header_align
+        cell.border = header_border
+        guide_sheet.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
+    guide_rows = [
+        ('工作表顺序', '按需填写', '主表：“网络设备”“服务器”（每台一行）；扩展表：“管理入口”“远程桌面”“Telemetry采集”均按需选填。'),
+        ('必填字段', '蓝底 * 标识', '网络设备和服务器均必须填写：资产编号、管理IP、录入来源（新设备/存量设备）、投产状态。'),
+        ('下拉选择', '点击单元格右侧', '厂商、平台、设备分类、角色、站点、机柜、凭据、录入来源、投产状态等受约束列均已配置直接下拉选择。'),
+        ('默认 SSH', '无需填管理入口', '未在“管理入口”中单独配置时，系统自动为资产开通 SSH:22（继承资产凭据）；仅需 HTTP/HTTPS/NETCONF 或 NONE 时才填写“管理入口”。'),
+        ('机柜自动同步', '只需填 3 列', '只需填写“站点 + 机柜 + 起始U位”，机房/空间、列、安装方式与防护等级会自动从机柜管理同步，无需重复填写。'),
+        ('凭据安全', '不填明文密码', '“绑定普通凭据 / 绑定特权凭据 / SNMP凭据名称”均引用凭据中心名称，表格内不存放明文密码。'),
+        ('SNMP 自动发现', '主机名/型号选填', '网络设备绑定有效 SNMP Profile 后，系统会尝试自动补充主机名、型号与整机 SN（不保证所有型号支持）。'),
+        ('存量设备投产', '条件必填', '录入来源为“存量设备”且投产状态直接填“已投产”时，“免上收投产原因”至少填写 5 个字符。'),
+        ('示例行处理', '导入前替换', '每张业务表第 2 行为精简示例，正式导入前请替换为真实数据或删除不需要的示例行。'),
+        ('向下兼容', '支持老模板', '旧版 37 列模板及旧版“资产信息”单表仍可直接导入，无需重新整理历史表格。'),
+    ]
+    for row_idx, row_vals in enumerate(guide_rows, start=2):
+        guide_sheet.row_dimensions[row_idx].height = 24
+        for col_idx, val in enumerate(row_vals, start=1):
+            cell = guide_sheet.cell(row=row_idx, column=col_idx, value=val)
+            cell.font = body_font
+            cell.alignment = body_align
+            cell.border = body_border
+    guide_sheet.freeze_panes = 'A2'
 
-        def ensure_platform_choice(defined_name: str, label: str) -> None:
-            named_range = workbook.defined_names.get(defined_name)
-            if named_range is None:
-                return
-            match = re.fullmatch(
-                r"'(?P<sheet>[^']+)'!\$(?P<column>[A-Z]+)\$(?P<start>\d+):\$(?P=column)\$(?P<end>\d+)",
-                str(named_range.attr_text or ''),
-            )
-            if not match or match.group('sheet') not in workbook.sheetnames:
-                return
-            choice_sheet = workbook[match.group('sheet')]
-            column = match.group('column')
-            start = int(match.group('start'))
-            end = int(match.group('end'))
-            values = [
-                str(choice_sheet.cell(row=row_number, column=choice_sheet[column + str(row_number)].column).value or '').strip()
-                for row_number in range(start, end + 1)
-            ]
-            if any(value.casefold() == label.casefold() for value in values):
-                return
+    # Hidden _Lists sheet driving direct cross-sheet range dropdowns (100% compatible with both Excel & WPS!)
+    lists_sheet = workbook.create_sheet('_Lists')
+    lists_sheet.sheet_state = 'hidden'
+    next_list_col = 1
 
-            next_row = end + 1
-            next_cell = choice_sheet[f'{column}{next_row}']
-            if next_cell.value in (None, ''):
-                next_cell.value = label
-                new_start, new_end = start, next_row
-            else:
-                # If an adjacent vendor-list heading occupies the next row,
-                # copy this short choice list to an isolated block so no other
-                # vendor's values or defined names are shifted.
-                new_start = choice_sheet.max_row + 2
-                copied_values = [value for value in values if value]
-                copied_values.append(label)
-                for offset, value in enumerate(copied_values):
-                    choice_sheet.cell(row=new_start + offset, column=choice_sheet[column + '1'].column, value=value)
-                new_end = new_start + len(copied_values) - 1
+    def register_list_col(header: str, values: list[str], defined_name: str | None = None) -> str:
+        nonlocal next_list_col
+        col_letter = openpyxl.utils.get_column_letter(next_list_col)
+        lists_sheet.cell(row=1, column=next_list_col, value=header).data_type = 's'
+        for idx, val in enumerate(values, start=2):
+            c = lists_sheet.cell(row=idx, column=next_list_col, value=val)
+            c.data_type = 's'
+        end_row = len(values) + 1
+        ref = f"'_Lists'!${col_letter}$2:${col_letter}${end_row}"
+        if defined_name:
+            workbook.defined_names.add(DefinedName(defined_name, attr_text=ref))
+        next_list_col += 1
+        return f'={ref}'
 
-            from openpyxl.utils.cell import quote_sheetname
-            from openpyxl.workbook.defined_name import DefinedName
+    def bind_dropdown(
+        ws,
+        col_letter: str,
+        formula: str,
+        *,
+        strict: bool = True,
+        prompt_title: str = '下拉选择',
+        prompt: str = '请点击单元格右侧下拉箭头选择。',
+    ) -> None:
+        dv = DataValidation(
+            type='list',
+            formula1=formula,
+            allow_blank=True,
+            errorStyle='stop' if strict else 'warning',
+        )
+        dv.errorTitle = '选项无效'
+        dv.error = '请从下拉列表中选择系统支持的选项。'
+        dv.promptTitle = prompt_title
+        dv.prompt = prompt
+        dv.showErrorMessage = True
+        dv.showInputMessage = False
+        ws.add_data_validation(dv)
+        dv.add(f'{col_letter}2:{col_letter}2000')
 
-            workbook.defined_names[defined_name] = DefinedName(
-                defined_name,
-                attr_text=f'{quote_sheetname(match.group("sheet"))}!${column}${new_start}:${column}${new_end}',
-            )
+    net_vendors_ref = register_list_col('NetworkVendors', [
+        'Cisco', 'Huawei', 'H3C', 'Arista', 'Juniper', 'Ruijie', 'ZTE', 'Raisecom',
+        'Maipu', 'DPtech', 'DCN', 'FiberHome', 'Nokia', 'Aruba', 'Extreme Networks',
+        'Ruckus', 'MikroTik', 'Ubiquiti', 'D-Link', 'TP-Link', 'Dell', 'Brocade',
+        'Ciena', 'Alcatel-Lucent Enterprise', 'Allied Telesis', 'Edgecore', 'Fortinet',
+        'Palo Alto', 'Hillstone', 'Sangfor', 'Check Point', 'Sophos', 'SonicWall',
+        'WatchGuard', 'F5', 'A10 Networks', 'Barracuda', 'Venustech', 'NSFOCUS',
+        'Topsec', 'Qi An Xin',
+    ], 'NetworkVendors')
+    net_platforms_ref = register_list_col('NetworkPlatforms', [
+        'Cisco IOS', 'Cisco NX-OS', 'Cisco IOS-XE', 'Cisco IOS-XR', 'Cisco ASA/Firepower',
+        'Huawei VRPv5', 'Huawei VRPv8', 'Huawei YunShan OS', 'Huawei SmartAX', 'Huawei USG',
+        'H3C Comware', 'Arista EOS', 'Juniper JunOS', 'Juniper SRX', 'Ruijie RGOS',
+        'ZTE ZXROS', 'Raisecom ROS', 'Maipu Network OS', 'DPTech Conplat (Switch)',
+        'DPTech Conplat FW (Firewall)', 'DCN Network OS', 'FiberHome Fengine', 'Nokia SR OS',
+        'Aruba AOS-CX', 'Aruba AOS', 'Extreme EXOS', 'Extreme VOSS', 'Ruckus FastIron',
+        'MikroTik RouterOS', 'Ubiquiti EdgeOS/EdgeSwitch', 'Ubiquiti UniFi', 'D-Link Network',
+        'TP-Link Omada', 'Dell OS10', 'Brocade FastIron', 'Ciena SAOS', 'ALE AOS',
+        'AlliedWare Plus', 'Edgecore OcNOS', 'FortiOS', 'PAN-OS', 'Hillstone StoneOS',
+        'Sangfor NGAF / Network Secure', 'Check Point Gaia', 'Sophos Firewall', 'SonicOS',
+        'WatchGuard Fireware', 'F5 BIG-IP', 'A10 ACOS', 'Barracuda CloudGen Firewall',
+        'Venustech USG', 'NSFOCUS Firewall/WAF', 'Topsec Firewall', 'Qi An Xin Firewall',
+    ], 'NetworkPlatforms')
+    net_cats_ref = register_list_col('NetworkCategories', [
+        '交换机', '路由器', '防火墙', '负载均衡', '无线控制器', '无线AP', 'SD-WAN边缘', 'VPN网关', '其他网络设备',
+    ])
+    net_roles_ref = register_list_col('NetworkRoles', [
+        '核心层', '汇聚层', '接入层', '边缘设备', '交换机', '路由器', '防火墙', '无线控制器',
+        '无线接入点', '负载均衡', 'WAF', 'VPN 网关', 'SD-WAN 边缘', 'OOB 管理交换机', '其他网络设备',
+    ])
+    origins_ref = register_list_col('AssetOrigins', ['新设备', '存量设备'])
+    lifecycles_ref = register_list_col('LifecycleStates', ['待投产', '已投产', '维护中', '已退役'])
+    srv_vendors_ref = register_list_col('ServerVendors', ['Dell', 'HP', 'Lenovo', 'Inspur', 'Huawei', 'Generic Server'])
+    srv_platforms_ref = register_list_col('ServerPlatforms', [
+        'Linux (Generic)', 'Ubuntu', 'CentOS', 'Debian', 'Red Hat (RHEL)', 'Windows Server', 'VMware ESXi',
+    ])
+    srv_cats_ref = register_list_col('ServerCategories', [
+        '机架式服务器', '刀片服务器', '塔式服务器', '高密度服务器', 'GPU服务器', '存储服务器', '虚拟化宿主机', '其他服务器',
+    ])
+    srv_roles_ref = register_list_col('ServerRoles', [
+        '业务服务器', '数据库服务器', 'Web服务器', '文件服务器', '中间件服务器', '虚拟化宿主机', '存储服务器', '备份服务器', '其他服务器',
+    ])
+    mgmt_proto_ref = register_list_col('MgmtProtocols', ['SSH', 'NETCONF', 'HTTP', 'HTTPS', 'NONE'])
+    yes_no_ref = register_list_col('YesNo', ['是', '否'])
+    cred_mode_ref = register_list_col('CredModes', ['继承资产凭据', '独立凭据'])
+    rdp_proto_ref = register_list_col('RdpProtocols', ['RDP', 'VNC'])
+    rdp_sec_ref = register_list_col('RdpSecurity', ['nla', 'any', 'tls', 'rdp'])
 
-        ensure_platform_choice('Platform_Huawei', 'Huawei YunShan OS')
-        ensure_platform_choice('Platform_All_Network', 'Huawei YunShan OS')
+    sites_ref = register_list_col('Sites', clean_sites) if clean_sites else None
+    racks_ref = register_list_col('Racks', clean_racks) if clean_racks else None
+    access_creds_ref = register_list_col('AccessCredentials', clean_access_creds) if clean_access_creds else None
 
+    # Bind direct dropdowns to 网络设备
+    bind_dropdown(network_sheet, 'D', net_vendors_ref, strict=False)
+    bind_dropdown(network_sheet, 'F', net_platforms_ref, strict=False)
+    bind_dropdown(network_sheet, 'H', net_cats_ref, strict=True)
+    bind_dropdown(network_sheet, 'I', net_roles_ref, strict=True)
+    if sites_ref:
+        bind_dropdown(network_sheet, 'J', sites_ref, strict=False)
+    if racks_ref:
+        bind_dropdown(network_sheet, 'K', racks_ref, strict=False)
+    if access_creds_ref:
+        bind_dropdown(network_sheet, 'N', access_creds_ref, strict=False)
+        bind_dropdown(network_sheet, 'O', access_creds_ref, strict=False)
+    bind_dropdown(network_sheet, 'Q', origins_ref, strict=True)
+    bind_dropdown(network_sheet, 'R', lifecycles_ref, strict=True)
+
+    # Bind direct dropdowns to 服务器
+    bind_dropdown(server_sheet, 'E', srv_vendors_ref, strict=False)
+    bind_dropdown(server_sheet, 'G', srv_platforms_ref, strict=False)
+    bind_dropdown(server_sheet, 'I', srv_cats_ref, strict=True)
+    bind_dropdown(server_sheet, 'J', srv_roles_ref, strict=True)
+    if sites_ref:
+        bind_dropdown(server_sheet, 'N', sites_ref, strict=False)
+    if racks_ref:
+        bind_dropdown(server_sheet, 'O', racks_ref, strict=False)
+    if access_creds_ref:
+        bind_dropdown(server_sheet, 'R', access_creds_ref, strict=False)
+        bind_dropdown(server_sheet, 'S', access_creds_ref, strict=False)
+    bind_dropdown(server_sheet, 'T', origins_ref, strict=True)
+    bind_dropdown(server_sheet, 'U', lifecycles_ref, strict=True)
+
+    # Bind direct dropdowns to 管理入口 / 远程桌面 / Telemetry采集
+    bind_dropdown(mgmt_sheet, 'C', mgmt_proto_ref, strict=True)
+    bind_dropdown(mgmt_sheet, 'F', yes_no_ref, strict=True)
+    bind_dropdown(mgmt_sheet, 'G', cred_mode_ref, strict=True)
+    if access_creds_ref:
+        bind_dropdown(mgmt_sheet, 'H', access_creds_ref, strict=False)
+        bind_dropdown(mgmt_sheet, 'I', access_creds_ref, strict=False)
+
+    bind_dropdown(rdp_sheet, 'C', rdp_proto_ref, strict=True)
+    bind_dropdown(rdp_sheet, 'D', yes_no_ref, strict=True)
+    bind_dropdown(rdp_sheet, 'G', rdp_sec_ref, strict=True)
+    bind_dropdown(rdp_sheet, 'I', yes_no_ref, strict=True)
+
+    bind_dropdown(telemetry_sheet, 'L', yes_no_ref, strict=True)
+
+    # Dynamic vault SNMP credential profile dropdown (hidden _SNMPCredentials sheet)
     names = sorted({str(name).strip() for name in snmp_credential_names if str(name or '').strip()}, key=str.casefold)
-    helper_sheet_name = '_SNMPCredentials'
-    if helper_sheet_name in workbook.sheetnames:
-        del workbook[helper_sheet_name]
-    if 'SNMPCredentialNames' in workbook.defined_names:
-        del workbook.defined_names['SNMPCredentialNames']
-
     if names:
-        helper_sheet = workbook.create_sheet(helper_sheet_name)
+        helper_sheet = workbook.create_sheet('_SNMPCredentials')
         helper_sheet['A1'] = 'SNMP credential profile names'
         for row_number, credential_name in enumerate(names, start=2):
             cell = helper_sheet.cell(row=row_number, column=1, value=credential_name)
-            # Credential names are user-managed text; force text so a name
-            # beginning with '=' cannot become an Excel formula.
             cell.data_type = 's'
         helper_sheet.sheet_state = 'hidden'
         workbook.defined_names.add(DefinedName(
             'SNMPCredentialNames',
-            attr_text=f"'{helper_sheet_name}'!$A$2:$A${len(names) + 1}",
+            attr_text=f"'_SNMPCredentials'!$A$2:$A${len(names) + 1}",
         ))
-
-        column_letter = openpyxl.utils.get_column_letter(credential_column)
-        validation = DataValidation(
+        snmp_dv = DataValidation(
             type='list',
-            formula1='=SNMPCredentialNames',
+            formula1=f"='_SNMPCredentials'!$A$2:$A${len(names) + 1}",
             allow_blank=True,
             errorStyle='stop',
         )
-        validation.errorTitle = 'SNMP 凭据无效'
-        validation.error = '请选择凭据中心中已存在且配置完整的 SNMPv2/v3 Profile。'
-        validation.promptTitle = '选择 SNMP Profile'
-        validation.prompt = '只列出凭据中心中配置完整的 SNMPv2/v3 Profile；不使用凭据中心时可留空。'
-        validation.showErrorMessage = True
-        validation.showInputMessage = True
-        network_sheet.add_data_validation(validation)
-        validation.add(f'{column_letter}2:{column_letter}2000')
-
-    from openpyxl.comments import Comment
-
-    telemetry_sheet_name = 'Telemetry采集'
-    if telemetry_sheet_name in workbook.sheetnames:
-        del workbook[telemetry_sheet_name]
-    telemetry_sheet = workbook.create_sheet(telemetry_sheet_name)
-    telemetry_headers = (
-        '资产编号 *', '协议档 ID *', '采集器 ID *', 'TLS 配置 ID *',
-        '设备上送源 IP（可选）', '接收端允许来源 IP *', '订阅名称 *', '模板 ID *', '模板版本 *',
-        '周期秒 *', '采集路径（可选）', '启用设备配置',
-    )
-    telemetry_header_notes = (
-        '按资产编号关联“网络设备”工作表。',
-        '来自 Telemetry 管理页的官方协议档 ID。',
-        '来自 Telemetry 管理页的专用接收器 ID；不能填写SNMP采集器ID。',
-        '来自 Telemetry 管理页的活动 TLS 配置 ID；证书和私钥内容不得填写在工作簿。',
-        '设备侧配置的 Telemetry 上送源 IP；可留空。',
-        '接收端实际观察到的来源 IP allowlist（必填）；NAT 时可能不同于设备上送源 IP，多个地址以逗号分隔。',
-        '此资产下的订阅名称；同一设备内必须唯一。',
-        '已发布订阅模板的 ID。',
-        '订阅模板的已发布版本号。',
-        '采样周期秒数，至少 5 秒，并且不能小于协议档要求。',
-        '可选；多个路径以逗号分隔。留空时使用模板全部路径。',
-        '留空默认为停用设备配置；订阅仍保持停用，设备侧需要人工配置。',
-    )
-    for column, header in enumerate(telemetry_headers, start=1):
-        cell = telemetry_sheet.cell(row=1, column=column, value=header)
-        cell._style = copy(network_sheet.cell(row=1, column=1)._style)
-        cell.font = copy(network_sheet.cell(row=1, column=1).font)
-        cell.fill = copy(network_sheet.cell(row=1, column=1).fill)
-        cell.alignment = copy(network_sheet.cell(row=1, column=1).alignment)
-        cell.comment = Comment(telemetry_header_notes[column - 1], 'NetOps')
-    for column, width in enumerate((22, 42, 32, 42, 32, 32, 24, 42, 18, 16, 50, 22), start=1):
-        telemetry_sheet.column_dimensions[openpyxl.utils.get_column_letter(column)].width = width
-    telemetry_sheet.freeze_panes = 'A2'
-    telemetry_sheet.auto_filter.ref = f'A1:{openpyxl.utils.get_column_letter(len(telemetry_headers))}2000'
-
-    instruction_row = instructions.max_row + 1
-    instructions.cell(row=instruction_row, column=1, value='Telemetry采集')
-    instructions.cell(row=instruction_row, column=2, value='选填')
-    instructions.cell(
-        row=instruction_row,
-        column=3,
-        value=(
-            '一行配置一个订阅，通过资产编号关联网络设备；同一设备的协议档、采集器、TLS配置和来源IP必须一致。'
-            '只填写已发布模板、已启用Telemetry接收器和活动TLS配置的ID。Telemetry接收器ID与SNMP采集器ID不同。导入仅登记控制面配置，订阅保持停用，不会向设备下发命令；'
-            '完成华为/华三设备侧 gRPC Dial-out 配置后，再到 Telemetry 采集页手动启用。不得填写证书或私钥内容。'
-        ),
-    )
-    instructions.row_dimensions[instruction_row].height = 66
-    instructions.cell(row=instruction_row, column=3).alignment = copy(instructions['C15'].alignment)
+        snmp_dv.errorTitle = 'SNMP 凭据无效'
+        snmp_dv.error = '请选择凭据中心中已存在且配置完整的 SNMPv2/v3 Profile。'
+        snmp_dv.promptTitle = '选择 SNMP Profile'
+        snmp_dv.prompt = '只列出凭据中心中配置完整的 SNMPv2/v3 Profile；不使用凭据中心时可留空。'
+        snmp_dv.showErrorMessage = True
+        snmp_dv.showInputMessage = True
+        network_sheet.add_data_validation(snmp_dv)
+        snmp_dv.add('P2:P2000')
 
     output = BytesIO()
     workbook.save(output)
@@ -2999,11 +3197,42 @@ def download_asset_import_template(_user=require_role('Operator')):
                ORDER BY credential_name'''
         ).fetchall()
         credential_names = [str(row['credential_name'] or '').strip() for row in rows]
+        try:
+            site_rows = conn.execute(
+                "SELECT COALESCE(NULLIF(BTRIM(site_name), ''), site_code) AS label FROM sites ORDER BY label"
+            ).fetchall()
+            site_names = [str(r['label'] or '').strip() for r in site_rows if str(r['label'] or '').strip()]
+        except Exception:
+            site_names = []
+        try:
+            rack_rows = conn.execute(
+                "SELECT name FROM racks WHERE name IS NOT NULL AND BTRIM(name) <> '' ORDER BY name"
+            ).fetchall()
+            rack_names = [str(r['name'] or '').strip() for r in rack_rows if str(r['name'] or '').strip()]
+        except Exception:
+            rack_names = []
+        try:
+            access_rows = conn.execute(
+                """SELECT credential_name FROM credentials
+                   WHERE credential_name IS NOT NULL AND BTRIM(credential_name) <> ''
+                     AND LOWER(COALESCE(credential_type, '')) NOT IN ('snmpv2', 'snmpv3')
+                   ORDER BY credential_name"""
+            ).fetchall()
+            access_credential_names = [
+                str(r['credential_name'] or '').strip() for r in access_rows if str(r['credential_name'] or '').strip()
+            ]
+        except Exception:
+            access_credential_names = []
     finally:
         conn.close()
 
     try:
-        content = _build_asset_import_template(credential_names)
+        content = _build_asset_import_template(
+            credential_names,
+            site_names=site_names,
+            rack_names=rack_names,
+            access_credential_names=access_credential_names,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.exception('Failed to build asset import template')
         raise HTTPException(status_code=500, detail='资产导入模板暂时不可用。') from exc
@@ -3048,8 +3277,14 @@ def get_asset(asset_id: str, _user=require_role("Viewer")):
         _sanitize_asset_item(item)
         item['placement'] = _asset_placement_map(conn, [asset_id], _user).get(asset_id)
         from services.asset_chassis_serial_service import get_asset_chassis_members_map
+        from services.stack_member_service import get_stack_member_counts_map, list_stack_members
 
         item['chassis_members'] = get_asset_chassis_members_map(conn, [asset_id]).get(asset_id, [])
+        sc = get_stack_member_counts_map(conn, [asset_id]).get(asset_id) or {}
+        item['stack_member_count'] = int(sc.get('stack_member_count') or 0)
+        item['placed_member_count'] = int(sc.get('placed_member_count') or 0)
+        item['unplaced_member_count'] = int(sc.get('unplaced_member_count') or 0)
+        item['stack_members'] = list_stack_members(asset_id, include_history=False, conn=conn)
         item['web_profiles'] = _get_asset_web_profiles(conn, asset_id)
         return item
     finally:
@@ -4065,7 +4300,7 @@ def batch_snmp_sync_assets(
             row = conn.execute(
                 '''SELECT pa.*, s.tenant_id AS site_tenant_id,
                           d.id AS linked_device_id, d.hostname AS device_hostname,
-                          d.ip_address AS device_ip, d.vendor AS device_vendor,
+                          d.ip_address AS device_ip, d.vendor AS device_vendor, d.model AS device_model,
                           d.platform AS device_platform, d.snmp_credential_id AS device_snmp_credential_id,
                           d.snmp_community AS device_snmp_community
                      FROM physical_assets pa
@@ -4142,10 +4377,9 @@ def batch_snmp_sync_assets(
                 ),
                 'declared_vendor': str(asset.get('vendor') or asset.get('device_vendor') or ''),
                 'declared_platform': str(asset.get('platform') or asset.get('device_platform') or ''),
-                # An empty declared model asks the shared identity service to
-                # read ENTITY-MIB/sysDescr again while retaining its normal
-                # protection for an existing operator-entered model.
-                'declared_model': '',
+                # Keep a model already present in the inventory. Operators
+                # can clear it before retrying MIB discovery if it needs repair.
+                'declared_model': str(asset.get('model') or asset.get('device_model') or ''),
                 'audit_before': asset,
                 'rack_id': asset.get('rack_id'),
                 'rack_position': asset.get('rack_position'),
@@ -4213,7 +4447,7 @@ def batch_snmp_sync_assets(
         synced_model = str(identity_result.get('synced_model') or '').strip()
         model_value = synced_model or detected_model
         model_source = str(identity_result.get('model_source') or '')
-        model_refreshed = bool(model_value and model_source in {'entity_mib', 'sysDescr'})
+        model_refreshed = bool(model_value and model_source in {'entity_mib', 'vendor_mib'})
         hostname_synced = str(hostname_sync.get('status') or '') == 'synced'
 
         rack_sync = (
@@ -5276,7 +5510,7 @@ def import_assets(
                                 str(snmp.get('username') or ''),
                                 '1.3.6.1.2.1.1.5.0',
                                 port,
-                                timeout=3,
+                                timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                                 auth_password=str(snmp.get('auth_password') or ''),
                                 auth_protocol=str(snmp.get('auth_protocol') or ''),
                                 priv_password=str(snmp.get('priv_password') or ''),
@@ -5293,7 +5527,7 @@ def import_assets(
                                 community,
                                 '1.3.6.1.2.1.1.5.0',
                                 port,
-                                timeout=3,
+                                timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                             )
                     if not str(raw_sys_name or '').strip():
                         result['error'] = '设备未返回 SNMP sysName.0'
@@ -6093,6 +6327,20 @@ class StackMemberReplaceRequest(BaseModel):
     new_physical_asset_tag: str = Field(default='', max_length=128)
     new_model: str = Field(default='', max_length=128)
     notes: str = Field(default='', max_length=500)
+    transfer_placement: bool = False
+
+
+def _load_scoped_asset_for_stack(conn, asset_id: str, user, action: str = 'view'):
+    row = conn.execute(
+        '''SELECT pa.id, pa.site_id, s.tenant_id AS site_tenant_id
+           FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id
+          WHERE pa.id = ?''',
+        (asset_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail='Asset not found')
+    _enforce_asset_row_scope(user, row, action)
+    return row
 
 
 @router.get('/assets/{asset_id}/stack-members')
@@ -6102,9 +6350,100 @@ def api_list_stack_members(
     user=require_role("Viewer"),
 ):
     """List physical chassis members registered under a logical stack asset."""
-    del user
     from services.stack_member_service import list_stack_members
-    return {'items': list_stack_members(asset_id, include_history=include_history)}
+    conn = get_db_connection()
+    try:
+        _load_scoped_asset_for_stack(conn, asset_id, user, 'view')
+        return {'items': list_stack_members(asset_id, include_history=include_history, conn=conn)}
+    finally:
+        conn.close()
+
+
+@router.post('/assets/{asset_id}/stack-members', status_code=201)
+def api_create_stack_member(
+    asset_id: str,
+    body: StackMemberCreate,
+    user=require_role("Operator"),
+):
+    """Manually register a physical member under a logical stack asset."""
+    from services.stack_member_service import create_stack_member
+    conn = get_db_connection()
+    try:
+        asset_row = _load_scoped_asset_for_stack(conn, asset_id, user, 'update')
+        tenant_id = str(asset_row['site_tenant_id'] or '').strip() or tenant_id_for_write(user=user)
+        try:
+            created = create_stack_member(
+                asset_id,
+                member_number=body.member_number,
+                serial_number=body.serial_number,
+                physical_asset_tag=body.physical_asset_tag,
+                model=body.model,
+                u_height=body.u_height,
+                role=body.role,
+                notes=body.notes,
+                tenant_id=tenant_id,
+                audit_context={
+                    'actor_username': user.get('username', ''),
+                    'actor_role': user.get('role', ''),
+                },
+                conn=conn,
+            )
+            conn.commit()
+        except LookupError as exc:
+            conn.rollback()
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            conn.rollback()
+            msg = str(exc)
+            status = 409 if any(k in msg.lower() for k in ('already', 'duplicate', 'conflict', '已存在')) else 422
+            raise HTTPException(status_code=status, detail=msg) from exc
+        invalidate_read_cache('rack_page')
+        return created
+    finally:
+        conn.close()
+
+
+@router.patch('/assets/stack-members/{member_id}')
+def api_update_stack_member(
+    member_id: str,
+    body: StackMemberUpdate,
+    user=require_role("Operator"),
+):
+    """Update physical stack member metadata (never independently mutates rack placement)."""
+    from services.stack_member_service import update_stack_member
+    conn = get_db_connection()
+    try:
+        member_row = conn.execute(
+            'SELECT id, asset_id FROM asset_stack_members WHERE id = ?',
+            (member_id,),
+        ).fetchone()
+        if not member_row:
+            raise HTTPException(status_code=404, detail=f'Stack member not found: {member_id}')
+        _load_scoped_asset_for_stack(conn, str(member_row['asset_id']), user, 'update')
+        updates = body.model_dump(exclude_unset=True)
+        try:
+            updated = update_stack_member(
+                member_id,
+                audit_context={
+                    'actor_username': user.get('username', ''),
+                    'actor_role': user.get('role', ''),
+                },
+                conn=conn,
+                **updates,
+            )
+            conn.commit()
+        except LookupError as exc:
+            conn.rollback()
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            conn.rollback()
+            msg = str(exc)
+            status = 409 if any(k in msg.lower() for k in ('already', 'duplicate', 'conflict', '已存在')) else 422
+            raise HTTPException(status_code=status, detail=msg) from exc
+        invalidate_read_cache('rack_page')
+        return updated
+    finally:
+        conn.close()
 
 
 @router.post('/assets/stack-members/import-preview')
@@ -6130,7 +6469,7 @@ def api_commit_stack_member_import(
     from services.stack_member_service import commit_stack_member_import
     tenant_id = tenant_id_for_write(user=user)
     try:
-        return commit_stack_member_import(
+        result = commit_stack_member_import(
             [row.model_dump() for row in body.rows],
             tenant_id=tenant_id,
             audit_context={
@@ -6138,6 +6477,8 @@ def api_commit_stack_member_import(
                 'actor_role': user.get('role', ''),
             },
         )
+        invalidate_read_cache('rack_page')
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -6148,9 +6489,15 @@ def api_reconcile_stack_members(
     user=require_role("Operator"),
 ):
     """Reconcile active stack members against SNMP chassis observations without overwriting operator data."""
-    del user
     from services.stack_member_service import reconcile_stack_members_with_snmp
-    return reconcile_stack_members_with_snmp(asset_id)
+    conn = get_db_connection()
+    try:
+        _load_scoped_asset_for_stack(conn, asset_id, user, 'update')
+    finally:
+        conn.close()
+    result = reconcile_stack_members_with_snmp(asset_id)
+    invalidate_read_cache('rack_page')
+    return result
 
 
 @router.post('/assets/stack-members/{member_id}/replace')
@@ -6161,18 +6508,32 @@ def api_replace_stack_member(
 ):
     """Retire a chassis member and install a replacement at the same stack slot and rack position."""
     from services.stack_member_service import replace_stack_member
+    conn = get_db_connection()
     try:
-        return replace_stack_member(
+        member_row = conn.execute(
+            'SELECT id, asset_id FROM asset_stack_members WHERE id = ?',
+            (member_id,),
+        ).fetchone()
+        if not member_row:
+            raise HTTPException(status_code=404, detail=f'Stack member not found: {member_id}')
+        _load_scoped_asset_for_stack(conn, str(member_row['asset_id']), user, 'update')
+    finally:
+        conn.close()
+    try:
+        result = replace_stack_member(
             member_id,
             new_serial_number=body.new_serial_number,
             new_physical_asset_tag=body.new_physical_asset_tag,
             new_model=body.new_model,
             notes=body.notes,
+            transfer_placement=body.transfer_placement,
             audit_context={
                 'actor_username': user.get('username', ''),
                 'actor_role': user.get('role', ''),
             },
         )
+        invalidate_read_cache('rack_page')
+        return result
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

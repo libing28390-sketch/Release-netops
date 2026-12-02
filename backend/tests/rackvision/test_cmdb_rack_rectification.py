@@ -459,3 +459,136 @@ def test_item05_server_side_location_direct_and_unassigned_paging(isolated_db, m
     ).json()["data"]
     assert kw["total"] == 1
     assert kw["items"][0]["name"] == "ZZZ-TARGET-CHILD-3"
+
+
+def test_batch_import_persists_location_mount_form_and_ip_rating(isolated_db, make_user, monkeypatch):
+    """Synced batch import template fields (location_id, mount_form, ip_rating) persist cleanly."""
+    env = seed_two_tenant_topology(isolated_db, make_user, monkeypatch)
+
+    room_resp = api_request(
+        "POST",
+        "/api/locations",
+        headers=env.headers(env.operator_a1),
+        json={
+            "site_id": env.site_a1,
+            "location_type": "server_room",
+            "name": "IMP-ROOM-01",
+            "code": "IMP-RM-01",
+            "width_m": 10.0,
+            "depth_m": 8.0,
+        },
+    )
+    assert room_resp.status_code == 200, room_resp.text
+    room = room_resp.json()["data"]
+
+    batch_resp = api_request(
+        "POST",
+        "/api/racks/batch",
+        headers=env.headers(env.operator_a1),
+        json=[
+            {
+                "name": "IMP-FLOOR-01",
+                "site_id": env.site_a1,
+                "location_id": room["id"],
+                "room": room["name"],
+                "floor": "2F",
+                "row": "A列",
+                "mount_form": "floor_standing",
+                "ip_rating": "IP20",
+                "total_u": 48,
+                "width_mm": 600,
+                "depth_mm": 1000,
+                "max_weight_kg": 1200,
+                "power_capacity_watts": 12000,
+                "allow_front_rear_mount": True,
+            },
+            {
+                "name": "IMP-POLE-01",
+                "site_id": env.site_a1,
+                "location_id": room["id"],
+                "room": room["name"],
+                "mount_form": "pillar_mount",
+                "ip_rating": "IP65",
+                "total_u": 12,
+                "width_mm": 600,
+                "depth_mm": 600,
+                "power_capacity_watts": 1500,
+                "allow_front_rear_mount": False,
+            },
+        ],
+    )
+    assert batch_resp.status_code == 200, batch_resp.text
+    created = batch_resp.json()["data"]
+    assert len(created) == 2
+
+    by_name = {r["name"]: r for r in created}
+    assert by_name["IMP-FLOOR-01"]["location_id"] == room["id"]
+    assert by_name["IMP-FLOOR-01"]["mount_form"] == "floor_standing"
+    assert by_name["IMP-FLOOR-01"]["ip_rating"] == "IP20"
+    assert by_name["IMP-POLE-01"]["location_id"] == room["id"]
+    assert by_name["IMP-POLE-01"]["mount_form"] == "pillar_mount"
+    assert by_name["IMP-POLE-01"]["ip_rating"] == "IP65"
+
+    # Verify both imported racks appear directly under IMP-ROOM-01 in summary API
+    direct = api_request(
+        "GET",
+        f"/api/racks/summary?location_id={room['id']}&direct_only=true&page=1&page_size=20",
+        headers=env.headers(env.viewer_a1),
+    ).json()["data"]
+    assert direct["total"] == 2
+    assert {r["name"] for r in direct["items"]} == {"IMP-FLOOR-01", "IMP-POLE-01"}
+
+    # Now import a network asset referencing IMP-POLE-01 ONLY by site + rack + U (zero redundant room/mount fields)
+    asset_import_resp = api_request(
+        "POST",
+        "/api/assets/import",
+        headers=env.headers(env.operator_a1),
+        json=[
+            {
+                "asset_type": "network_device",
+                "asset_tag": "NET-IMP-POLE-001",
+                "hostname": "sw-pole-01",
+                "vendor": "Cisco",
+                "model": "C2960",
+                "platform": "cisco_ios",
+                "management_ip": "10.88.1.10",
+                "status": "active",
+                "site_id": env.site_a1,
+                "rack": "IMP-POLE-01",
+                "planned_start_u": 3,
+                "u_height": 1,
+                "asset_origin": "existing",
+                "lifecycle_status": "production",
+                "legacy_production_exempt_reason": "存量设备已在线运行",
+                "management_entries": [
+                    {
+                        "protocol": "ssh",
+                        "port": 22,
+                        "enabled": True,
+                        "credential_mode": "inherit_asset",
+                    }
+                ],
+            }
+        ],
+    )
+    assert asset_import_resp.status_code == 200, asset_import_resp.text
+    import_body = asset_import_resp.json()
+    assert import_body.get("created", 0) == 1, import_body
+
+    # Verify GET /api/assets automatically derives rack_location_name, rack_mount_form, and rack_ip_rating
+    assets_list_resp = api_request(
+        "GET",
+        f"/api/assets?site_id={env.site_a1}&search=NET-IMP-POLE-001",
+        headers=env.headers(env.viewer_a1),
+    )
+    assert assets_list_resp.status_code == 200, assets_list_resp.text
+    assets_data = assets_list_resp.json()
+    items = assets_data.get("items") or assets_data.get("data") or []
+    matched = [a for a in items if a.get("asset_tag") == "NET-IMP-POLE-001"]
+    assert len(matched) == 1, assets_data
+    placement = matched[0].get("placement") or {}
+    assert placement.get("rack_name") == "IMP-POLE-01"
+    assert placement.get("rack_location_id") == room["id"]
+    assert placement.get("rack_location_name") == "IMP-ROOM-01"
+    assert placement.get("rack_mount_form") == "pillar_mount"
+    assert placement.get("rack_ip_rating") == "IP65"

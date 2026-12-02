@@ -2276,16 +2276,14 @@ def _load_lldp_snapshot(
             member_ports=member_ports,
         )
     )
-    is_lag_target = bool(_LAG_NAME_RE.match(re.sub(r"\s+", "", legacy.normalize_interface_name(port).lower())))
     should_try_per_port_lldp = (
         not selected
         and bool(phys_ports)
         and _can_run_live_cli(device)
-        and (is_lag_target or full_snapshot_failed or (force_refresh and not snapshot))
     )
     if should_try_per_port_lldp:
-        # Bound CLI fan-out and preserve every positive neighbor. A truncated
-        # member scan or unclassified empty output is incomplete evidence.
+        # A successful full-device snapshot can still omit this target port.
+        # Query the unmatched physical port(s) before treating the path as empty.
         label = _device_label(device)
         member_budget = 16
         member_deadline = snapshot_deadline

@@ -15,7 +15,12 @@ const ROUTE_PRELOADERS: Array<[RegExp, string, ChunkLoader]> = [
   [/^\/monitor\/dashboards/, 'grafana', () => import('../pages/GrafanaDashboardPage')],
   [/^\/monitor\/snmp-walk/, 'snmp-walk', () => import('../pages/SnmpWalkPage')],
   [/^\/assets\/(assets|dashboard|network-devices|servers)/, 'assets', () => import('../pages/AssetManagementTab')],
-  [/^\/assets\/racks|^\/cmdb\/racks/, 'racks', () => import('../pages/RackManagementTab')],
+  // DCIM routes — keep /dcim/overview free of eager Three.js/WebGL preloading
+  [/^\/dcim\/overview/, 'dcim-overview', () => import('../pages/Dcim/DcimOverviewPage')],
+  [/^\/dcim\/racks/, 'dcim-racks', () => import('../pages/Dcim/DcimRackDirectoryPage')],
+  [/^\/dcim\/rooms/, 'dcim-rooms', () => import('../pages/RackManagementTab')],
+  [/^\/dcim\/odf|^\/cmdb\/odf/, 'dcim-odf', () => import('../pages/OdfManagement')],
+  [/^\/assets\/racks|^\/cmdb\/racks|^\/racks/, 'racks', () => import('../pages/RackManagementTab')],
   [/^\/ipam\/locate/, 'ip-locator', () => import('../pages/IPLocatorPage')],
   [/^\/ipam\//, 'ipam', () => import('../pages/IPAMManagementTab')],
   [/^\/cmdb\/credentials/, 'credentials', () => import('../components/PasswordRotationPanel')],

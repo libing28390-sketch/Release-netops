@@ -122,34 +122,6 @@ def _version_from_descr(descr: str) -> str:
     return match.group(1) if match else ""
 
 
-def _model_from_descr(descr: str) -> str:
-    for pattern in (
-        r"\b(WS-C\d[\w-]*)\b",
-        r"\b(C\d{3,4}[\w-]*)\b",
-        r"\b(Catalyst\s+\d{3,4})\b",
-        r"\b(Nexus\s+[\w-]+)\b",
-    ):
-        match = re.search(pattern, descr, re.IGNORECASE)
-        if match:
-            return _text(match.group(1), 256)
-
-    # H3C Comware commonly puts the product model after the software/version
-    # text (for example, "H3C S6850"). sysDescr normalization collapses line
-    # breaks, so match only explicit H3C product families; generic Comware
-    # software/version text cannot satisfy these family-code patterns.
-    h3c_match = re.search(
-        r"\bH3C[ \t]+(?:(SecPath)[ \t]+)?"
-        r"((?:S\d{3,5}|F\d{3,5}|WX\d{3,5}|WA\d{3,5}|MSR\d{2,4}|SR\d{3,5}|CR\d{3,5})[A-Z0-9-]*)"
-        r"\b",
-        descr,
-        re.IGNORECASE,
-    )
-    if h3c_match:
-        family = f"{h3c_match.group(1)} " if h3c_match.group(1) else ""
-        return _text(f"{family}{h3c_match.group(2)}", 256)
-    return ""
-
-
 def classify_identity(
     *,
     vendor: Any = "",
@@ -176,7 +148,7 @@ def classify_identity(
     effective_vendor = declared_vendor if observed_vendor == "unknown" and declared_vendor else observed_vendor or declared_vendor
     version_value = _text(version, 128) or _version_from_descr(descr)
     platform_text = _text(platform, 128).casefold()
-    model_value = _text(model, 256) or _model_from_descr(descr)
+    model_value = _text(model, 256)
     lower_descr = descr.casefold()
 
     if declared_vendor == "Cisco" and observed_vendor == "unknown":
@@ -380,10 +352,11 @@ def resolve_snmp_vendor_identity(
     name = _text(sys_name, 256)
     canonical_asset_vendor = normalize_asset_vendor(asset_vendor) or vendor_from_asset_platform(asset_platform)
     asset_platform_value = _text(asset_platform, 128)
-    model_value = _text(asset_model, 256) or _model_from_descr(descr)
+    model_value = _text(asset_model, 256)
     observed_vendor = ""
     source = "none"
     platform = asset_platform_value
+    os_key = ""
     reason = "SNMP identity did not contain a recognized vendor"
     rule = None
 
@@ -411,6 +384,7 @@ def resolve_snmp_vendor_identity(
         observed_vendor = normalize_asset_vendor(rule.get("vendor"))
         source = "librenms"
         platform = _text(rule.get("platform"), 128) or platform
+        os_key = _text(rule.get("os_key"), 128).strip().casefold()
         reason = "matched LibreNMS sysObjectID/sysDescr detection rule"
     else:
         observed_vendor = next(
@@ -438,6 +412,7 @@ def resolve_snmp_vendor_identity(
         observed_vendor = ""
         source = "none"
         platform = asset_platform_value
+        os_key = ""
         reason = "SNMP identity did not match an asset-import vendor"
 
     model_value = normalize_model_name(observed_vendor or canonical_asset_vendor, model_value)
@@ -456,6 +431,7 @@ def resolve_snmp_vendor_identity(
         "asset_vendor": canonical_asset_vendor,
         "source": source,
         "platform": platform,
+        "os_key": os_key,
         "sys_object_id": observed_oid,
         "model": model_value,
         "software_version": _version_from_descr(descr),

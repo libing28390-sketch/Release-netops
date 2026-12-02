@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 PLAN_KINDS = ("room", "floor", "campus")
-ITEM_TYPES = ("rack", "odf", "crac", "pdu", "ups", "battery", "column", "door", "wall", "fire", "console", "hotspot", "asset")
+ITEM_TYPES = ("rack", "odf", "crac", "pdu", "ups", "battery", "column", "door", "wall", "fire", "console", "hotspot", "asset", "fiber_tray")
 COLLIDABLE_ITEM_TYPES = frozenset({"rack", "odf", "crac", "pdu", "ups", "battery", "column", "fire", "console", "asset"})
 MOUNT_SURFACES = ("floor", "wall", "pillar", "ceiling", "rack_mounted")
 AXIS_CONVENTIONS = ("right_forward_up",)

@@ -4,7 +4,14 @@
  */
 import React from 'react';
 import { Server, Router, Shield } from 'lucide-react';
-import { AssetChassisMembers, normalizeAssetChassisMembers, type AssetChassisMember } from './AssetChassisMembers';
+import {
+  AssetChassisMembers,
+  AssetStackMembers,
+  normalizeAssetChassisMembers,
+  normalizeAssetStackMembers,
+  type AssetChassisMember,
+  type AssetStackMember,
+} from './AssetChassisMembers';
 import { deviceCategoryLabel, deviceRoleLabel } from '../domain/deviceLabels';
 
 const LIFECYCLE_STATUSES = [
@@ -43,6 +50,13 @@ export interface AssetRecord {
   site_code?: string;
   rack: string;
   rack_unit: string;
+  placement?: {
+    rack_location_name?: string;
+    rack_room?: string;
+    rack_row?: string;
+    rack_mount_form?: string;
+    rack_ip_rating?: string;
+  } | null;
   u_height?: number;
   planned_start_u?: number | null;
   management_ip: string;
@@ -66,6 +80,10 @@ export interface AssetRecord {
   device_category?: string;
   power_watts?: number | string;
   chassis_members?: AssetChassisMember[];
+  stack_members?: AssetStackMember[];
+  stack_member_count?: number;
+  placed_member_count?: number;
+  unplaced_member_count?: number;
   serial_number_source?: string;
 }
 
@@ -98,7 +116,7 @@ function ReadonlyField({ label, value, mono, warn }: { label: string; value: str
 }
 
 /** Badges + grid only (no header) — use inside themed drawers. */
-export function AssetReadonlyDetailInner({ asset: a, zh }: { asset: AssetRecord; zh: boolean }) {
+export function AssetReadonlyDetailInner({ asset: a, zh, onJumpToRack }: { asset: AssetRecord; zh: boolean; onJumpToRack?: (rackId: string, placementId?: string | null) => void }) {
   const sm = statusMeta(a.status);
   const TypeIcon = a.asset_type === 'server' ? Server : Router;
   const typeLabel = a.asset_type === 'server' ? (zh ? '服务器' : 'Server') : (zh ? '网络设备' : 'Network');
@@ -135,6 +153,7 @@ export function AssetReadonlyDetailInner({ asset: a, zh }: { asset: AssetRecord;
         <ReadonlyField label={zh ? '型号' : 'Model'} value={a.model || '—'} />
         <ReadonlyField label={zh ? '资产编号' : 'Asset Tag'} value={a.asset_tag || '—'} />
         <ReadonlyField label={zh ? '序列号' : 'Serial No.'} value={a.serial_number || '—'} />
+        <AssetStackMembers members={a.stack_members} zh={zh} onJumpToRack={onJumpToRack} />
         <AssetChassisMembers members={a.chassis_members} zh={zh} />
         <ReadonlyField label={zh ? '设备类别' : 'Device category'} value={deviceCategoryLabel(a.device_category, zh ? 'zh' : 'en')} />
         <ReadonlyField label={zh ? '额定功率' : 'Power (W)'} value={a.power_watts != null && String(a.power_watts) !== '0' && String(a.power_watts) !== '' ? `${a.power_watts} W` : '—'} />
@@ -159,6 +178,29 @@ export function AssetReadonlyDetailInner({ asset: a, zh }: { asset: AssetRecord;
         )}
         <ReadonlyField label={zh ? '站点' : 'Site'} value={a.site_name || a.site_code || a.site_id || '—'} />
         <ReadonlyField label={zh ? '机柜' : 'Rack'} value={a.rack || '—'} />
+        {(a.placement?.rack_location_name || a.placement?.rack_room) && (
+          <ReadonlyField
+            label={zh ? '所属机房/空间' : 'Room / Space'}
+            value={[a.placement.rack_location_name || a.placement.rack_room, a.placement.rack_row].filter(Boolean).join(' · ')}
+          />
+        )}
+        {(a.placement?.rack_mount_form || a.placement?.rack_ip_rating) && (
+          <ReadonlyField
+            label={zh ? '机柜形态' : 'Cabinet Form'}
+            value={[
+              a.placement.rack_mount_form === 'wall_mount'
+                ? (zh ? '壁挂' : 'Wall Mount')
+                : a.placement.rack_mount_form === 'pillar_mount'
+                  ? (zh ? '抱杆' : 'Pillar Mount')
+                  : a.placement.rack_mount_form === 'outdoor_cabinet'
+                    ? (zh ? '户外柜' : 'Outdoor Cabinet')
+                    : a.placement.rack_mount_form === 'floor_standing'
+                      ? (zh ? '落地' : 'Floor Standing')
+                      : a.placement.rack_mount_form,
+              a.placement.rack_ip_rating,
+            ].filter(Boolean).join(' · ')}
+          />
+        )}
         <ReadonlyField label={zh ? '设备高度(U)' : 'Height (U)'} value={a.u_height != null ? String(a.u_height) : '—'} />
         <ReadonlyField label={zh ? '计划起始U' : 'Planned start U'} value={a.planned_start_u != null ? String(a.planned_start_u) : '—'} />
         <ReadonlyField label={zh ? '机位备注' : 'Loc. note'} value={a.rack_unit || '—'} />
@@ -205,6 +247,9 @@ export function normalizeAssetApiRow(row: Record<string, unknown>): AssetRecord 
     site_code: s('site_code'),
     rack: s('rack'),
     rack_unit: s('rack_unit'),
+    placement: row['placement'] && typeof row['placement'] === 'object'
+      ? (row['placement'] as AssetRecord['placement'])
+      : null,
     u_height: n('u_height'),
     planned_start_u: ni('planned_start_u') as number | null | undefined,
     management_ip: s('management_ip'),
@@ -230,6 +275,10 @@ export function normalizeAssetApiRow(row: Record<string, unknown>): AssetRecord 
     device_category: s('device_category'),
     power_watts: row['power_watts'] != null ? String(row['power_watts']) : '',
     chassis_members: normalizeAssetChassisMembers(row['chassis_members']),
+    stack_members: normalizeAssetStackMembers(row['stack_members']),
+    stack_member_count: n('stack_member_count'),
+    placed_member_count: n('placed_member_count'),
+    unplaced_member_count: n('unplaced_member_count'),
     serial_number_source: s('serial_number_source'),
   };
 }

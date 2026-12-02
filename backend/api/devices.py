@@ -39,6 +39,7 @@ from services.librenms_mib_service import (
     MIBS_DIR,
 )
 from services.librenms_rule_service import sync_rules_from_repository
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.snmp_vendor_registry import ASSET_NETWORK_VENDORS, ASSET_SECURITY_VENDORS
 from services.snmp_preset_service import (
     seed_builtin_mibs,
@@ -3330,7 +3331,7 @@ async def test_snmp_system_lldp(payload: dict = Body(...), user=require_role("Op
             try:
                 value = await asyncio.wait_for(
                     _snmp_get_versioned(host, transport_credentials, oid, port, version),
-                    timeout=3.5,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 )
                 return name, str(value).strip() if value is not None and str(value).strip() else None
             except Exception:
@@ -3362,10 +3363,10 @@ async def test_snmp_system_lldp(payload: dict = Body(...), user=require_role("Op
                     transport_credentials,
                     port=port,
                     version=version,
-                    timeout=30.0,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                     max_rows=None,
                 ),
-                timeout=35.0,
+                timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
             )
             neighbors = [dict(item) for item in neighbor_result if isinstance(item, Mapping)]
             lldp_status = str(getattr(neighbor_result, "collection_status", "success") or "success")

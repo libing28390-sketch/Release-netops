@@ -1,6 +1,7 @@
 import React, { useState, useEffect, memo } from 'react';
 import { AlertTriangle, Network, ExternalLink, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
 import { RackDeviceVM } from '../types';
+import { formatStackMemberBadge } from '../adapters/rackViewModel';
 import {
   loadDeviceTelemetry,
   portProfileToTelemetryResult,
@@ -108,6 +109,9 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({
     unknown: zh ? '无遥测' : 'Unknown'
   }[device.healthStatus];
 
+  const stackBadge = formatStackMemberBadge(device.stackMemberNumber, device.stackMemberRole);
+  const memberSn = device.stackMemberSn || device.serialNumber;
+
   const hasKnownUPlacement = device.mountKind === 'u_mount' && device.startKnown !== false && device.heightKnown !== false;
   const uRange = device.mountKind === 'u_mount'
     ? (hasKnownUPlacement
@@ -139,6 +143,11 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({
         >
           {device.name}
         </button>
+        {stackBadge && (
+          <span className="rounded border border-indigo-400/50 bg-indigo-500/25 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-indigo-200">
+            {stackBadge}
+          </span>
+        )}
         <span className="text-[10px] text-slate-400">{uRange}</span>
         {interfaces.length > 0 && (
           <span className="font-mono text-[10px] text-emerald-400 font-semibold">{upCount}/{interfaces.length} UP</span>
@@ -172,6 +181,11 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({
       <div className="flex items-center justify-between gap-2 mb-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="font-bold text-sm text-white truncate">{device.name}</span>
+          {stackBadge && (
+            <span className="shrink-0 rounded border border-indigo-400/50 bg-indigo-500/25 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-indigo-200">
+              {stackBadge}
+            </span>
+          )}
           <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold uppercase bg-slate-800/90 text-slate-300 border border-slate-700">
             {device.role}
           </span>
@@ -198,10 +212,22 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({
       </div>
 
       {/* Model & placement */}
-      <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+      <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
         <span className="truncate">{device.vendor} {device.model || 'Device'}</span>
         <span className="text-slate-300 font-semibold">{uRange}{hasKnownUPlacement ? ` (${device.heightU}U)` : ''}</span>
       </div>
+
+      {/* Physical member SN & shared management IP */}
+      {(stackBadge || memberSn || device.networkIp) && (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-md border border-slate-800 bg-slate-900/80 px-2 py-1 text-[10px] font-mono text-slate-300">
+          {memberSn && <span className="truncate">SN: {memberSn}</span>}
+          {device.networkIp && (
+            <span className="shrink-0 text-cyan-300">
+              {zh ? (stackBadge ? '共享 IP' : 'IP') : (stackBadge ? 'Shared IP' : 'IP')}: {device.networkIp}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Embedded Real SNMP Port Matrix */}
       <div className="p-2.5 rounded-lg bg-slate-900/95 border border-slate-800 mb-2">

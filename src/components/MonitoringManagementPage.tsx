@@ -357,7 +357,7 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
   const [selectedModule, setSelectedModule] = useState('');
   const [selectedCollector, setSelectedCollector] = useState('');
   const [moduleForm, setModuleForm] = useState({ module_key: '', display_name: '', vendor: 'generic', cli_platform: 'generic', metric_group: 'interface', walk_fingerprint: '' });
-  const [variantForm, setVariantForm] = useState({ variant_key: '', display_name: '', max_repetitions: '25', request_timeout_ms: '3000', scrape_timeout_ms: '20000', oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' });
+  const [variantForm, setVariantForm] = useState({ variant_key: '', display_name: '', max_repetitions: '25', request_timeout_ms: '45000', scrape_timeout_ms: '45000', oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' });
   const [collectorForm, setCollectorForm] = useState({ name: '', code: '', site_id: '', collector_type: 'LOCAL' });
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [planEditorOpen, setPlanEditorOpen] = useState(false);
@@ -484,12 +484,12 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
       variant_key: variantForm.variant_key,
       display_name: variantForm.display_name,
       max_repetitions: Number(variantForm.max_repetitions) || 25,
-      request_timeout_ms: Number(variantForm.request_timeout_ms) || 3000,
-      scrape_timeout_ms: Number(variantForm.scrape_timeout_ms) || 20000,
+      request_timeout_ms: Number(variantForm.request_timeout_ms) || 45000,
+      scrape_timeout_ms: Number(variantForm.scrape_timeout_ms) || 45000,
       oid_config: JSON.parse(variantForm.oid_config || '{}'),
       status: 'DRAFT',
       enabled: true,
-    })) setVariantForm({ variant_key: '', display_name: '', max_repetitions: '25', request_timeout_ms: '3000', scrape_timeout_ms: '20000', oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' });
+    })) setVariantForm({ variant_key: '', display_name: '', max_repetitions: '25', request_timeout_ms: '45000', scrape_timeout_ms: '45000', oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' });
   };
 
   const createCollector = async (event: React.FormEvent) => {
@@ -515,7 +515,7 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
       variant: String(entry.variant || entry.variant_key || ''),
       enabled: entry.enabled !== false,
       interval: String(entry.interval || '60s'),
-      scrape_timeout: String(entry.scrape_timeout || '20s'),
+      scrape_timeout: String(entry.scrape_timeout || '45s'),
       vendor: entry.vendor as string | string[] | undefined,
       platform: entry.platform as string | string[] | undefined,
     })) : []);
@@ -656,7 +656,7 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
     const moduleRow = modules.find(item => item.module_key === moduleKey || item.id === moduleKey);
     return variants.filter(item => !moduleRow || item.module_id === moduleRow.id);
   };
-  const addPlanModule = () => setPlanModuleEntries(previous => [...previous, { module: '', variant: '', enabled: true, interval: '60s', scrape_timeout: '20s' }]);
+  const addPlanModule = () => setPlanModuleEntries(previous => [...previous, { module: '', variant: '', enabled: true, interval: '60s', scrape_timeout: '45s' }]);
   const updatePlanModule = (index: number, patchValue: Partial<PlanModuleEntry>) => setPlanModuleEntries(previous => previous.map((entry, entryIndex) => entryIndex === index ? { ...entry, ...patchValue } : entry));
   const removePlanModule = (index: number) => setPlanModuleEntries(previous => previous.filter((_, entryIndex) => entryIndex !== index));
   const serializeTargetScope = () => {
@@ -918,7 +918,7 @@ type CollectorOperationKind = 'compile' | 'publish';
 type CollectorNotice = { tone: 'loading' | 'success' | 'warning' | 'error'; message: string };
 
 const MODULE_FORM_DEFAULT = { module_key: '', display_name: '', vendor: 'generic', cli_platform: 'generic', feature_domain: '', metric_group: 'interface', walk_fingerprint: '', description: '', enabled: true };
-const VARIANT_FORM_DEFAULT = { variant_key: '', display_name: '', max_repetitions: '25', retries: '2', request_timeout_ms: '3000', scrape_timeout_ms: '20000', supported_platforms: '', supported_models: '', supported_version_scope: '', status: 'DRAFT', enabled: true, oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' };
+const VARIANT_FORM_DEFAULT = { variant_key: '', display_name: '', max_repetitions: '25', retries: '2', request_timeout_ms: '45000', scrape_timeout_ms: '45000', supported_platforms: '', supported_models: '', supported_version_scope: '', status: 'DRAFT', enabled: true, oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' };
 
 interface ModuleCatalogSectionProps {
   zh: boolean;
@@ -970,7 +970,7 @@ const ModuleCatalogSection: React.FC<ModuleCatalogSectionProps> = ({ zh, modules
   const openEdit = (module: ModuleRow) => { setEditingId(module.id); setModuleForm({ ...MODULE_FORM_DEFAULT, ...module, module_key: module.module_key || '', display_name: module.display_name || '', enabled: enabled(module.enabled) }); setVariantEditorOpen(false); setVariantManagerOpen(false); setEditorOpen(true); };
   const openDetail = (module: ModuleRow) => { setSelectedId(module.id); setDetailOpen(true); };
   const closeEditor = () => { setEditorOpen(false); setEditingId(null); setVariantEditorOpen(false); };
-  const openVariantManager = (module: ModuleRow, variant?: VariantRow) => { setEditorOpen(false); setDetailOpen(false); setEditingId(null); setSelectedId(module.id); setVariantEditingId(null); setVariantForm({ ...VARIANT_FORM_DEFAULT }); setVariantValidation({ state: 'idle', message: '' }); setVariantEditorOpen(false); setVariantManagerOpen(true); if (variant) { setVariantEditingId(variant.id); setVariantForm({ ...VARIANT_FORM_DEFAULT, variant_key: variant.variant_key || '', display_name: variant.display_name || '', max_repetitions: String(variant.max_repetitions ?? 25), retries: String(variant.retries ?? 2), request_timeout_ms: String(variant.request_timeout_ms ?? 3000), scrape_timeout_ms: String(variant.scrape_timeout_ms ?? 20000), supported_platforms: (variant.supported_platforms || []).join(', '), supported_models: (variant.supported_models || []).join(', '), supported_version_scope: (variant.supported_version_scope || []).join(', '), status: String(variant.status || 'DRAFT'), enabled: enabled(variant.enabled), oid_config: JSON.stringify(variantOidConfig(variant), null, 2) }); setVariantEditorOpen(true); } };
+  const openVariantManager = (module: ModuleRow, variant?: VariantRow) => { setEditorOpen(false); setDetailOpen(false); setEditingId(null); setSelectedId(module.id); setVariantEditingId(null); setVariantForm({ ...VARIANT_FORM_DEFAULT }); setVariantValidation({ state: 'idle', message: '' }); setVariantEditorOpen(false); setVariantManagerOpen(true); if (variant) { setVariantEditingId(variant.id); setVariantForm({ ...VARIANT_FORM_DEFAULT, variant_key: variant.variant_key || '', display_name: variant.display_name || '', max_repetitions: String(variant.max_repetitions ?? 25), retries: String(variant.retries ?? 2), request_timeout_ms: String(variant.request_timeout_ms ?? 45000), scrape_timeout_ms: String(variant.scrape_timeout_ms ?? 45000), supported_platforms: (variant.supported_platforms || []).join(', '), supported_models: (variant.supported_models || []).join(', '), supported_version_scope: (variant.supported_version_scope || []).join(', '), status: String(variant.status || 'DRAFT'), enabled: enabled(variant.enabled), oid_config: JSON.stringify(variantOidConfig(variant), null, 2) }); setVariantEditorOpen(true); } };
   const closeVariantManager = () => { setVariantManagerOpen(false); setSelectedId(null); setVariantEditingId(null); setVariantEditorOpen(false); setVariantValidation({ state: 'idle', message: '' }); };
   useEscapeClose(editorOpen, closeEditor);
   useEscapeClose(detailOpen, () => setDetailOpen(false));
@@ -985,7 +985,7 @@ const ModuleCatalogSection: React.FC<ModuleCatalogSectionProps> = ({ zh, modules
     if (await runAction(`/api/monitoring/modules/${module.id}`, 'DELETE')) { setDetailOpen(false); closeEditor(); }
   };
   const openCreateVariant = () => { setVariantEditingId(null); setVariantForm({ ...VARIANT_FORM_DEFAULT }); setVariantValidation({ state: 'idle', message: '' }); setVariantEditorOpen(true); };
-  const openEditVariant = (variant: VariantRow) => { setVariantEditingId(variant.id); setVariantForm({ ...VARIANT_FORM_DEFAULT, variant_key: variant.variant_key || '', display_name: variant.display_name || '', max_repetitions: String(variant.max_repetitions ?? 25), retries: String(variant.retries ?? 2), request_timeout_ms: String(variant.request_timeout_ms ?? 3000), scrape_timeout_ms: String(variant.scrape_timeout_ms ?? 20000), supported_platforms: (variant.supported_platforms || []).join(', '), supported_models: (variant.supported_models || []).join(', '), supported_version_scope: (variant.supported_version_scope || []).join(', '), status: String(variant.status || 'DRAFT'), enabled: enabled(variant.enabled), oid_config: JSON.stringify(variantOidConfig(variant), null, 2) }); setVariantValidation({ state: 'idle', message: '' }); setVariantEditorOpen(true); };
+  const openEditVariant = (variant: VariantRow) => { setVariantEditingId(variant.id); setVariantForm({ ...VARIANT_FORM_DEFAULT, variant_key: variant.variant_key || '', display_name: variant.display_name || '', max_repetitions: String(variant.max_repetitions ?? 25), retries: String(variant.retries ?? 2), request_timeout_ms: String(variant.request_timeout_ms ?? 45000), scrape_timeout_ms: String(variant.scrape_timeout_ms ?? 45000), supported_platforms: (variant.supported_platforms || []).join(', '), supported_models: (variant.supported_models || []).join(', '), supported_version_scope: (variant.supported_version_scope || []).join(', '), status: String(variant.status || 'DRAFT'), enabled: enabled(variant.enabled), oid_config: JSON.stringify(variantOidConfig(variant), null, 2) }); setVariantValidation({ state: 'idle', message: '' }); setVariantEditorOpen(true); };
   const validateVariantJson = () => {
     const result = parseVariantOidConfig(variantForm.oid_config, zh);
     setVariantValidation({ state: result.state, message: result.message });
@@ -1042,7 +1042,7 @@ const ModuleCatalogSection: React.FC<ModuleCatalogSectionProps> = ({ zh, modules
       return false;
     }
     const oidConfig = validation.config;
-    const body = { module_id: moduleId, variant_key: variantForm.variant_key, display_name: variantForm.display_name, max_repetitions: Number(variantForm.max_repetitions) || 25, retries: Number(variantForm.retries) || 0, request_timeout_ms: Number(variantForm.request_timeout_ms) || 3000, scrape_timeout_ms: Number(variantForm.scrape_timeout_ms) || 20000, supported_platforms: variantForm.supported_platforms.split(/[;,\n]/).map(value => value.trim()).filter(Boolean), supported_models: variantForm.supported_models.split(/[;,\n]/).map(value => value.trim()).filter(Boolean), supported_version_scope: variantForm.supported_version_scope.split(/[;,\n]/).map(value => value.trim()).filter(Boolean), oid_config: oidConfig, status: variantForm.status, enabled: variantForm.enabled };
+    const body = { module_id: moduleId, variant_key: variantForm.variant_key, display_name: variantForm.display_name, max_repetitions: Number(variantForm.max_repetitions) || 25, retries: Number(variantForm.retries) || 0, request_timeout_ms: Number(variantForm.request_timeout_ms) || 45000, scrape_timeout_ms: Number(variantForm.scrape_timeout_ms) || 45000, supported_platforms: variantForm.supported_platforms.split(/[;,\n]/).map(value => value.trim()).filter(Boolean), supported_models: variantForm.supported_models.split(/[;,\n]/).map(value => value.trim()).filter(Boolean), supported_version_scope: variantForm.supported_version_scope.split(/[;,\n]/).map(value => value.trim()).filter(Boolean), oid_config: oidConfig, status: variantForm.status, enabled: variantForm.enabled };
     const path = variantEditingId ? `/api/monitoring/module-variants/${variantEditingId}` : '/api/monitoring/module-variants';
     if (await runAction(path, variantEditingId ? 'PATCH' : 'POST', variantEditingId ? { ...body, module_id: undefined } : body)) { setVariantEditorOpen(false); setVariantEditingId(null); return true; }
     return false;

@@ -6,11 +6,15 @@ export type LayoutItemType =
   | 'crac'
   | 'pdu'
   | 'ups'
+  | 'battery'
   | 'column'
   | 'door'
   | 'wall'
+  | 'fire'
+  | 'console'
   | 'hotspot'
-  | 'asset';
+  | 'asset'
+  | 'fiber_tray';
 
 export type MountSurface = 'floor' | 'wall' | 'pillar' | 'ceiling' | 'rack_mounted';
 
@@ -118,7 +122,10 @@ export const COLLIDABLE_ITEM_TYPES: ReadonlySet<LayoutItemType> = new Set([
   'crac',
   'pdu',
   'ups',
+  'battery',
   'column',
+  'fire',
+  'console',
   'asset',
 ]);
 
@@ -387,6 +394,151 @@ export function detectSpatialCollisions2D(
   return collisions;
 }
 
+export interface AutoPlacementCandidate {
+  item_type: LayoutItemType;
+  width_m: number;
+  depth_m: number;
+  height_m: number;
+  z_m: number;
+  rotation_deg?: number;
+  mount_surface?: MountSurface;
+}
+
+export interface AutoPlacementResult {
+  x_m: number;
+  y_m: number;
+  foundFreeSlot: boolean;
+}
+
+/**
+ * Find the next orderly, collision-free (x_m, y_m) position inside a 2D spatial plan.
+ * Pass 1 scans left-to-right, row-by-row with neat aisle spacing; Pass 2 falls back
+ * to a fine grid scan to utilize any remaining open pocket before reporting full.
+ */
+export function findCollisionFreePosition(
+  plan: Pick<SpatialPlan, 'width_m' | 'depth_m' | 'origin_x_m' | 'origin_y_m'> | null | undefined,
+  existingItems: readonly SpatialLayoutItem[],
+  candidate: AutoPlacementCandidate,
+  gridStepM = 0.25,
+): AutoPlacementResult {
+  const planW = plan && plan.width_m > 0 ? plan.width_m : 12;
+  const planD = plan && plan.depth_m > 0 ? plan.depth_m : 10;
+  const originX = plan && Number.isFinite(plan.origin_x_m) ? plan.origin_x_m : 0;
+  const originY = plan && Number.isFinite(plan.origin_y_m) ? plan.origin_y_m : 0;
+  const step = Number.isFinite(gridStepM) && gridStepM > 0 ? gridStepM : 0.25;
+
+  const w = Math.max(0.1, Number(candidate.width_m) || 0.6);
+  const d = Math.max(0.1, Number(candidate.depth_m) || 1.0);
+  const h = Math.max(0.05, Number(candidate.height_m) || 2.0);
+  const z = Number.isFinite(candidate.z_m) ? candidate.z_m : 0;
+  const rot = Number.isFinite(candidate.rotation_deg) ? Number(candidate.rotation_deg) : 0;
+
+  const padX = Math.min(0.6, Math.max(0.15, (planW - w) * 0.08));
+  const padY = Math.min(0.6, Math.max(0.15, (planD - d) * 0.08));
+  const minX = originX + w / 2 + padX;
+  const maxX = originX + planW - w / 2 - padX;
+  const minY = originY + d / 2 + padY;
+  const maxY = originY + planD - d / 2 - padY;
+
+  const safeCenterX = snapMetersToGrid(originX + planW / 2, step);
+  const safeCenterY = snapMetersToGrid(originY + planD / 2, step);
+  const isCollidable = COLLIDABLE_ITEM_TYPES.has(candidate.item_type);
+
+  const collidableExisting = isCollidable
+    ? existingItems
+        .filter((it) => COLLIDABLE_ITEM_TYPES.has(it.item_type))
+        .map((it) => ({
+          item: it,
+          aabb: getRotatedItemAabb2D(it),
+          obb: toOrientedBox2D(it),
+          zMin: it.z_m,
+          zMax: it.z_m + it.height_m,
+        }))
+    : [];
+
+  const sameTypeExisting = !isCollidable
+    ? existingItems.filter((it) => it.item_type === candidate.item_type)
+    : [];
+
+  const hasConflict = (x: number, y: number, extraGapM: number): boolean => {
+    if (!isCollidable) {
+      return sameTypeExisting.some(
+        (it) => Math.abs(it.x_m - x) < 0.35 && Math.abs(it.y_m - y) < 0.35,
+      );
+    }
+    const trial: SpatialLayoutItem = {
+      id: '__trial__',
+      item_type: candidate.item_type,
+      label: '__trial__',
+      x_m: x,
+      y_m: y,
+      z_m: z,
+      width_m: w + extraGapM,
+      depth_m: d + extraGapM,
+      height_m: h,
+      rotation_deg: rot,
+      mount_surface: candidate.mount_surface ?? 'floor',
+    };
+    const trialAabb = getRotatedItemAabb2D(trial);
+    const trialObb = toOrientedBox2D(trial);
+    const zMin = z;
+    const zMax = z + h;
+
+    for (const ex of collidableExisting) {
+      if (Math.min(zMax, ex.zMax) - Math.max(zMin, ex.zMin) <= 1e-6) continue;
+      if (
+        Math.min(trialAabb.maxX, ex.aabb.maxX) - Math.max(trialAabb.minX, ex.aabb.minX) <= 1e-6 ||
+        Math.min(trialAabb.maxY, ex.aabb.maxY) - Math.max(trialAabb.minY, ex.aabb.minY) <= 1e-6
+      ) {
+        continue;
+      }
+      if (obbOverlap2D(trialObb, ex.obb, 1e-6)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const clampInside = (val: number, lo: number, hi: number): number => {
+    if (lo > hi) return (lo + hi) / 2;
+    return Math.max(lo, Math.min(hi, val));
+  };
+
+  const scanGrid = (stepX: number, stepY: number, extraGapM: number): AutoPlacementResult | null => {
+    const startX = minX <= maxX ? minX : originX + planW / 2;
+    const endX = minX <= maxX ? maxX : originX + planW / 2;
+    const startY = minY <= maxY ? minY : originY + planD / 2;
+    const endY = minY <= maxY ? maxY : originY + planD / 2;
+
+    for (let y = startY; y <= endY + 1e-6; y += stepY) {
+      for (let x = startX; x <= endX + 1e-6; x += stepX) {
+        const sx = clampInside(snapMetersToGrid(x, step), originX + w / 2, originX + planW - w / 2);
+        const sy = clampInside(snapMetersToGrid(y, step), originY + d / 2, originY + planD - d / 2);
+        if (!hasConflict(sx, sy, extraGapM)) {
+          return { x_m: normalizeZero(sx), y_m: normalizeZero(sy), foundFreeSlot: true };
+        }
+      }
+    }
+    return null;
+  };
+
+  const snapUp = (v: number) => Math.max(step, Math.ceil(v / step) * step);
+  const isCabinet = candidate.item_type === 'rack' || candidate.item_type === 'odf';
+
+  // Pass 1: Orderly row-aligned placement (racks get clean 1.2m aisle spacing between rows)
+  const orderlyStepX = snapUp(isCabinet ? w + 0.25 : w + 0.35);
+  const orderlyStepY = snapUp(isCabinet ? d + 1.2 : d + 0.45);
+  const pass1 = scanGrid(orderlyStepX, orderlyStepY, isCollidable ? 0.08 : 0);
+  if (pass1) return pass1;
+
+  // Pass 2: Fine grid scan to find any remaining collision-free pocket
+  const fineStep = Math.max(0.25, step);
+  const pass2 = scanGrid(fineStep, fineStep, 0);
+  if (pass2) return pass2;
+
+  return { x_m: safeCenterX, y_m: safeCenterY, foundFreeSlot: false };
+}
+
 export interface Spatial3DOverrideRackPose {
   position: [number, number, number];
   facing: 1 | -1;
@@ -395,9 +547,11 @@ export interface Spatial3DOverrideRackPose {
   zBottomM: number;
 }
 
+export type SpatialFacilityKind = Exclude<LayoutItemType, 'rack'>;
+
 export interface Spatial3DOverrideEquipment {
   id: string;
-  kind: 'crac' | 'pdu' | 'ups' | 'column' | 'odf';
+  kind: SpatialFacilityKind;
   label: string;
   position: [number, number, number];
   width: number;
@@ -483,24 +637,16 @@ export function buildSpatial3DOverrides(layout: SpatialPlanLayout | null | undef
       continue;
     }
 
-    if (
-      item.item_type === 'crac' ||
-      item.item_type === 'pdu' ||
-      item.item_type === 'ups' ||
-      item.item_type === 'column' ||
-      item.item_type === 'odf'
-    ) {
-      equipmentItems.push({
-        id: item.id,
-        kind: item.item_type,
-        label: item.label,
-        position: [centeredX, normalizeZero(item.z_m), centeredZ],
-        width: pose.width_m,
-        depth: pose.depth_m,
-        height: pose.height_m,
-        rotationY: pose.rotation_y_rad,
-      });
-    }
+    equipmentItems.push({
+      id: item.id,
+      kind: item.item_type,
+      label: item.label,
+      position: [centeredX, normalizeZero(item.z_m), centeredZ],
+      width: pose.width_m,
+      depth: pose.depth_m,
+      height: pose.height_m,
+      rotationY: pose.rotation_y_rad,
+    });
   }
 
   return { rackPosById, unboundRackItems, equipmentItems, planWidthM, planDepthM, planName };

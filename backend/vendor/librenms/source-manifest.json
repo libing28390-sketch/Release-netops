@@ -21617,6 +21617,17 @@
         "mibs/comware/HH3C-ENTITY-EXT-MIB",
         "mibs/comware/HH3C-TRANSCEIVER-INFO-MIB"
       ]
+    },
+    {
+      "os_key": "vrp",
+      "source_path": "LibreNMS/OS/Vrp.php",
+      "adapter_source_files": [
+        "LibreNMS/OS/Vrp.php"
+      ],
+      "mib_source_files": [
+        "mibs/ENTITY-MIB",
+        "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB"
+      ]
     }
   ],
   "upstream_license": {

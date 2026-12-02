@@ -13,7 +13,10 @@ from services.hostname_sync_service import (
     schedule_monitoring_target_sync_if_hostname_changed,
     sync_device_hostname_metadata,
 )
-from services.snmp_collection_policy_service import is_snmp_collection_enabled
+from services.snmp_collection_policy_service import (
+    SNMP_COLLECTION_TIMEOUT_SECONDS,
+    is_snmp_collection_enabled,
+)
 
 
 SYS_NAME_OID = "1.3.6.1.2.1.1.5.0"
@@ -258,7 +261,7 @@ async def refresh_topology_hostname(
             community,
             SYS_NAME_OID,
             port=port,
-            timeout=3,
+            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
             version=version,
         )
     except Exception:

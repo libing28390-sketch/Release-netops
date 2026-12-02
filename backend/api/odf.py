@@ -57,6 +57,7 @@ class OdfFrameUpdate(BaseModel):
 
 class OdfTrayUpdate(BaseModel):
     label: Optional[str] = Field(default=None, max_length=160)
+    port_count: Optional[int] = Field(default=None, ge=1, le=96)
     fiber_mode: Optional[str] = Field(default=None, max_length=24)
     connector_type: Optional[str] = Field(default=None, max_length=24)
     status: Optional[str] = Field(default=None, max_length=24)
@@ -65,6 +66,10 @@ class OdfTrayUpdate(BaseModel):
 
 class OdfPortUpsert(BaseModel):
     status: str = Field(default='occupied', max_length=24)
+    allocation_state: Optional[str] = Field(default=None, max_length=24)
+    fault_flag: Optional[bool] = None
+    fault_reason: Optional[str] = Field(default=None, max_length=500)
+    signal_status: Optional[str] = Field(default=None, max_length=24)
     fiber_type: str = Field(default='', max_length=24)
     connector_type: str = Field(default='', max_length=24)
     a_device_id: str = Field(default='', max_length=64)
@@ -83,6 +88,12 @@ class OdfPortUpsert(BaseModel):
     attenuation_db: Optional[float] = None
     remarks: str = Field(default='', max_length=1000)
     pair_next: bool = False
+    allow_overwrite: bool = True
+
+
+class OdfPortFaultPatch(BaseModel):
+    fault_flag: bool
+    fault_reason: str = Field(default='', max_length=500)
 
 
 def _enforce_frame_scope(user, frame: dict, action: str, *, conn=None) -> None:
@@ -161,6 +172,39 @@ def api_trace_odf(
         conn.close()
 
 
+@router.get("/odf/path-trace")
+def api_trace_odf_optical_path(
+    frame_id: str = Query(..., min_length=1, max_length=64),
+    port_code: str = Query('', max_length=48),
+    tray_no: Optional[int] = Query(None, ge=1, le=24),
+    port_no: Optional[int] = Query(None, ge=1, le=96),
+    direction: str = Query('both', max_length=16),
+    max_hops: int = Query(16, ge=1, le=64),
+    user=require_role("Viewer"),
+):
+    conn = get_db_connection()
+    try:
+        odf_service.ensure_odf_tables(conn)
+        frame = odf_service.get_odf_frame(conn, frame_id)
+        _enforce_frame_scope(user, frame, "view")
+        result = odf_service.trace_optical_path(
+            conn,
+            frame_id=frame_id,
+            port_code=port_code,
+            tray_no=tray_no,
+            port_no=port_no,
+            direction=direction,
+            max_hops=max_hops,
+        )
+        return {"success": True, "data": result, "message": ""}
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise _odf_http_exception(exc) from exc
+    finally:
+        conn.close()
+
+
 @router.get("/odf/lookup/devices")
 def api_lookup_odf_devices(
     q: str = Query('', max_length=120),
@@ -205,6 +249,11 @@ def api_lookup_odf_device_interfaces(device_id: str, user=require_role("Viewer")
 
 
 def _odf_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPException:
+    if isinstance(exc, odf_service.OdfServiceError):
+        return HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message, "details": exc.details},
+        )
     if isinstance(exc, rack_placement_service.RackPlacementError):
         return HTTPException(
             status_code=exc.status_code,
@@ -338,8 +387,10 @@ def api_delete_odf_frame(
         odf_service.delete_odf_frame(conn, frame_id, force=force)
         invalidate_read_cache("odf_page")
         return {"success": True, "data": None, "message": "ODF frame deleted"}
+    except HTTPException:
+        raise
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _odf_http_exception(exc, default_status=409) from exc
     finally:
         conn.close()
 
@@ -357,8 +408,10 @@ def api_update_odf_tray(tray_id: str, body: OdfTrayUpdate, user=require_role("Op
         tray = odf_service.update_odf_tray(conn, tray_id, **body.model_dump(exclude_unset=True))
         invalidate_read_cache("odf_page")
         return {"success": True, "data": tray, "message": "ODF tray updated"}
+    except HTTPException:
+        raise
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _odf_http_exception(exc, default_status=400) from exc
     finally:
         conn.close()
 
@@ -387,7 +440,42 @@ def api_upsert_odf_port(
         )
         invalidate_read_cache("odf_page")
         return {"success": True, "data": saved, "message": "ODF port updated"}
+    except HTTPException:
+        raise
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _odf_http_exception(exc, default_status=400) from exc
+    finally:
+        conn.close()
+
+
+@router.patch("/odf/frames/{frame_id}/ports/{tray_no}/{port_no}/fault")
+def api_patch_odf_port_fault(
+    frame_id: str,
+    tray_no: int,
+    port_no: int,
+    body: OdfPortFaultPatch,
+    user=require_role("Operator"),
+):
+    conn = get_db_connection()
+    try:
+        odf_service.ensure_odf_tables(conn)
+        existing = odf_service.get_odf_frame(conn, frame_id)
+        _enforce_frame_scope(user, existing, "update")
+        actor = str(user.get('username') or user.get('user_id') or 'operator') if isinstance(user, dict) else 'operator'
+        saved = odf_service.set_odf_port_fault(
+            conn,
+            frame_id=frame_id,
+            tray_no=tray_no,
+            port_no=port_no,
+            fault_flag=body.fault_flag,
+            fault_reason=body.fault_reason,
+            updated_by=actor,
+        )
+        invalidate_read_cache("odf_page")
+        return {"success": True, "data": saved, "message": "ODF port fault updated"}
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise _odf_http_exception(exc, default_status=400) from exc
     finally:
         conn.close()

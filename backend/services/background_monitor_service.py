@@ -29,7 +29,7 @@ from services.network_access_limiter import get_network_access_limiter
 from services.collection_status_service import record_collection_result
 from services.vault_service import resolve_collector_credentials
 from services.collection_plan_service import should_collect
-from services.snmp_collection_policy_service import is_snmp_collection_enabled
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS, is_snmp_collection_enabled
 from services import tag_service
 from services.alert_control_service import (
     AlertState,
@@ -79,27 +79,14 @@ def _db_quick(sql, params=(), fetch=False, fetchall=False, connection=None):
 
 
 def _persist_snmp_device_info(device_id: str, updates: Mapping[str, Any]) -> None:
-    """Persist polled system fields without letting stale sysDescr erase a chassis model."""
+    """Persist polled system fields without deriving hardware model from sysDescr."""
     values = dict(updates or {})
-    observed_model = str(values.pop('model', '') or '').strip()
+    values.pop('model', None)
     if values:
         set_clause = ', '.join(f'{key} = ?' for key in values)
         _db_quick(
             f'UPDATE devices SET {set_clause} WHERE id = ?',
             (*values.values(), device_id),
-        )
-    if observed_model:
-        _db_quick(
-            """UPDATE devices
-                  SET model = COALESCE(
-                      (SELECT NULLIF(BTRIM(pa.model), '')
-                         FROM physical_assets pa
-                        WHERE pa.id = devices.asset_id),
-                      ?
-                  )
-                WHERE id = ?
-                  AND NULLIF(BTRIM(COALESCE(model, '')), '') IS NULL""",
-            (observed_model, device_id),
         )
 
 def _db_many(sql, rows):
@@ -2010,7 +1997,7 @@ async def _probe_device_reachability_snmp_first(
                         str(snmp_credentials.get('username') or ''),
                         SYS_UPTIME,
                         snmp_port,
-                        timeout=1.5,
+                        timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                         auth_password=str(snmp_credentials.get('auth_password') or ''),
                         auth_protocol=str(snmp_credentials.get('auth_protocol') or ''),
                         priv_password=str(snmp_credentials.get('priv_password') or ''),
@@ -2024,7 +2011,7 @@ async def _probe_device_reachability_snmp_first(
                         str(snmp_credentials.get('community') or ''),
                         SYS_UPTIME,
                         snmp_port,
-                        timeout=1.5,
+                        timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                         version=snmp_version,
                     )
                 if probe_value is not None:
@@ -2282,10 +2269,6 @@ async def _process_device_raw(device, cycle_tick: int):
                     updates['sys_name'] = dev_info['sys_name']
                 if dev_info.get('sys_descr'):
                     descr = dev_info['sys_descr']
-                    if not device['model']:
-                        first_line = descr.split('\r\n')[0].split('\n')[0].strip()
-                        if first_line:
-                            updates['model'] = first_line[:80]
                     if not device['version']:
                         ver_match = _re.search(r'[Vv]ersion\s+([\w\.\(\)\-/]+)', descr)
                         if ver_match:

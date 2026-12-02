@@ -8,6 +8,7 @@ import { getNormalizedRoleColor, uToY } from '../helpers';
 import PowerLed from './PowerLed';
 import DeviceIcon from './DeviceIcon';
 import { deviceRoleLabel } from '../../../domain/deviceLabels';
+import { formatStackMemberBadge } from '../adapters/rackViewModel';
 
 interface DraggableDeviceProps {
   device: RackDevice;
@@ -146,6 +147,8 @@ export const DraggableDevice: React.FC<DraggableDeviceProps> = ({
   const statusInfo = STATUS_LABEL[device.status] || { zh: device.status, en: device.status };
   const powerColor = device.status === 'active' ? '#4ade80' : device.status === 'planned' ? '#fbbf24' : '#ef4444';
   const portProfile = device.physical_port_profile;
+  const stackBadge = formatStackMemberBadge(device.stack_member_number, device.stack_member_role);
+  const memberSn = device.stack_member_sn || device.serial_number;
 
   const handleMouseEnter = () => {
     hoverTimer.current = setTimeout(() => setShowTooltip(true), 260);
@@ -200,10 +203,21 @@ export const DraggableDevice: React.FC<DraggableDeviceProps> = ({
           <DeviceIcon role={device.device_role} name={device.name} model={device.model} size={heightU >= 2 ? 13 : 11} />
         </span>
 
-        <div className="flex-1 min-w-0 flex items-baseline gap-1.5 overflow-hidden">
+        <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden">
           <span className={`font-bold truncate tracking-tight text-slate-100 ${heightU >= 2 ? 'text-[12px]' : 'text-[10.5px]'}`}>
             {device.name}
           </span>
+          {stackBadge && (
+            <span
+              className={`shrink-0 rounded border px-1 py-0.2 text-[8.5px] font-mono font-bold ${
+                device.stack_member_presence === 'offline'
+                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                  : 'border-indigo-400/50 bg-indigo-500/25 text-indigo-200'
+              }`}
+            >
+              {stackBadge}
+            </span>
+          )}
           {(device.vendor || device.model) && (
             <span className="text-[8.5px] font-mono text-slate-400 truncate hidden sm:inline">
               {device.model || device.vendor}
@@ -256,7 +270,26 @@ export const DraggableDevice: React.FC<DraggableDeviceProps> = ({
                   <span className="text-slate-400"> / {portProfile.total_ports} {zh ? '口' : 'ports'}</span>
                 </p>
               )}
-              {device.serial_number && <p>SN: <span className="font-mono text-[10px] text-slate-300">{device.serial_number}</span></p>}
+              {stackBadge && (
+                <p>
+                  {zh ? '堆叠成员' : 'Stack'}:{' '}
+                  <span className="rounded bg-indigo-500/25 px-1.5 py-0.2 font-mono font-semibold text-indigo-200">
+                    {stackBadge}
+                  </span>
+                  {device.stack_peer_count && device.stack_peer_count > 1 && (
+                    <span className="ml-1 text-slate-400">
+                      ({zh ? `共 ${device.stack_peer_count} 成员` : `${device.stack_peer_count} peers`})
+                    </span>
+                  )}
+                </p>
+              )}
+              {device.network_ip && (
+                <p>
+                  {zh ? (stackBadge ? '共享管理 IP' : '管理 IP') : (stackBadge ? 'Shared Mgmt IP' : 'Mgmt IP')}:{' '}
+                  <span className="font-mono text-[10px] text-cyan-300">{device.network_ip}</span>
+                </p>
+              )}
+              {memberSn && <p>SN: <span className="font-mono text-[10px] text-slate-300">{memberSn}</span></p>}
               <p className="flex items-center gap-1.5 pt-1 border-t border-slate-800 mt-1">
                 <span className="inline-block w-2 h-2 rounded-full flex-shrink-0" style={{ background: powerColor, boxShadow: device.status === 'active' ? `0 0 6px ${powerColor}` : 'none' }} />
                 <span style={{ color: powerColor }}>{zh ? statusInfo.zh : statusInfo.en}</span>

@@ -3,11 +3,16 @@ import {
   buildFlattenedLocationTree,
   buildUnifiedInfraTree,
   computeMaxContiguousFreeU,
+  evaluateTreeDropTarget,
   getDescendantIds,
+  getEligibleParentLocations,
+  getLocationHierarchyRule,
   isIndustrialRack,
   isRackAlerting,
+  resolveImportRackLocation,
   resolveNewRackScope,
   validateImportRackTypes,
+  validateLocationHierarchy,
   type SpatialLocationNode,
 } from './spatialTree';
 import type { RackLayout, RackSummary, RackType } from './types';
@@ -258,5 +263,148 @@ describe('spatialTree helpers', () => {
     expect(bad.valid).toBe(false);
     expect(bad.errors[0]).toContain('第 4 行');
     expect(bad.errors[0]).toContain('不存在型号X');
+  });
+
+  it('enforces strict Site -> Building -> Floor -> Room hierarchy rules and eligible parent filtering', () => {
+    const locs = [
+      makeLoc({ id: 'b1', name: '1号数据中心', location_type: 'building', parent_id: null }),
+      makeLoc({ id: 'b2', name: '4号楼', location_type: 'building', parent_id: null }),
+      makeLoc({ id: 'f1', name: '1楼', location_type: 'floor', parent_id: 'b1' }),
+      makeLoc({ id: 'f2', name: '2楼', location_type: 'floor', parent_id: null }),
+      makeLoc({ id: 'r1', name: 'A1机房', location_type: 'server_room', parent_id: 'f1' }),
+    ];
+
+    // Building sits at site root only; canonical plan_kind is campus
+    expect(getLocationHierarchyRule('building').planKind).toBe('campus');
+    expect(getEligibleParentLocations(locs, 'site-1', 'building')).toEqual([]);
+    expect(
+      validateLocationHierarchy({ locationType: 'building', parentId: 'f1', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(false);
+    expect(
+      validateLocationHierarchy({ locationType: 'building', parentId: '', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(true);
+
+    // Floor MUST select a building (never site root, never another floor)
+    expect(getEligibleParentLocations(locs, 'site-1', 'floor').map((l) => l.id)).toEqual(['b1', 'b2']);
+    expect(
+      validateLocationHierarchy({ locationType: 'floor', parentId: '', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(false);
+    expect(
+      validateLocationHierarchy({ locationType: 'floor', parentId: 'f1', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(false);
+    expect(
+      validateLocationHierarchy({ locationType: 'floor', parentId: 'b1', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(true);
+
+    // Server room MUST select a floor (never site root, never building directly); attached floors sorted first
+    expect(getEligibleParentLocations(locs, 'site-1', 'server_room').map((l) => l.id)).toEqual(['f1', 'f2']);
+    expect(
+      validateLocationHierarchy({ locationType: 'server_room', parentId: '', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(false);
+    expect(
+      validateLocationHierarchy({ locationType: 'server_room', parentId: 'b1', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(false);
+    expect(
+      validateLocationHierarchy({ locationType: 'server_room', parentId: 'f1', siteId: 'site-1', locations: locs }).valid,
+    ).toBe(true);
+  });
+
+  it('resolves imported rack Excel rows along Site -> Building -> Floor -> Room and rejects wrong levels', () => {
+    const locs = [
+      makeLoc({ id: 'b1', name: '1号数据中心', location_type: 'building', parent_id: null }),
+      makeLoc({ id: 'b2', name: '4号楼', location_type: 'building', parent_id: null }),
+      makeLoc({ id: 'f1', name: '1楼', location_type: 'floor', parent_id: 'b1' }),
+      makeLoc({ id: 'f2', name: '1楼', location_type: 'floor', parent_id: 'b2' }),
+      makeLoc({ id: 'r1', name: 'A1机房', location_type: 'server_room', parent_id: 'f1' }),
+      makeLoc({ id: 'r2', name: 'A1机房', location_type: 'server_room', parent_id: 'f2' }),
+    ];
+
+    // Disambiguates identical floor/room names across two buildings
+    const resB2 = resolveImportRackLocation({
+      excelRow: 2,
+      siteId: 'site-1',
+      buildingName: '4号楼',
+      floorName: '1楼',
+      roomName: 'A1机房',
+      locations: locs,
+    });
+    expect(resB2.valid).toBe(true);
+    expect(resB2.locationId).toBe('r2');
+
+    // Rejects putting a building or floor directly into room column
+    const wrongLevel = resolveImportRackLocation({
+      excelRow: 3,
+      siteId: 'site-1',
+      roomName: '1号数据中心',
+      locations: locs,
+    });
+    expect(wrongLevel.valid).toBe(false);
+    expect(wrongLevel.error).toContain('第 3 行');
+
+    // Rejects missing floor under building
+    const missingFloor = resolveImportRackLocation({
+      excelRow: 4,
+      siteId: 'site-1',
+      buildingName: '4号楼',
+      floorName: '9楼',
+      roomName: 'A1机房',
+      locations: locs,
+    });
+    expect(missingFloor.valid).toBe(false);
+    expect(missingFloor.error).toContain('第 4 行');
+  });
+
+  it('evaluates tree drag-and-drop relocation targets across sites strictly by hierarchy', () => {
+    const locs = [
+      makeLoc({ id: 'b1', site_id: 'site-1', name: '1号楼', location_type: 'building', parent_id: null }),
+      makeLoc({ id: 'f1', site_id: 'site-1', name: '1楼', location_type: 'floor', parent_id: 'b1' }),
+      makeLoc({ id: 'r1', site_id: 'site-1', name: 'A1机房', location_type: 'server_room', parent_id: 'f1' }),
+      makeLoc({ id: 'b2', site_id: 'site-2', name: '2号楼', location_type: 'building', parent_id: null }),
+      makeLoc({ id: 'f2', site_id: 'site-2', name: '1楼', location_type: 'floor', parent_id: 'b2' }),
+      makeLoc({ id: 'r2', site_id: 'site-2', name: 'B1机房', location_type: 'server_room', parent_id: 'f2' }),
+    ];
+
+    // Building -> another Site: allowed (cross-site)
+    expect(
+      evaluateTreeDropTarget(
+        { kind: 'location', id: 'b1', siteId: 'site-1', locationType: 'building', parentId: null, name: '1号楼' },
+        { kind: 'site', siteId: 'site-2', name: 'WH-DC-02' },
+        locs,
+      ),
+    ).toMatchObject({ allowed: true, isCrossSite: true, targetSiteId: 'site-2', targetParentId: null });
+
+    // Building -> a Floor: denied
+    expect(
+      evaluateTreeDropTarget(
+        { kind: 'location', id: 'b1', siteId: 'site-1', locationType: 'building', parentId: null, name: '1号楼' },
+        { kind: 'location', siteId: 'site-2', locationId: 'f2', locationType: 'floor', name: '1楼' },
+        locs,
+      ).allowed,
+    ).toBe(false);
+
+    // Floor -> Building in another site: allowed (cross-site)
+    expect(
+      evaluateTreeDropTarget(
+        { kind: 'location', id: 'f1', siteId: 'site-1', locationType: 'floor', parentId: 'b1', name: '1楼' },
+        { kind: 'location', siteId: 'site-2', locationId: 'b2', locationType: 'building', name: '2号楼' },
+        locs,
+      ),
+    ).toMatchObject({ allowed: true, isCrossSite: true, targetSiteId: 'site-2', targetParentId: 'b2' });
+
+    // Rack -> Room in another site: allowed; Rack -> Building: denied
+    expect(
+      evaluateTreeDropTarget(
+        { kind: 'rack', id: 'rk-1', siteId: 'site-1', locationId: 'r1', name: 'J-01' },
+        { kind: 'location', siteId: 'site-2', locationId: 'r2', locationType: 'server_room', name: 'B1机房' },
+        locs,
+      ),
+    ).toMatchObject({ allowed: true, isCrossSite: true, targetSiteId: 'site-2', targetParentId: 'r2' });
+    expect(
+      evaluateTreeDropTarget(
+        { kind: 'rack', id: 'rk-1', siteId: 'site-1', locationId: 'r1', name: 'J-01' },
+        { kind: 'location', siteId: 'site-2', locationId: 'b2', locationType: 'building', name: '2号楼' },
+        locs,
+      ).allowed,
+    ).toBe(false);
   });
 });

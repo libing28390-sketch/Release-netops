@@ -11,6 +11,7 @@ import DroppableSlot from './DroppableSlot';
 import DraggableDevice, { Device2DMiniFaceplate } from './DraggableDevice';
 import PowerLed from './PowerLed';
 import DeviceIcon from './DeviceIcon';
+import { formatStackMemberBadge } from '../adapters/rackViewModel';
 
 interface RackElevationProps {
   layout: RackLayout;
@@ -569,6 +570,11 @@ export const RackElevation: React.FC<RackElevationProps> = ({
                                 <DeviceIcon role={d.device_role} name={d.name} model={d.model} size={heightU >= 2 ? 13 : 11} />
                               </span>
                               <span className={`font-bold truncate ${heightU >= 2 ? 'text-[12px]' : 'text-[10.5px]'}`}>{d.name}</span>
+                              {formatStackMemberBadge(d.stack_member_number, d.stack_member_role) && (
+                                <span className="shrink-0 rounded border border-indigo-400/50 bg-indigo-500/25 px-1 py-0.2 text-[8.5px] font-mono font-bold text-indigo-200">
+                                  {formatStackMemberBadge(d.stack_member_number, d.stack_member_role)}
+                                </span>
+                              )}
                               {d.model && <span className="text-[8.5px] font-mono text-slate-400 truncate hidden sm:inline">{d.model}</span>}
                               <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
                                 <Device2DMiniFaceplate device={d} viewSide={viewSide} heightU={heightU} />
@@ -630,6 +636,11 @@ export const RackElevation: React.FC<RackElevationProps> = ({
                     title={device.location_note || detail}
                   >
                     <span className="truncate font-medium">{device.name}</span>
+                    {formatStackMemberBadge(device.stack_member_number, device.stack_member_role) && (
+                      <span className="shrink-0 rounded bg-indigo-500/15 px-1 font-mono text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                        {formatStackMemberBadge(device.stack_member_number, device.stack_member_role)}
+                      </span>
+                    )}
                     <span className="shrink-0 text-[9px] text-amber-500">{detail}</span>
                   </button>
                 );

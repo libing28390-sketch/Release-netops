@@ -97,25 +97,22 @@ def _select_import_model(
     current_asset_model: str,
     current_device_model: str,
     chassis_model: str,
-    sysdescr_model: str,
-    observed_sysdescr_model: str,
+    observed_sysdescr_model: str = "",
     vendor: str = "",
 ) -> str:
-    """Prefer operator/asset identity and ENTITY chassis data over stale sysDescr values."""
+    """Keep operator-entered models and use a confirmed SNMP chassis model when blank."""
     declared = normalize_model_name(vendor, declared_model)
     asset_model = normalize_model_name(vendor, current_asset_model)
     device_model = normalize_model_name(vendor, current_device_model)
     chassis = normalize_model_name(vendor, chassis_model)
-    sysdescr = normalize_model_name(vendor, sysdescr_model)
-    observed_descr = normalize_model_name(vendor, observed_sysdescr_model)
-    low_confidence = {value.casefold() for value in (sysdescr, observed_descr) if value}
+    legacy_description = normalize_model_name(vendor, observed_sysdescr_model).casefold()
 
     if declared:
         return declared
     for candidate in (asset_model, device_model):
-        if candidate and candidate.casefold() not in low_confidence:
+        if candidate and (not chassis or candidate.casefold() != legacy_description):
             return candidate
-    return chassis or sysdescr or asset_model or device_model
+    return chassis
 
 
 def _resolve_probe_settings(
@@ -193,6 +190,7 @@ def _resolve_probe_settings(
 
 async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]:
     from services import snmp_service
+    from services.snmp_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 
     if str(settings.get("version") or "") == "3":
         getter = lambda oid: snmp_service._snmp_get_v3(
@@ -200,7 +198,7 @@ async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]
             str(settings.get("username") or ""),
             oid,
             int(settings.get("port") or 161),
-            timeout=3,
+            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
             auth_password=str(settings.get("auth_password") or ""),
             auth_protocol=str(settings.get("auth_method") or ""),
             priv_password=str(settings.get("priv_password") or ""),
@@ -214,7 +212,7 @@ async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]
             str(settings.get("community") or ""),
             oid,
             int(settings.get("port") or 161),
-            timeout=3,
+            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
         )
     fields = tuple(IDENTITY_OIDS.items())
     values = await asyncio.gather(*(getter(oid) for _field, oid in fields), return_exceptions=True)
@@ -554,35 +552,13 @@ async def _identify_imported_device_core(
             hostname_sync=hostname_sync,
         )
 
-    # Hostname writeback uses the sysName already fetched above. Keep this
-    # optional chassis table walk after it so unsupported/slow ENTITY-MIB
-    # responses cannot delay the existing hostname synchronization path.
+    # Hostname writeback uses the sysName already fetched above. Resolve the
+    # vendor and SNMP identity before starting the optional model walk.
     declared_vendor = str(item.get("declared_vendor", device.get("vendor")) or "")
     declared_model = normalize_model_name(
         declared_vendor,
         item.get("declared_model", device.get("model")),
     )
-    chassis_model = ""
-    if not declared_model:
-        try:
-            from services.snmp_entity_model_service import read_chassis_model
-
-            # ENTITY-MIB walks fan out to three tables per device. Keep those
-            # model probes on their own, lower-concurrency gate: H3C HCL agents
-            # answer sysName in parallel but time out when several table walks
-            # for multiple devices run together.
-            model_limit = model_semaphore if model_semaphore is not None else semaphore
-            async with model_limit:
-                chassis_model = normalize_model_name(
-                    declared_vendor,
-                    await read_chassis_model(ip, settings or {}),
-                )
-        except Exception as exc:
-            logger.warning(
-                "Asset import SNMP chassis model probe failed for device %s (%s)",
-                device_id,
-                type(exc).__name__,
-            )
 
     try:
         await asyncio.to_thread(ensure_rules_available)
@@ -660,21 +636,38 @@ async def _identify_imported_device_core(
                 } if auto_bind_platform else {}),
             )
 
-        detected_platform = _canonical_detected_platform(detected_vendor, identity.get("platform") or declared_platform)
-        declared_model = normalize_model_name(detected_vendor or declared_vendor, declared_model)
-        identity_model = normalize_model_name(detected_vendor, identity.get("model"))
-        sysdescr_model = identity_model if identity_model and identity_model != declared_model else ""
-        chassis_model = normalize_model_name(detected_vendor, chassis_model)
-        detected_model = normalize_model_name(
-            detected_vendor,
-            chassis_model or sysdescr_model or declared_model,
+    except Exception as exc:
+        logger.warning("Asset import SNMP identity resolution failed for device %s (%s)", device_id, type(exc).__name__)
+        return result(
+            item, "identification_failed", "SNMP 身份识别失败，资产数据已保留", hostname_sync=hostname_sync,
         )
-        model_source = (
-            "entity_mib" if chassis_model
-            else "sysDescr" if sysdescr_model
-            else "operator" if declared_model
-            else ""
-        )
+    finally:
+        conn.close()
+
+    detected_platform = _canonical_detected_platform(detected_vendor, identity.get("platform") or declared_platform)
+    declared_model = normalize_model_name(detected_vendor, declared_model)
+    chassis_model, model_source = "", ""
+    if not declared_model:
+        try:
+            from services.snmp_entity_model_service import read_device_model
+
+            model_limit = model_semaphore if model_semaphore is not None else semaphore
+            async with model_limit:
+                model_os_key = str(identity.get("os_key") or "").strip()
+                if model_os_key:
+                    chassis_model, model_source = await read_device_model(
+                        ip, settings or {}, detected_vendor, os_key=model_os_key
+                    )
+                else:
+                    chassis_model, model_source = await read_device_model(ip, settings or {}, detected_vendor)
+        except Exception as exc:
+            logger.warning("Asset import SNMP chassis model probe failed for device %s (%s)", device_id, type(exc).__name__)
+    detected_model = normalize_model_name(detected_vendor, chassis_model or declared_model)
+    if declared_model:
+        model_source = "operator"
+
+    conn = get_db_connection()
+    try:
         detected_version = str(identity.get("software_version") or "").strip()
         # The importer may fill a default platform before the first probe. Use
         # the explicit input snapshot to distinguish that default from a
@@ -684,7 +677,7 @@ async def _identify_imported_device_core(
         if not declared_platform:
             next_platform = detected_platform
         current_device_row = conn.execute(
-            "SELECT model FROM devices WHERE id = ?",
+            "SELECT model, version FROM devices WHERE id = ?",
             (device_id,),
         ).fetchone()
         current_asset_model = ""
@@ -702,14 +695,13 @@ async def _identify_imported_device_core(
             current_asset_model=current_asset_model,
             current_device_model=current_device_model,
             chassis_model=chassis_model,
-            sysdescr_model=sysdescr_model,
             observed_sysdescr_model=observed_sysdescr_model,
             vendor=detected_vendor,
         )
         # The latest SNMP sysDescr observation is fresher than an existing
         # inventory value. Keep the stored version when this probe yields no
         # version, but never let an older value override a current observation.
-        next_version = detected_version or str(device.get("version") or "")
+        next_version = detected_version or str((current_device_row or {}).get("version") or "")
         conn.execute(
             "UPDATE devices SET vendor = ?, platform = ?, model = ?, version = ? WHERE id = ?",
             (next_vendor, next_platform, next_model, next_version, device_id),
@@ -734,13 +726,13 @@ async def _identify_imported_device_core(
         return result(
             item,
             "identified",
-            "已按 LibreNMS 设备身份规则识别厂商、平台和型号；硬件采集由对应 LibreNMS YAML 规则决定",
+            "已识别设备厂商和平台，型号按整机 MIB 或资产记录同步",
             hostname_sync=hostname_sync,
             detected_vendor=detected_vendor,
             detected_platform=detected_platform,
             detected_model=detected_model,
             synced_model=next_model,
-            model_source=model_source or ("existing" if next_model else ""),
+            model_source=(model_source if next_model == detected_model else "") or ("existing" if next_model else ""),
             identity_source=str(identity.get("source") or ""),
             **platform_binding,
         )

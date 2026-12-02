@@ -45,6 +45,14 @@ _OS_RULE_SOURCES: dict[str, dict[str, frozenset[str]]] = {
             "mibs/IF-MIB",
         }),
     },
+    "vrp": {
+        "source_path": frozenset({"LibreNMS/OS/Vrp.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Vrp.php"}),
+        "mib_source_files": frozenset({
+            "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB",
+            "mibs/ENTITY-MIB",
+        }),
+    },
 }
 _MIB_RULE_SOURCES: dict[str, dict[str, Any]] = {
     "wireless_h3c_comware": {

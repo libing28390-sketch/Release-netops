@@ -86,7 +86,11 @@ function getOdfCrownTexture(
   ctx.fill();
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   odfCrownTexCache.set(key, tex);
   return tex;
 }
@@ -161,7 +165,11 @@ function getOdfDesignationStripTexture(
   ctx.fillText(statText, 1004, 40);
 
   const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   odfLabelStripTexCache.set(key, tex);
   return tex;
 }
@@ -193,7 +201,7 @@ function resolveTrays(item: DataCenterEquipmentPlacement): ResolvedTraySpec[] {
   }
   const count = Math.min(16, Math.max(4, frame?.tray_count || 12));
   const perTray = frame?.ports_per_tray || 48;
-  const isPlaceholder = Boolean(item.isPlaceholder || !frame);
+  const isPlaceholder = Boolean(item.isPlaceholder || item.entitySource === 'schematic' || !frame);
   return Array.from({ length: count }, (_, idx) => {
     const isOm4 = idx >= Math.floor(count * 0.75);
     // Placeholder shows a clean, restrained partial preview (3 trays lightly patched)
@@ -223,11 +231,25 @@ export const OdfCabinetUnit: React.FC<{
   showLabel: boolean;
   isSelected?: boolean;
   isDoorOpen?: boolean;
+  themeMode?: 'light' | 'dark';
+  opticalHighlight?: boolean;
+  labelOffsetY?: number;
+  onHoverChange?: (hovered: boolean) => void;
   onInspectOdf?: () => void;
-}> = ({ item, showLabel, isSelected = false, isDoorOpen = false, onInspectOdf }) => {
+}> = ({
+  item,
+  showLabel,
+  isSelected = false,
+  isDoorOpen = false,
+  themeMode = 'light',
+  opticalHighlight = false,
+  labelOffsetY = 0,
+  onHoverChange,
+  onInspectOdf,
+}) => {
   const { width: w, height: h, depth: d } = item;
   const frame = item.odfFrame || null;
-  const isPlaceholder = Boolean(item.isPlaceholder || !frame);
+  const isPlaceholder = Boolean(item.isPlaceholder || item.entitySource === 'schematic' || !frame);
 
   const trays = useMemo(() => resolveTrays(item), [item]);
   const trayCount = trays.length;
@@ -698,15 +720,28 @@ export const OdfCabinetUnit: React.FC<{
     <group
       position={item.position}
       rotation={[0, item.rotationY, 0]}
+      onPointerOver={e => {
+        e.stopPropagation();
+        onHoverChange?.(true);
+      }}
+      onPointerOut={() => {
+        onHoverChange?.(false);
+      }}
       onClick={e => {
         e.stopPropagation();
         onInspectOdf?.();
       }}
     >
-      {/* 1. Matte Anthracite-Gunmetal Carrier ODF Cabinet Shell (harmonized with KEBOS UPS & racks) */}
+      {/* 1. Matte Anthracite-Gunmetal Carrier ODF Cabinet Shell (placeholder units visibly frosted/muted) */}
       <mesh position={[0, -h / 2 + 0.055, 0]}>
         <boxGeometry args={[w, 0.11, d]} />
-        <meshStandardMaterial color={PALETTE.cabinetPlinth} roughness={0.58} metalness={0.55} />
+        <meshStandardMaterial
+          color={isPlaceholder ? '#64748b' : PALETTE.cabinetPlinth}
+          roughness={0.58}
+          metalness={isPlaceholder ? 0.25 : 0.55}
+          transparent={isPlaceholder}
+          opacity={isPlaceholder ? 0.72 : 1}
+        />
       </mesh>
       <mesh position={[0, -h / 2 + 0.055, d / 2 + 0.002]}>
         <boxGeometry args={[w - 0.1, 0.048, 0.006]} />
@@ -716,7 +751,15 @@ export const OdfCabinetUnit: React.FC<{
       {/* Top Crown Header */}
       <mesh position={[0, h / 2 - 0.044, 0]}>
         <boxGeometry args={[w, 0.088, d]} />
-        <meshStandardMaterial color={PALETTE.cabinetShell} roughness={0.44} metalness={0.64} />
+        <meshStandardMaterial
+          color={isPlaceholder ? '#94a3b8' : PALETTE.cabinetShell}
+          emissive={opticalHighlight && !isPlaceholder ? '#b45309' : '#000000'}
+          emissiveIntensity={opticalHighlight && !isPlaceholder ? 0.35 : 0}
+          roughness={0.44}
+          metalness={isPlaceholder ? 0.25 : 0.64}
+          transparent={isPlaceholder}
+          opacity={isPlaceholder ? 0.78 : 1}
+        />
       </mesh>
       <mesh position={[0, h / 2 - 0.044, d / 2 + 0.003]}>
         <planeGeometry args={[w - 0.032, 0.074]} />
@@ -964,23 +1007,44 @@ export const OdfCabinetUnit: React.FC<{
         </group>
       </group>
 
-      {/* Floor Selection Beacon when inspected */}
-      {isSelected && (
-        <mesh position={[0, -h / 2 + 0.018, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.56, 0.66, 32]} />
-          <meshBasicMaterial color={isPlaceholder ? '#94a3b8' : '#e2b64c'} side={THREE.DoubleSide} toneMapped={false} />
+      {/* Floor Selection / Optical Mode Highlight Beacon */}
+      {(isSelected || (opticalHighlight && !isPlaceholder)) && (
+        <mesh position={[0, -h / 2 + 0.018, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+          <ringGeometry args={[0.54, 0.65, 32]} />
+          <meshBasicMaterial
+            color={isSelected ? (isPlaceholder ? '#94a3b8' : '#f59e0b') : '#eab308'}
+            transparent={!isSelected}
+            opacity={isSelected ? 1 : 0.55}
+            side={THREE.DoubleSide}
+            toneMapped={false}
+          />
+        </mesh>
+      )}
+
+      {/* Schematic Placeholder Outline Badge Cue (ROOM-008: visually distinct from real CMDB ODF) */}
+      {isPlaceholder && (
+        <mesh position={[0, 0.01, 0]} raycast={() => null}>
+          <boxGeometry args={[w + 0.03, h + 0.02, d + 0.03]} />
+          <meshBasicMaterial color="#94a3b8" wireframe transparent opacity={0.42} />
         </mesh>
       )}
 
       {showLabel && (
         <Html position={[0, h / 2 + 0.24, 0]} center>
           <div
-            className={`pointer-events-none whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] font-bold shadow ${
+            style={labelOffsetY ? { transform: `translateY(${labelOffsetY}px)` } : undefined}
+            className={`pointer-events-none whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] font-bold shadow-sm ${
               isSelected
-                ? 'border-amber-400 bg-amber-950/95 text-amber-200'
+                ? themeMode === 'light'
+                  ? 'border-amber-500 bg-amber-50/95 text-amber-900'
+                  : 'border-amber-400 bg-amber-950/95 text-amber-200'
                 : isPlaceholder
-                  ? 'border-slate-600/80 bg-slate-950/92 text-slate-300'
-                  : 'border-amber-500/50 bg-slate-950/92 text-amber-200'
+                  ? themeMode === 'light'
+                    ? 'border-dashed border-slate-400 bg-white/90 text-slate-600'
+                    : 'border-dashed border-slate-500 bg-slate-900/90 text-slate-400'
+                  : themeMode === 'light'
+                    ? 'border-amber-400/70 bg-white/92 text-slate-800'
+                    : 'border-amber-500/50 bg-slate-950/92 text-amber-200'
             }`}
           >
             <span
@@ -990,7 +1054,7 @@ export const OdfCabinetUnit: React.FC<{
             {item.label.replace(/\s*光纤配线架$/, '')}
             {frame
               ? ` · ${occupiedCores}/${totalCores}芯`
-              : ` · ${totalCores}芯 (未建档)`}
+              : ` · 规划占位`}
           </div>
         </Html>
       )}

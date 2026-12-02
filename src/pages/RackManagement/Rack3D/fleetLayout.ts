@@ -1,5 +1,10 @@
 import { RackSummary } from '../types';
 
+/**
+ * ROOM-002 / ROOM-006: Explicit provenance tag for every 3D room scene entity.
+ */
+export type SceneEntitySource = 'cmdb_asset' | 'plan_item' | 'schematic' | 'imported_glb';
+
 export type DataCenterZoneKind =
   | 'core_network'
   | 'compute'
@@ -22,7 +27,11 @@ export interface RackFleetPlacement {
   /** +1 faces +Z (front toward +Z cold aisle), -1 faces -Z (face-to-face cold aisle per GB 50174-2017) */
   facing: 1 | -1;
   podSide?: PodSide;
-  inferred: true;
+  inferred: boolean;
+  /** Explicit entity provenance (CMDB rack vs 2D plan vs schematic vs imported GLB) */
+  entitySource?: SceneEntitySource;
+  /** Optional explicit Three.js Y rotation in radians (defaults to facing === -1 ? Math.PI : 0) */
+  rotationY?: number;
   position: [number, number, number];
 }
 
@@ -95,7 +104,21 @@ export interface DataCenterEquipmentPlacement {
   id: string;
   label: string;
   sublabel: string;
-  kind: 'crac' | 'pdf' | 'ups' | 'battery' | 'odf';
+  kind:
+    | 'crac'
+    | 'pdf'
+    | 'pdu'
+    | 'ups'
+    | 'battery'
+    | 'odf'
+    | 'column'
+    | 'door'
+    | 'wall'
+    | 'fire'
+    | 'console'
+    | 'hotspot'
+    | 'asset'
+    | 'fiber_tray';
   cracRole?: 'inrow' | 'perimeter';
   position: [number, number, number];
   rotationY: number;
@@ -107,6 +130,8 @@ export interface DataCenterEquipmentPlacement {
   fiberCores?: number;
   odfFrame?: OdfFrameRoomInput | null;
   isPlaceholder?: boolean;
+  /** Explicit entity provenance tag */
+  entitySource?: SceneEntitySource;
 }
 
 export interface DataCenterZoneModel {
@@ -134,9 +159,12 @@ export interface DataCenterTraySegment {
   start: [number, number, number];
   end: [number, number, number];
   width: number;
+  /** Explicit entity provenance tag */
+  entitySource?: SceneEntitySource;
 }
 
 export interface DataCenterRoomModel {
+  layoutSource?: 'measured' | 'schematic';
   rows: DataCenterRowModel[];
   coldAisles: DataCenterColdAisleModel[];
   zones: DataCenterZoneModel[];
@@ -145,6 +173,7 @@ export interface DataCenterRoomModel {
   upsUnits: DataCenterEquipmentPlacement[];
   batteryUnits: DataCenterEquipmentPlacement[];
   odfUnits: DataCenterEquipmentPlacement[];
+  customFacilities?: DataCenterEquipmentPlacement[];
   trays: DataCenterTraySegment[];
   bounds: {
     minX: number;
@@ -283,8 +312,13 @@ export function computeRackThermalMetrics(rack: RackSummary): RackThermalMetrics
   return { watts, supplyC, exhaustC, exhaustTempC: exhaustC, deltaT, plumeIntensity, color: '#ef4444', tier: 'critical' };
 }
 
-const compareText = (left: string | undefined, right: string | undefined) =>
-  (left || '').localeCompare(right || '', undefined, { numeric: true, sensitivity: 'base' });
+const NATURAL_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const compareText = (left: string | undefined, right: string | undefined) => {
+  const a = left || '';
+  const b = right || '';
+  if (a === b) return 0;
+  return NATURAL_COLLATOR.compare(a, b);
+};
 
 const CAB_W = 0.82;
 const CAB_D = 0.96;
@@ -351,7 +385,12 @@ function computeRackSpanWithMidCrac(rackCount: number): number {
   return rackCount * CABINET_PITCH_X - FLUSH_GAP + (hasMidCrac ? INROW_CRAC_W + FLUSH_GAP : 0);
 }
 
-export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[] {
+export type AutoRowFacingMode = 'cold_aisle' | 'same_direction';
+
+export function buildRackFleetLayout(
+  racks: RackSummary[],
+  opts?: { entitySource?: SceneEntitySource; facingMode?: AutoRowFacingMode },
+): RackFleetPlacement[] {
   const enriched = racks.map(rack => {
     const zoneKind = inferRackZoneKind(rack);
     const archetype = inferRackArchetype(rack, zoneKind);
@@ -437,6 +476,9 @@ export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[]
         });
       });
 
+      const resolveBandFacing = (idx: number): 1 | -1 =>
+        opts?.facingMode === 'same_direction' ? 1 : (idx % 2 === 0 ? 1 : -1);
+
       if (!useDualPod) {
         zoneChunks.forEach((chunk, bandIdx) => {
           if (bandIdx > 0) zCursor += COLD_OR_HOT_PITCH_Z;
@@ -446,7 +488,7 @@ export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[]
             zoneKind,
             podSide: 'center',
             z: Number(zCursor.toFixed(3)),
-            facing: bandIdx % 2 === 0 ? 1 : -1,
+            facing: resolveBandFacing(bandIdx),
             items: chunk.items,
           });
         });
@@ -455,7 +497,7 @@ export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[]
         let bandIdx = 0;
         for (let i = 0; i < zoneChunks.length; i += 2) {
           if (bandIdx > 0) zCursor += COLD_OR_HOT_PITCH_Z;
-          const facing: 1 | -1 = bandIdx % 2 === 0 ? 1 : -1;
+          const facing: 1 | -1 = resolveBandFacing(bandIdx);
           const leftChunk = zoneChunks[i];
           const rightChunk = zoneChunks[i + 1];
 
@@ -515,6 +557,12 @@ export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[]
     row.items.forEach((item, column) => {
       const midCracShift = hasMidCrac && column >= splitIdx ? INROW_CRAC_W + FLUSH_GAP : 0;
       const xCenter = firstRackLeftEdge + CAB_W / 2 + column * CABINET_PITCH_X + midCracShift;
+      const isSimOrPreview =
+        item.rack.id.startsWith('sim-rack-') ||
+        item.rack.id.startsWith('demo-rack-') ||
+        item.rack.id.startsWith('__preview__:');
+      const entitySource: SceneEntitySource =
+        opts?.entitySource ?? (isSimOrPreview ? 'schematic' : 'cmdb_asset');
       placements.push({
         rack: item.rack,
         instanceIndex: placements.length,
@@ -525,6 +573,8 @@ export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[]
         facing: row.facing,
         podSide: row.podSide,
         inferred: true,
+        entitySource,
+        rotationY: row.facing === -1 ? Math.PI : 0,
         position: [
           Number(xCenter.toFixed(3)),
           1.0, // Unified 2.00m cabinet datum (centerY = 1.00m, flush with PDF & In-Row CRAC)
@@ -549,9 +599,11 @@ export function buildRackFleetLayout(racks: RackSummary[]): RackFleetPlacement[]
 export function buildDataCenterRoomModel(
   placements: RackFleetPlacement[],
   odfFrames: OdfFrameRoomInput[] = [],
+  opts?: { facingMode?: AutoRowFacingMode },
 ): DataCenterRoomModel {
   if (!placements.length) {
     return {
+      layoutSource: 'schematic',
       rows: [],
       coldAisles: [],
       zones: [],
@@ -676,6 +728,7 @@ export function buildDataCenterRoomModel(
       height: CAB_H,
       depth: CAB_D,
       loadKw: rowPowerKw,
+      entitySource: 'schematic',
     });
 
     // Place interleaved Mid-Row In-Row CRAC cleanly inside any reserved >1.2m center gap
@@ -696,6 +749,7 @@ export function buildDataCenterRoomModel(
           height: CAB_H,
           depth: CAB_D,
           supplyTempC: 19.5,
+          entitySource: 'schematic',
         });
       }
     }
@@ -712,6 +766,7 @@ export function buildDataCenterRoomModel(
       height: CAB_H,
       depth: CAB_D,
       supplyTempC: 19.5,
+      entitySource: 'schematic',
     });
 
     // Update row bounds so containment canopy spans flush from PDF to end In-Row CRAC!
@@ -722,8 +777,10 @@ export function buildDataCenterRoomModel(
   });
 
   // 2. Build GB 50174-2017 Cold Aisle Containment models ONLY within the SAME Pod & Zone
+  //    (skipped in unidirectional 'same_direction' mode where rows do not face each other)
   const coldAisles: DataCenterColdAisleModel[] = [];
   const handledRows = new Set<number>();
+  if (opts?.facingMode !== 'same_direction') {
   for (let i = 0; i < rows.length; i++) {
     if (handledRows.has(i)) continue;
     const rA = rows[i];
@@ -766,6 +823,7 @@ export function buildDataCenterRoomModel(
         enclosed: true,
       });
     }
+  }
   }
 
   // 3. Dedicated Parallel Infrastructure Equipment Row (GB 50174-2017 §4.1.2 & §8.1:
@@ -840,6 +898,7 @@ export function buildDataCenterRoomModel(
       width: BATT_W,
       height: UPS_H,
       depth: INFRA_DEPTH,
+      entitySource: 'schematic',
     });
     cursorX += BATT_W + BANK_SEAM;
   }
@@ -860,6 +919,7 @@ export function buildDataCenterRoomModel(
       height: UPS_H,
       depth: INFRA_DEPTH,
       loadKw: isStandby ? 0 : perUpsKw,
+      entitySource: 'schematic',
     });
     cursorX += UPS_W + (i < upsCount - 1 || rightBattCount > 0 ? BANK_SEAM : 0);
   }
@@ -877,6 +937,7 @@ export function buildDataCenterRoomModel(
       width: BATT_W,
       height: UPS_H,
       depth: INFRA_DEPTH,
+      entitySource: 'schematic',
     });
     cursorX += BATT_W + (i < rightBattCount - 1 ? BANK_SEAM : 0);
   }
@@ -899,6 +960,7 @@ export function buildDataCenterRoomModel(
       height: CRAC_H,
       depth: INFRA_DEPTH,
       supplyTempC: 18.8,
+      entitySource: 'schematic',
     });
     cursorX += CRAC_W + (i < perimeterCracCount - 1 ? BANK_SEAM : 0);
   }
@@ -926,6 +988,7 @@ export function buildDataCenterRoomModel(
         fiberCores: totalCores,
         odfFrame: frame,
         isPlaceholder: false,
+        entitySource: 'cmdb_asset',
       });
       cursorX += ODF_W + (i < realOdfFrames.length - 1 ? BANK_SEAM : 0);
     });
@@ -945,6 +1008,7 @@ export function buildDataCenterRoomModel(
         fiberCores: 576,
         odfFrame: null,
         isPlaceholder: true,
+        entitySource: 'schematic',
       });
       cursorX += ODF_W + (i < odfCount - 1 ? BANK_SEAM : 0);
     }
@@ -1001,6 +1065,7 @@ export function buildDataCenterRoomModel(
       start: [bandMinX, FIBER_TRAY_Y, fiberZ],
       end: [fiberSpineX + 0.15, FIBER_TRAY_Y, fiberZ],
       width: 0.3,
+      entitySource: 'schematic',
     });
 
     trays.push({
@@ -1009,6 +1074,7 @@ export function buildDataCenterRoomModel(
       start: [powerSpineX - 0.15, POWER_TRAY_Y, powerZ],
       end: [bandMaxX, POWER_TRAY_Y, powerZ],
       width: 0.34,
+      entitySource: 'schematic',
     });
   });
 
@@ -1020,6 +1086,7 @@ export function buildDataCenterRoomModel(
     start: [odfBankMinX - 0.1, FIBER_TRAY_Y, fiberSpineStartZ],
     end: [fiberSpineX + 0.15, FIBER_TRAY_Y, fiberSpineStartZ],
     width: 0.32,
+    entitySource: 'schematic',
   });
   trays.push({
     id: 'tray-fiber-spine',
@@ -1027,6 +1094,7 @@ export function buildDataCenterRoomModel(
     start: [fiberSpineX, FIBER_TRAY_Y, fiberSpineStartZ],
     end: [fiberSpineX, FIBER_TRAY_Y, Math.max(fiberSpineStartZ + 0.6, lastRowFiberZ + 0.15)],
     width: 0.36,
+    entitySource: 'schematic',
   });
 
   // Top lateral power busway above KEBOS UPS/BATT bank + straight Z strong-current power spine on far left perimeter
@@ -1037,6 +1105,7 @@ export function buildDataCenterRoomModel(
     start: [powerSpineX - 0.15, POWER_TRAY_Y, powerSpineStartZ],
     end: [upsBankMaxX + 0.1, POWER_TRAY_Y, powerSpineStartZ],
     width: 0.36,
+    entitySource: 'schematic',
   });
   trays.push({
     id: 'tray-power-spine',
@@ -1044,6 +1113,7 @@ export function buildDataCenterRoomModel(
     start: [powerSpineX, POWER_TRAY_Y, powerSpineStartZ],
     end: [powerSpineX, POWER_TRAY_Y, Math.max(powerSpineStartZ + 0.6, lastRowPowerZ + 0.15)],
     width: 0.4,
+    entitySource: 'schematic',
   });
 
   // 6. Clean Non-Overlapping Functional Zones (IT Micro-Modules + Power/Cooling Row + ODF Row)
@@ -1156,6 +1226,7 @@ export function buildDataCenterRoomModel(
   });
 
   return {
+    layoutSource: 'schematic',
     rows,
     coldAisles,
     zones,
@@ -1164,6 +1235,7 @@ export function buildDataCenterRoomModel(
     upsUnits,
     batteryUnits,
     odfUnits,
+    customFacilities: [],
     trays,
     bounds: {
       minX,
@@ -1189,4 +1261,597 @@ export function buildDataCenterRoomModel(
       hottestTempC,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// ROOM-002: Unified 2D Meter <-> 3D World Coordinate Model
+// ---------------------------------------------------------------------------
+
+export interface RoomCoordinateOrigin {
+  /** 2D plan origin X in meters (default 0) */
+  originX_m: number;
+  /** 2D plan origin Y in meters (default 0) */
+  originY_m: number;
+  /** Room width along X axis in meters (> 0) */
+  width_m: number;
+  /** Room depth along 2D Y / 3D Z axis in meters (> 0) */
+  depth_m: number;
+  /** Room ceiling height along 3D Y axis in meters (default 4.25) */
+  ceilingY_m?: number;
+}
+
+export type VerticalAnchor = 'bottom' | 'center';
+
+export interface PlanPose2D {
+  x_m: number;
+  y_m: number;
+  /** Bottom elevation above raised floor in meters (0 = floor-mounted) */
+  z_m: number;
+  width_m: number;
+  depth_m: number;
+  height_m: number;
+  /** Clockwise top-down rotation in degrees (0° faces +Y/+Z, 180° faces -Y/-Z) */
+  rotation_deg: number;
+}
+
+export interface WorldPose3D {
+  /** [x, y, z] in meters relative to room center (0, 0, 0); y respects `anchor` */
+  position: [number, number, number];
+  bottomY_m: number;
+  centerY_m: number;
+  width_m: number;
+  depth_m: number;
+  height_m: number;
+  /** Three.js Y-up CCW rotation in radians: -rotation_deg * Math.PI / 180 */
+  rotationY_rad: number;
+  facing: 1 | -1;
+  anchor: VerticalAnchor;
+}
+
+const normalizeSignedZero = (v: number): number => (Object.is(v, -0) || Math.abs(v) < 1e-12 ? 0 : v);
+
+function assertFiniteNum(val: number, name: string): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new RangeError(`${name} must be a finite number`);
+  }
+  return val;
+}
+
+function assertPositiveNum(val: number, name: string): number {
+  assertFiniteNum(val, name);
+  if (val <= 0) {
+    throw new RangeError(`${name} must be > 0`);
+  }
+  return val;
+}
+
+function validateRoomOrigin(origin: RoomCoordinateOrigin): {
+  centerX: number;
+  centerY: number;
+} {
+  const ox = assertFiniteNum(origin.originX_m, 'originX_m');
+  const oy = assertFiniteNum(origin.originY_m, 'originY_m');
+  const w = assertPositiveNum(origin.width_m, 'width_m');
+  const d = assertPositiveNum(origin.depth_m, 'depth_m');
+  return { centerX: ox + w / 2, centerY: oy + d / 2 };
+}
+
+/**
+ * ROOM-002: Convert a 2D plan pose (meters, bottom-anchored z_m, CW degrees)
+ * into a canonical Three.js 3D room world pose centered at the room origin (0, 0, 0).
+ * Round-trip exact with `world3DToPlan2D`.
+ */
+export function plan2DToWorld3D(
+  pose2D: PlanPose2D,
+  roomOrigin: RoomCoordinateOrigin,
+  anchor: VerticalAnchor = 'center',
+): WorldPose3D {
+  const { centerX, centerY } = validateRoomOrigin(roomOrigin);
+  const x_m = assertFiniteNum(pose2D.x_m, 'x_m');
+  const y_m = assertFiniteNum(pose2D.y_m, 'y_m');
+  const z_m = assertFiniteNum(pose2D.z_m, 'z_m');
+  const width_m = assertPositiveNum(pose2D.width_m, 'width_m');
+  const depth_m = assertPositiveNum(pose2D.depth_m, 'depth_m');
+  const height_m = assertPositiveNum(pose2D.height_m, 'height_m');
+  const rotation_deg = assertFiniteNum(pose2D.rotation_deg, 'rotation_deg');
+
+  const worldX = normalizeSignedZero(x_m - centerX);
+  const worldZ = normalizeSignedZero(y_m - centerY);
+  const bottomY_m = normalizeSignedZero(z_m);
+  const centerY_m = normalizeSignedZero(z_m + height_m / 2);
+  const posY = anchor === 'bottom' ? bottomY_m : centerY_m;
+  const rotationY_rad = normalizeSignedZero(-(rotation_deg * Math.PI) / 180);
+  const facing: 1 | -1 = Math.cos(rotationY_rad) >= -1e-9 ? 1 : -1;
+
+  return {
+    position: [worldX, posY, worldZ],
+    bottomY_m,
+    centerY_m,
+    width_m,
+    depth_m,
+    height_m,
+    rotationY_rad,
+    facing,
+    anchor,
+  };
+}
+
+/**
+ * ROOM-002: Inverse conversion from canonical Three.js 3D world pose back to
+ * 2D metric plan coordinates (`x_m`, `y_m`, bottom `z_m`, CW `rotation_deg`).
+ * Round-trip exact with `plan2DToWorld3D` for both `'center'` and `'bottom'` anchors.
+ */
+export function world3DToPlan2D(
+  pose3D: Pick<WorldPose3D, 'position' | 'width_m' | 'depth_m' | 'height_m' | 'rotationY_rad'> & {
+    anchor?: VerticalAnchor;
+  },
+  roomOrigin: RoomCoordinateOrigin,
+): PlanPose2D {
+  const { centerX, centerY } = validateRoomOrigin(roomOrigin);
+  const anchor: VerticalAnchor = pose3D.anchor ?? 'center';
+  const wx = assertFiniteNum(pose3D.position[0], 'position[0]');
+  const wy = assertFiniteNum(pose3D.position[1], 'position[1]');
+  const wz = assertFiniteNum(pose3D.position[2], 'position[2]');
+  const width_m = assertPositiveNum(pose3D.width_m, 'width_m');
+  const depth_m = assertPositiveNum(pose3D.depth_m, 'depth_m');
+  const height_m = assertPositiveNum(pose3D.height_m, 'height_m');
+  const rotationY_rad = assertFiniteNum(pose3D.rotationY_rad, 'rotationY_rad');
+
+  const x_m = normalizeSignedZero(wx + centerX);
+  const y_m = normalizeSignedZero(wz + centerY);
+  const z_m = normalizeSignedZero(anchor === 'bottom' ? wy : wy - height_m / 2);
+  const rotation_deg = normalizeSignedZero((-rotationY_rad * 180) / Math.PI);
+
+  return {
+    x_m,
+    y_m,
+    z_m,
+    width_m,
+    depth_m,
+    height_m,
+    rotation_deg,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// ROOM-006: Spatial Integrity & Collision Validation
+// ---------------------------------------------------------------------------
+
+export type SpatialCheckItemKind =
+  | 'rack'
+  | 'odf'
+  | 'crac'
+  | 'pdf'
+  | 'pdu'
+  | 'ups'
+  | 'battery'
+  | 'column'
+  | 'door'
+  | 'wall'
+  | 'fire'
+  | 'console'
+  | 'hotspot'
+  | 'asset'
+  | 'fiber_tray'
+  | 'power_tray'
+  | 'imported_glb';
+
+export interface RoomSpatialCheckItem {
+  id: string;
+  label: string;
+  kind: SpatialCheckItemKind;
+  entitySource: SceneEntitySource;
+  /** 3D center position [x, centerY, z] in meters */
+  position: [number, number, number];
+  width: number;
+  height: number;
+  depth: number;
+  rotationY?: number;
+  /** Explicit spatial exception list of peer item IDs permitted to overlap */
+  allowedOverlapWithIds?: readonly string[];
+  /** True for wall-mounted enclosures permitted to contact/overlap a wall */
+  allowWallContact?: boolean;
+  /** True for pillar-mounted enclosures permitted to contact/overlap a column */
+  allowColumnContact?: boolean;
+}
+
+export interface RoomSpatialBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  floorY?: number;
+  ceilingY?: number;
+}
+
+export type SpatialIssueKind =
+  | 'out_of_bounds'
+  | 'footprint_overlap'
+  | 'wall_collision'
+  | 'column_collision'
+  | 'tray_collision'
+  | 'invalid_geometry';
+
+export type SpatialIssueSeverity = 'error' | 'warning';
+
+export interface RoomSpatialIssue {
+  id: string;
+  kind: SpatialIssueKind;
+  severity: SpatialIssueSeverity;
+  itemId: string;
+  itemLabel: string;
+  otherItemId?: string;
+  otherItemLabel?: string;
+  message: string;
+  overlapMeters?: { x: number; y: number; z: number };
+}
+
+export interface RoomSpatialIntegrityReport {
+  valid: boolean;
+  errorCount: number;
+  warningCount: number;
+  checkedItemCount: number;
+  issues: RoomSpatialIssue[];
+}
+
+interface PreparedSpatialBox {
+  item: RoomSpatialCheckItem;
+  cx: number;
+  cz: number;
+  hw: number;
+  hd: number;
+  ux: number;
+  uz: number;
+  vx: number;
+  vz: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  minY: number;
+  maxY: number;
+  allowedSet: Set<string> | null;
+}
+
+function isTrayKind(kind: SpatialCheckItemKind): boolean {
+  return kind === 'fiber_tray' || kind === 'power_tray';
+}
+
+function satOverlapXZ(a: PreparedSpatialBox, b: PreparedSpatialBox, eps: number): boolean {
+  const dx = b.cx - a.cx;
+  const dz = b.cz - a.cz;
+  const axes: Array<[number, number]> = [
+    [a.ux, a.uz],
+    [a.vx, a.vz],
+    [b.ux, b.uz],
+    [b.vx, b.vz],
+  ];
+  for (let i = 0; i < axes.length; i++) {
+    const [ax, az] = axes[i];
+    const dist = Math.abs(dx * ax + dz * az);
+    const projA =
+      a.hw * Math.abs(a.ux * ax + a.uz * az) +
+      a.hd * Math.abs(a.vx * ax + a.vz * az);
+    const projB =
+      b.hw * Math.abs(b.ux * ax + b.uz * az) +
+      b.hd * Math.abs(b.vx * ax + b.vz * az);
+    if (projA + projB - dist <= eps) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * ROOM-006: Validate spatial integrity of room items against room bounds and each other.
+ * - Checks invalid geometry, out-of-bounds footprints/elevations, overlapping footprints,
+ *   wall/column/tray collisions using rotated 2D XZ SAT + 1D Y interval overlap.
+ * - Permits valid vertical stacking (disjoint Y intervals, e.g., overhead trays above racks).
+ * - Permits same-kind overhead tray T-junctions and explicitly annotated exceptions.
+ */
+export function validateRoomSpatialIntegrity(
+  items: readonly RoomSpatialCheckItem[],
+  roomBounds: RoomSpatialBounds,
+  opts: { epsilon?: number } = {},
+): RoomSpatialIntegrityReport {
+  const eps = opts.epsilon ?? 0.005;
+  const floorY = roomBounds.floorY ?? 0;
+  const ceilingY = roomBounds.ceilingY ?? Infinity;
+  const issues: RoomSpatialIssue[] = [];
+  const prepared: PreparedSpatialBox[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item) continue;
+    const [px, py, pz] = item.position || [NaN, NaN, NaN];
+    const rotY = item.rotationY ?? 0;
+    const geomValid =
+      Number.isFinite(px) &&
+      Number.isFinite(py) &&
+      Number.isFinite(pz) &&
+      Number.isFinite(item.width) &&
+      item.width > 0 &&
+      Number.isFinite(item.height) &&
+      item.height > 0 &&
+      Number.isFinite(item.depth) &&
+      item.depth > 0 &&
+      Number.isFinite(rotY);
+
+    if (!geomValid) {
+      issues.push({
+        id: `invalid-geom::${item.id}`,
+        kind: 'invalid_geometry',
+        severity: 'error',
+        itemId: item.id,
+        itemLabel: item.label || item.id,
+        message: `对象「${item.label || item.id}」存在非法坐标或非正尺寸`,
+      });
+      continue;
+    }
+
+    const hw = item.width / 2;
+    const hd = item.depth / 2;
+    const hh = item.height / 2;
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    const absCos = Math.abs(cos);
+    const absSin = Math.abs(sin);
+    const halfX = hw * absCos + hd * absSin;
+    const halfZ = hw * absSin + hd * absCos;
+
+    const minX = px - halfX;
+    const maxX = px + halfX;
+    const minZ = pz - halfZ;
+    const maxZ = pz + halfZ;
+    const minY = py - hh;
+    const maxY = py + hh;
+
+    // 1. Out-of-bounds check
+    const oobReasons: string[] = [];
+    if (minX < roomBounds.minX - eps) oobReasons.push(`minX(${minX.toFixed(2)}) < ${roomBounds.minX.toFixed(2)}`);
+    if (maxX > roomBounds.maxX + eps) oobReasons.push(`maxX(${maxX.toFixed(2)}) > ${roomBounds.maxX.toFixed(2)}`);
+    if (minZ < roomBounds.minZ - eps) oobReasons.push(`minZ(${minZ.toFixed(2)}) < ${roomBounds.minZ.toFixed(2)}`);
+    if (maxZ > roomBounds.maxZ + eps) oobReasons.push(`maxZ(${maxZ.toFixed(2)}) > ${roomBounds.maxZ.toFixed(2)}`);
+    if (minY < floorY - eps) oobReasons.push(`minY(${minY.toFixed(2)}) < floor(${floorY.toFixed(2)})`);
+    if (Number.isFinite(ceilingY) && maxY > ceilingY + eps) {
+      oobReasons.push(`maxY(${maxY.toFixed(2)}) > ceiling(${ceilingY.toFixed(2)})`);
+    }
+
+    if (oobReasons.length > 0) {
+      issues.push({
+        id: `oob::${item.id}`,
+        kind: 'out_of_bounds',
+        severity: 'error',
+        itemId: item.id,
+        itemLabel: item.label || item.id,
+        message: `对象「${item.label || item.id}」超出机房边界: ${oobReasons.join(', ')}`,
+      });
+    }
+
+    prepared.push({
+      item,
+      cx: px,
+      cz: pz,
+      hw,
+      hd,
+      ux: cos,
+      uz: -sin,
+      vx: sin,
+      vz: cos,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      minY,
+      maxY,
+      allowedSet:
+        item.allowedOverlapWithIds && item.allowedOverlapWithIds.length > 0
+          ? new Set(item.allowedOverlapWithIds)
+          : null,
+    });
+  }
+
+  // 2. Sort-and-sweep along X axis for O(N log N + K) pairwise collision detection
+  prepared.sort((a, b) => a.minX - b.minX);
+
+  for (let i = 0; i < prepared.length; i++) {
+    const a = prepared[i];
+    for (let j = i + 1; j < prepared.length; j++) {
+      const b = prepared[j];
+      if (b.minX >= a.maxX - eps) {
+        break;
+      }
+
+      // Skip explicit exceptions
+      if (a.allowedSet?.has(b.item.id) || b.allowedSet?.has(a.item.id)) {
+        continue;
+      }
+
+      // Skip same-kind tray T-junctions (fiber-to-fiber or power-to-power raceway joints)
+      if (isTrayKind(a.item.kind) && a.item.kind === b.item.kind) {
+        continue;
+      }
+
+      // Skip explicitly annotated wall/column-mounted contact exceptions
+      if (
+        (a.item.kind === 'wall' && b.item.allowWallContact) ||
+        (b.item.kind === 'wall' && a.item.allowWallContact) ||
+        (a.item.kind === 'column' && b.item.allowColumnContact) ||
+        (b.item.kind === 'column' && a.item.allowColumnContact)
+      ) {
+        continue;
+      }
+
+      // Disjoint Y elevation intervals = valid vertical stacking (e.g. overhead tray above rack)
+      const overlapY = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+      if (overlapY <= eps) {
+        continue;
+      }
+
+      // Z AABB broadphase
+      const overlapZ = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);
+      if (overlapZ <= eps) {
+        continue;
+      }
+
+      // Exact 2D XZ rotated OBB Separating Axis Test
+      if (!satOverlapXZ(a, b, eps)) {
+        continue;
+      }
+
+      const overlapX = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+      let kind: SpatialIssueKind = 'footprint_overlap';
+      if (isTrayKind(a.item.kind) || isTrayKind(b.item.kind)) {
+        kind = 'tray_collision';
+      } else if (a.item.kind === 'wall' || b.item.kind === 'wall') {
+        kind = 'wall_collision';
+      } else if (a.item.kind === 'column' || b.item.kind === 'column') {
+        kind = 'column_collision';
+      }
+
+      const labelA = a.item.label || a.item.id;
+      const labelB = b.item.label || b.item.id;
+      const pairKey = a.item.id < b.item.id ? `${a.item.id}::${b.item.id}` : `${b.item.id}::${a.item.id}`;
+      issues.push({
+        id: `${kind}::${pairKey}`,
+        kind,
+        severity: 'error',
+        itemId: a.item.id,
+        itemLabel: labelA,
+        otherItemId: b.item.id,
+        otherItemLabel: labelB,
+        message: `「${labelA}」与「${labelB}」发生空间碰撞 (${kind})`,
+        overlapMeters: {
+          x: Number(overlapX.toFixed(3)),
+          y: Number(overlapY.toFixed(3)),
+          z: Number(overlapZ.toFixed(3)),
+        },
+      });
+    }
+  }
+
+  let errorCount = 0;
+  let warningCount = 0;
+  for (let i = 0; i < issues.length; i++) {
+    if (issues[i].severity === 'error') errorCount += 1;
+    else warningCount += 1;
+  }
+
+  return {
+    valid: errorCount === 0,
+    errorCount,
+    warningCount,
+    checkedItemCount: items.length,
+    issues,
+  };
+}
+
+/**
+ * ROOM-006: Extract normalized spatial check items from a DataCenterRoomModel,
+ * rack placements, and optional imported GLB models for `validateRoomSpatialIntegrity`.
+ */
+export function extractRoomSpatialCheckItems(
+  room: DataCenterRoomModel,
+  placements: readonly RackFleetPlacement[],
+  customModels: ReadonlyArray<{
+    id: string;
+    name: string;
+    position: [number, number, number];
+    rotationY: number;
+    scale: number;
+    sizeMeters: [number, number, number];
+    entitySource?: SceneEntitySource;
+  }> = [],
+): RoomSpatialCheckItem[] {
+  const out: RoomSpatialCheckItem[] = [];
+
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    const width = p.rack.width_mm && p.rack.width_mm > 0 ? p.rack.width_mm / 1000 : CAB_W;
+    const depth = p.rack.depth_mm && p.rack.depth_mm > 0 ? p.rack.depth_mm / 1000 : CAB_D;
+    const mountForm = String(p.rack.mount_form || '');
+    out.push({
+      id: p.rack.id,
+      label: p.rack.name || p.rack.id,
+      kind: 'rack',
+      entitySource: p.entitySource ?? 'cmdb_asset',
+      position: p.position,
+      width: Math.min(width, CAB_W),
+      height: CAB_H,
+      depth: Math.min(depth, CAB_D),
+      rotationY: p.rotationY ?? (p.facing === -1 ? Math.PI : 0),
+      allowWallContact: mountForm === 'wall_mount',
+      allowColumnContact: mountForm === 'pillar_mount',
+    });
+  }
+
+  const pushEquipment = (list: readonly DataCenterEquipmentPlacement[] | undefined) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const u = list[i];
+      out.push({
+        id: u.id,
+        label: u.label || u.id,
+        kind: u.kind,
+        entitySource: u.entitySource ?? (u.isPlaceholder === false ? 'cmdb_asset' : 'schematic'),
+        position: u.position,
+        width: u.width,
+        height: u.height,
+        depth: u.depth,
+        rotationY: u.rotationY,
+      });
+    }
+  };
+
+  pushEquipment(room.cracUnits);
+  pushEquipment(room.pdfCabinets);
+  pushEquipment(room.upsUnits);
+  pushEquipment(room.batteryUnits);
+  pushEquipment(room.odfUnits);
+  pushEquipment(room.customFacilities);
+
+  const TRAY_THICKNESS_M = 0.08;
+  for (let i = 0; i < room.trays.length; i++) {
+    const t = room.trays[i];
+    const dx = t.end[0] - t.start[0];
+    const dz = t.end[2] - t.start[2];
+    const len = Math.hypot(dx, dz);
+    if (len <= 1e-4) continue;
+    const cx = (t.start[0] + t.end[0]) / 2;
+    const cy = (t.start[1] + t.end[1]) / 2;
+    const cz = (t.start[2] + t.end[2]) / 2;
+    const rotY = -Math.atan2(dz, dx);
+    out.push({
+      id: t.id,
+      label: t.id,
+      kind: t.kind === 'fiber' ? 'fiber_tray' : 'power_tray',
+      entitySource: t.entitySource ?? 'schematic',
+      position: [cx, cy, cz],
+      width: len,
+      height: TRAY_THICKNESS_M,
+      depth: Math.max(0.05, t.width),
+      rotationY: rotY,
+    });
+  }
+
+  for (let i = 0; i < customModels.length; i++) {
+    const m = customModels[i];
+    const s = Number.isFinite(m.scale) && m.scale > 0 ? m.scale : 1;
+    const w = m.sizeMeters[0] * s;
+    const h = m.sizeMeters[1] * s;
+    const d = m.sizeMeters[2] * s;
+    out.push({
+      id: m.id,
+      label: m.name || m.id,
+      kind: 'imported_glb',
+      entitySource: m.entitySource ?? 'imported_glb',
+      position: [m.position[0], m.position[1] + h / 2, m.position[2]],
+      width: w,
+      height: h,
+      depth: d,
+      rotationY: m.rotationY,
+    });
+  }
+
+  return out;
 }

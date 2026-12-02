@@ -21,7 +21,10 @@ from core.textfsm import configure_ntc_templates, smart_parse_cli
 from core.read_cache import invalidate_read_cache
 from database import get_db_connection
 from services.vault_service import resolve_collector_credentials
-from services.snmp_collection_policy_service import is_snmp_collection_enabled
+from services.snmp_collection_policy_service import (
+    SNMP_COLLECTION_TIMEOUT_SECONDS,
+    is_snmp_collection_enabled,
+)
 from services.network_access_limiter import limited_connect_handler
 from services.collection_status_service import record_collection_result
 from services.device_classification_service import is_server_device, server_device_sql, server_device_sql_params
@@ -2500,7 +2503,7 @@ async def _collect_device_observations(
                 snmp_auth,
                 port=snmp_port,
                 version=snmp_version,
-                timeout=30.0,
+                timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 max_rows=None,
             )
             if snmp_records is not None:

@@ -12,12 +12,15 @@ import logging
 import re
 from typing import Any, Iterable
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
+
 logger = logging.getLogger(__name__)
 
 IP_AD_ENT_ADDR_OID = "1.3.6.1.2.1.4.20.1.1"
 IP_ADDRESS_IF_INDEX_OID = "1.3.6.1.2.1.4.34.1.3"
 MAX_IP_ADDRESSES = 2048
-SNMP_TIMEOUT_SECONDS = 3.0
+# Kept as a module-level compatibility alias for existing internal callers.
+SNMP_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 
 
 def _snmp_walk(*args: Any, **kwargs: Any) -> Any:
@@ -207,7 +210,7 @@ async def _collect_snmp_ips(device: dict[str, Any], collector_credentials: Any) 
                 community,
                 oid,
                 port=port,
-                timeout=SNMP_TIMEOUT_SECONDS,
+                timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 max_rows=MAX_IP_ADDRESSES,
                 version=version,
                 raise_on_error=True,

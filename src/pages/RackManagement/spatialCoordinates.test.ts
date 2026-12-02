@@ -4,6 +4,7 @@ import {
   SpatialPlanLayout,
   buildSpatial3DOverrides,
   detectSpatialCollisions2D,
+  findCollisionFreePosition,
   getRotatedItemAabb2D,
   isSpatialPlanCalibrated,
   metersToPixel,
@@ -358,6 +359,48 @@ describe('spatialCoordinates', () => {
         label: 'CRAC-1',
         position: [5, 0, 0],
       });
+    });
+  });
+
+  describe('findCollisionFreePosition', () => {
+    it('places 25 consecutive racks in orderly rows with zero collisions', () => {
+      const plan = { width_m: 12, depth_m: 8, origin_x_m: 0, origin_y_m: 0 };
+      const placed: SpatialLayoutItem[] = [];
+      for (let i = 0; i < 25; i += 1) {
+        const res = findCollisionFreePosition(
+          plan,
+          placed,
+          { item_type: 'rack', width_m: 0.6, depth_m: 1.2, height_m: 2.0, z_m: 0 },
+          0.25,
+        );
+        expect(res.foundFreeSlot).toBe(true);
+        placed.push(
+          makeItem({
+            id: `rack-${i + 1}`,
+            label: `机柜-${i + 1}`,
+            x_m: res.x_m,
+            y_m: res.y_m,
+            width_m: 0.6,
+            depth_m: 1.2,
+            height_m: 2.0,
+          }),
+        );
+      }
+      expect(detectSpatialCollisions2D(placed)).toEqual([]);
+    });
+
+    it('reports foundFreeSlot=false when a tiny room is physically full', () => {
+      const tinyPlan = { width_m: 1.2, depth_m: 1.4, origin_x_m: 0, origin_y_m: 0 };
+      const existing = [
+        makeItem({ id: 'r1', x_m: 0.6, y_m: 0.7, width_m: 0.8, depth_m: 1.2, height_m: 2.0 }),
+      ];
+      const res = findCollisionFreePosition(
+        tinyPlan,
+        existing,
+        { item_type: 'rack', width_m: 0.8, depth_m: 1.2, height_m: 2.0, z_m: 0 },
+        0.25,
+      );
+      expect(res.foundFreeSlot).toBe(false);
     });
   });
 });

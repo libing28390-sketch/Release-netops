@@ -6,10 +6,8 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.vault_service import resolve_collector_credentials
-
-
-ROUTING_NEIGHBOR_SNMP_TIMEOUT_SECONDS = 8.0
 
 
 def _snmp_transport(device: Mapping[str, Any], credentials: Mapping[str, Any] | None = None) -> tuple[str, str | Mapping[str, Any], int, str]:
@@ -47,7 +45,7 @@ def collect_device_routing_neighbors_snmp(
     protocol: str,
     *,
     snmp_credentials: Mapping[str, Any] | None = None,
-    timeout: float = ROUTING_NEIGHBOR_SNMP_TIMEOUT_SECONDS,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Return one complete BGP/OSPF SNMP snapshot or raise without partial rows.
 

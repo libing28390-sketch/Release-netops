@@ -574,3 +574,480 @@ export function validateImportRackTypes(
   }
   return { valid: errors.length === 0, errors, matchedByExcelRow };
 }
+
+export interface LocationHierarchyRule {
+  /** Allowed parent location_type values. Empty means site root only. */
+  allowedParentTypes: string[];
+  /** Whether a parent location is mandatory when creating this type. */
+  requireParent: boolean;
+  /** Canonical 2D plan kind coupled to this location type. */
+  planKind: 'campus' | 'floor' | 'room';
+  /** Localized label for the parent selector. */
+  parentLabelZh: string;
+  parentLabelEn: string;
+  /** Localized guidance when no eligible parent exists yet in the site. */
+  missingParentHintZh: string;
+  missingParentHintEn: string;
+}
+
+const DEFAULT_ROOM_RULE: LocationHierarchyRule = {
+  allowedParentTypes: ['floor'],
+  requireParent: true,
+  planKind: 'room',
+  parentLabelZh: '所属楼层',
+  parentLabelEn: 'Parent Floor',
+  missingParentHintZh: '当前站点尚未创建楼层，请先在楼栋下创建楼层后再新增机房。',
+  missingParentHintEn: 'No floors exist in this site yet. Create a floor under a building first.',
+};
+
+const WORKSHOP_SPACE_RULE: LocationHierarchyRule = {
+  allowedParentTypes: ['building', 'floor', 'workshop'],
+  requireParent: true,
+  planKind: 'room',
+  parentLabelZh: '所属楼栋 / 楼层',
+  parentLabelEn: 'Parent Building / Floor',
+  missingParentHintZh: '当前站点尚未创建楼栋或楼层，请先创建上级楼栋/楼层。',
+  missingParentHintEn: 'Create a building or floor in this site first.',
+};
+
+export function getLocationHierarchyRule(locationType: string): LocationHierarchyRule {
+  switch (locationType) {
+    case 'campus':
+    case 'building':
+      return {
+        allowedParentTypes: [],
+        requireParent: false,
+        planKind: 'campus',
+        parentLabelZh: '所属站点',
+        parentLabelEn: 'Site Root',
+        missingParentHintZh: '',
+        missingParentHintEn: '',
+      };
+    case 'outdoor':
+    case 'outdoor_cabinet_site':
+    case 'manhole':
+      return {
+        allowedParentTypes: ['campus', 'building'],
+        requireParent: false,
+        planKind: 'campus',
+        parentLabelZh: '所属楼栋（可选）',
+        parentLabelEn: 'Parent Building (optional)',
+        missingParentHintZh: '',
+        missingParentHintEn: '',
+      };
+    case 'floor':
+      return {
+        allowedParentTypes: ['building'],
+        requireParent: true,
+        planKind: 'floor',
+        parentLabelZh: '所属楼栋',
+        parentLabelEn: 'Parent Building',
+        missingParentHintZh: '当前站点尚未创建楼栋，请先创建楼栋后再新增楼层。',
+        missingParentHintEn: 'No buildings exist in this site yet. Create a building first.',
+      };
+    case 'workshop':
+    case 'workshop_zone':
+    case 'zone':
+    case 'column':
+    case 'pillar_station':
+      return WORKSHOP_SPACE_RULE;
+    case 'server_room':
+    case 'telecom_closet':
+    case 'shaft':
+    default:
+      return DEFAULT_ROOM_RULE;
+  }
+}
+
+/**
+ * Filter candidate parent locations strictly by site, disallowed IDs (self/descendants),
+ * and the hierarchy rule for `locationType`. Nodes already attached to a parent (e.g.
+ * floors inside a building) are sorted ahead of legacy unattached nodes.
+ */
+export function getEligibleParentLocations<T extends SpatialLocationNode>(
+  locations: T[],
+  siteId: string,
+  locationType: string,
+  disallowedIds?: Set<string>,
+): T[] {
+  const rule = getLocationHierarchyRule(locationType);
+  if (rule.allowedParentTypes.length === 0) return [];
+  const allowed = new Set(rule.allowedParentTypes);
+  const eligible = locations.filter(
+    (loc) =>
+      (!siteId || loc.site_id === siteId) &&
+      (!disallowedIds || !disallowedIds.has(loc.id)) &&
+      allowed.has(loc.location_type),
+  );
+  return eligible.sort((a, b) => {
+    const aHasParent = a.parent_id ? 0 : 1;
+    const bHasParent = b.parent_id ? 0 : 1;
+    if (aHasParent !== bHasParent) return aHasParent - bHasParent;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function validateLocationHierarchy(params: {
+  locationType: string;
+  parentId?: string | null;
+  siteId: string;
+  locations: SpatialLocationNode[];
+  isEditing?: boolean;
+  disallowedIds?: Set<string>;
+  zh?: boolean;
+}): { valid: boolean; error: string } {
+  const { locationType, parentId, siteId, locations, isEditing = false, disallowedIds, zh = true } = params;
+  const rule = getLocationHierarchyRule(locationType);
+  const cleanParentId = (parentId || '').trim();
+  const eligible = getEligibleParentLocations(locations, siteId, locationType, disallowedIds);
+
+  if (rule.allowedParentTypes.length === 0) {
+    if (cleanParentId) {
+      return {
+        valid: false,
+        error: zh
+          ? '楼栋直接归属站点，不允许挂接在其他空间节点下。'
+          : 'Buildings sit directly under a site and cannot have a parent location.',
+      };
+    }
+    return { valid: true, error: '' };
+  }
+
+  if (cleanParentId) {
+    const parent = locations.find((l) => l.id === cleanParentId);
+    if (!parent || (siteId && parent.site_id !== siteId)) {
+      return {
+        valid: false,
+        error: zh ? '所选上级空间不存在或不属于当前站点。' : 'Selected parent does not belong to this site.',
+      };
+    }
+    if (disallowedIds?.has(parent.id)) {
+      return {
+        valid: false,
+        error: zh ? '不能将节点挂接到自身或其子节点下。' : 'Cannot assign a node under itself or its descendants.',
+      };
+    }
+    if (!rule.allowedParentTypes.includes(parent.location_type)) {
+      return {
+        valid: false,
+        error: zh
+          ? `层级不匹配：「${locationTypeLabel(locationType, true)}」只能挂接在「${rule.parentLabelZh}」下。`
+          : `Invalid hierarchy: ${locationTypeLabel(locationType, false)} requires ${rule.parentLabelEn}.`,
+      };
+    }
+    return { valid: true, error: '' };
+  }
+
+  if (rule.requireParent) {
+    // Allow renaming legacy root nodes in a site that has zero eligible parents yet.
+    if (isEditing && eligible.length === 0) {
+      return { valid: true, error: '' };
+    }
+    if (eligible.length === 0) {
+      return {
+        valid: false,
+        error: zh ? rule.missingParentHintZh : rule.missingParentHintEn,
+      };
+    }
+    return {
+      valid: false,
+      error: zh ? `请选择${rule.parentLabelZh}（层级约束：站点 → 楼栋 → 楼层 → 机房）。` : `Please select ${rule.parentLabelEn}.`,
+    };
+  }
+
+  return { valid: true, error: '' };
+}
+
+export interface ImportRackLocationResult {
+  valid: boolean;
+  error?: string;
+  locationId?: string;
+  roomName?: string;
+  floorName?: string;
+  siteId?: string;
+}
+
+/**
+ * Resolve imported rack Excel row (Site -> Building -> Floor -> Room/Space)
+ * into a canonical spatial location_id with strict hierarchy matching.
+ */
+export function resolveImportRackLocation(params: {
+  excelRow: number;
+  siteId?: string;
+  buildingName?: string;
+  floorName?: string;
+  roomName?: string;
+  locations: SpatialLocationNode[];
+  zh?: boolean;
+}): ImportRackLocationResult {
+  const { excelRow, siteId = '', locations, zh = true } = params;
+  const buildingRaw = (params.buildingName || '').trim();
+  const floorRaw = (params.floorName || '').trim();
+  const roomRaw = (params.roomName || '').trim();
+
+  if (!buildingRaw && !floorRaw && !roomRaw) {
+    return { valid: true };
+  }
+
+  const byId = new Map(locations.map((l) => [l.id, l]));
+  const siteLocs = siteId ? locations.filter((l) => l.site_id === siteId) : locations;
+
+  const matchesNode = (loc: SpatialLocationNode, needle: string) => {
+    const n = needle.toLowerCase();
+    return (
+      loc.id.toLowerCase() === n ||
+      (loc.code || '').trim().toLowerCase() === n ||
+      loc.name.trim().toLowerCase() === n
+    );
+  };
+
+  const fullPathOf = (loc: SpatialLocationNode): string => {
+    const parts = [loc.name.trim()];
+    const visited = new Set<string>([loc.id]);
+    let pid = loc.parent_id;
+    while (pid && !visited.has(pid)) {
+      visited.add(pid);
+      const p = byId.get(pid);
+      if (!p) break;
+      parts.unshift(p.name.trim());
+      pid = p.parent_id;
+    }
+    return parts.join('/').toLowerCase();
+  };
+
+  // 1. Resolve Building if provided
+  let matchedBuilding: SpatialLocationNode | undefined;
+  if (buildingRaw) {
+    matchedBuilding = siteLocs.find(
+      (l) => (l.location_type === 'building' || l.location_type === 'campus') && matchesNode(l, buildingRaw),
+    );
+    if (!matchedBuilding) {
+      return {
+        valid: false,
+        error: zh
+          ? `第 ${excelRow} 行：未找到所属楼栋「${buildingRaw}」`
+          : `Row ${excelRow}: building "${buildingRaw}" not found`,
+      };
+    }
+  }
+
+  // 2. Resolve Floor if provided
+  let matchedFloor: SpatialLocationNode | undefined;
+  if (floorRaw) {
+    const floorCandidates = siteLocs.filter(
+      (l) =>
+        l.location_type === 'floor' &&
+        (!matchedBuilding || l.parent_id === matchedBuilding.id),
+    );
+    matchedFloor = floorCandidates.find((l) => matchesNode(l, floorRaw));
+    if (!matchedFloor && matchedBuilding) {
+      return {
+        valid: false,
+        error: zh
+          ? `第 ${excelRow} 行：楼栋「${matchedBuilding.name}」下未找到楼层「${floorRaw}」`
+          : `Row ${excelRow}: floor "${floorRaw}" not found under building "${matchedBuilding.name}"`,
+      };
+    }
+  }
+
+  // 3. Resolve Room / Space if provided
+  if (roomRaw) {
+    const normalizedPathNeedle = roomRaw
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join('/')
+      .toLowerCase();
+
+    const buildingDescendants = matchedBuilding
+      ? getDescendantIds(siteLocs, matchedBuilding.id)
+      : undefined;
+
+    const roomCandidates = siteLocs.filter((l) => {
+      if (l.location_type === 'building' || l.location_type === 'campus' || l.location_type === 'floor') {
+        return false;
+      }
+      if (matchedFloor) return l.parent_id === matchedFloor.id;
+      if (buildingDescendants) return buildingDescendants.has(l.id);
+      return true;
+    });
+
+    const matchedRoom = roomCandidates.find(
+      (l) => matchesNode(l, roomRaw) || fullPathOf(l) === normalizedPathNeedle,
+    );
+
+    if (matchedRoom) {
+      const parentFloor =
+        matchedFloor ||
+        (matchedRoom.parent_id && byId.get(matchedRoom.parent_id)?.location_type === 'floor'
+          ? byId.get(matchedRoom.parent_id)
+          : undefined);
+      return {
+        valid: true,
+        locationId: matchedRoom.id,
+        roomName: matchedRoom.name,
+        floorName: parentFloor?.name || floorRaw || undefined,
+        siteId: matchedRoom.site_id,
+      };
+    }
+
+    // Check if user accidentally put a building or floor name in the room column
+    const wrongLevel = siteLocs.find(
+      (l) => (l.location_type === 'building' || l.location_type === 'floor') && matchesNode(l, roomRaw),
+    );
+    if (wrongLevel) {
+      return {
+        valid: false,
+        error: zh
+          ? `第 ${excelRow} 行：「${roomRaw}」是${locationTypeLabel(wrongLevel.location_type, true)}，机柜所属机房/空间不能直接填写楼栋或楼层`
+          : `Row ${excelRow}: "${roomRaw}" is a ${locationTypeLabel(wrongLevel.location_type, false)}, not a room/space`,
+      };
+    }
+
+    if (matchedBuilding || matchedFloor) {
+      const scopeName = matchedFloor
+        ? `${matchedBuilding ? `${matchedBuilding.name} / ` : ''}${matchedFloor.name}`
+        : matchedBuilding!.name;
+      return {
+        valid: false,
+        error: zh
+          ? `第 ${excelRow} 行：「${scopeName}」下未找到机房/空间「${roomRaw}」`
+          : `Row ${excelRow}: room/space "${roomRaw}" not found under "${scopeName}"`,
+      };
+    }
+
+    // Legacy fallback: allow plain room text when no building/floor hierarchy was specified and no spatial node matched
+    return {
+      valid: true,
+      roomName: roomRaw,
+      floorName: floorRaw || undefined,
+    };
+  }
+
+  // Building/Floor specified without Room -> reject if building was explicitly specified without room?
+  // Allow rack to remain unassigned to room (only floor text kept) unless user explicitly filled building without room:
+  if (matchedBuilding && !roomRaw) {
+    return {
+      valid: false,
+      error: zh
+        ? `第 ${excelRow} 行：已填写所属楼栋「${matchedBuilding.name}」，请同时填写「所属机房/空间」以归属机柜`
+        : `Row ${excelRow}: building "${matchedBuilding.name}" specified; please also specify Room/Space`,
+    };
+  }
+
+  return {
+    valid: true,
+    floorName: matchedFloor?.name || floorRaw || undefined,
+  };
+}
+
+export interface TreeDragSource {
+  kind: 'location' | 'rack';
+  id: string;
+  siteId: string;
+  locationType?: string;
+  parentId?: string | null;
+  locationId?: string | null;
+  name: string;
+}
+
+export interface TreeDropTarget {
+  kind: 'site' | 'location';
+  siteId: string;
+  locationId?: string;
+  locationType?: string;
+  name: string;
+}
+
+export interface TreeDropEvaluation {
+  allowed: boolean;
+  isCrossSite: boolean;
+  targetSiteId: string;
+  targetParentId: string | null;
+  reason?: string;
+}
+
+/**
+ * Evaluate whether dragging `source` (a rack or a spatial location) onto `target`
+ * (a site or a spatial location) satisfies the strict physical hierarchy:
+ * Site -> Building -> Floor -> Room/Space -> Rack.
+ */
+export function evaluateTreeDropTarget(
+  source: TreeDragSource,
+  target: TreeDropTarget,
+  locations: SpatialLocationNode[],
+): TreeDropEvaluation {
+  const deny = (reason?: string): TreeDropEvaluation => ({
+    allowed: false,
+    isCrossSite: source.siteId !== target.siteId,
+    targetSiteId: target.siteId,
+    targetParentId: target.kind === 'location' ? (target.locationId || null) : null,
+    reason,
+  });
+
+  if (source.kind === 'rack') {
+    if (target.kind !== 'location' || !target.locationId) {
+      return deny('机柜只能搬迁到具体机房/空间下');
+    }
+    if (
+      target.locationType === 'building' ||
+      target.locationType === 'campus' ||
+      target.locationType === 'floor'
+    ) {
+      return deny('机柜不能直接放入楼栋或楼层，请拖入具体机房/空间');
+    }
+    if (source.locationId === target.locationId) {
+      return deny('机柜已在该机房中');
+    }
+    return {
+      allowed: true,
+      isCrossSite: source.siteId !== target.siteId,
+      targetSiteId: target.siteId,
+      targetParentId: target.locationId,
+    };
+  }
+
+  // source.kind === 'location'
+  const locType = source.locationType || 'server_room';
+  const rule = getLocationHierarchyRule(locType);
+
+  if (target.kind === 'site') {
+    if (rule.allowedParentTypes.length > 0 && rule.requireParent) {
+      return deny(`「${locationTypeLabel(locType, true)}」必须挂接在「${rule.parentLabelZh}」下`);
+    }
+    if (source.siteId === target.siteId && !source.parentId) {
+      return deny('该节点已在此站点下');
+    }
+    return {
+      allowed: true,
+      isCrossSite: source.siteId !== target.siteId,
+      targetSiteId: target.siteId,
+      targetParentId: null,
+    };
+  }
+
+  // target.kind === 'location'
+  const targetLocId = target.locationId || '';
+  if (!targetLocId || targetLocId === source.id) {
+    return deny('不能拖放到自身');
+  }
+  if (source.parentId === targetLocId && source.siteId === target.siteId) {
+    return deny('该节点已在此上级下');
+  }
+  const descendants = getDescendantIds(locations, source.id);
+  if (descendants.has(targetLocId)) {
+    return deny('不能拖放到自身的下级节点');
+  }
+  if (rule.allowedParentTypes.length === 0) {
+    return deny('楼栋只能直接拖放到目标数据中心站点上');
+  }
+  if (!target.locationType || !rule.allowedParentTypes.includes(target.locationType)) {
+    return deny(`「${locationTypeLabel(locType, true)}」只能拖放到「${rule.parentLabelZh}」下`);
+  }
+  return {
+    allowed: true,
+    isCrossSite: source.siteId !== target.siteId,
+    targetSiteId: target.siteId,
+    targetParentId: targetLocId,
+  };
+}

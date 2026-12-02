@@ -45,6 +45,14 @@ import {
 } from './utils/topologyFormatters';
 import { getRouteContext } from './utils/routeContext';
 import { preloadRouteChunk } from './utils/routePreload';
+import {
+  isDcimPath,
+  parseDcimPath,
+  resolveDefaultDcimPath,
+  resolveLegacyDcimRedirect,
+  type ParsedDcimRoute,
+} from './domain/dcimRoutes';
+import { resolveDcimPermissions } from './components/AppSidebar/navConfig';
 import { avatarPresets, renderAvatarContent } from './utils/avatarPresets';
 import { usePageTitle } from './hooks/usePageTitle';
 import { useCommandPalette } from './hooks/useCommandPalette';
@@ -257,6 +265,7 @@ export const useAppSharedDataRefreshLifecycle = ({
     && activeTab !== 'assets'
     && activeTab !== 'change-orders'
     && activeTab !== 'ipam'
+    && activeTab !== 'dcim'
     && !(activeTab === 'inventory' && inventorySubPage === 'devices');
   const shouldFetchRouteDevices = shouldFetchSharedDevices
     && (activeTab !== 'automation' || deviceDependentAutomationPages.has(automationPage || ''));
@@ -467,8 +476,30 @@ const App: React.FC = () => {
     setShowNotifications,
   });
 
-  const routeContext = useMemo(() => getRouteContext(location.pathname), [location.pathname]);
-  const { activeTab, configPage, automationPage, inventorySubPage, changeOrderPage, ipamPage, cmdbPage } = routeContext;
+  const dcimPermissions = useMemo(
+    () => resolveDcimPermissions(currentUser?.role, currentUser as any),
+    [currentUser],
+  );
+
+  const routeContext = useMemo(() => {
+    const base = getRouteContext(location.pathname);
+    if (isDcimPath(location.pathname)) {
+      const parsedDcim = parseDcimPath(location.pathname, location.search);
+      return {
+        ...base,
+        activeTab: 'dcim',
+        subPage: parsedDcim.subView,
+        dcimPage: parsedDcim.section,
+        dcimRoute: parsedDcim as ParsedDcimRoute | null,
+      };
+    }
+    return {
+      ...base,
+      dcimPage: '',
+      dcimRoute: null as ParsedDcimRoute | null,
+    };
+  }, [location.pathname, location.search]);
+  const { activeTab, configPage, automationPage, inventorySubPage, changeOrderPage, ipamPage, cmdbPage, dcimPage, dcimRoute } = routeContext;
   const sessionIdentity = isAuthenticated
     ? `${currentUser.id || currentUser.username}:${fingerprintSessionToken(localStorage.getItem('netops_token') || '')}`
     : '';
@@ -741,6 +772,25 @@ const App: React.FC = () => {
   // Redirect bare paths and legacy paths to standardized hierarchical paths
   React.useEffect(() => {
     const p = location.pathname;
+    const legacyDcimTarget = resolveLegacyDcimRedirect(p, location.search, location.hash);
+    if (legacyDcimTarget) {
+      navigate(legacyDcimTarget, { replace: true });
+      return;
+    }
+    if (p === '/dcim' || p === '/dcim/') {
+      const parsedRoot = parseDcimPath(p, location.search);
+      const defaultDcimPath = resolveDefaultDcimPath(dcimPermissions, {
+        siteId: parsedRoot.siteId,
+        buildingId: parsedRoot.buildingId,
+        floorId: parsedRoot.floorId,
+        roomId: parsedRoot.roomId,
+        scope: parsedRoot.scope,
+      });
+      if (defaultDcimPath) {
+        navigate(`${defaultDcimPath}${location.hash || ''}`, { replace: true });
+      }
+      return;
+    }
     const redirects: Record<string, string> = {
       '/monitor': '/monitor/overview',
       '/access': '/access/workspace',
@@ -768,8 +818,6 @@ const App: React.FC = () => {
       '/path-diagnose': '/assets/diagnose',
       '/nsot': '/assets/nsot',
       '/tags': '/assets/tags',
-      '/racks': '/cmdb/racks',
-      '/assets/racks': '/cmdb/racks',
       '/audit': '/management/audit',
       '/users': '/management/users',
       '/credentials': '/management/credentials',
@@ -781,7 +829,7 @@ const App: React.FC = () => {
     } else if (redirects[p]) {
       navigate(redirects[p], { replace: true });
     }
-  }, [location.pathname, navigate]);
+  }, [location.pathname, location.search, location.hash, navigate, dcimPermissions]);
   // Load playbook scenarios & platforms once when entering change-orders tab
   React.useEffect(() => {
     if (activeTab === 'change-orders') {
@@ -806,6 +854,8 @@ const App: React.FC = () => {
     changeOrderPage,
     ipamPage,
     cmdbPage,
+    dcimPage,
+    dcimSubView: dcimRoute?.subView,
     language,
     t,
   });
@@ -1789,7 +1839,7 @@ const App: React.FC = () => {
 
   // Create Context values
   const coreAppValue = {
-    activeTab, inventorySubPage, configPage, automationPage, changeOrderPage, ipamPage, cmdbPage, language, t, navigate, navTo, showToast, setActiveTab, isAuthenticated,
+    activeTab, inventorySubPage, configPage, automationPage, changeOrderPage, ipamPage, cmdbPage, dcimPage, dcimRoute, language, t, navigate, navTo, showToast, setActiveTab, isAuthenticated,
     currentUser, users,
     devices, fetchDevicesData, devicesLastUpdatedAt,
     outboundHealth, outboundLoading, outboundTargetHistory, outboundTargetHistoryLoading, outboundHistoryHours, setOutboundHistoryHours,

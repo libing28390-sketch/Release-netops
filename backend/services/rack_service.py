@@ -423,29 +423,51 @@ def list_rack_summaries(
             filters.append(f"NOT ({rack_devices_exist})")
     if keyword.strip():
         pattern = f"%{keyword.strip().lower()}%"
+        rack_like_exprs = [
+            "LOWER(COALESCE(r.name, '')) LIKE ?",
+            "LOWER(COALESCE(r.rack_code, '')) LIKE ?",
+            "LOWER(COALESCE(r.floor, '')) LIKE ?",
+            "LOWER(COALESCE(r.room, '')) LIKE ?",
+            "LOWER(COALESCE(r.row, '')) LIKE ?",
+            "LOWER(COALESCE(s.site_code, '')) LIKE ?",
+            "LOWER(COALESCE(s.site_name, '')) LIKE ?",
+        ]
+        device_like_exprs = [
+            "LOWER(COALESCE(rd_search.name, '')) LIKE ?",
+            "LOWER(COALESCE(rd_search.serial_number, '')) LIKE ?",
+            "LOWER(COALESCE(rd_search.asset_id, '')) LIKE ?",
+            "LOWER(COALESCE(dt_search.vendor, '')) LIKE ?",
+            "LOWER(COALESCE(dt_search.model, '')) LIKE ?",
+            "LOWER(COALESCE(pa_search.hostname, '')) LIKE ?",
+            "LOWER(COALESCE(pa_search.management_ip, '')) LIKE ?",
+            "LOWER(COALESCE(pa_search.serial_number, '')) LIKE ?",
+            "LOWER(COALESCE(pa_search.asset_tag, '')) LIKE ?",
+            "LOWER(COALESCE(d_search.ip_address, '')) LIKE ?",
+            "LOWER(COALESCE(d_search.hostname, '')) LIKE ?",
+            "LOWER(COALESCE(sm_search.serial_number, '')) LIKE ?",
+            "LOWER(COALESCE(sm_search.physical_asset_tag, '')) LIKE ?",
+            "LOWER(COALESCE(sm_search.role, '')) LIKE ?",
+            "(sm_search.member_number IS NOT NULL AND ('m' || CAST(sm_search.member_number AS TEXT)) LIKE ?)",
+            "(sm_search.member_number IS NOT NULL AND ('member ' || CAST(sm_search.member_number AS TEXT)) LIKE ?)",
+            "(sm_search.member_number IS NOT NULL AND ('member' || CAST(sm_search.member_number AS TEXT)) LIKE ?)",
+            "(sm_search.member_number IS NOT NULL AND ('#' || CAST(sm_search.member_number AS TEXT)) LIKE ?)",
+        ]
         filters.append(
-            """(
-                LOWER(COALESCE(r.name, '')) LIKE ? OR
-                LOWER(COALESCE(r.rack_code, '')) LIKE ? OR
-                LOWER(COALESCE(r.floor, '')) LIKE ? OR
-                LOWER(COALESCE(r.room, '')) LIKE ? OR
-                LOWER(COALESCE(r.row, '')) LIKE ? OR
-                LOWER(COALESCE(s.site_code, '')) LIKE ? OR
-                LOWER(COALESCE(s.site_name, '')) LIKE ? OR
+            f"""(
+                {' OR '.join(rack_like_exprs)} OR
                 EXISTS (
                     SELECT 1 FROM rack_devices rd_search
                     LEFT JOIN device_types dt_search ON dt_search.id = rd_search.device_type_id
+                    LEFT JOIN physical_assets pa_search ON pa_search.id = rd_search.asset_id
+                    LEFT JOIN devices d_search ON d_search.asset_id = rd_search.asset_id
+                    LEFT JOIN asset_stack_members sm_search ON sm_search.id = rd_search.stack_member_id
                     WHERE rd_search.rack_id = r.id AND (
-                        LOWER(COALESCE(rd_search.name, '')) LIKE ? OR
-                        LOWER(COALESCE(rd_search.serial_number, '')) LIKE ? OR
-                        LOWER(COALESCE(rd_search.asset_id, '')) LIKE ? OR
-                        LOWER(COALESCE(dt_search.vendor, '')) LIKE ? OR
-                        LOWER(COALESCE(dt_search.model, '')) LIKE ?
+                        {' OR '.join(device_like_exprs)}
                     )
                 )
             )"""
         )
-        params.extend([pattern] * 12)
+        params.extend([pattern] * (len(rack_like_exprs) + len(device_like_exprs)))
 
     where_sql = f" WHERE {' AND '.join(filters)}" if filters else ''
     count_row = conn.execute(
@@ -1362,6 +1384,29 @@ def _check_asset_installation(conn, asset_id: str, exclude_device_id: str = '') 
     )
 
 
+def _compute_stack_peer_count(active_member_count: object, placed_count: object) -> int:
+    active_members = int(active_member_count or 0)
+    placements = int(placed_count or 0)
+    if active_members > 0:
+        return max(active_members, placements)
+    return placements if placements > 1 else 0
+
+
+def _apply_stack_member_read_fields(device: dict) -> dict:
+    member_sn = str(device.get('stack_member_sn') or '').strip()
+    if member_sn:
+        device['serial_number'] = member_sn
+    elif not str(device.get('serial_number') or '').strip():
+        fallback_sn = str(device.get('physical_serial_number') or device.get('network_sn') or '').strip()
+        if fallback_sn:
+            device['serial_number'] = fallback_sn
+    device['stack_peer_count'] = _compute_stack_peer_count(
+        device.pop('_stack_active_member_count', 0),
+        device.pop('_stack_placed_count', 0),
+    )
+    return device
+
+
 def list_rack_devices(conn, rack_id: str) -> list[dict]:
     """Return all devices in a rack with device type info, sorted by start_u."""
     rows = conn.execute("""
@@ -1375,10 +1420,30 @@ def list_rack_devices(conn, rack_id: str) -> list[dict]:
                d_net.id AS network_device_id,
                d_net.hostname AS network_hostname,
                d_net.ip_address AS network_ip,
-               d_net.sn AS network_sn
+               d_net.sn AS network_sn,
+               sm.member_number AS stack_member_number,
+               sm.role AS stack_member_role,
+               sm.serial_number AS stack_member_sn,
+               sm.physical_asset_tag AS stack_member_tag,
+               sm.presence_status AS stack_member_presence,
+               COALESCE(sm_cnt.active_member_count, 0) AS _stack_active_member_count,
+               COALESCE(rd_cnt.placed_count, 0) AS _stack_placed_count
         FROM rack_devices rd
         JOIN device_types dt ON rd.device_type_id = dt.id
         LEFT JOIN physical_assets pa ON pa.id = rd.asset_id
+        LEFT JOIN asset_stack_members sm ON sm.id = rd.stack_member_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS active_member_count
+            FROM asset_stack_members
+            WHERE status = 'active' AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            GROUP BY asset_id
+        ) sm_cnt ON sm_cnt.asset_id = rd.asset_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS placed_count
+            FROM rack_devices
+            WHERE asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            GROUP BY asset_id
+        ) rd_cnt ON rd_cnt.asset_id = rd.asset_id
         LEFT JOIN (
             SELECT asset_id, MIN(id) AS min_device_id
             FROM devices
@@ -1391,7 +1456,7 @@ def list_rack_devices(conn, rack_id: str) -> list[dict]:
     """, (rack_id,)).fetchall()
     devices: list[dict] = []
     for row in rows:
-        device = _row_to_dict(row)
+        device = _apply_stack_member_read_fields(_row_to_dict(row))
         visual = rack_asset_resolver.resolve_asset_for_device(device)
         device.update({
             'resolved_asset_key': visual['asset_key'],
@@ -1417,11 +1482,36 @@ def list_rack_device_index(conn, rack_ids: list[str]) -> dict[str, list[dict]]:
         SELECT rd.rack_id,
                rd.id,
                rd.name,
+               rd.asset_id,
+               rd.serial_number,
+               rd.stack_member_id,
                pa.hostname AS physical_hostname,
+               pa.serial_number AS physical_serial_number,
                d_net.id AS network_device_id,
-               d_net.hostname AS network_hostname
+               d_net.hostname AS network_hostname,
+               d_net.sn AS network_sn,
+               sm.member_number AS stack_member_number,
+               sm.role AS stack_member_role,
+               sm.serial_number AS stack_member_sn,
+               sm.physical_asset_tag AS stack_member_tag,
+               sm.presence_status AS stack_member_presence,
+               COALESCE(sm_cnt.active_member_count, 0) AS _stack_active_member_count,
+               COALESCE(rd_cnt.placed_count, 0) AS _stack_placed_count
         FROM rack_devices rd
         LEFT JOIN physical_assets pa ON pa.id = rd.asset_id
+        LEFT JOIN asset_stack_members sm ON sm.id = rd.stack_member_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS active_member_count
+            FROM asset_stack_members
+            WHERE status = 'active' AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            GROUP BY asset_id
+        ) sm_cnt ON sm_cnt.asset_id = rd.asset_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS placed_count
+            FROM rack_devices
+            WHERE asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            GROUP BY asset_id
+        ) rd_cnt ON rd_cnt.asset_id = rd.asset_id
         LEFT JOIN (
             SELECT asset_id, MIN(id) AS min_device_id
             FROM devices
@@ -1436,17 +1526,183 @@ def list_rack_device_index(conn, rack_ids: list[str]) -> dict[str, list[dict]]:
     ).fetchall()
     grouped: dict[str, list[dict]] = {rid: [] for rid in cleaned_ids}
     for row in rows:
-        item = _row_to_dict(row)
+        item = _apply_stack_member_read_fields(_row_to_dict(row))
         rid = str(item.get('rack_id') or '')
         if rid in grouped:
             grouped[rid].append({
                 'id': item.get('id'),
                 'name': item.get('name'),
+                'asset_id': item.get('asset_id'),
+                'serial_number': item.get('serial_number'),
                 'physical_hostname': item.get('physical_hostname'),
                 'network_device_id': item.get('network_device_id'),
                 'network_hostname': item.get('network_hostname'),
+                'stack_member_id': item.get('stack_member_id'),
+                'stack_member_number': item.get('stack_member_number'),
+                'stack_member_role': item.get('stack_member_role'),
+                'stack_member_sn': item.get('stack_member_sn'),
+                'stack_member_tag': item.get('stack_member_tag'),
+                'stack_member_presence': item.get('stack_member_presence'),
+                'stack_peer_count': item.get('stack_peer_count'),
             })
     return grouped
+
+
+def search_rack_placements(
+    conn,
+    *,
+    keyword: str = '',
+    site_id: str = '',
+    asset_id: str = '',
+    tenant_id: str | None = None,
+    allowed_site_ids: tuple[str, ...] | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """Search mounted physical placements across scoped racks, including stack members."""
+    bounded_limit = min(500, max(1, int(limit or 100)))
+    filters: list[str] = []
+    params: list[object] = []
+
+    clean_site_id = str(site_id or '').strip()
+    if clean_site_id:
+        filters.append("r.site_id = ?")
+        params.append(clean_site_id)
+    clean_asset_id = str(asset_id or '').strip()
+    if clean_asset_id:
+        filters.append("rd.asset_id = ?")
+        params.append(clean_asset_id)
+    if tenant_id is not None:
+        filters.append("COALESCE(s.tenant_id, 'tenant-default') = ?")
+        params.append(tenant_id)
+    if allowed_site_ids is not None:
+        if not allowed_site_ids:
+            return []
+        placeholders = ','.join('?' for _ in allowed_site_ids)
+        filters.append(f"r.site_id IN ({placeholders})")
+        params.extend(allowed_site_ids)
+
+    clean_keyword = str(keyword or '').strip()
+    if clean_keyword:
+        pattern = f"%{clean_keyword.lower()}%"
+        like_exprs = [
+            "LOWER(COALESCE(rd.name, '')) LIKE ?",
+            "LOWER(COALESCE(rd.serial_number, '')) LIKE ?",
+            "LOWER(COALESCE(rd.asset_id, '')) LIKE ?",
+            "LOWER(COALESCE(r.name, '')) LIKE ?",
+            "LOWER(COALESCE(r.rack_code, '')) LIKE ?",
+            "LOWER(COALESCE(dt.vendor, '')) LIKE ?",
+            "LOWER(COALESCE(dt.model, '')) LIKE ?",
+            "LOWER(COALESCE(pa.hostname, '')) LIKE ?",
+            "LOWER(COALESCE(pa.management_ip, '')) LIKE ?",
+            "LOWER(COALESCE(pa.serial_number, '')) LIKE ?",
+            "LOWER(COALESCE(pa.asset_tag, '')) LIKE ?",
+            "LOWER(COALESCE(d_net.ip_address, '')) LIKE ?",
+            "LOWER(COALESCE(d_net.hostname, '')) LIKE ?",
+            "LOWER(COALESCE(d_net.sn, '')) LIKE ?",
+            "LOWER(COALESCE(sm.serial_number, '')) LIKE ?",
+            "LOWER(COALESCE(sm.physical_asset_tag, '')) LIKE ?",
+            "LOWER(COALESCE(sm.role, '')) LIKE ?",
+            "(sm.member_number IS NOT NULL AND ('m' || CAST(sm.member_number AS TEXT)) LIKE ?)",
+            "(sm.member_number IS NOT NULL AND ('member ' || CAST(sm.member_number AS TEXT)) LIKE ?)",
+            "(sm.member_number IS NOT NULL AND ('member' || CAST(sm.member_number AS TEXT)) LIKE ?)",
+            "(sm.member_number IS NOT NULL AND ('#' || CAST(sm.member_number AS TEXT)) LIKE ?)",
+        ]
+        filters.append(f"({' OR '.join(like_exprs)})")
+        params.extend([pattern] * len(like_exprs))
+
+    where_sql = f" WHERE {' AND '.join(filters)}" if filters else ''
+    rows = conn.execute(
+        f"""
+        SELECT rd.id,
+               rd.name,
+               rd.rack_id,
+               COALESCE(NULLIF(r.name, ''), NULLIF(r.rack_name, ''), r.rack_code, '') AS rack_name,
+               r.site_id,
+               COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), r.site_id, '') AS site_name,
+               rd.start_u,
+               COALESCE(rd.height_u, dt.u_height) AS height_u,
+               rd.position,
+               rd.mount_kind,
+               rd.asset_id,
+               rd.serial_number,
+               rd.stack_member_id,
+               pa.serial_number AS physical_serial_number,
+               COALESCE(NULLIF(d_net.ip_address, ''), NULLIF(pa.management_ip, ''), '') AS network_ip,
+               COALESCE(NULLIF(d_net.hostname, ''), NULLIF(pa.hostname, ''), '') AS network_hostname,
+               d_net.sn AS network_sn,
+               sm.member_number AS stack_member_number,
+               sm.role AS stack_member_role,
+               sm.serial_number AS stack_member_sn,
+               sm.physical_asset_tag AS stack_member_tag,
+               sm.presence_status AS stack_member_presence,
+               COALESCE(sm_cnt.active_member_count, 0) AS _stack_active_member_count,
+               COALESCE(rd_cnt.placed_count, 0) AS _stack_placed_count
+        FROM rack_devices rd
+        JOIN racks r ON r.id = rd.rack_id
+        LEFT JOIN sites s ON s.id = r.site_id
+        LEFT JOIN device_types dt ON dt.id = rd.device_type_id
+        LEFT JOIN physical_assets pa ON pa.id = rd.asset_id
+        LEFT JOIN asset_stack_members sm ON sm.id = rd.stack_member_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS active_member_count
+            FROM asset_stack_members
+            WHERE status = 'active' AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            GROUP BY asset_id
+        ) sm_cnt ON sm_cnt.asset_id = rd.asset_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS placed_count
+            FROM rack_devices
+            WHERE asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            GROUP BY asset_id
+        ) rd_cnt ON rd_cnt.asset_id = rd.asset_id
+        LEFT JOIN (
+            SELECT asset_id, MIN(id) AS min_device_id
+            FROM devices
+            WHERE asset_id IS NOT NULL AND asset_id <> ''
+            GROUP BY asset_id
+        ) d_first ON d_first.asset_id = rd.asset_id
+        LEFT JOIN devices d_net ON d_net.id = d_first.min_device_id
+        {where_sql}
+        ORDER BY COALESCE(s.site_code, ''),
+                 COALESCE(r.name, ''),
+                 CASE WHEN sm.member_number IS NULL THEN 1 ELSE 0 END,
+                 sm.member_number ASC,
+                 CASE WHEN rd.start_u IS NULL THEN 1 ELSE 0 END,
+                 rd.start_u DESC,
+                 rd.id ASC
+        LIMIT ?
+        """,
+        tuple([*params, bounded_limit]),
+    ).fetchall()
+
+    hits: list[dict] = []
+    for row in rows:
+        item = _apply_stack_member_read_fields(_row_to_dict(row))
+        hits.append({
+            'id': item.get('id'),
+            'placement_id': item.get('id'),
+            'name': item.get('name') or '',
+            'rack_id': item.get('rack_id') or '',
+            'rack_name': item.get('rack_name') or '',
+            'site_id': item.get('site_id') or '',
+            'site_name': item.get('site_name') or '',
+            'start_u': item.get('start_u'),
+            'height_u': item.get('height_u'),
+            'position': item.get('position') or 'unknown',
+            'mount_kind': item.get('mount_kind') or 'u_mount',
+            'asset_id': item.get('asset_id') or '',
+            'network_ip': item.get('network_ip') or '',
+            'network_hostname': item.get('network_hostname') or '',
+            'serial_number': item.get('serial_number') or '',
+            'stack_member_id': item.get('stack_member_id'),
+            'stack_member_number': item.get('stack_member_number'),
+            'stack_member_role': item.get('stack_member_role'),
+            'stack_member_sn': item.get('stack_member_sn'),
+            'stack_member_tag': item.get('stack_member_tag'),
+            'stack_member_presence': item.get('stack_member_presence'),
+            'stack_peer_count': item.get('stack_peer_count'),
+        })
+    return hits
 
 
 def get_rack_device(conn, device_id: str) -> dict:
@@ -1466,7 +1722,8 @@ def get_rack_device(conn, device_id: str) -> dict:
 
 def create_rack_device(conn, *, name: str, rack_id: str, device_type_id: str,
                        start_u: int | None = None, position: str = 'front', status: str = 'active',
-                       serial_number: str = '', asset_id: str = '', mount_kind: str | None = None,
+                       serial_number: str = '', asset_id: str = '', stack_member_id: str | None = '',
+                       mount_kind: str | None = None,
                        height_u: int | None = None, placement_status: str | None = None,
                        placement_source: str = 'manual', dimension_status: str | None = None,
                        location_note: str = '', model_key: str = '',
@@ -1488,6 +1745,7 @@ def create_rack_device(conn, *, name: str, rack_id: str, device_type_id: str,
         status=status,
         serial_number=serial_number,
         asset_id=asset_id,
+        stack_member_id=str(stack_member_id or '').strip(),
         require_asset_record=require_asset_record,
         commit=commit,
     )
@@ -1650,7 +1908,8 @@ def get_rack_stats(
         placeholders = ','.join('?' for _ in rack_ids)
         device_rows = conn.execute(
             f"""
-            SELECT rd.rack_id, rd.start_u, rd.position, rd.mount_kind, rd.height_u,
+            SELECT rd.id, rd.rack_id, rd.asset_id, rd.stack_member_id,
+                   rd.start_u, rd.position, rd.mount_kind, rd.height_u,
                    rd.location_note, dt.u_height, dt.power_watts
             FROM rack_devices rd
             JOIN device_types dt ON dt.id = rd.device_type_id
@@ -1659,19 +1918,25 @@ def get_rack_stats(
             tuple(rack_ids),
         ).fetchall()
     devices_by_rack: dict[str, list] = {}
+    logical_keys: set[str] = set()
     for row in device_rows:
-        devices_by_rack.setdefault(str(row['rack_id']), []).append(row)
+        row_dict = _row_to_dict(row)
+        devices_by_rack.setdefault(str(row_dict['rack_id']), []).append(row_dict)
+        row_asset_id = _normalize_asset_id(row_dict.get('asset_id'))
+        logical_keys.add(f"asset:{row_asset_id}" if row_asset_id else f"placement:{row_dict.get('id')}")
 
     total_devices = len(device_rows)
+    logical_device_count = len(logical_keys)
     total_used_u = 0
     total_power_used = 0
+    known_power_device_count = 0
     total_non_u_devices = 0
     total_unknown_placements = 0
     total_invalid_placements = 0
     for r in racks:
         occupied = set()
         for d in devices_by_rack.get(str(r['id']), []):
-            front, rear, mount_kind, valid = _placement_occupancy(_row_to_dict(d), int(r.get('total_u') or 0))
+            front, rear, mount_kind, valid = _placement_occupancy(d, int(r.get('total_u') or 0))
             if mount_kind != 'u_mount':
                 total_non_u_devices += 1
                 if mount_kind == 'unknown':
@@ -1679,17 +1944,25 @@ def get_rack_stats(
             if not valid:
                 total_invalid_placements += 1
             occupied |= front | rear
-            total_power_used += int(d['power_watts'] or 0)
+            raw_power = d.get('power_watts')
+            if raw_power not in (None, ''):
+                power_val = int(raw_power)
+                if power_val > 0:
+                    known_power_device_count += 1
+                    total_power_used += power_val
         total_used_u += len(occupied)
 
     return {
         'total_racks': total_racks,
         'total_devices': total_devices,
+        'physical_asset_count': total_devices,
+        'logical_device_count': logical_device_count,
         'total_u': total_u,
         'used_u': total_used_u,
         'utilization': round(total_used_u / total_u * 100, 1) if total_u > 0 else 0,
         'total_power_capacity_watts': total_power_capacity,
         'total_power_used_watts': total_power_used,
+        'known_power_device_count': known_power_device_count,
         'power_utilization_pct': round(total_power_used / total_power_capacity * 100, 1) if total_power_capacity > 0 else None,
         'total_non_u_devices': total_non_u_devices,
         'total_unknown_placements': total_unknown_placements,

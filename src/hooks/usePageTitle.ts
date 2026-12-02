@@ -9,6 +9,8 @@ interface UsePageTitleArgs {
   changeOrderPage: string;
   ipamPage: string;
   cmdbPage?: string;
+  dcimPage?: string;
+  dcimSubView?: string;
   language: Language;
   t: (key: string) => string;
 }
@@ -25,6 +27,8 @@ export const usePageTitle = ({
   changeOrderPage,
   ipamPage,
   cmdbPage,
+  dcimPage,
+  dcimSubView,
   language,
   t,
 }: UsePageTitleArgs): string => {
@@ -112,14 +116,49 @@ export const usePageTitle = ({
       };
       return map[ipamPage] || 'IPAM';
     }
+    if (activeTab === 'dcim') {
+      if (dcimSubView === 'invalid') {
+        return language === 'zh' ? '无效路径 · 基础设施管理' : 'Invalid Route · DCIM';
+      }
+      if (dcimSubView === 'map') {
+        return language === 'zh' ? '分布地图 · 资源总览' : 'Distribution Map · DCIM Overview';
+      }
+      if (dcimSubView === 'globe') {
+        return language === 'zh' ? '3D 地球仪 · 资源总览' : '3D Globe · DCIM Overview';
+      }
+      if (dcimSubView === 'buildings' || dcimSubView === 'building-detail') {
+        return language === 'zh' ? '楼栋空间 · 机房管理' : 'Buildings · Room Management';
+      }
+      if (dcimSubView === 'room-layout') {
+        return language === 'zh' ? '2D 机房平面布局 · 机房管理' : '2D Room Layout · Room Management';
+      }
+      if (dcimSubView === 'room-scene') {
+        return language === 'zh' ? '3D 机房孪生 · 机房管理' : '3D Room Twin · Room Management';
+      }
+      if (dcimSubView === 'rack-elevation') {
+        return language === 'zh' ? '2D 正反面板 · 机柜管理' : '2D Rack Elevation · Rack Management';
+      }
+      if (dcimSubView === 'rack-scene') {
+        return language === 'zh' ? '单柜 3D · 机柜管理' : 'Single Rack 3D · Rack Management';
+      }
+      const map: Record<string, string> = {
+        overview: language === 'zh' ? '资源总览' : 'DCIM Overview',
+        rooms: language === 'zh' ? '机房管理' : 'Room Management',
+        racks: language === 'zh' ? '机柜管理' : 'Rack Management',
+        odf: language === 'zh' ? '光配管理' : 'ODF Management',
+      };
+      return map[dcimPage || ''] || (language === 'zh' ? '基础设施管理' : 'DCIM');
+    }
     if (activeTab === 'cmdb') {
       const map: Record<string, string> = {
         credentials: language === 'zh' ? '凭据中心' : 'Credentials',
-        racks: language === 'zh' ? '机房管理' : 'Room Management',
-        odf: language === 'zh' ? '光配管理 (ODF)' : 'ODF Management',
+        assets: language === 'zh' ? '资产目录' : 'Asset Catalog',
+        devices: language === 'zh' ? '设备骨架' : 'Devices',
+        interfaces: language === 'zh' ? '接口骨架' : 'Interfaces',
         sites: language === 'zh' ? '站点管理' : 'Sites',
         vrfs: language === 'zh' ? 'VRF管理' : 'VRFs',
         vlans: language === 'zh' ? 'VLAN管理' : 'VLANs',
+        'vlan-business': language === 'zh' ? 'VLAN业务' : 'VLAN Business',
         resources: language === 'zh' ? '资源检索' : 'Resource Search',
       };
       return map[cmdbPage || ''] || (language === 'zh' ? 'CMDB 基础数据' : 'CMDB Core Data');
@@ -156,5 +195,5 @@ export const usePageTitle = ({
     if (activeTab === 'pam-audit') return language === 'zh' ? 'PAM 受控审计' : 'PAM Session Audit';
     if (activeTab === 'topology') return language === 'zh' ? '网络拓扑' : 'Topology';
     return t('dashboard');
-  }, [activeTab, automationPage, configPage, inventorySubPage, changeOrderPage, ipamPage, cmdbPage, language, t]);
+  }, [activeTab, automationPage, configPage, inventorySubPage, changeOrderPage, ipamPage, cmdbPage, dcimPage, dcimSubView, language, t]);
 };

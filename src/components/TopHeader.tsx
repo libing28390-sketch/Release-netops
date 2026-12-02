@@ -5,6 +5,7 @@ import {
   BarChart2,
   Bell,
   Bot,
+  Building2,
   ChevronDown,
   ClipboardList,
   Clock,
@@ -32,6 +33,8 @@ import {
 } from 'lucide-react';
 import { useSystem } from '../hooks/useSystem';
 import type { NotificationItem, SessionUser, ThemeMode } from '../types';
+import { hasAnyDcimPermission, resolveDcimPermissions } from './AppSidebar/navConfig';
+import { resolveDefaultDcimPath } from '../domain/dcimRoutes';
 
 interface TopHeaderProps {
   language: string;
@@ -112,6 +115,16 @@ const TopHeader: React.FC<TopHeaderProps> = ({
 
 const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, Viewer: 1 };
 
+  const dcimPermissions = useMemo(
+    () => resolveDcimPermissions(currentUser?.role, currentUser as any),
+    [currentUser],
+  );
+  const dcimDefaultPath = useMemo(
+    () => resolveDefaultDcimPath(dcimPermissions) || '/dcim/overview',
+    [dcimPermissions],
+  );
+  const canViewDcim = hasAnyDcimPermission(dcimPermissions);
+
   const appEntries = useMemo(() => [
     { id: 'dashboard',  label: '首页',       labelEn: 'Dashboard',    icon: LayoutDashboard, path: '/dashboard',          accent: '#0078d4', minRole: 'Viewer' },
     { id: 'access',     label: '操作工作台', labelEn: 'Operation Workspace', icon: Globe,           path: '/access/workspace',    accent: '#13c2c2', minRole: 'Viewer' },
@@ -119,6 +132,9 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
     { id: 'alerts',     label: '告警管理',   labelEn: 'Alerts',       icon: Bell,              path: '/alerts/desk',        accent: '#fa8c16', minRole: 'Viewer' },
     { id: 'assets',     label: '资产与配置', labelEn: 'Assets',       icon: Server,            path: '/assets/dashboard',   accent: '#1677ff', minRole: 'Viewer' },
     { id: 'ipam',       label: 'IPAM地址管理', labelEn: 'IPAM',        icon: Globe,             path: '/ipam/ips',           accent: '#0078d4', minRole: 'Viewer' },
+    ...(canViewDcim
+      ? [{ id: 'dcim',  label: '基础设施管理', labelEn: 'DCIM',        icon: Building2,         path: dcimDefaultPath,       accent: '#0284c7', minRole: 'Viewer' }]
+      : []),
     { id: 'cmdb',       label: 'CMDB基础数据', labelEn: 'CMDB Core',    icon: Database,          path: '/cmdb/credentials',   accent: '#6366f1', minRole: 'Operator' },
     { id: 'config',     label: '配置管理',   labelEn: 'Config',       icon: FileCode2,         path: '/config/backup',      accent: '#722ed1', minRole: 'Viewer' },
     { id: 'automation', label: '自动化',     labelEn: 'Automation',   icon: Zap,               path: '/automation/quick-ops',   accent: '#0891b2', minRole: 'Viewer' },
@@ -126,7 +142,7 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
     { id: 'capacity',   label: '容量与报表', labelEn: 'Reports',      icon: BarChart2,         path: '/capacity/analysis',  accent: '#13c2c2', minRole: 'Viewer' },
     { id: 'platform',   label: '平台管理',   labelEn: 'Platform',     icon: SlidersHorizontal, path: '/management/audit',   accent: '#8c8c8c', minRole: 'Administrator' },
     { id: 'ai',         label: 'AI 中心',    labelEn: 'AI Center',    icon: Bot,               path: '/ai/providers',       accent: '#6366f1', minRole: 'Viewer' },
-  ], []);
+  ], [canViewDcim, dcimDefaultPath]);
 
   const userRoleLvl = ROLE_LEVEL[currentUser?.role || 'Viewer'] || 1;
 

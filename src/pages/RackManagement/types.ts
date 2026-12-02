@@ -192,6 +192,59 @@ export interface RackDevice {
   depth_class?: 'half' | 'full' | 'unknown' | string;
   power_watts?: number;
   physical_port_profile?: DevicePhysicalPortProfile | null;
+  stack_member_id?: string | null;
+  stack_member_number?: number | null;
+  stack_member_role?: string | null;
+  stack_member_sn?: string | null;
+  stack_member_tag?: string | null;
+  stack_member_presence?: string | null;
+  stack_peer_count?: number | null;
+}
+
+export interface StackMemberItem {
+  id: string;
+  asset_id: string;
+  member_number: number;
+  role?: string;
+  serial_number?: string;
+  observed_serial_number?: string;
+  physical_asset_tag?: string;
+  model?: string;
+  u_height?: number | null;
+  status?: string;
+  presence_status?: string;
+  identity_status?: string;
+  reconciliation_status?: string;
+  is_placed?: boolean;
+  placement_id?: string | null;
+  rack_id?: string | null;
+  rack_name?: string | null;
+  start_u?: number | null;
+  position?: string | null;
+  height_u?: number | null;
+  notes?: string;
+}
+
+export interface RackPlacementSearchHit {
+  id: string;
+  placement_id: string;
+  name: string;
+  rack_id: string;
+  rack_name: string;
+  site_id?: string;
+  site_name?: string;
+  start_u?: number | null;
+  height_u?: number | null;
+  position?: string;
+  asset_id?: string;
+  network_ip?: string;
+  network_hostname?: string;
+  serial_number?: string;
+  stack_member_id?: string | null;
+  stack_member_number?: number | null;
+  stack_member_role?: string | null;
+  stack_member_sn?: string | null;
+  stack_peer_count?: number | null;
 }
 
 export interface RackLayout {
@@ -333,6 +386,13 @@ export interface RackDeviceVM {
   };
   coordinates: RackDeviceCoordinates;
   physicalPortProfile?: DevicePhysicalPortProfile | null;
+  stackMemberId?: string;
+  stackMemberNumber?: number;
+  stackMemberRole?: string;
+  stackMemberSn?: string;
+  stackMemberTag?: string;
+  stackMemberPresence?: string;
+  stackPeerCount?: number;
 }
 
 export interface RackVM {

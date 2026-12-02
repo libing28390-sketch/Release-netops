@@ -1,3 +1,5 @@
+import { parseDcimPath } from '../domain/dcimRoutes';
+
 export interface RouteContext {
   activeTab: string;
   subPage: string;
@@ -7,6 +9,7 @@ export interface RouteContext {
   changeOrderPage: string;
   ipamPage: string;
   cmdbPage: string;
+  dcimPage: string;
 }
 
 export function getRouteContext(pathname: string): RouteContext {
@@ -22,6 +25,7 @@ export function getRouteContext(pathname: string): RouteContext {
   let changeOrderPage = '';
   let ipamPage = 'ips';
   let cmdbPage = 'credentials';
+  let dcimPage = '';
 
   // 1. Dashboard / Home
   if (first === 'dashboard') {
@@ -226,15 +230,18 @@ export function getRouteContext(pathname: string): RouteContext {
       ipamPage = 'ips';
     }
   }
+  // 12. DCIM (/dcim/...)
+  else if (first === 'dcim') {
+    const parsed = parseDcimPath(pathname);
+    activeTab = 'dcim';
+    dcimPage = parsed.section;
+    subPage = parsed.subView;
+  }
   // 13. CMDB (/cmdb/...)
   else if (first === 'cmdb') {
     activeTab = 'cmdb';
     if (second === 'credentials') {
       cmdbPage = 'credentials';
-    } else if (second === 'racks') {
-      cmdbPage = 'racks';
-    } else if (second === 'odf') {
-      cmdbPage = 'odf';
     } else if (second === 'assets') {
       cmdbPage = 'assets';
     } else if (second === 'resources') {
@@ -311,5 +318,6 @@ export function getRouteContext(pathname: string): RouteContext {
     changeOrderPage,
     ipamPage,
     cmdbPage,
+    dcimPage,
   };
 }

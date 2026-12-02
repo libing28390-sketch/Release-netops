@@ -3,6 +3,7 @@ import type { NavigateFunction } from 'react-router-dom';
 import type { Device, User as UserType, SessionUser } from '../types';
 import type { Language } from '../i18n.tsx';
 import type { OutboundHealthResponse, OutboundTarget, OutboundTargetHistoryResponse } from '../types/outbound';
+import type { ParsedDcimRoute } from '../domain/dcimRoutes';
 
 // ========== Core App Context ==========
 interface CoreAppContextValue {
@@ -14,6 +15,8 @@ interface CoreAppContextValue {
   changeOrderPage: string;
   ipamPage: string;
   cmdbPage: string;
+  dcimPage: string;
+  dcimRoute: ParsedDcimRoute | null;
   language: Language;
   t: (key: string) => string;
   navigate: NavigateFunction;

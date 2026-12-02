@@ -312,4 +312,58 @@ describe('asset management method import', () => {
       'B-001：请在“管理入口”中至少配置一行；没有登录入口时填写 NONE',
     ]);
   });
+
+  it('resolves uncalculated formula cells in 管理入口 from fallbackAssets and skips trailing template rows', () => {
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['资产编号', '主机名', '管理协议（SSH/NETCONF/HTTP/HTTPS/NONE）', '端口（可留空自动默认）', '是否启用'],
+      ['', '', 'SSH', 22, '是'],
+      ['', '', 'SSH', 22, '是'],
+      ['', '', 'SSH', 22, '是'],
+    ]);
+    // Simulate openpyxl stripping cached values while keeping Excel formula strings
+    ws['A2'] = { t: 's', f: "IF(ROW()-1<=2,INDEX('网络设备'!$C$2:$C$2000,ROW()-1),\"\")" } as XLSX.CellObject;
+    ws['B2'] = { t: 's', f: "IF(ROW()-1<=2,INDEX('网络设备'!$B$2:$B$2000,ROW()-1),\"\")" } as XLSX.CellObject;
+    ws['A3'] = { t: 's', f: "IF(ROW()-1<=2,INDEX('网络设备'!$C$2:$C$2000,ROW()-1),\"\")" } as XLSX.CellObject;
+    ws['B3'] = { t: 's', f: "IF(ROW()-1<=2,INDEX('网络设备'!$B$2:$B$2000,ROW()-1),\"\")" } as XLSX.CellObject;
+    ws['A4'] = { t: 's', f: "IF(ROW()-1<=2,INDEX('网络设备'!$C$2:$C$2000,ROW()-1),\"\")" } as XLSX.CellObject;
+    ws['B4'] = { t: 's', f: "IF(ROW()-1<=2,INDEX('网络设备'!$B$2:$B$2000,ROW()-1),\"\")" } as XLSX.CellObject;
+
+    const fallbackAssets = [
+      { asset_tag: 'NET-WH-001', hostname: 'R1' },
+      { asset_tag: 'NET-WH-002', hostname: 'R2' },
+    ];
+    const parsed = parseManagementMethodSheet(ws, fallbackAssets);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0]).toMatchObject({ assetTag: 'NET-WH-001', hostname: 'R1', method: 'ssh', port: '22' });
+    expect(parsed.rows[1]).toMatchObject({ assetTag: 'NET-WH-002', hostname: 'R2', method: 'ssh', port: '22' });
+  });
+
+  it('defaults unconfigured assets to SSH:22 when defaultSshForMissingAssets is enabled', () => {
+    const assets: Record<string, any>[] = [
+      { asset_tag: 'A-001', hostname: 'a' },
+      { asset_tag: 'B-001', hostname: 'b' },
+    ];
+    const merged = mergeManagementMethods(assets, [{
+      rowNumber: 2,
+      assetTag: 'A-001',
+      hostname: 'a',
+      method: 'none',
+      profileName: '',
+      port: '',
+      path: '',
+      enabled: true,
+      credentialMode: 'inherit_asset',
+      normalUsername: '',
+      normalPassword: '',
+      adminUsername: '',
+      adminPassword: '',
+      credentialId: '',
+      adminCredentialId: '',
+    }], { defaultSshForMissingAssets: true });
+
+    expect(merged.errors).toEqual([]);
+    expect(merged.assets[0]).toMatchObject({ connection_method: 'none', management_port: 0 });
+    expect(merged.assets[1]).toMatchObject({ connection_method: 'ssh', management_port: '22', web_profiles: [] });
+  });
 });

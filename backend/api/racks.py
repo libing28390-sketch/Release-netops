@@ -53,7 +53,17 @@ def _rack_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPE
 
     message = str(exc) or "Rack operation failed"
     lowered = message.casefold()
-    if "rack not found" in lowered:
+    if "stack_member_not_found" in lowered or "stack member not found" in lowered:
+        code, status_code = "STACK_MEMBER_NOT_FOUND", 404
+    elif "stack_member_already_installed" in lowered or "stack member already installed" in lowered or ("stack member" in lowered and ("already installed" in lowered or "已上架" in lowered)):
+        code, status_code = "STACK_MEMBER_ALREADY_INSTALLED", 409
+    elif "stack_member_asset_mismatch" in lowered or "stack member asset mismatch" in lowered or ("stack member" in lowered and "mismatch" in lowered):
+        code, status_code = "STACK_MEMBER_ASSET_MISMATCH", 422
+    elif "stack_member_not_active" in lowered or "stack member is not active" in lowered:
+        code, status_code = "STACK_MEMBER_NOT_ACTIVE", 422
+    elif "stack_member_required" in lowered or "stack member required" in lowered or ("stack_member_id" in lowered and ("required" in lowered or "必须" in lowered)):
+        code, status_code = "STACK_MEMBER_REQUIRED", 422
+    elif "rack not found" in lowered:
         code, status_code = "RACK_NOT_FOUND", 404
     elif "rack type not found" in lowered:
         code, status_code = "RACK_TYPE_NOT_FOUND", 404
@@ -72,6 +82,32 @@ def _rack_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPE
     else:
         code, status_code = "VALIDATION_ERROR", default_status
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
+
+
+def _enforce_placement_asset_and_member_scope(
+    conn,
+    user: dict,
+    *,
+    asset_id: str = "",
+    stack_member_id: str = "",
+    action: str = "update",
+) -> None:
+    """Enforce asset scope for both explicit asset_id and stack_member_id targets."""
+    normalized_asset_id = str(asset_id or "").strip()
+    normalized_member_id = str(stack_member_id or "").strip()
+    if normalized_asset_id:
+        rack_scope_service.enforce_asset_scope(conn, user, normalized_asset_id, action)
+    if normalized_member_id:
+        member_row = conn.execute(
+            "SELECT asset_id FROM asset_stack_members WHERE id = ? LIMIT 1",
+            (normalized_member_id,),
+        ).fetchone()
+        if member_row:
+            member_asset_id = str(
+                member_row["asset_id"] if hasattr(member_row, "keys") else member_row[0]
+            ).strip()
+            if member_asset_id and member_asset_id != normalized_asset_id:
+                rack_scope_service.enforce_asset_scope(conn, user, member_asset_id, action)
 
 
 def _rack_internal_exception(operation: str) -> HTTPException:
@@ -381,6 +417,34 @@ def api_rack_device_index(
         response = {"success": True, "data": index_map, "message": ""}
         read_cache.set('rack_page', cache_key, response, RACK_CACHE_TTL_SECONDS)
         return response
+    finally:
+        conn.close()
+
+
+@router.get("/racks/placements/search")
+def api_search_rack_placements(
+    q: str = Query('', max_length=200, description="Search keyword across rack placements and stack members"),
+    keyword: str = Query('', max_length=200, include_in_schema=False),
+    site_id: str = Query('', max_length=128),
+    asset_id: str = Query('', max_length=128),
+    limit: int = Query(100, ge=1, le=500),
+    user=require_role("Viewer"),
+):
+    """Search all mounted physical placements across scoped racks, including stack members."""
+    conn = get_db_connection()
+    try:
+        scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
+        effective_keyword = (q or keyword or '').strip()
+        items = rack_service.search_rack_placements(
+            conn,
+            keyword=effective_keyword,
+            site_id=site_id.strip(),
+            asset_id=asset_id.strip(),
+            tenant_id=scope.tenant_id,
+            allowed_site_ids=scope.site_ids,
+            limit=limit,
+        )
+        return {"success": True, "data": items, "message": ""}
     finally:
         conn.close()
 
@@ -920,8 +984,13 @@ def api_create_rack_placement(
     try:
         rack = rack_service.get_rack(conn, rack_id)
         rack_scope_service.enforce_loaded_rack(_user, rack, "update", conn=conn)
-        if str(body.asset_id or "").strip():
-            rack_scope_service.enforce_asset_scope(conn, _user, str(body.asset_id), "update")
+        _enforce_placement_asset_and_member_scope(
+            conn,
+            _user,
+            asset_id=str(body.asset_id or ""),
+            stack_member_id=str(body.stack_member_id or ""),
+            action="update",
+        )
         payload = body.model_dump(exclude={'rack_id'})
         placement = rack_service.create_rack_device(
             conn,
@@ -951,8 +1020,13 @@ def api_validate_rack_placement(
     try:
         rack = rack_service.get_rack(conn, rack_id)
         rack_scope_service.enforce_loaded_rack(_user, rack, "view", conn=conn)
-        if str(body.asset_id or "").strip():
-            rack_scope_service.enforce_asset_scope(conn, _user, str(body.asset_id), "view")
+        _enforce_placement_asset_and_member_scope(
+            conn,
+            _user,
+            asset_id=str(body.asset_id or ""),
+            stack_member_id=str(body.stack_member_id or ""),
+            action="view",
+        )
         result = rack_placement_service.validate(
             conn,
             rack_id=rack_id,
@@ -962,6 +1036,7 @@ def api_validate_rack_placement(
             mount_kind=body.mount_kind,
             height_u=body.height_u,
             asset_id=body.asset_id,
+            stack_member_id=str(body.stack_member_id or "").strip(),
             exclude_device_id=body.exclude_placement_id,
             location_note=body.location_note,
             placement_status=body.placement_status,
@@ -1007,13 +1082,22 @@ def api_update_rack_placement(
             target_rack = rack_service.get_rack(conn, target_rack_id)
             rack_scope_service.enforce_loaded_rack(_user, target_rack, "update", conn=conn)
         update_payload = body.model_dump(exclude_unset=True)
-        if "asset_id" in update_payload:
+        if "asset_id" in update_payload or "stack_member_id" in update_payload:
             new_asset_id = str(update_payload.get("asset_id") or "").strip()
             old_asset_id = str(existing.get("asset_id") or "").strip()
-            if old_asset_id and old_asset_id != new_asset_id:
+            new_member_id = str(update_payload.get("stack_member_id") or "").strip()
+            old_member_id = str(existing.get("stack_member_id") or "").strip()
+            if old_asset_id and ("asset_id" in update_payload and old_asset_id != new_asset_id):
                 rack_scope_service.enforce_asset_scope(conn, _user, old_asset_id, "update")
-            if new_asset_id:
-                rack_scope_service.enforce_asset_scope(conn, _user, new_asset_id, "update")
+            if old_member_id and ("stack_member_id" in update_payload and old_member_id != new_member_id):
+                _enforce_placement_asset_and_member_scope(conn, _user, stack_member_id=old_member_id, action="update")
+            _enforce_placement_asset_and_member_scope(
+                conn,
+                _user,
+                asset_id=new_asset_id,
+                stack_member_id=new_member_id,
+                action="update",
+            )
         placement = rack_service.update_rack_device(
             conn,
             placement_id,
@@ -1073,8 +1157,13 @@ def api_create_rack_device(body: RackDeviceCreate, user=require_role("Operator")
     try:
         rack = rack_service.get_rack(conn, body.rack_id)
         rack_scope_service.enforce_loaded_rack(user, rack, "update", conn=conn)
-        if str(body.asset_id or "").strip():
-            rack_scope_service.enforce_asset_scope(conn, user, str(body.asset_id), "update")
+        _enforce_placement_asset_and_member_scope(
+            conn,
+            user,
+            asset_id=str(body.asset_id or ""),
+            stack_member_id=str(body.stack_member_id or ""),
+            action="update",
+        )
         device = rack_service.create_rack_device(conn, **body.model_dump())
         invalidate_read_cache('rack_page')
         return {"success": True, "data": device, "message": "Device installed"}
@@ -1097,13 +1186,22 @@ def api_update_rack_device(device_id: str, body: RackDeviceUpdate, user=require_
             target = rack_service.get_rack(conn, body.rack_id)
             rack_scope_service.enforce_loaded_rack(user, target, "update", conn=conn)
         update_payload = body.model_dump(exclude_unset=True)
-        if "asset_id" in update_payload:
+        if "asset_id" in update_payload or "stack_member_id" in update_payload:
             new_asset_id = str(update_payload.get("asset_id") or "").strip()
             old_asset_id = str(existing.get("asset_id") or "").strip()
-            if old_asset_id and old_asset_id != new_asset_id:
+            new_member_id = str(update_payload.get("stack_member_id") or "").strip()
+            old_member_id = str(existing.get("stack_member_id") or "").strip()
+            if old_asset_id and ("asset_id" in update_payload and old_asset_id != new_asset_id):
                 rack_scope_service.enforce_asset_scope(conn, user, old_asset_id, "update")
-            if new_asset_id:
-                rack_scope_service.enforce_asset_scope(conn, user, new_asset_id, "update")
+            if old_member_id and ("stack_member_id" in update_payload and old_member_id != new_member_id):
+                _enforce_placement_asset_and_member_scope(conn, user, stack_member_id=old_member_id, action="update")
+            _enforce_placement_asset_and_member_scope(
+                conn,
+                user,
+                asset_id=new_asset_id,
+                stack_member_id=new_member_id,
+                action="update",
+            )
         device = rack_service.update_rack_device(conn, device_id, **update_payload)
         invalidate_read_cache('rack_page')
         return {"success": True, "data": device, "message": "Device updated"}

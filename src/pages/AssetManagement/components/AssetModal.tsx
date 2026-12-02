@@ -1169,6 +1169,33 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     <option key={rk} value={rk} />
                   ))}
                 </datalist>
+                {(() => {
+                  const matchedRack = form.rack
+                    ? racks.find(r => r.name === form.rack && (!form.site_id || !r.site_id || r.site_id === form.site_id))
+                    : null;
+                  if (!matchedRack) return null;
+                  const formLabel =
+                    matchedRack.mount_form === 'wall_mount'
+                      ? (zh ? '壁挂' : 'Wall')
+                      : matchedRack.mount_form === 'pillar_mount'
+                        ? (zh ? '抱杆' : 'Pillar')
+                        : matchedRack.mount_form === 'outdoor_cabinet'
+                          ? (zh ? '户外柜' : 'Outdoor')
+                          : matchedRack.mount_form === 'floor_standing'
+                            ? (zh ? '落地' : 'Floor')
+                            : '';
+                  const metaParts = [
+                    matchedRack.room_name || matchedRack.room,
+                    matchedRack.row_name || matchedRack.row,
+                    [formLabel, matchedRack.ip_rating].filter(Boolean).join(' '),
+                  ].filter(Boolean);
+                  if (metaParts.length === 0) return null;
+                  return (
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      {zh ? '机柜位置：' : 'Cabinet: '}{metaParts.join(' · ')}
+                    </p>
+                  );
+                })()}
               </div>
               <Field type="number" label={zh ? '设备高度(U)' : 'Height (U)'} value={form.u_height} onChange={v => setForm(f => ({ ...f, u_height: v }))} placeholder="1" disabled={isEditMode} />
               <Field type="number" label={zh ? '计划起始U(选填)' : 'Planned start U'} value={form.planned_start_u} onChange={v => setForm(f => ({ ...f, planned_start_u: v }))} placeholder="" />

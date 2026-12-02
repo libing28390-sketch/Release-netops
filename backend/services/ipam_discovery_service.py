@@ -2629,6 +2629,94 @@ def _current_endpoint_identity(item: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
+def _collapse_pending_current_endpoint_duplicates(
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    collapsed: list[dict[str, Any]] = []
+    for item in items:
+        address = _normalized_ip(item.get("ip"))
+        mac = _normalized_mac(item.get("mac"))
+        vlan = _normalize_vlan_number(item.get("vlan"))
+        tenant_id = str(item.get("tenant_id") or DEFAULT_TENANT_ID)
+        site_id = str(item.get("site_id") or "")
+        if (
+            item.get("source_type") != "arp"
+            or item.get("scope_status") != "scope_pending"
+            or item.get("address_space_id")
+            or not site_id or not address or not mac or not vlan
+            or not item.get("source_device_id")
+        ):
+            collapsed.append(item)
+            continue
+        identity = (
+            tenant_id, site_id, str(item.get("vrf_id") or ""),
+            str(item.get("context_type") or ""), address, mac, vlan,
+        )
+        grouped.setdefault(identity, []).append(item)
+
+    for group in grouped.values():
+        source_device_ids = [str(item.get("source_device_id") or "") for item in group]
+        if len(group) < 2 or len(set(source_device_ids)) != len(group):
+            collapsed.extend(group)
+            continue
+
+        group.sort(
+            key=lambda item: (
+                str(item.get("observed_at") or item.get("projected_at") or ""),
+                str(item.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        representative = dict(group[0])
+        source_devices = {
+            str(item.get("source_device_id") or ""): str(
+                item.get("source_device_name") or item.get("source_device_id") or ""
+            )
+            for item in group
+        }
+        ordered_device_ids = sorted(source_devices)
+        representative["source_device_ids"] = ordered_device_ids
+        representative["source_device_names"] = [source_devices[key] for key in ordered_device_ids]
+        representative["coverage_complete"] = all(item.get("coverage_complete") for item in group)
+        class_rank = {"candidate": 0, "access_host": 1, "infrastructure": 2}
+        strongest_class = max(group, key=lambda item: class_rank.get(str(item.get("endpoint_class") or ""), -1))
+        representative["endpoint_class"] = strongest_class.get("endpoint_class")
+        representative["endpoint_class_reason"] = strongest_class.get("endpoint_class_reason")
+
+        paths = {
+            (str(item.get("switch_id") or item.get("switch_name") or ""), str(item.get("switch_port") or ""))
+            for item in group if item.get("switch_port")
+        }
+        if len(paths) > 1:
+            representative.update({
+                "switch_id": "",
+                "switch_name": "",
+                "switch_port": "",
+                "path_ambiguity": True,
+                "path_ambiguity_reason": "current_endpoint_sources_report_different_access_paths",
+                "path_classification": "",
+                "path_evidence": "",
+                "endpoint_class": "candidate",
+                "endpoint_class_reason": "current_endpoint_sources_report_different_access_paths",
+            })
+        elif paths:
+            path_device, switch_port = next(iter(paths))
+            path = next(
+                item for item in group
+                if str(item.get("switch_id") or item.get("switch_name") or "") == path_device
+                and str(item.get("switch_port") or "") == switch_port
+            )
+            representative.update({
+                "switch_id": path.get("switch_id") or "",
+                "switch_name": path.get("switch_name") or "",
+                "switch_port": switch_port,
+            })
+        collapsed.append(representative)
+
+    return collapsed
+
+
 def list_current_discovered_endpoints(
     *, site_id: str = "", vrf_id: str = "", device_id: str = "", q: str = "",
     kind: str = "all", evidence_status: str = "", registration_status: str = "",
@@ -2741,9 +2829,10 @@ def list_current_discovered_endpoints(
                 registration_status=registration_status,
             )
         ]
+        summary_items = _collapse_pending_current_endpoint_duplicates(scope_filtered_items)
         terminal_classes = {'access_host', 'candidate', 'mac_only'}
         filtered_source_items = [
-            item for item in scope_filtered_items
+            item for item in summary_items
             if endpoint_class == 'all'
             or (endpoint_class == 'terminal' and item.get('endpoint_class') in terminal_classes)
             or item.get('endpoint_class') == endpoint_class
@@ -2775,8 +2864,8 @@ def list_current_discovered_endpoints(
             and (not site_id.strip() or str(item.get("site_id") or "") == site_id.strip())
         }
         device_options = [{"id": key, "name": devices_by_id[key]} for key in sorted(devices_by_id)]
-        arp_items = [item for item in scope_filtered_items if item.get("ip")]
-        mac_items = [item for item in scope_filtered_items if not item.get("ip") and item.get("mac")]
+        arp_items = [item for item in summary_items if item.get("ip")]
+        mac_items = [item for item in summary_items if not item.get("ip") and item.get("mac")]
         distinct_ips: dict[tuple[str, ...], str] = {}
         class_rank = {'candidate': 0, 'access_host': 1, 'infrastructure': 2}
         for item in arp_items:
@@ -2785,9 +2874,9 @@ def list_current_discovered_endpoints(
             proposed = str(item.get('endpoint_class') or 'candidate')
             if class_rank.get(proposed, 0) >= class_rank.get(current, 0):
                 distinct_ips[key] = proposed
-        complete = bool(scope_filtered_items) and all(
+        complete = bool(summary_items) and all(
             item.get("coverage_complete") and item.get("scope_status") == "resolved"
-            and item.get("evidence_status") == "recent" for item in scope_filtered_items
+            and item.get("evidence_status") == "recent" for item in summary_items
         )
         summary = {
             "discovered_ip_count": len(arp_items),
@@ -2799,10 +2888,10 @@ def list_current_discovered_endpoints(
             "mac_only_count": len(mac_items),
             "registered_count": sum(item.get("registration_status") == "registered" for item in arp_items),
             "unregistered_count": sum(item.get("registration_status") == "unregistered" for item in arp_items),
-            "scope_pending_count": sum(item.get("scope_status") != "resolved" for item in scope_filtered_items),
-            "conflict_count": sum(bool(item.get("ip_mac_conflict")) for item in scope_filtered_items),
-            "path_ambiguity_count": sum(bool(item.get("path_ambiguity")) for item in scope_filtered_items),
-            "coverage_status": "complete" if complete else "partial" if scope_filtered_items else "unavailable",
+            "scope_pending_count": sum(item.get("scope_status") != "resolved" for item in summary_items),
+            "conflict_count": sum(bool(item.get("ip_mac_conflict")) for item in summary_items),
+            "path_ambiguity_count": sum(bool(item.get("path_ambiguity")) for item in summary_items),
+            "coverage_status": "complete" if complete else "partial" if summary_items else "unavailable",
             "coverage_reason": "仅使用最新成功的当前 ARP/FDB 上下文行；未成功的最新尝试可能保留上一成功代次。",
             "source_last_success_at": max((str(item.get("last_success_at") or "") for item in visible_items), default=""),
         }

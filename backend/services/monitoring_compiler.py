@@ -17,7 +17,11 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 import yaml
-from services.snmp_collection_policy_service import is_snmp_collection_enabled
+from services.snmp_collection_policy_service import (
+    SNMP_COLLECTION_TIMEOUT_MS,
+    SNMP_COLLECTION_TIMEOUT_SECONDS,
+    is_snmp_collection_enabled,
+)
 
 from .monitoring_oid_catalog import (
     OID_CATALOG_VERSION,
@@ -59,7 +63,7 @@ _BASELINE_EXPORTER_VARIANTS: dict[str, dict[str, Any]] = {
         "generator_version": f"snmp_exporter-config-v1/{OID_CATALOG_VERSION}",
         "max_repetitions": 25,
         "retries": 2,
-        "request_timeout_ms": 3000,
+        "request_timeout_ms": SNMP_COLLECTION_TIMEOUT_MS,
     },
     "generic_system_std": {
         "id": "variant-generic-system-std",
@@ -69,7 +73,7 @@ _BASELINE_EXPORTER_VARIANTS: dict[str, dict[str, Any]] = {
         "generator_version": f"snmp_exporter-config-v1/{OID_CATALOG_VERSION}",
         "max_repetitions": 10,
         "retries": 2,
-        "request_timeout_ms": 3000,
+        "request_timeout_ms": SNMP_COLLECTION_TIMEOUT_MS,
     },
 }
 
@@ -318,7 +322,7 @@ def render_exporter_modules(
         exporter_config = _parse_variant_oid_config(exporter_config, include_unit=False)
         exporter_config["max_repetitions"] = int(variant.get("max_repetitions") or 25)
         exporter_config["retries"] = int(variant.get("retries") or 2)
-        timeout_ms = int(variant.get("request_timeout_ms") or 3000)
+        timeout_ms = int(variant.get("request_timeout_ms") or SNMP_COLLECTION_TIMEOUT_MS)
         exporter_config["timeout"] = f"{timeout_ms / 1000:g}s"
         output[variant_key] = exporter_config
     return output
@@ -851,7 +855,7 @@ def build_assignments(
                     raise CompileError(f"DUPLICATE_WALK: asset={asset_id} fingerprint={walk_fingerprint}")
                 walk_seen[walk_key] = variant_key
             interval = duration_seconds(entry.get("interval", entry.get("interval_seconds", 60)), field="interval")
-            scrape_timeout = duration_seconds(entry.get("scrape_timeout", entry.get("scrape_timeout_seconds", 20)), field="scrape_timeout")
+            scrape_timeout = duration_seconds(entry.get("scrape_timeout", entry.get("scrape_timeout_seconds", SNMP_COLLECTION_TIMEOUT_SECONDS)), field="scrape_timeout")
             if scrape_timeout >= interval:
                 raise CompileError(f"TIMEOUT_INVALID: scrape_timeout ({scrape_timeout}s) must be less than interval ({interval}s)")
             assignment_payload = {
@@ -919,7 +923,7 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
         if collector_id and str(assignment.get("collector_id")) != collector_id:
             continue
         interval = int(assignment.get("interval_seconds") or 60)
-        timeout = int(assignment.get("scrape_timeout_seconds") or 20)
+        timeout = int(assignment.get("scrape_timeout_seconds") or SNMP_COLLECTION_TIMEOUT_SECONDS)
         if timeout >= interval:
             raise CompileError("TIMEOUT_INVALID: scrape timeout must be less than interval")
         hostname = str(assignment.get("hostname") or "").strip()
@@ -1094,6 +1098,7 @@ def render_vmagent_config(
     scrape_configs = [
         {
             "job_name": "network_snmp",
+            "scrape_timeout": f"{SNMP_COLLECTION_TIMEOUT_SECONDS}s",
             "file_sd_configs": [{"files": [snapshot_path]}],
             "metrics_path": "/snmp",
             "relabel_configs": [

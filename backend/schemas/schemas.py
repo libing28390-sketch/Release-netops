@@ -803,6 +803,7 @@ class RackDeviceCreate(BaseModel):
     status: str = 'active'
     serial_number: str = ''
     asset_id: str = ''
+    stack_member_id: Optional[str] = None
 
     @field_validator('name')
     @classmethod
@@ -888,6 +889,7 @@ class RackPlacementValidate(BaseModel):
     location_note: str = ''
     model_key: str = ''
     asset_id: str = ''
+    stack_member_id: Optional[str] = None
     exclude_placement_id: str = ''
 
     @field_validator('device_type_id')
@@ -964,6 +966,7 @@ class RackDeviceUpdate(BaseModel):
     status: Optional[str] = None
     serial_number: Optional[str] = None
     asset_id: Optional[str] = None
+    stack_member_id: Optional[str] = None
 
     @field_validator('start_u')
     @classmethod
@@ -1013,6 +1016,59 @@ class RackDeviceUpdate(BaseModel):
         if v is not None and v not in _RACK_DIMENSION_STATUSES:
             raise ValueError(f'dimension_status must be one of {_RACK_DIMENSION_STATUSES}')
         return v
+
+
+_STACK_MEMBER_ROLES = {'master', 'standby', 'member', 'unknown'}
+_STACK_MEMBER_IDENTITY_STATUSES = {'confirmed', 'pending_verification', 'sn_conflict'}
+
+
+class StackMemberCreate(BaseModel):
+    member_number: Optional[int] = Field(default=None, ge=1, le=64)
+    serial_number: str = Field(default='', max_length=128)
+    physical_asset_tag: str = Field(default='', max_length=128)
+    model: str = Field(default='', max_length=128)
+    u_height: int = Field(default=1, ge=1, le=48)
+    role: str = Field(default='unknown', max_length=32)
+    notes: str = Field(default='', max_length=500)
+
+    @field_validator('role')
+    @classmethod
+    def validate_role(cls, v: str) -> str:
+        normalized = (v or 'unknown').strip().lower() or 'unknown'
+        if normalized not in _STACK_MEMBER_ROLES:
+            raise ValueError(f'role must be one of {sorted(_STACK_MEMBER_ROLES)}')
+        return normalized
+
+
+class StackMemberUpdate(BaseModel):
+    member_number: Optional[int] = Field(default=None, ge=1, le=64)
+    serial_number: Optional[str] = Field(default=None, max_length=128)
+    physical_asset_tag: Optional[str] = Field(default=None, max_length=128)
+    model: Optional[str] = Field(default=None, max_length=128)
+    u_height: Optional[int] = Field(default=None, ge=1, le=48)
+    role: Optional[str] = Field(default=None, max_length=32)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    identity_status: Optional[str] = Field(default=None, max_length=32)
+
+    @field_validator('role')
+    @classmethod
+    def validate_role(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        normalized = v.strip().lower()
+        if normalized not in _STACK_MEMBER_ROLES:
+            raise ValueError(f'role must be one of {sorted(_STACK_MEMBER_ROLES)}')
+        return normalized
+
+    @field_validator('identity_status')
+    @classmethod
+    def validate_identity_status(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        normalized = v.strip().lower()
+        if normalized not in _STACK_MEMBER_IDENTITY_STATUSES:
+            raise ValueError(f'identity_status must be one of {sorted(_STACK_MEMBER_IDENTITY_STATUSES)}')
+        return normalized
 
 
 class PathDiagnoseRequest(BaseModel):

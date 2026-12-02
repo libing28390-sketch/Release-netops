@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Clock3, Database, Eye, HeartPulse, Server, Zap } from 'lucide-react';
 import { RackDeviceVM } from '../types';
+import { formatStackMemberBadge } from '../adapters/rackViewModel';
 import { DevicePortMatrix } from './DevicePortMatrix';
 
 interface RackReadonlyInspectorProps {
@@ -78,6 +79,8 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({
     unknown: zh ? '无遥测' : 'No telemetry',
   };
 
+  const stackBadge = formatStackMemberBadge(device.stackMemberNumber, device.stackMemberRole);
+  const memberSn = device.stackMemberSn || device.serialNumber || '—';
   const assetDisplay = device.assetTag || device.assetId || (zh ? '未关联' : 'Not linked');
   const monitoringTargetDisplay = (() => {
     const parts = [device.networkHostname, device.networkIp].filter(Boolean);
@@ -87,6 +90,26 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({
   })();
 
   const fields: Array<{ label: string; value: string; title?: string }> = [
+    ...(stackBadge || device.stackMemberId
+      ? [{
+          label: zh ? '堆叠成员' : 'Stack member',
+          value: `${stackBadge || device.stackMemberId || '—'}${
+            device.stackPeerCount && device.stackPeerCount > 1
+              ? ` (${zh ? `共 ${device.stackPeerCount} 成员` : `${device.stackPeerCount} peers`})`
+              : ''
+          }`,
+        }]
+      : []),
+    ...(device.stackMemberPresence
+      ? [{
+          label: zh ? '成员在位状态' : 'Member presence',
+          value: device.stackMemberPresence === 'online'
+            ? (zh ? '在线' : 'Online')
+            : device.stackMemberPresence === 'offline'
+              ? (zh ? '离线' : 'Offline')
+              : (zh ? '未知' : 'Unknown'),
+        }]
+      : []),
     { label: zh ? '位置' : 'Placement', value: `${uRange}${hasKnownUPlacement ? ` · ${device.heightU}U` : ''}` },
     { label: zh ? '安装方式' : 'Mount kind', value: mountKindLabel[device.mountKind || 'unknown'] || device.mountKind || '—' },
     { label: zh ? '安装位置' : 'Position', value: positionLabel[device.position || 'unknown'] || device.position || '—' },
@@ -99,14 +122,14 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({
     },
     { label: zh ? '位置说明' : 'Location note', value: device.locationNote || '—' },
     { label: zh ? '厂商 / 型号' : 'Vendor / model', value: `${device.vendor || '—'} / ${device.model || '—'}` },
-    { label: zh ? '序列号' : 'Serial number', value: device.serialNumber || '—' },
+    { label: zh ? (stackBadge ? '物理成员 SN' : '序列号') : (stackBadge ? 'Member SN' : 'Serial number'), value: memberSn },
     {
       label: zh ? '资产关联' : 'Asset link',
       value: assetDisplay,
       title: device.assetId ? `ID: ${device.assetId}` : undefined,
     },
     {
-      label: zh ? '监控对象' : 'Monitoring target',
+      label: zh ? (stackBadge ? '共享管理入口' : '监控对象') : (stackBadge ? 'Shared mgmt target' : 'Monitoring target'),
       value: monitoringTargetDisplay,
       title: device.networkDeviceId ? `ID: ${device.networkDeviceId}` : undefined,
     },
@@ -121,9 +144,16 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({
         <div className="flex items-center gap-2">
           <Eye size={15} className="text-cyan-600" />
           <div>
-            <p className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
-              {zh ? '设备资产与监控详情' : 'Device Asset & Monitoring Details'}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>
+                {zh ? '设备资产与监控详情' : 'Device Asset & Monitoring Details'}
+              </p>
+              {stackBadge && (
+                <span className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-300">
+                  {stackBadge}
+                </span>
+              )}
+            </div>
             <p className="text-[10px]" style={{ color: 'var(--muted-text)' }}>
               {zh ? 'U 位来自 CMDB 机柜台账；健康与端口状态来自实时监控' : 'U-slot comes from CMDB rack inventory; health and ports come from live monitoring.'}
             </p>

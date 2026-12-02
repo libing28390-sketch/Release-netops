@@ -32,6 +32,31 @@ export interface HealthInfo {
 export type HealthMap = Record<string, HealthInfo>;
 
 /**
+ * Formats a concise, consistent stack member badge (e.g. "M1 · Master", "M2 · Standby", "M3").
+ * Returns null when no valid positive member number is present.
+ */
+export function formatStackMemberBadge(
+  memberNumber?: number | null,
+  role?: string | null,
+): string | null {
+  if (memberNumber == null || !Number.isFinite(memberNumber) || memberNumber < 1) {
+    return null;
+  }
+  const roleNorm = String(role || '').trim().toLowerCase();
+  const roleLabel =
+    roleNorm === 'master'
+      ? 'Master'
+      : roleNorm === 'standby'
+        ? 'Standby'
+        : roleNorm === 'member'
+          ? 'Member'
+          : roleNorm && roleNorm !== 'unknown'
+            ? roleNorm.charAt(0).toUpperCase() + roleNorm.slice(1)
+            : '';
+  return roleLabel ? `M${memberNumber} · ${roleLabel}` : `M${memberNumber}`;
+}
+
+/**
  * Normalizes device health status strictly based on real telemetry data.
  * Does not fake unknown as healthy.
  */
@@ -246,7 +271,18 @@ export function normalizeRackToVM(
     // Health lookup
     const assetId = (raw.asset_id || '').trim();
     const networkDeviceId = (raw.network_device_id || '').trim();
-    const sn = (raw.serial_number || raw.physical_serial_number || raw.network_sn || '').trim().toLowerCase();
+    const stackMemberId = (raw.stack_member_id || '').trim() || undefined;
+    const parsedMemberNum =
+      raw.stack_member_number == null ? Number.NaN : parseInt(String(raw.stack_member_number), 10);
+    const stackMemberNumber = Number.isFinite(parsedMemberNum) && parsedMemberNum >= 1 ? parsedMemberNum : undefined;
+    const stackMemberRole = (raw.stack_member_role || '').trim() || undefined;
+    const stackMemberSn = (raw.stack_member_sn || '').trim() || undefined;
+    const stackMemberTag = (raw.stack_member_tag || '').trim() || undefined;
+    const stackMemberPresence = (raw.stack_member_presence || '').trim() || undefined;
+    const parsedPeerCount =
+      raw.stack_peer_count == null ? Number.NaN : parseInt(String(raw.stack_peer_count), 10);
+    const stackPeerCount = Number.isFinite(parsedPeerCount) && parsedPeerCount >= 1 ? parsedPeerCount : undefined;
+    const sn = (stackMemberSn || raw.serial_number || raw.physical_serial_number || raw.network_sn || '').trim().toLowerCase();
     const nameNorm = (raw.name || '').trim().toLowerCase();
     const networkHostname = (raw.network_hostname || raw.physical_hostname || '').trim().toLowerCase();
 
@@ -292,7 +328,7 @@ export function normalizeRackToVM(
       rackId: raw.rack_id || rackData.id,
       name: raw.name || '未命名设备',
       assetId,
-      assetTag: (raw.physical_asset_tag || '').trim() || undefined,
+      assetTag: (stackMemberTag || raw.physical_asset_tag || '').trim() || undefined,
       networkDeviceId: health?.network_device_id || networkDeviceId || undefined,
       networkHostname: (raw.network_hostname || health?.network_hostname || '').trim() || undefined,
       networkIp: (raw.network_ip || health?.network_ip || '').trim() || undefined,
@@ -319,7 +355,7 @@ export function normalizeRackToVM(
       assetAvailable: raw.asset_available,
       assetRenderStrategy: raw.asset_render_strategy || undefined,
       isFullDepth,
-      serialNumber: raw.serial_number || raw.physical_serial_number || raw.network_sn || '',
+      serialNumber: stackMemberSn || raw.serial_number || raw.physical_serial_number || raw.network_sn || '',
       lifecycleStatus: raw.status || 'active',
       healthStatus,
       metrics,
@@ -328,7 +364,14 @@ export function normalizeRackToVM(
         issues
       },
       coordinates,
-      physicalPortProfile: raw.physical_port_profile || null
+      physicalPortProfile: raw.physical_port_profile || null,
+      stackMemberId,
+      stackMemberNumber,
+      stackMemberRole,
+      stackMemberSn,
+      stackMemberTag,
+      stackMemberPresence,
+      stackPeerCount,
     });
   }
 

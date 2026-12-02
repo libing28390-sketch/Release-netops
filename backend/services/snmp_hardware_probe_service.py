@@ -209,10 +209,10 @@ async def _walk(
         if walk_func is not None:
             rows = await walk_func(ip, community, oid, port, version)
         else:
-            from services.snmp_service import _snmp_walk
+            from services.snmp_service import SNMP_COLLECTION_TIMEOUT_SECONDS, _snmp_walk
 
             rows = await _snmp_walk(
-                ip, community, oid, port, timeout=5, max_rows=2000,
+                ip, community, oid, port, timeout=SNMP_COLLECTION_TIMEOUT_SECONDS, max_rows=2000,
                 version=version, raise_on_error=True, preserve_octets=True,
             )
         octet_values = dict(getattr(rows, "octet_values", {}) or {})
@@ -628,6 +628,13 @@ def _librenms_os_rule_lineage(os_key: str) -> dict[str, Any] | None:
             "mibs/ENTITY-MIB",
             "mibs/IF-MIB",
         ]
+    elif os_key == "vrp":
+        primary = "LibreNMS/OS/Vrp.php"
+        adapters = [primary]
+        mib_sources = [
+            "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB",
+            "mibs/ENTITY-MIB",
+        ]
     else:
         return None
     return {
@@ -788,7 +795,7 @@ async def probe_librenms_os_hardware(
                 "qfp_cpu": (mib_paths["CISCO-ENTITY-QFP-MIB"], "ceqfpUtilProcessingLoad"),
                 "entity_name": (mib_paths["ENTITY-MIB"], "entPhysicalName"),
             }
-        else:
+        elif os_key == "comware":
             requests = {
                 "h3c_cpu": (mib_paths["HH3C-ENTITY-EXT-MIB"], "hh3cEntityExtCpuUsage"),
                 "h3c_mem": (mib_paths["HH3C-ENTITY-EXT-MIB"], "hh3cEntityExtMemUsage"),
@@ -826,6 +833,14 @@ async def probe_librenms_os_hardware(
                 "xcvr_current_lo_alarm": (mib_paths["HH3C-TRANSCEIVER-INFO-MIB"], "hh3cTransceiverBiasLoAlarm"),
                 "xcvr_current_hi_warn": (mib_paths["HH3C-TRANSCEIVER-INFO-MIB"], "hh3cTransceiverBiasHiWarn"),
                 "xcvr_current_lo_warn": (mib_paths["HH3C-TRANSCEIVER-INFO-MIB"], "hh3cTransceiverBiasLoWarn"),
+            }
+        else:
+            requests = {
+                "vrp_mem_usage": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityMemUsage"),
+                "vrp_mem_size": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityMemSize"),
+                "vrp_mem_size_mega": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityMemSizeMega"),
+                "vrp_bom_desc": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityBomEnDesc"),
+                "entity_name": (mib_paths["ENTITY-MIB"], "entPhysicalName"),
             }
         mib_cache: dict[tuple[str, str], str] = {}
         for key, (mib_path, symbol) in requests.items():
@@ -1190,6 +1205,84 @@ async def probe_librenms_os_hardware(
                 category_result["reason_code"] = "pinned_mib_symbols_incomplete"
                 category_result["reason"] = f"Pinned MIB symbol resolution is incomplete ({len(missing_comware_symbols[category])} symbol(s))."
             category_results.append(category_result)
+    elif os_key == "vrp":
+        memory_count = 0
+        for suffix, usage_raw in sorted(rows.get("vrp_mem_usage", {}).items()):
+            if not _index_parts(suffix):
+                continue
+            usage_text = str(usage_raw or "").strip()
+            usage = _snmp_numeric(usage_raw)
+            if not usage_text or "No" in usage_text or usage is None:
+                continue
+
+            mega_raw = rows.get("vrp_mem_size_mega", {}).get(suffix)
+            mega_size = _snmp_numeric(mega_raw)
+            if mega_size is not None and mega_size > 0:
+                capacity = mega_size
+                precision = 1048576.0
+                size_source = "hwEntityMemSizeMega"
+            else:
+                byte_raw = rows.get("vrp_mem_size", {}).get(suffix)
+                byte_size = _snmp_numeric(byte_raw)
+                if byte_size is None or byte_size <= 0:
+                    continue
+                capacity = byte_size
+                precision = 1.0
+                size_source = "hwEntityMemSize"
+
+            name = str(
+                rows.get("entity_name", {}).get(suffix)
+                or rows.get("vrp_bom_desc", {}).get(suffix)
+                or ""
+            ).strip()
+            if not name or "No" in name:
+                continue
+            value = normalize_percentage(usage)
+            if value is None:
+                continue
+
+            display_name = f"{name} Memory"[:64]
+            add_sensor(
+                component_class="memory_pool", measurement_type="memory_usage_percent",
+                source_id=f"vrp:mempool:{suffix}", oid=symbols["vrp_mem_usage"],
+                suffix=suffix, raw_value=usage_raw, value=value,
+                name=display_name, entity_name=name, group_name="system",
+                metadata={
+                    "librenms_mempool_type": "vrp",
+                    "librenms_memory_mib": "HUAWEI-ENTITY-EXTENT-MIB",
+                    "librenms_mem_size": str(capacity),
+                    "librenms_mem_size_bytes": capacity * precision,
+                    "librenms_mem_size_source": size_source,
+                    "librenms_mem_precision": precision,
+                },
+                poll_plan={"kind": "direct", "oid": symbols["vrp_mem_usage"], "index": suffix},
+            )
+            memory_count += 1
+
+        memory_walks = (
+            "vrp_mem_usage", "vrp_mem_size", "vrp_mem_size_mega",
+            "vrp_bom_desc", "entity_name",
+        )
+        memory_complete = all(walk_complete.get(key, False) for key in memory_walks)
+        if memory_complete:
+            memory_status = "success" if memory_count else "not_found"
+            memory_reason_code = "librenms_vrp_mempool" if memory_count else "no_vrp_memory_pools"
+            memory_reason = (
+                "LibreNMS VRP memory excludes zero-capacity, unnamed, and 'No' entity rows."
+                if memory_count else
+                "No valid VRP memory-pool rows were returned by the pinned LibreNMS OID chain."
+            )
+        else:
+            memory_status = "partial" if memory_count else "failed"
+            memory_reason_code = "librenms_vrp_mempool_walk_incomplete"
+            memory_reason = "One or more VRP memory-pool walks did not complete."
+        category_results.append(_category_result(
+            "librenms_os_rule", "memory_pool",
+            status=memory_status,
+            complete=memory_complete,
+            reason_code=memory_reason_code,
+            reason=memory_reason,
+        ))
     else:
         cpu_indices = set(rows.get("cpu_rev", {})) | set(rows.get("cpu_5min", {}))
         cpu_indices |= set(rows.get("cpu_physical", {}))

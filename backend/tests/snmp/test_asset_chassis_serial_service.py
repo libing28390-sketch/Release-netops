@@ -445,7 +445,7 @@ def test_requests_never_exceed_three_in_flight_and_are_row_bounded(monkeypatch):
     assert harness.maximum_active <= 3
     assert harness.maximum_active > 1
     assert all(call[4]["max_rows"] == 2000 for call in harness.walk_calls)
-    assert all(call[4]["timeout"] <= 60 for call in harness.walk_calls)
+    assert all(44 <= call[4]["timeout"] <= 45 for call in harness.walk_calls)
 
 
 def test_device_deadline_cancels_slow_walks_and_leaves_no_request_running(monkeypatch):

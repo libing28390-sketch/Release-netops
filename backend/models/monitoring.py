@@ -7,6 +7,8 @@ schema inspection, and future repository extraction.
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Text
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_MS
+
 from .models import Base
 
 
@@ -60,8 +62,8 @@ class SnmpModuleVariant(Base):
     display_name = Column(String, nullable=False)
     max_repetitions = Column(Integer, nullable=False, default=25)
     retries = Column(Integer, nullable=False, default=2)
-    request_timeout_ms = Column(Integer, nullable=False, default=3000)
-    scrape_timeout_ms = Column(Integer, nullable=False, default=20000)
+    request_timeout_ms = Column(Integer, nullable=False, default=SNMP_COLLECTION_TIMEOUT_MS)
+    scrape_timeout_ms = Column(Integer, nullable=False, default=SNMP_COLLECTION_TIMEOUT_MS)
     supported_platforms = Column(JSON, nullable=False, default=list)
     supported_models = Column(JSON, nullable=False, default=list)
     supported_version_scope = Column(JSON, nullable=False, default=list)

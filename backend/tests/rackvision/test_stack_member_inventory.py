@@ -106,8 +106,26 @@ def test_stack_member_idempotent_import_and_conflict_detection(isolated_db) -> N
 
 
 def test_stack_member_snmp_reconciliation_and_replacement_preserves_operator_data(isolated_db) -> None:
+    from services import rack_service
+
     _seed_logical_stack('asset-stack-03', 'WH-ACC-STACK03', 'WH-ACC-STACK03', '10.10.10.23')
-    commit_stack_member_import([
+    with get_db_connection() as conn:
+        rack_service.create_rack(
+            conn,
+            name='RACK-C01',
+            site_id='site-default',
+            total_u=42,
+            rack_code='RACK-C01',
+        )
+        rack_service.create_device_type(
+            conn,
+            vendor='H3C',
+            model='S6850',
+            u_height=1,
+            device_role='switch',
+        )
+
+    commit_result = commit_stack_member_import([
         {
             'stack_asset_tag': 'WH-ACC-STACK03',
             'member_number': 1,
@@ -129,6 +147,7 @@ def test_stack_member_snmp_reconciliation_and_replacement_preserves_operator_dat
             'u_height': 1,
         },
     ])
+    assert commit_result['placed'] == 2
 
     # Partial SNMP read returns member 1 (at entity_index 2 after master switchover!) + unregistered chassis 3
     with get_db_connection() as conn:
@@ -150,30 +169,52 @@ def test_stack_member_snmp_reconciliation_and_replacement_preserves_operator_dat
     assert len(recon['unregistered_chassis']) == 1
     assert recon['unregistered_chassis'][0]['serial_number'] == 'SN-03-EXTRA'
 
-    # Operator asset tag and rack coordinates remain intact even for missing member
+    # Operator asset tag and authoritative rack_devices placement remain intact even for missing member
     members_after = list_stack_members('asset-stack-03')
+    m1 = next(m for m in members_after if m['member_number'] == 1)
     m2 = next(m for m in members_after if m['member_number'] == 2)
     assert m2['physical_asset_tag'] == 'PHY-03-M2'
+    assert m2['is_placed'] is True
+    assert m2['placement_id']
     assert m2['rack_name'] == 'RACK-C01'
     assert m2['u_start'] == 29
     assert m2['reconciliation_status'] == 'missing_in_snmp'
 
-    # Replace member 2 chassis: retires old, inherits confirmed rack position on new active record
+    # Default transfer_placement=False: retiring member 1 must NOT silently copy placement to replacement
+    replaced_default = replace_stack_member(
+        m1['id'],
+        new_serial_number='SN-03-M1-NEW',
+        new_physical_asset_tag='PHY-03-M1-NEW',
+        notes='RMA without auto placement transfer',
+    )
+    assert replaced_default['placement_transferred'] is False
+    assert replaced_default['retired_member']['status'] == 'replaced'
+    assert replaced_default['new_member']['status'] == 'active'
+    assert replaced_default['new_member']['is_placed'] is False
+    assert replaced_default['new_member']['rack_id'] is None
+    assert replaced_default['new_member']['rack_name'] == ''
+    assert replaced_default['new_member']['u_start'] is None
+
+    # Explicit transfer_placement=True: moves authoritative rack_devices placement to replacement member
     replaced = replace_stack_member(
         m2['id'],
         new_serial_number='SN-03-M2-NEW',
         new_physical_asset_tag='PHY-03-M2-NEW',
-        notes='RMA replacement',
+        notes='RMA replacement with placement transfer',
+        transfer_placement=True,
     )
+    assert replaced['placement_transferred'] is True
     assert replaced['retired_member']['status'] == 'replaced'
     assert replaced['retired_member']['replaced_by_id'] == replaced['new_member']['id']
+    assert replaced['retired_member']['is_placed'] is False
     assert replaced['new_member']['status'] == 'active'
     assert replaced['new_member']['member_number'] == 2
     assert replaced['new_member']['serial_number'] == 'SN-03-M2-NEW'
+    assert replaced['new_member']['is_placed'] is True
     assert replaced['new_member']['rack_name'] == 'RACK-C01'
     assert replaced['new_member']['u_start'] == 29
 
     history = list_stack_members('asset-stack-03', include_history=True)
-    assert len(history) == 3
+    assert len(history) == 4
     active_only = list_stack_members('asset-stack-03', include_history=False)
     assert len(active_only) == 2

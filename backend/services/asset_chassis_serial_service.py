@@ -249,6 +249,20 @@ def sync_asset_chassis_members(
     ).fetchone()
     prior_count = int(_row_value(count_row, "member_count", 0, 0) or 0)
     if status == "failed":
+        existing_stack_row = conn.execute(
+            "SELECT 1 FROM asset_stack_members WHERE asset_id = ? AND status = 'active' LIMIT 1",
+            (normalized_asset_id,),
+        ).fetchone()
+        if existing_stack_row is not None:
+            from services.stack_member_service import sync_stack_members_from_chassis_observations
+
+            sync_stack_members_from_chassis_observations(
+                conn,
+                normalized_asset_id,
+                observed_at=observed_at,
+                source="snmp",
+                observation_status="failed",
+            )
         result = _sync_result("failed", members_count=prior_count, serial_number=current_serial)
         result["serial_number_source"] = current_source
         return result
@@ -410,6 +424,27 @@ def sync_asset_chassis_members(
         (normalized_asset_id,),
     ).fetchone()
     final_count = int(_row_value(final_count_row, "member_count", 0, 0) or 0)
+
+    should_sync_stack = final_count >= 2
+    if not should_sync_stack:
+        existing_stack_row = conn.execute(
+            "SELECT 1 FROM asset_stack_members WHERE asset_id = ? LIMIT 1",
+            (normalized_asset_id,),
+        ).fetchone()
+        should_sync_stack = existing_stack_row is not None
+    if should_sync_stack:
+        from services.stack_member_service import sync_stack_members_from_chassis_observations
+
+        sync_stack_members_from_chassis_observations(
+            conn,
+            normalized_asset_id,
+            observed_at=observed_at,
+            source="snmp",
+            observation_status="complete" if complete_serial_read else "partial",
+            absent_indices=sorted(absent_indexes),
+            missing_sn_indices=sorted(invalid_member_indices),
+        )
+
     if status == "partial" or failed_indexes or invalid_member_indices or invalid_metadata or not complete_serial_read:
         final_status = "partial"
     else:

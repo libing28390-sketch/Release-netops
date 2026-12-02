@@ -18,6 +18,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_MS
+
 
 OID_CATALOG_VERSION = "2026.09.26"
 
@@ -191,8 +193,8 @@ def _variant(
     *,
     max_repetitions: int = 25,
     retries: int = 2,
-    request_timeout_ms: int = 3000,
-    scrape_timeout_ms: int = 20000,
+    request_timeout_ms: int = SNMP_COLLECTION_TIMEOUT_MS,
+    scrape_timeout_ms: int = SNMP_COLLECTION_TIMEOUT_MS,
     mib_bundle_id: str,
     supported_platforms: list[str] | None = None,
     supported_models: list[str] | None = None,
@@ -750,7 +752,7 @@ BUILTIN_OID_CATALOG: tuple[dict[str, Any], ...] = (
         "system",
         "system-mib:1.3.6.1.2.1.1",
         "RFC 3418 系统身份、位置和运行时间。",
-        _variant("variant-generic-system-std", "generic_system_std", "通用系统标准版本", STANDARD_SYSTEM_CONFIG, max_repetitions=10, scrape_timeout_ms=30000, mib_bundle_id="snmpv2-mib-rfc3418"),
+        _variant("variant-generic-system-std", "generic_system_std", "通用系统标准版本", STANDARD_SYSTEM_CONFIG, max_repetitions=10, mib_bundle_id="snmpv2-mib-rfc3418"),
     ),
     _module(
         "module-h3c-common",
@@ -769,7 +771,6 @@ BUILTIN_OID_CATALOG: tuple[dict[str, Any], ...] = (
             H3C_ENTITY_CONFIG,
             mib_bundle_id="hh3c-entity-ext-2023",
             retries=3,
-            request_timeout_ms=5000,
             supported_models=["S5000", "S5110", "S5120", "S5130", "S5135", "S5170", "S5500", "S5800", "S6300", "S6500", "S6800", "S10500"],
             supported_platforms=["h3c_comware_v5", "h3c_comware_v7", "h3c_comware_v9"],
             supported_version_scope=["Comware 7", "Comware 9"],

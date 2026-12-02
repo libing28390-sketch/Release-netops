@@ -50,6 +50,12 @@ export interface AssetPlacement {
   rack_site_id: string;
   rack_site_code: string;
   rack_site_name: string;
+  rack_location_id?: string;
+  rack_location_name?: string;
+  rack_room?: string;
+  rack_row?: string;
+  rack_mount_form?: string;
+  rack_ip_rating?: string;
   device_type_id: string;
   start_u: number | null;
   end_u: number | null;

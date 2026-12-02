@@ -11,7 +11,7 @@ from database import get_db_connection
 from services.collection_status_service import record_collection_result
 from services.snmp_service import SYS_UPTIME, _snmp_get
 from services.vault_service import resolve_collector_credentials
-from services.snmp_collection_policy_service import is_snmp_collection_enabled
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS, is_snmp_collection_enabled
 
 
 async def _tcp_probe(host: str, port: int, timeout: float) -> tuple[str, str]:
@@ -111,7 +111,10 @@ async def diagnose_device_collection(device_id: str, timeout_seconds: float = 2.
     else:
         started = time.perf_counter()
         try:
-            uptime = await asyncio.wait_for(_snmp_get(snmp_host, community, SYS_UPTIME, snmp_port, timeout=timeout_seconds), timeout=timeout_seconds + 0.5)
+            uptime = await asyncio.wait_for(
+                _snmp_get(snmp_host, community, SYS_UPTIME, snmp_port, timeout=SNMP_COLLECTION_TIMEOUT_SECONDS),
+                timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
+            )
             result['checks']['snmp_udp'] = {
                 'status': 'success' if uptime is not None else 'failed',
                 'code': 'snmp_response' if uptime is not None else 'snmp_no_response',

@@ -479,7 +479,10 @@ def _collect_snmp_interface_domains(
         "errors": {},
         "version": None,
     }
-    from services.snmp_collection_policy_service import is_snmp_collection_enabled
+    from services.snmp_collection_policy_service import (
+        SNMP_COLLECTION_TIMEOUT_SECONDS,
+        is_snmp_collection_enabled,
+    )
 
     if not is_snmp_collection_enabled(device):
         return result
@@ -520,7 +523,7 @@ def _collect_snmp_interface_domains(
                     community=community_or_profile,
                     port=port,
                     version=version,
-                    timeout=8,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 ))
                 if not isinstance(collected, list) or not collected:
                     raise RuntimeError("IF-MIB returned no interface rows")
@@ -557,7 +560,7 @@ def _collect_snmp_interface_domains(
                     interface_names_by_index,
                     port,
                     version=version,
-                    timeout=8,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 ))
                 if not isinstance(addresses, list) or not addresses:
                     raise RuntimeError("IP-MIB returned no usable interface addresses")
@@ -574,7 +577,7 @@ def _collect_snmp_interface_domains(
                     interface_names_by_index or None,
                     port,
                     version=version,
-                    timeout=8,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 ))
                 if not isinstance(vlan_data, dict) or not vlan_data.get("vlans") or not vlan_data.get("interfaces"):
                     raise RuntimeError("Q-BRIDGE returned no complete VLAN membership rows")
@@ -594,7 +597,10 @@ def _collect_snmp_interface_domains(
 
 def _collect_snmp_interfaces(device: dict[str, Any]) -> list[dict[str, Any]] | None:
     """Collect the lightweight IF-MIB interface snapshot when SNMP is configured."""
-    from services.snmp_collection_policy_service import is_snmp_collection_enabled
+    from services.snmp_collection_policy_service import (
+        SNMP_COLLECTION_TIMEOUT_SECONDS,
+        is_snmp_collection_enabled,
+    )
 
     if not is_snmp_collection_enabled(device):
         return None
@@ -622,7 +628,7 @@ def _collect_snmp_interfaces(device: dict[str, Any]) -> list[dict[str, Any]] | N
             community=community_or_profile,
             port=port,
             version=version,
-            timeout=8,
+            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
         ))
         return interfaces if isinstance(interfaces, list) and interfaces else None
     except Exception as exc:

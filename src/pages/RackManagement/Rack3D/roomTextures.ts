@@ -6,9 +6,9 @@ import * as THREE from 'three';
  * minimal VRAM footprint, and crisp visuals on both discrete and integrated GPUs.
  */
 
-let floorPbrCache: { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | null = null;
-let perfTileCache: THREE.CanvasTexture | null = null;
-let wallPanelCache: THREE.CanvasTexture | null = null;
+let floorPbrCache: Partial<Record<'light' | 'dark', { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture }>> = {};
+let perfTileCache: Partial<Record<'light' | 'dark', THREE.CanvasTexture>> = {};
+let wallPanelCache: Partial<Record<'light' | 'dark', THREE.CanvasTexture>> = {};
 let rackDoorCache: {
   populatedMap: THREE.CanvasTexture;
   populatedEmissive: THREE.CanvasTexture;
@@ -27,6 +27,70 @@ const nocMonitorCache = new Map<string, THREE.CanvasTexture>();
 const rackHeaderCache = new Map<string, THREE.CanvasTexture>();
 const pduMeterCache = new Map<string, THREE.CanvasTexture>();
 
+export function configureCrispCanvasTexture(
+  tex: THREE.CanvasTexture,
+  options?: {
+    repeat?: boolean;
+    clampY?: boolean;
+    srgb?: boolean;
+    anisotropy?: number;
+  },
+): THREE.CanvasTexture {
+  const { repeat = false, clampY = false, srgb = true, anisotropy = 16 } = options ?? {};
+  if (repeat) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = clampY ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  }
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = anisotropy;
+  if (srgb) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function disposeRoomTextureCaches(): void {
+  Object.values(floorPbrCache).forEach(entry => {
+    entry?.map.dispose();
+    entry?.roughnessMap.dispose();
+  });
+  floorPbrCache = {};
+  Object.values(perfTileCache).forEach(t => t?.dispose());
+  perfTileCache = {};
+  Object.values(wallPanelCache).forEach(t => t?.dispose());
+  wallPanelCache = {};
+  if (rackDoorCache) {
+    rackDoorCache.populatedMap.dispose();
+    rackDoorCache.populatedEmissive.dispose();
+    rackDoorCache.emptyMap.dispose();
+    rackDoorCache = null;
+  }
+  contactShadowCache?.dispose();
+  contactShadowCache = null;
+  thermalPlumeCache?.dispose();
+  thermalPlumeCache = null;
+  lightPoolCache?.dispose();
+  lightPoolCache = null;
+  if (rearDoorCache) {
+    rearDoorCache.map.dispose();
+    rearDoorCache.emissive.dispose();
+    rearDoorCache = null;
+  }
+  exitSignCache?.dispose();
+  exitSignCache = null;
+  skyDomeCache?.dispose();
+  skyDomeCache = null;
+  ceilingGridCache?.dispose();
+  ceilingGridCache = null;
+  for (const map of [equipFaceCache, signCache, nocMonitorCache, rackHeaderCache, pduMeterCache]) {
+    map.forEach(t => t.dispose());
+    map.clear();
+  }
+}
+
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
   c.width = w;
@@ -35,21 +99,24 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
 }
 
 // ---------------------------------------------------------------------------
-// 1. Brushed Anti-Static 600x600mm Raised Floor (Diffuse + Specular Roughness)
+// 1. Anti-Aliased Anti-Static 600x600mm Raised Floor (Light & Dark Themes)
+//    Zero high-frequency speckle/scanline noise -> eliminates zoom moiré!
 // ---------------------------------------------------------------------------
-export function getRaisedFloorPbrTextures(): {
+export function getRaisedFloorPbrTextures(themeMode: 'light' | 'dark' = 'light'): {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
 } {
-  if (floorPbrCache) return floorPbrCache;
+  const cached = floorPbrCache[themeMode];
+  if (cached) return cached;
 
+  const isLight = themeMode === 'light';
   const [c, ctx] = makeCanvas(512, 512);
   const [rc, rctx] = makeCanvas(512, 512);
 
-  // Crisp dark micro-grout seams
-  ctx.fillStyle = '#475569';
+  // Soft anti-aliased grout seams (restrained contrast prevents aliasing at grazing angles)
+  ctx.fillStyle = isLight ? '#cbd5e1' : '#0f172a';
   ctx.fillRect(0, 0, 512, 512);
-  rctx.fillStyle = '#dcdcdc'; // matte grout seams
+  rctx.fillStyle = isLight ? '#c8c8c8' : '#b8b8b8';
   rctx.fillRect(0, 0, 512, 512);
 
   const tile = 256;
@@ -59,111 +126,124 @@ export function getRaisedFloorPbrTextures(): {
       const y = gy * tile;
       const checker = (gx + gy) % 2 === 0;
 
-      // Authentic light pearl-gray / brushed anti-static HPL raised floor tiles (real Tier-4 IDC look)
+      // Smooth architectural HPL raised floor tile gradient (gentle contrast, zero shimmer)
       const grad = ctx.createLinearGradient(x, y, x + tile, y + tile);
-      grad.addColorStop(0, checker ? '#b8c3d0' : '#aebac8');
-      grad.addColorStop(0.5, checker ? '#aeb9c7' : '#a4b1c0');
-      grad.addColorStop(1, checker ? '#a0acb9' : '#98a4b2');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x + 2, y + 2, tile - 4, tile - 4);
-
-      // Realistic HPL anti-static terrazzo micro-speckle
-      for (let i = 0; i < 220; i++) {
-        const sx = x + 6 + ((i * 73 + gx * 31) % (tile - 12));
-        const sy = y + 6 + ((i * 137 + gy * 47) % (tile - 12));
-        ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(51, 65, 85, 0.14)';
-        ctx.fillRect(sx, sy, 2, 2);
+      if (isLight) {
+        grad.addColorStop(0, checker ? '#eef2f6' : '#e8edf3');
+        grad.addColorStop(0.55, checker ? '#e6ecf2' : '#e1e7ef');
+        grad.addColorStop(1, checker ? '#dfe6ee' : '#dae2eb');
+      } else {
+        grad.addColorStop(0, checker ? '#222f42' : '#1e2a3b');
+        grad.addColorStop(0.55, checker ? '#1d2838' : '#1a2433');
+        grad.addColorStop(1, checker ? '#182230' : '#151e2b');
       }
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + 3, y + 3, tile - 6, tile - 6);
 
-      // Subtle beveled metallic tile edge highlight
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(x + 3.5, y + 3.5, tile - 7, tile - 7);
+      // Soft recessed edge highlight (wide enough to survive mipmapping cleanly)
+      ctx.strokeStyle = isLight ? 'rgba(255, 255, 255, 0.45)' : 'rgba(148, 163, 184, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 5, y + 5, tile - 10, tile - 10);
 
-      // Corner stainless leveling caps
-      ctx.fillStyle = '#64748b';
-      for (const px of [x + 12, x + tile - 12]) {
-        for (const py of [y + 12, y + tile - 12]) {
+      // Subtle corner leveling studs (soft radial tone)
+      ctx.fillStyle = isLight ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.65)';
+      for (const px of [x + 16, x + tile - 16]) {
+        for (const py of [y + 16, y + tile - 16]) {
           ctx.beginPath();
-          ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+          ctx.arc(px, py, 3, 0, Math.PI * 2);
           ctx.fill();
         }
       }
 
-      // Satin semi-gloss specular reflection map (catches ceiling LED troffers cleanly!)
+      // Smooth satin-matte roughness map (prevents specular sparkle on distant tiles)
       const rgrad = rctx.createLinearGradient(x, y, x + tile, y + tile);
-      rgrad.addColorStop(0, checker ? '#484848' : '#545454');
-      rgrad.addColorStop(1, checker ? '#5c5c5c' : '#4c4c4c');
+      if (isLight) {
+        rgrad.addColorStop(0, checker ? '#969696' : '#9e9e9e');
+        rgrad.addColorStop(1, checker ? '#a4a4a4' : '#9a9a9a');
+      } else {
+        rgrad.addColorStop(0, checker ? '#666666' : '#707070');
+        rgrad.addColorStop(1, checker ? '#747474' : '#6a6a6a');
+      }
       rctx.fillStyle = rgrad;
-      rctx.fillRect(x + 3, y + 3, tile - 6, tile - 6);
+      rctx.fillRect(x + 4, y + 4, tile - 8, tile - 8);
     }
   }
 
-  const map = new THREE.CanvasTexture(c);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = 4;
+  const map = configureCrispCanvasTexture(new THREE.CanvasTexture(c), {
+    repeat: true,
+    srgb: true,
+    anisotropy: 16,
+  });
 
-  const roughnessMap = new THREE.CanvasTexture(rc);
-  roughnessMap.wrapS = THREE.RepeatWrapping;
-  roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.anisotropy = 4;
+  const roughnessMap = configureCrispCanvasTexture(new THREE.CanvasTexture(rc), {
+    repeat: true,
+    srgb: false,
+    anisotropy: 16,
+  });
 
-  floorPbrCache = { map, roughnessMap };
-  return floorPbrCache;
+  const entry = { map, roughnessMap };
+  floorPbrCache[themeMode] = entry;
+  return entry;
 }
 
 // ---------------------------------------------------------------------------
-// 2. Perforated Cold-Aisle Chilled Air Supply Floor Grating
+// 2. Perforated Cold-Aisle Chilled Air Supply Floor Grating (Light & Dark)
 // ---------------------------------------------------------------------------
-export function getPerforatedColdTileTexture(): THREE.CanvasTexture {
-  if (perfTileCache) return perfTileCache;
+export function getPerforatedColdTileTexture(themeMode: 'light' | 'dark' = 'light'): THREE.CanvasTexture {
+  const cached = perfTileCache[themeMode];
+  if (cached) return cached;
+  const isLight = themeMode === 'light';
   const [c, ctx] = makeCanvas(256, 256);
 
-  // Authentic brushed stainless steel high-airflow perforated cold-aisle floor grating
-  ctx.fillStyle = '#94a3b8';
+  ctx.fillStyle = isLight ? '#cbd5e1' : '#334155';
   ctx.fillRect(0, 0, 256, 256);
 
-  ctx.strokeStyle = '#64748b';
+  ctx.strokeStyle = isLight ? '#94a3b8' : '#475569';
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 250, 250);
 
-  // Dark deep under-floor plenum recesses through precision linear diffuser slots
-  ctx.fillStyle = '#0f1d2e';
-  for (let row = 0; row < 16; row++) {
-    ctx.fillRect(14, 13 + row * 14.8, 228, 7.5);
+  // Wider anti-aliased linear diffuser bars (8 rows instead of 16 -> zero moiré)
+  ctx.fillStyle = isLight ? '#64748b' : '#0f1d2e';
+  for (let row = 0; row < 8; row++) {
+    ctx.fillRect(16, 18 + row * 28.5, 224, 13);
   }
-  // Brushed metallic structural cross ribs
-  ctx.fillStyle = '#cbd5e1';
-  for (let col = 0; col < 4; col++) {
-    ctx.fillRect(14 + col * 74, 10, 5, 236);
+  // Structural cross ribs
+  ctx.fillStyle = isLight ? '#e2e8f0' : '#475569';
+  for (let col = 0; col < 3; col++) {
+    ctx.fillRect(62 + col * 64, 10, 6, 236);
   }
-  // Subtle cool-blue under-floor plenum reflection along slots
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
-  for (let row = 0; row < 16; row++) {
-    ctx.fillRect(20, 15 + row * 14.8, 216, 2);
-  }
+  // Subtle cool-blue tint
+  ctx.fillStyle = isLight ? 'rgba(14, 165, 233, 0.14)' : 'rgba(56, 189, 248, 0.2)';
+  ctx.fillRect(10, 10, 236, 236);
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  perfTileCache = tex;
+  const tex = configureCrispCanvasTexture(new THREE.CanvasTexture(c), {
+    repeat: true,
+    srgb: true,
+    anisotropy: 16,
+  });
+  perfTileCache[themeMode] = tex;
   return tex;
 }
 
 // ---------------------------------------------------------------------------
-// 3. Modular Architectural Pearl-Silver Acoustic Steel Wall Cladding
+// 3. Modular Architectural Acoustic Steel Wall Cladding (Light & Dark)
 // ---------------------------------------------------------------------------
-export function getWallPanelTexture(): THREE.CanvasTexture {
-  if (wallPanelCache) return wallPanelCache;
+export function getWallPanelTexture(themeMode: 'light' | 'dark' = 'light'): THREE.CanvasTexture {
+  const cached = wallPanelCache[themeMode];
+  if (cached) return cached;
+  const isLight = themeMode === 'light';
   const [c, ctx] = makeCanvas(512, 512);
 
-  // Authentic clean Tier-4 IDC pearl-silver / brushed aluminum-steel acoustic wall panels
   const base = ctx.createLinearGradient(0, 0, 0, 512);
-  base.addColorStop(0, '#cfd8e3');
-  base.addColorStop(0.55, '#dce3ec');
-  base.addColorStop(1, '#bcc7d6');
+  if (isLight) {
+    base.addColorStop(0, '#eef2f6');
+    base.addColorStop(0.55, '#e5ebf2');
+    base.addColorStop(1, '#d8e1eb');
+  } else {
+    base.addColorStop(0, '#1e293b');
+    base.addColorStop(0.55, '#172133');
+    base.addColorStop(1, '#111927');
+  }
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, 512, 512);
 
@@ -171,38 +251,35 @@ export function getWallPanelTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 4; i++) {
     const px = i * 128;
     const pgrad = ctx.createLinearGradient(px, 0, px + 128, 0);
-    pgrad.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
-    pgrad.addColorStop(0.12, 'rgba(255, 255, 255, 0.05)');
-    pgrad.addColorStop(0.92, 'rgba(15, 23, 42, 0.06)');
-    pgrad.addColorStop(1, 'rgba(15, 23, 42, 0.22)');
+    pgrad.addColorStop(0, isLight ? 'rgba(255, 255, 255, 0.25)' : 'rgba(148, 163, 184, 0.08)');
+    pgrad.addColorStop(0.5, 'rgba(255, 255, 255, 0)');
+    pgrad.addColorStop(1, isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(2, 6, 23, 0.25)');
     ctx.fillStyle = pgrad;
     ctx.fillRect(px, 0, 128, 512);
 
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = isLight ? '#cbd5e1' : '#0f172a';
     ctx.fillRect(px, 0, 3, 512);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.fillRect(px + 3, 0, 1.5, 512);
   }
 
   // Horizontal architectural reveal bands
-  for (const hy of [88, 366, 466]) {
-    ctx.fillStyle = '#64748b';
+  for (const hy of [96, 376, 468]) {
+    ctx.fillStyle = isLight ? '#cbd5e1' : '#0f172a';
     ctx.fillRect(0, hy, 512, 3);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-    ctx.fillRect(0, hy + 3, 512, 1.5);
   }
 
-  // Lower brushed stainless baseboard bumper guard
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(0, 470, 512, 42);
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillRect(0, 470, 512, 4);
+  // Lower baseboard bumper guard
+  ctx.fillStyle = isLight ? '#94a3b8' : '#334155';
+  ctx.fillRect(0, 472, 512, 40);
+  ctx.fillStyle = isLight ? '#cbd5e1' : '#475569';
+  ctx.fillRect(0, 472, 512, 4);
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = 4;
-  wallPanelCache = tex;
+  const tex = configureCrispCanvasTexture(new THREE.CanvasTexture(c), {
+    repeat: true,
+    clampY: true,
+    srgb: true,
+    anisotropy: 16,
+  });
+  wallPanelCache[themeMode] = tex;
   return tex;
 }
 
@@ -307,12 +384,9 @@ export function getRackDoorTextures(): {
   drawBaseDoor(pctx, true, ectx);
   drawBaseDoor(vctx, false);
 
-  const populatedMap = new THREE.CanvasTexture(pc);
-  populatedMap.anisotropy = 4;
-  const populatedEmissive = new THREE.CanvasTexture(ec);
-  populatedEmissive.anisotropy = 4;
-  const emptyMap = new THREE.CanvasTexture(vc);
-  emptyMap.anisotropy = 4;
+  const populatedMap = configureCrispCanvasTexture(new THREE.CanvasTexture(pc), { anisotropy: 8 });
+  const populatedEmissive = configureCrispCanvasTexture(new THREE.CanvasTexture(ec), { anisotropy: 8 });
+  const emptyMap = configureCrispCanvasTexture(new THREE.CanvasTexture(vc), { anisotropy: 8 });
 
   rackDoorCache = { populatedMap, populatedEmissive, emptyMap };
   return rackDoorCache;
@@ -705,10 +779,8 @@ export function getRackRearDoorTextures(): {
   ctx.fillStyle = '#64748b';
   ctx.fillRect(126, 224, 4, 60);
 
-  const map = new THREE.CanvasTexture(c);
-  map.anisotropy = 4;
-  const emissive = new THREE.CanvasTexture(ec);
-  emissive.anisotropy = 4;
+  const map = configureCrispCanvasTexture(new THREE.CanvasTexture(c), { anisotropy: 8 });
+  const emissive = configureCrispCanvasTexture(new THREE.CanvasTexture(ec), { anisotropy: 8 });
   rearDoorCache = { map, emissive };
   return rearDoorCache;
 }
@@ -906,10 +978,11 @@ export function getRackSmartHeaderTexture(
   ctx.strokeRect(380, 24, 616, 82);
 
   const kw = (watts / 1000).toFixed(2);
+  const freeU = Math.max(0, totalU - usedU);
   const items = [
     ['CAPACITY', `${usedU}/${totalU} U`, '#38bdf8', 402],
-    ['RATED LOAD', `${kw} kW`, '#fbbf24', 604],
-    ['INTAKE', '21.4°C · OK', '#34d399', 804],
+    ['RATED LOAD', watts > 0 ? `${kw} kW` : 'N/A', watts > 0 ? '#fbbf24' : '#94a3b8', 604],
+    ['FREE SPACE', `${freeU} U`, '#34d399', 804],
   ] as const;
 
   items.forEach(([label, val, col, x]) => {
@@ -921,8 +994,7 @@ export function getRackSmartHeaderTexture(
     ctx.fillText(val, x, 86);
   });
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.anisotropy = 4;
+  const tex = configureCrispCanvasTexture(new THREE.CanvasTexture(c), { anisotropy: 8 });
   rackHeaderCache.set(key, tex);
   return tex;
 }
@@ -931,7 +1003,7 @@ export function getRackSmartHeaderTexture(
 // 13. Rear 0U Vertical Smart PDU Digital Amp Meter Readout
 // ---------------------------------------------------------------------------
 export function getPduMeterTexture(feed: 'A' | 'B', kw: number): THREE.CanvasTexture {
-  const amps = Math.max(0.4, (kw * 1000) / 2 / 220).toFixed(1);
+  const amps = kw > 0 ? Math.max(0.1, (kw * 1000) / 2 / 220).toFixed(1) : '0.0';
   const key = `${feed}:${amps}`;
   if (pduMeterCache.has(key)) return pduMeterCache.get(key)!;
   const [c, ctx] = makeCanvas(128, 256);
@@ -996,10 +1068,11 @@ export function getCeilingGridTexture(): THREE.CanvasTexture {
     }
   }
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
+  const tex = configureCrispCanvasTexture(new THREE.CanvasTexture(c), {
+    repeat: true,
+    srgb: true,
+    anisotropy: 16,
+  });
   ceilingGridCache = tex;
   return tex;
 }

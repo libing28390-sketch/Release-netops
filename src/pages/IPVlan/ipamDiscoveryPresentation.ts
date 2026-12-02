@@ -38,6 +38,8 @@ export interface DiscoveredEndpointRow {
   suggested_subnet_prefix?: string | null;
   source_device_id?: string | null;
   source_device_name?: string | null;
+  source_device_ids?: string[];
+  source_device_names?: string[];
   switch_id?: string | null;
   switch_name?: string | null;
   switch_port?: string | null;

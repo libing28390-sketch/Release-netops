@@ -24,6 +24,7 @@ ISSUE_CODES = frozenset({
     "DEVICE_TYPE_NOT_FOUND",
     "ASSET_NOT_FOUND",
     "DUPLICATE_ASSET_INSTALLATION",
+    "STACK_PLACEMENT_MEMBER_UNVERIFIED",
     "INVALID_POSITION",
     "U_OVERFLOW",
     "U_CONFLICT",
@@ -406,6 +407,7 @@ def audit_rack(conn, rack_id: str, *, commit: bool = False) -> dict[str, Any]:
     rack_row = _row_to_dict(rack)
     rows = conn.execute(
         """SELECT rd.id, rd.rack_id, rd.device_type_id, rd.asset_id,
+                         rd.stack_member_id,
                          rd.start_u, rd.position, rd.mount_kind, rd.height_u,
                          rd.placement_status, rd.location_note, dt.u_height,
                          dt.default_mount_kind, pa.id AS physical_asset_row_id,
@@ -422,6 +424,35 @@ def audit_rack(conn, rack_id: str, *, commit: bool = False) -> dict[str, Any]:
         (rack_id,),
     ).fetchall()
     issues: list[dict[str, Any]] = []
+
+    row_dicts = [_row_to_dict(raw) for raw in rows]
+    rack_asset_ids = sorted({
+        str(item.get("asset_id") or "").strip()
+        for item in row_dicts
+        if str(item.get("asset_id") or "").strip()
+    })
+    active_member_counts: dict[str, int] = {}
+    asset_placement_counts: dict[str, int] = {}
+    if rack_asset_ids:
+        ph = ",".join("?" for _ in rack_asset_ids)
+        for mrow in conn.execute(
+            f"""SELECT TRIM(asset_id) AS asset_id, COUNT(*) AS cnt
+                  FROM asset_stack_members
+                 WHERE status = 'active' AND TRIM(asset_id) IN ({ph})
+                 GROUP BY TRIM(asset_id)""",
+            tuple(rack_asset_ids),
+        ).fetchall():
+            m = _row_to_dict(mrow)
+            active_member_counts[str(m.get("asset_id") or "").strip()] = int(m.get("cnt") or 0)
+        for prow in conn.execute(
+            f"""SELECT TRIM(asset_id) AS asset_id, COUNT(*) AS cnt
+                  FROM rack_devices
+                 WHERE TRIM(asset_id) IN ({ph})
+                 GROUP BY TRIM(asset_id)""",
+            tuple(rack_asset_ids),
+        ).fetchall():
+            p = _row_to_dict(prow)
+            asset_placement_counts[str(p.get("asset_id") or "").strip()] = int(p.get("cnt") or 0)
 
     if (
         not _normalized(rack_row.get("site_id"))
@@ -464,8 +495,7 @@ def audit_rack(conn, rack_id: str, *, commit: bool = False) -> dict[str, Any]:
             details=power_conflict,
         ))
 
-    for raw in rows:
-        row = _row_to_dict(raw)
+    for row in row_dicts:
         if not row.get("device_type_id") or row.get("u_height") is None:
             issues.append(upsert_issue(
                 conn,
@@ -514,7 +544,9 @@ def audit_rack(conn, rack_id: str, *, commit: bool = False) -> dict[str, Any]:
                 details={"rack_id": rack_id, "message": text, "row": row},
             ))
 
-        asset_id = _normalized(row.get("asset_id"))
+        raw_asset_id = str(row.get("asset_id") or "").strip()
+        asset_id = _normalized(raw_asset_id)
+        stack_member_id = str(row.get("stack_member_id") or "").strip()
         if asset_id and not _normalized(row.get("physical_asset_row_id")):
             issues.append(upsert_issue(
                 conn,
@@ -525,47 +557,83 @@ def audit_rack(conn, rack_id: str, *, commit: bool = False) -> dict[str, Any]:
                 details={"rack_id": rack_id, "asset_id": row.get("asset_id")},
             ))
         elif asset_id:
-            expected_projection = {
-                "rack_id": rack_id,
-                "rack_position": position,
-                "rack_mount_kind": mount_kind,
-                "rack_location_status": row.get("placement_status") or "unknown",
-                "planned_start_u": start_u if mount_kind == "u_mount" else None,
-            }
-            actual_projection = {
-                "rack_id": row.get("projected_rack_id"),
-                "rack_position": row.get("projected_position"),
-                "rack_mount_kind": row.get("projected_mount_kind"),
-                "rack_location_status": row.get("projected_status"),
-                "planned_start_u": row.get("projected_start_u"),
-            }
-            projection_mismatches = {
-                key: {"expected": expected_projection[key], "actual": actual_projection[key]}
-                for key in expected_projection
-                if (
-                    _normalized(expected_projection[key]) != _normalized(actual_projection[key])
-                    if key != "planned_start_u"
-                    else _as_int(expected_projection[key]) != _as_int(actual_projection[key])
-                )
-            }
-            if projection_mismatches:
+            if not stack_member_id and active_member_counts.get(raw_asset_id, 0) >= 2:
                 issues.append(upsert_issue(
                     conn,
-                    entity_type="physical_asset",
-                    entity_id=str(row.get("physical_asset_row_id") or row.get("asset_id")),
-                    issue_code="LEGACY_LOCATION_CONFLICT",
+                    entity_type="rack_device",
+                    entity_id=str(row["id"]),
+                    issue_code="STACK_PLACEMENT_MEMBER_UNVERIFIED",
                     severity="warning",
                     details={
                         "rack_id": rack_id,
-                        "asset_id": row.get("asset_id"),
-                        "projection_mismatches": projection_mismatches,
+                        "asset_id": raw_asset_id,
+                        "active_member_count": active_member_counts.get(raw_asset_id, 0),
+                        "message": "Standalone rack placement belongs to a multi-member stack asset and requires member verification",
                     },
                 ))
+            if asset_placement_counts.get(raw_asset_id, 0) > 1:
+                if _normalized(row.get("projected_status")) != "multi_placed":
+                    issues.append(upsert_issue(
+                        conn,
+                        entity_type="physical_asset",
+                        entity_id=str(row.get("physical_asset_row_id") or row.get("asset_id")),
+                        issue_code="LEGACY_LOCATION_CONFLICT",
+                        severity="warning",
+                        details={
+                            "rack_id": rack_id,
+                            "asset_id": row.get("asset_id"),
+                            "projection_mismatches": {
+                                "rack_location_status": {
+                                    "expected": "multi_placed",
+                                    "actual": row.get("projected_status"),
+                                }
+                            },
+                        },
+                    ))
+            else:
+                expected_projection = {
+                    "rack_id": rack_id,
+                    "rack_position": position,
+                    "rack_mount_kind": mount_kind,
+                    "rack_location_status": row.get("placement_status") or "unknown",
+                    "planned_start_u": start_u if mount_kind == "u_mount" else None,
+                }
+                actual_projection = {
+                    "rack_id": row.get("projected_rack_id"),
+                    "rack_position": row.get("projected_position"),
+                    "rack_mount_kind": row.get("projected_mount_kind"),
+                    "rack_location_status": row.get("projected_status"),
+                    "planned_start_u": row.get("projected_start_u"),
+                }
+                projection_mismatches = {
+                    key: {"expected": expected_projection[key], "actual": actual_projection[key]}
+                    for key in expected_projection
+                    if (
+                        _normalized(expected_projection[key]) != _normalized(actual_projection[key])
+                        if key != "planned_start_u"
+                        else _as_int(expected_projection[key]) != _as_int(actual_projection[key])
+                    )
+                }
+                if projection_mismatches:
+                    issues.append(upsert_issue(
+                        conn,
+                        entity_type="physical_asset",
+                        entity_id=str(row.get("physical_asset_row_id") or row.get("asset_id")),
+                        issue_code="LEGACY_LOCATION_CONFLICT",
+                        severity="warning",
+                        details={
+                            "rack_id": rack_id,
+                            "asset_id": row.get("asset_id"),
+                            "projection_mismatches": projection_mismatches,
+                        },
+                    ))
 
     duplicate_rows = conn.execute(
         """SELECT TRIM(asset_id) AS asset_id, COUNT(*) AS item_count
              FROM rack_devices
-            WHERE rack_id = ? AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+            WHERE rack_id = ?
+              AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+              AND (stack_member_id IS NULL OR TRIM(stack_member_id) = '')
             GROUP BY TRIM(asset_id)
            HAVING COUNT(*) > 1""",
         (rack_id,),
@@ -579,6 +647,37 @@ def audit_rack(conn, rack_id: str, *, commit: bool = False) -> dict[str, Any]:
             issue_code="DUPLICATE_ASSET_INSTALLATION",
             severity="error",
             details={"rack_id": rack_id, "count": int(duplicate["item_count"] if hasattr(duplicate, "keys") else duplicate[1])},
+        ))
+
+    duplicate_member_rows = conn.execute(
+        """SELECT TRIM(stack_member_id) AS stack_member_id,
+                  MIN(TRIM(COALESCE(asset_id, ''))) AS asset_id,
+                  MIN(id) AS sample_device_id,
+                  COUNT(*) AS item_count
+             FROM rack_devices
+            WHERE rack_id = ?
+              AND stack_member_id IS NOT NULL AND TRIM(stack_member_id) <> ''
+            GROUP BY TRIM(stack_member_id)
+           HAVING COUNT(*) > 1""",
+        (rack_id,),
+    ).fetchall()
+    for duplicate in duplicate_member_rows:
+        dup_dict = _row_to_dict(duplicate)
+        dup_member_id = str(dup_dict.get("stack_member_id") or "").strip()
+        dup_asset_id = str(dup_dict.get("asset_id") or "").strip()
+        dup_device_id = str(dup_dict.get("sample_device_id") or "").strip()
+        issues.append(upsert_issue(
+            conn,
+            entity_type="physical_asset" if dup_asset_id else "rack_device",
+            entity_id=dup_asset_id or dup_device_id or dup_member_id,
+            issue_code="DUPLICATE_ASSET_INSTALLATION",
+            severity="error",
+            details={
+                "rack_id": rack_id,
+                "stack_member_id": dup_member_id,
+                "asset_id": dup_asset_id or None,
+                "count": int(dup_dict.get("item_count") or 0),
+            },
         ))
     if commit:
         conn.commit()
@@ -679,7 +778,8 @@ def audit_all(
     duplicate_rows = conn.execute(
         f"""SELECT TRIM(rd.asset_id) AS asset_id, COUNT(*) AS item_count
                FROM rack_devices rd
-              WHERE rd.asset_id IS NOT NULL AND TRIM(rd.asset_id) <> ''{rd_scope_sql}
+              WHERE rd.asset_id IS NOT NULL AND TRIM(rd.asset_id) <> ''
+                AND (rd.stack_member_id IS NULL OR TRIM(rd.stack_member_id) = ''){rd_scope_sql}
               GROUP BY TRIM(rd.asset_id)
              HAVING COUNT(*) > 1""",
         tuple(rd_scope_params),
@@ -687,9 +787,10 @@ def audit_all(
     for duplicate in duplicate_rows:
         asset_id = str(duplicate["asset_id"] if hasattr(duplicate, "keys") else duplicate[0]).strip()
         installation_rows = conn.execute(
-            f"""SELECT id, rack_id, start_u, position
+            f"""SELECT id, rack_id, start_u, position, stack_member_id
                    FROM rack_devices rd
-                  WHERE TRIM(rd.asset_id) = ?{rd_scope_sql}
+                  WHERE TRIM(rd.asset_id) = ?
+                    AND (rd.stack_member_id IS NULL OR TRIM(rd.stack_member_id) = ''){rd_scope_sql}
                   ORDER BY id""",
             tuple([asset_id, *rd_scope_params]),
         ).fetchall()
@@ -700,6 +801,41 @@ def audit_all(
             details={
                 "asset_id": asset_id,
                 "count": int(duplicate["item_count"] if hasattr(duplicate, "keys") else duplicate[1]),
+                "installations": [_row_to_dict(row) for row in installation_rows],
+            },
+        )
+
+    duplicate_member_rows = conn.execute(
+        f"""SELECT TRIM(rd.stack_member_id) AS stack_member_id,
+                   MIN(TRIM(COALESCE(rd.asset_id, ''))) AS asset_id,
+                   MIN(rd.id) AS sample_device_id,
+                   COUNT(*) AS item_count
+              FROM rack_devices rd
+             WHERE rd.stack_member_id IS NOT NULL AND TRIM(rd.stack_member_id) <> ''{rd_scope_sql}
+             GROUP BY TRIM(rd.stack_member_id)
+            HAVING COUNT(*) > 1""",
+        tuple(rd_scope_params),
+    ).fetchall()
+    for duplicate in duplicate_member_rows:
+        dup_dict = _row_to_dict(duplicate)
+        dup_member_id = str(dup_dict.get("stack_member_id") or "").strip()
+        dup_asset_id = str(dup_dict.get("asset_id") or "").strip()
+        dup_device_id = str(dup_dict.get("sample_device_id") or "").strip()
+        installation_rows = conn.execute(
+            f"""SELECT id, rack_id, start_u, position, asset_id, stack_member_id
+                   FROM rack_devices rd
+                  WHERE TRIM(rd.stack_member_id) = ?{rd_scope_sql}
+                  ORDER BY id""",
+            tuple([dup_member_id, *rd_scope_params]),
+        ).fetchall()
+        record_global(
+            entity_type="physical_asset" if dup_asset_id else "rack_device",
+            entity_id=dup_asset_id or dup_device_id or dup_member_id,
+            issue_code="DUPLICATE_ASSET_INSTALLATION",
+            details={
+                "stack_member_id": dup_member_id,
+                "asset_id": dup_asset_id or None,
+                "count": int(dup_dict.get("item_count") or 0),
                 "installations": [_row_to_dict(row) for row in installation_rows],
             },
         )

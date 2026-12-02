@@ -630,7 +630,12 @@ describe('CMDB observed-only row actions', () => {
         } as Response);
       }
       if (url.pathname === `/api/cmdb/interfaces/sync/${terminalJob.job_id}`) {
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: terminalJob }) } as Response);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ success: true, data: terminalJob }),
+        } as Response);
       }
       if (url.pathname === '/api/cmdb/interfaces') return Promise.resolve(pagedResponse([], 0, 1));
       return Promise.resolve(fetchSuccess());

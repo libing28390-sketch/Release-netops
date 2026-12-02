@@ -1,8 +1,11 @@
+import json
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
 import yaml
 
+from database.migrations.m0356_snmp_collection_timeout import upgrade as upgrade_snmp_timeouts
 from services.metric_provider import ShadowMetricProvider, counter_delta
 from services.monitoring_compiler import (
     CollectionAssignmentConflict,
@@ -50,6 +53,38 @@ def _device(**overrides):
     }
     value.update(overrides)
     return value
+
+
+def test_existing_snmp_plans_migrate_to_45_second_timeout_and_compile():
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript("""
+            CREATE TABLE snmp_module_variants (request_timeout_ms INTEGER, scrape_timeout_ms INTEGER, updated_at TEXT);
+            INSERT INTO snmp_module_variants VALUES (3000, 20000, '');
+            CREATE TABLE monitoring_collection_plans (id TEXT, config_json TEXT, updated_at TEXT);
+        """)
+        entries = [
+            {**PLANS[0]["config_json"]["modules"][0], "vendor": ["h3c"]},
+            {"interval_seconds": 120, "scrape_timeout_seconds": 30},
+        ]
+        conn.execute("INSERT INTO monitoring_collection_plans VALUES (?, ?, '')", ("plan-1", json.dumps({"modules": entries})))
+        upgrade_snmp_timeouts(conn.cursor(), use_pg=False)
+
+        assert conn.execute("SELECT request_timeout_ms, scrape_timeout_ms FROM snmp_module_variants").fetchone() == (45000, 45000)
+        raw_config, updated_at = conn.execute("SELECT config_json, updated_at FROM monitoring_collection_plans").fetchone()
+        config = json.loads(raw_config)
+        assert config["modules"][0]["interval"] == "60s"
+        assert config["modules"][0]["vendor"] == ["h3c"]
+        assert config["modules"][1] == {"interval_seconds": 120, "scrape_timeout": "45s"}
+        upgrade_snmp_timeouts(conn.cursor(), use_pg=False)
+        assert conn.execute("SELECT config_json, updated_at FROM monitoring_collection_plans").fetchone() == (raw_config, updated_at)
+
+    assignments = build_assignments(
+        [_device()], [{**PLANS[0], "config_json": {"modules": config["modules"][:1]}}],
+        MODULES, VARIANTS, COLLECTORS, credential_aliases={"cred-1": "auth_opaque"},
+    )
+    assert assignments[0]["scrape_timeout_seconds"] == 45
+    modules = render_exporter_modules(assignments, modules=MODULES, variants=VARIANTS)
+    assert modules["generic_ifmib_interface_std"]["timeout"] == "45s"
 
 
 def test_compiler_emits_generic_baselines_and_excludes_vendor_and_custom_assignments():

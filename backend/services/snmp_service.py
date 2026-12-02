@@ -19,6 +19,7 @@ import time as _time
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.snmp_counter_service import (
     calculate_counter_delta,
     load_counter_sample,
@@ -235,7 +236,7 @@ DEFAULT_INTERFACE_CONFIG = {
 # exposed by the device's SNMP view.  The underlying bulk walker has its own
 # retry/fallback path, so without an outer bound one missing OID can consume
 # two full walk timeouts before the validation response is returned.
-INTERFACE_PROBE_OID_TIMEOUT_SECONDS = 2.5
+INTERFACE_PROBE_OID_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 
 _INTERFACE_OID_FIELDS = tuple(
     key for key in DEFAULT_INTERFACE_CONFIG if key.endswith('_oid')
@@ -487,7 +488,7 @@ def parse_snmp_uptime_seconds(value: Any) -> Optional[float]:
     return None
 
 
-_SNMP_TRANSPORT_TIMEOUT_SECONDS = 1
+_SNMP_TRANSPORT_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 _SNMP_TRANSPORT_RETRIES = 2
 
 
@@ -621,8 +622,8 @@ def _build_snmp_client(ip: str, auth, port: int, *, context_name: bytes = b''):
     else:
         client = Client(ip, auth, port=port, sender=_safe_send_udp)
     # puresnmp defaults to 6 seconds and 10 retries.  The collectors wrap
-    # requests in 3-5 second application deadlines, so those defaults cause
-    # outer cancellation before the library cleans up its UDP Future.
+    # requests in an application deadline. The transport must allow the
+    # full collection budget for a slow response.
     client.configure(
         timeout=_SNMP_TRANSPORT_TIMEOUT_SECONDS,
         retries=_SNMP_TRANSPORT_RETRIES,
@@ -679,7 +680,7 @@ async def _snmp_get(
     community: str | Mapping[str, Any],
     oid: str,
     port: int = 161,
-    timeout: float = 3,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     version: str = '2c',
 ) -> Optional[str]:
     """GET one OID via puresnmp using v1, v2c, or a resolved v3 profile."""
@@ -708,7 +709,7 @@ async def _snmp_get_v3(
     username: str,
     oid: str,
     port: int = 161,
-    timeout: float = 3,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     auth_password: str = '',
     auth_protocol: str = '',
     priv_password: str = '',
@@ -775,7 +776,7 @@ async def _snmp_walk(
     community: str | Mapping[str, Any],
     oid: str,
     port: int = 161,
-    timeout: float = 5,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_rows: Optional[int] = 200,
     version: str = '2c',
     raise_on_error: bool = False,
@@ -997,7 +998,7 @@ async def _snmp_get_many_versioned(
             async with get_network_access_limiter().async_snmp():
                 try:
                     client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version))
-                    values = await asyncio.wait_for(client.multiget(batch), timeout=3)
+                    values = await asyncio.wait_for(client.multiget(batch), timeout=SNMP_COLLECTION_TIMEOUT_SECONDS)
                     if len(values) != len(batch):
                         raise ValueError('Unexpected SNMP GET response length')
                     for oid, value in zip(batch, values):
@@ -1037,7 +1038,7 @@ async def _snmp_get_typed(
     community: str | Mapping[str, Any],
     oid: str,
     port: int = 161,
-    timeout: float = 3,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     version: str = '2c',
 ) -> Optional[SnmpTypedValue]:
     """GET one OID while preserving its puresnmp ASN.1 type."""
@@ -1067,7 +1068,7 @@ async def _snmp_walk_typed(
     community: str | Mapping[str, Any],
     oid: str,
     port: int = 161,
-    timeout: float = 5,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_rows: int = 200,
     version: str = '2c',
 ) -> list[tuple[str, SnmpTypedValue]]:
@@ -1107,7 +1108,7 @@ async def _snmp_bulk_walk_typed(
     community: str | Mapping[str, Any],
     oid: str,
     port: int = 161,
-    timeout: float = 5,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_repetitions: int = 20,
     max_rows: int = 2000,
     version: str = '2c',
@@ -1163,7 +1164,7 @@ async def _snmp_bulk_walk(
     community: str | Mapping[str, Any],
     oid: str,
     port: int = 161,
-    timeout: float = 5,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_repetitions: int = 20,
     version: str = '2c',
 ) -> list[tuple[str, str]]:
@@ -1212,7 +1213,7 @@ async def _snmp_bulk_walk_complete(
     oid: str,
     port: int = 161,
     *,
-    timeout: float = 30,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_repetitions: int = 20,
     version: str = '2c',
 ) -> list[tuple[str, Any]]:
@@ -1297,7 +1298,7 @@ async def collect_interface_status_data(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 30,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Read IF-MIB identity, status, speed, alias, physical address, and MTU.
 
@@ -1517,7 +1518,7 @@ async def collect_legacy_ip_addr_table(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 30,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect RFC 1213 ipAddrTable (.1.3.6.1.2.1.4.20) for legacy devices & mask backfill."""
     import ipaddress
@@ -1581,7 +1582,7 @@ async def collect_snmp_fhrp_vips(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 20,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect VRRP-MIB (.68.1.4) and CISCO-HSRP-MIB (.9.9.106) virtual gateway IPs."""
     import ipaddress
@@ -1659,7 +1660,7 @@ async def collect_interface_ip_addresses(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 30,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect IP-MIB (.4.34) with RFC 1213 ipAddrTable (.4.20) fallback & mask backfill."""
     records: list[dict[str, Any]] = []
@@ -1780,7 +1781,7 @@ async def collect_qbridge_interface_vlan_data(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 30,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> dict[str, list[dict[str, Any]]]:
     """Collect complete Q-BRIDGE VLAN memberships, PVIDs, and port mappings.
 
@@ -2034,7 +2035,7 @@ async def collect_ipv6_neighbor_table(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 120,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect a complete IPv6 neighbor snapshot from IP-MIB's shared table.
 
@@ -2173,7 +2174,7 @@ async def collect_arp_table(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 120,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect a complete IPv4 IP-MIB ARP table and map ifIndex to IF-MIB names."""
     phys_rows, type_rows = await asyncio.gather(
@@ -2277,7 +2278,7 @@ async def collect_bridge_mac_table(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 120,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect a complete Q-BRIDGE-MIB unicast FDB and resolve its VLANs/ports.
 
@@ -2479,7 +2480,7 @@ async def collect_ip_forward_table(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 120,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     allow_full_rib: bool = False,
 ) -> list[dict[str, Any]]:
     """Collect a complete IPv4/IPv6 IP-FORWARD-MIB inetCidrRouteTable.
@@ -2907,7 +2908,7 @@ async def collect_snmp_routing_neighbors(
     port: int = 161,
     *,
     version: str = '2c',
-    timeout: float = 120,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect one routing protocol's neighbors from its standard/vendor MIB.
 
@@ -2961,7 +2962,7 @@ async def collect_snmp_routing_neighbors(
         admin_names = {1: 'stopped', 2: 'started'}
         local_as_raw = await _snmp_get(
             ip, community_or_profile, BGP4_LOCAL_AS, port,
-            timeout=min(3.0, max(1.0, float(timeout))), version=version,
+            timeout=min(SNMP_COLLECTION_TIMEOUT_SECONDS, max(1.0, float(timeout))), version=version,
         )
         local_as = _snmp_integer_value(local_as_raw)
         if local_as is not None and local_as < 0:
@@ -3384,7 +3385,7 @@ async def collect_snmp_lldp_neighbors(
     community: str | Mapping[str, Any],
     port: int = 161,
     version: str = '2c',
-    timeout: float = 30.0,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_rows: Optional[int] = 10000,
 ) -> list[dict[str, Any]]:
     """Collect LLDP neighbor relationships via the standard IEEE 802.1AB LLDP-MIB.

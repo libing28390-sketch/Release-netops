@@ -27,10 +27,12 @@ import {
   Boxes,
   Bell,
   BookOpen,
+  Building2,
   Cable,
   ClipboardList,
   Clock,
   CloudCog,
+  Columns3,
   FileText,
   FileSpreadsheet,
   FileCode2,
@@ -41,6 +43,7 @@ import {
   Home,
   Key,
   Layers3,
+  LayoutDashboard,
   Lock,
   Monitor,
   Network,
@@ -69,7 +72,7 @@ import {
   BrainCircuit,
 } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { navConfig } from './navConfig';
+import { canViewNavItem, navConfig } from './navConfig';
 import type { AppSidebarProps, NavChild } from './types';
 import BadgeCount from './BadgeCount';
 import NavItem from './NavItem';
@@ -79,12 +82,8 @@ import { useEscapeClose } from '../../hooks/useEscapeClose';
 
 /** Map icon string keys (from navConfig) → lucide component */
 const iconMap: Record<string, React.ComponentType<any>> = {
-  Activity, BarChart2, Bell, BookOpen, Bot, Boxes, BrainCircuit, Cable, ClipboardList, Clock, CloudCog, Coins, Cpu, FileCode2, FileSpreadsheet, FileText, FolderOpen, Gauge, GitBranch, GitPullRequest, Globe, HeartPulse, Key, Layers3, Lock, MessageSquare, Monitor, Network, Package, Plug, SearchCheck, Server, Settings, Shield, ShieldAlert, ShieldCheck, Terminal, User, Wrench, Zap,
+  Activity, BarChart2, Bell, BookOpen, Bot, Boxes, BrainCircuit, Building2, Cable, ClipboardList, Clock, CloudCog, Coins, Columns3, Cpu, FileCode2, FileSpreadsheet, FileText, FolderOpen, Gauge, GitBranch, GitPullRequest, Globe, HeartPulse, Key, Layers3, LayoutDashboard, Lock, MessageSquare, Monitor, Network, Package, Plug, SearchCheck, Server, Settings, Shield, ShieldAlert, ShieldCheck, Terminal, User, Wrench, Zap,
 };
-
-
-/** RBAC role hierarchy levels */
-const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, Viewer: 1 };
 
 const LS_KEY = 'nexora_sidebar';
 
@@ -179,7 +178,7 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
     if (item.activeMatch) {
       // Support comma-separated list of prefixes
       const prefixes = item.activeMatch.split(',');
-      return prefixes.some(p => pathname.startsWith(p));
+      return prefixes.some(p => pathname === p || pathname.startsWith(p + '/'));
     }
     return false;
   }, [location]);
@@ -210,12 +209,7 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
   /* ─────────── RBAC filter ─────────── */
   const filterByRole = useCallback(
     (children: NavChild[]): NavChild[] =>
-      children.filter(c => {
-        if (!c.requiredRole) return true;
-        const userLvl = ROLE_LEVEL[userRole ?? ''] ?? 0;
-        const reqLvl = ROLE_LEVEL[c.requiredRole] ?? 99;
-        return userLvl >= reqLvl;
-      }),
+      children.filter(c => canViewNavItem(c, userRole)),
     [userRole],
   );
 
@@ -307,7 +301,7 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
                 );
               })
             ) : (
-              /* Regular group: single group icon → first child */
+              /* Regular group: single group icon → first permitted child */
               <NavItem
                 label={L(group.label, group.labelEn)}
                 active={hasActive}
@@ -315,7 +309,7 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
                 mini
                 badgeDot={badgeVal > 0}
                 badgeDotCritical={!!group.badgeCritical && isP1Critical}
-                onClick={() => handleNav(group.children[0].path)}
+                onClick={() => handleNav(visibleChildren[0].path)}
               />
             )}
           </React.Fragment>

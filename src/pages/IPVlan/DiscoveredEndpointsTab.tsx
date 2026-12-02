@@ -81,6 +81,9 @@ function normalizeEndpoint(value: unknown): DiscoveredEndpointRow | null {
   const row = asRecord(value);
   if (!row || typeof row.id !== 'string' || !row.id) return null;
   const nullableText = (key: string): string | null => typeof row[key] === 'string' && (row[key] as string).trim() ? row[key] as string : null;
+  const textArray = (key: string): string[] => Array.isArray(row[key])
+    ? (row[key] as unknown[]).filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    : [];
   const nonNegativeInteger = (key: string): number | undefined =>
     typeof row[key] === 'number' && Number.isInteger(row[key]) && (row[key] as number) >= 0
       ? row[key] as number
@@ -107,6 +110,8 @@ function normalizeEndpoint(value: unknown): DiscoveredEndpointRow | null {
     suggested_subnet_prefix: nullableText('suggested_subnet_prefix'),
     source_device_id: nullableText('source_device_id'),
     source_device_name: nullableText('source_device_name'),
+    source_device_ids: textArray('source_device_ids'),
+    source_device_names: textArray('source_device_names'),
     switch_id: nullableText('switch_id'),
     switch_name: nullableText('switch_name'),
     switch_port: nullableText('switch_port'),
@@ -280,6 +285,8 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
             ...normalized,
             vrf_name: selected.vrf_context_inferred ? selected.vrf_name : normalized.vrf_name,
             vrf_context_inferred: selected.vrf_context_inferred,
+            source_device_ids: selected.source_device_ids?.length ? selected.source_device_ids : normalized.source_device_ids,
+            source_device_names: selected.source_device_names?.length ? selected.source_device_names : normalized.source_device_names,
             observations,
             evidence: root.evidence,
           });
@@ -327,7 +334,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
     const rows = await fetchAllIpamExportItems<DiscoveredEndpointRow>('/api/ipam/endpoints', buildDiscoveredEndpointQuery(filters));
     return {
       headers: ['IP', 'MAC', zh ? '终端类型' : 'Host type', zh ? '说明' : 'Notes', zh ? '来源' : 'Source', zh ? 'IPAM 主机名' : 'IPAM hostname', zh ? 'IPAM 登记' : 'IPAM registration', zh ? '站点' : 'Site', 'VRF', 'VLAN', zh ? '采集设备' : 'Collector device', zh ? '接入接口 / 路径' : 'Access port / path', zh ? '采集时间' : 'Collected at', zh ? '采集情况' : 'Collection condition'],
-      rows: rows.map(item => [item.ip || '', item.mac || '', getEndpointClassLabel(item.endpoint_class, zh), getEndpointClassReason(item.endpoint_class_reason, zh), getDiscoveryObservationSourceLabel(item.observation_source, item.source_type, zh), item.hostname?.trim() || '', item.registration_status ? `${(item.registration_status === 'scope_pending' ? (zh ? '未登记' : 'Unregistered') : getDiscoveryRegistrationLabel(item.registration_status, zh))} ${item.scope_status === 'scope_pending' ? (zh ? '所属网络待确认' : 'Scope pending') : ''} ${item.subnet_prefix || ''}`.trim() : item.subnet_prefix || '', item.site_name || '', item.vrf_context_inferred ? '' : item.vrf_name || '', item.vlan || '', item.source_device_name || item.switch_name || '', [item.switch_port || '', getDiscoveryPathLabel(item, zh), item.path_ambiguity ? (zh ? '路径有歧义' : 'Path ambiguous') : ''].filter(Boolean).join(' · '), item.observed_at || '', item.evidence_status ? getDiscoveryEvidenceLabel(item.evidence_status, zh) : '']),
+      rows: rows.map(item => [item.ip || '', item.mac || '', getEndpointClassLabel(item.endpoint_class, zh), getEndpointClassReason(item.endpoint_class_reason, zh), getDiscoveryObservationSourceLabel(item.observation_source, item.source_type, zh), item.hostname?.trim() || '', item.registration_status ? `${(item.registration_status === 'scope_pending' ? (zh ? '未登记' : 'Unregistered') : getDiscoveryRegistrationLabel(item.registration_status, zh))} ${item.scope_status === 'scope_pending' ? (zh ? '所属网络待确认' : 'Scope pending') : ''} ${item.subnet_prefix || ''}`.trim() : item.subnet_prefix || '', item.site_name || '', item.vrf_context_inferred ? '' : item.vrf_name || '', item.vlan || '', item.source_device_names?.join('、') || item.source_device_name || item.switch_name || '', [item.switch_port || '', getDiscoveryPathLabel(item, zh), item.path_ambiguity ? (zh ? '路径有歧义' : 'Path ambiguous') : ''].filter(Boolean).join(' · '), item.observed_at || '', item.evidence_status ? getDiscoveryEvidenceLabel(item.evidence_status, zh) : '']),
     };
   }, [filters, zh]);
 
@@ -481,7 +488,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                     </td>
                     <td>
                       <div>{getDiscoveryObservationSourceLabel(item.observation_source, item.source_type, zh)}</div>
-                      {(item.source_device_name || item.switch_name) && <div className="text-[var(--ui-text-label)] text-[var(--ui-fg-muted)]">{item.source_device_name || item.switch_name}</div>}
+                      {(item.source_device_names?.length || item.source_device_name || item.switch_name) && <div className="text-[var(--ui-text-label)] text-[var(--ui-fg-muted)]">{item.source_device_names?.join('、') || item.source_device_name || item.switch_name}</div>}
                     </td>
                     <td>
                       {item.registration_status && item.registration_status !== 'scope_pending' && <div>{getDiscoveryRegistrationLabel(item.registration_status, zh)}</div>}
@@ -547,7 +554,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                       [zh ? '说明' : 'Notes', getEndpointClassReason(detail.endpoint_class_reason, zh)],
                       ['VLAN', detail.vlan || ''],
                       [zh ? '站点' : 'Site', detail.site_name || ''],
-                      [zh ? '来源设备' : 'Source device', detail.source_device_name || ''],
+                      [zh ? '来源设备' : 'Source device', detail.source_device_names?.join('、') || detail.source_device_name || ''],
                       [zh ? '关联交换机' : 'Related switch', detail.switch_name || ''],
                       [zh ? '接入接口' : 'Access port', detail.switch_port || ''],
                       [zh ? '接入路径' : 'Access path', getDiscoveryPathLabel(detail, zh)],

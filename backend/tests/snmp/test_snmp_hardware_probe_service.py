@@ -186,6 +186,49 @@ def test_symbol_resolution_requires_a_verified_pinned_librenms_mib(monkeypatch):
     ]
 
 
+def test_vrp_os_symbols_resolve_only_from_the_exact_pinned_mib_paths():
+    from services.librenms_source_policy import PINNED_LIBRENMS_COMMIT
+
+    cases = [
+        (
+            "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB",
+            "hwEntityMemUsage",
+            "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7",
+        ),
+        ("mibs/ENTITY-MIB", "entPhysicalName", probe._ENTITY_NAME_OID),
+    ]
+    queries = []
+
+    class Result:
+        def __init__(self, oid):
+            self.oid = oid
+
+        def fetchone(self):
+            return (self.oid,)
+
+    class Connection:
+        def execute(self, query, params):
+            queries.append((query, params))
+            return Result(next(case[2] for case in cases if case[1] == params[3]))
+
+    connection = Connection()
+    for upstream_path, symbol, expected_oid in cases:
+        assert probe._resolve_pinned_librenms_mib_symbol(
+            connection, upstream_path, symbol,
+        ) == expected_oid
+
+    assert len(queries) == len(cases)
+    for (query, params), (upstream_path, symbol, _expected_oid) in zip(queries, cases):
+        verified = source_policy.verified_librenms_mib_source_entries(
+            upstream_path=upstream_path,
+        )
+        assert len(verified) == 1
+        expected_relative_path = verified[0]["bundle_path"].removeprefix("mibs/")
+        assert "m.source_commit = ?" in query
+        assert params == (PINNED_LIBRENMS_COMMIT, expected_relative_path, verified[0]["sha256"], symbol)
+
+
+
 def test_unqualified_symbol_with_conflicting_verified_oids_fails_closed(monkeypatch):
     class Result:
         def fetchall(self):
@@ -411,6 +454,134 @@ def test_vrp_fixture_executes_external_and_self_oid_skip_conditions(monkeypatch)
     ))
     assert poll_result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
     assert samples == [("device-vrp", "cpu-1", None, "34", "missing")]
+
+
+def test_librenms_vrp_os_adapter_uses_memory_alternates_and_zero_usage(monkeypatch):
+    _accept_fixture_rule(monkeypatch)
+    monkeypatch.setattr(probe, "get_db_connection", lambda: None)
+
+    oids = {
+        "hwEntityMemUsage": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7",
+        "hwEntityMemSize": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.9",
+        "hwEntityMemSizeMega": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.19",
+        "hwEntityBomEnDesc": "1.3.6.1.4.1.2011.5.25.31.1.1.2.1.2",
+        "entPhysicalName": probe._ENTITY_NAME_OID,
+    }
+    resolved = []
+
+    def resolve(_conn, upstream_path, symbol, *, cache=None):
+        resolved.append((upstream_path, symbol))
+        return oids[symbol]
+
+    monkeypatch.setattr(probe, "_resolve_pinned_librenms_mib_symbol", resolve)
+    rows = {
+        oids["hwEntityMemUsage"]: [
+            ("1", "75"),
+            ("2", "0"),
+            ("3", "25"),
+            ("4", "No Such Instance currently exists at this OID"),
+            ("5", "40"),
+            ("6", "55"),
+        ],
+        oids["hwEntityMemSize"]: [
+            ("1", "536870912"),
+            ("2", "4096"),
+            ("3", "0"),
+            ("4", "1024"),
+            ("5", "2048"),
+            ("6", "4096"),
+        ],
+        oids["hwEntityMemSizeMega"]: [
+            ("1", "512"),
+            ("2", "0"),
+            ("3", "0"),
+            ("4", "1"),
+            ("5", ""),
+            ("6", "1"),
+        ],
+        oids["hwEntityBomEnDesc"]: [
+            ("1", "Unused fallback"),
+            ("2", "Main control board"),
+            ("3", "Zero sized board"),
+            ("4", "Ignored no-usage board"),
+            ("5", "Line card from BOM"),
+            ("6", "Fallback must not override No label"),
+        ],
+        oids["entPhysicalName"]: [
+            ("1", "Main MPU"),
+            ("2", ""),
+            ("3", "Zero sized board"),
+            ("4", "Usage unknown"),
+            ("5", ""),
+            ("6", "No entity description"),
+        ],
+    }
+    result = asyncio.run(probe.probe_librenms_os_hardware(
+        "192.0.2.80", "test-only-community", 161,
+        rule={"os_key": "vrp"}, identity={"vendor": "Huawei"},
+        walk_func=_walk_from(rows),
+    ))
+
+    memories = [item for item in result["sensors"] if item["component_class"] == "memory_pool"]
+    assert [(item["index"], item["value"], item["sensor_name"]) for item in memories] == [
+        ([1], 75.0, "Main MPU Memory"),
+        ([2], 0.0, "Main control board Memory"),
+        ([5], 40.0, "Line card from BOM Memory"),
+    ]
+    by_index = {item["index"][0]: item for item in memories}
+    assert by_index[1]["metadata"]["librenms_mem_size_source"] == "hwEntityMemSizeMega"
+    assert by_index[1]["metadata"]["librenms_mem_size_bytes"] == 512 * 1048576
+    assert by_index[2]["metadata"]["librenms_mem_size_source"] == "hwEntityMemSize"
+    assert by_index[2]["metadata"]["librenms_mem_size_bytes"] == 4096
+    assert by_index[5]["metadata"]["librenms_mem_size_source"] == "hwEntityMemSize"
+    assert by_index[5]["metadata"]["librenms_mem_size_bytes"] == 2048
+    assert {symbol for _, symbol in resolved} == set(oids)
+    category = next(item for item in result["category_results"] if item["component_class"] == "memory_pool")
+    assert category["status"] == "success"
+    assert category["coverage_complete"] is True
+
+
+def test_librenms_vrp_partial_memory_walk_keeps_observations_but_blocks_complete_coverage(monkeypatch):
+    _accept_fixture_rule(monkeypatch)
+    monkeypatch.setattr(probe, "get_db_connection", lambda: None)
+    oids = {
+        "hwEntityMemUsage": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7",
+        "hwEntityMemSize": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.9",
+        "hwEntityMemSizeMega": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.19",
+        "hwEntityBomEnDesc": "1.3.6.1.4.1.2011.5.25.31.1.1.2.1.2",
+        "entPhysicalName": probe._ENTITY_NAME_OID,
+    }
+    monkeypatch.setattr(
+        probe,
+        "_resolve_pinned_librenms_mib_symbol",
+        lambda _conn, _path, symbol, *, cache=None: oids[symbol],
+    )
+
+    class PartialWalkError(Exception):
+        partial_results = []
+
+    async def walk(_ip, _community, oid, _port, _version):
+        if oid == oids["hwEntityMemSizeMega"]:
+            raise PartialWalkError("incomplete size table")
+        return {
+            oids["hwEntityMemUsage"]: [("1", "35")],
+            oids["hwEntityMemSize"]: [("1", "4096")],
+            oids["hwEntityBomEnDesc"]: [("1", "MPU")],
+            oids["entPhysicalName"]: [("1", "Main MPU")],
+        }.get(oid, [])
+
+    result = asyncio.run(probe.probe_librenms_os_hardware(
+        "192.0.2.81", "test-only-community", 161,
+        rule={"os_key": "vrp"}, identity={"vendor": "Huawei"}, walk_func=walk,
+    ))
+
+    memories = [item for item in result["sensors"] if item["component_class"] == "memory_pool"]
+    assert len(memories) == 1
+    assert memories[0]["metadata"]["librenms_mem_size_source"] == "hwEntityMemSize"
+    category = next(item for item in result["category_results"] if item["component_class"] == "memory_pool")
+    assert category["status"] == "partial"
+    assert category["coverage_complete"] is False
+    assert category["reason_code"] == "librenms_vrp_mempool_walk_incomplete"
 
 
 def test_comware_fixture_maps_integer_state_codes_and_scalar_zero_skip(monkeypatch):

@@ -317,7 +317,7 @@ export const COL_MAP: Record<string, string> = {
   'SNMP凭据ID': 'snmp_credential_id', 'SNMP Credential ID': 'snmp_credential_id',
   'snmp_credential_id': 'snmp_credential_id',
   'U高度': 'u_height', 'U Height': 'u_height', 'u_height': 'u_height',
-  '规划起始U': 'planned_start_u', 'Planned Start U': 'planned_start_u', 'planned_start_u': 'planned_start_u',
+  '规划起始U': 'planned_start_u', '起始U位': 'planned_start_u', 'Planned Start U': 'planned_start_u', 'planned_start_u': 'planned_start_u',
   '功耗(W)': 'power_watts', 'Power(W)': 'power_watts', 'power_watts': 'power_watts',
   '投产状态': 'lifecycle_status', 'Lifecycle': 'lifecycle_status', 'lifecycle_status': 'lifecycle_status',
   '普通用户': 'normal_username', 'Normal User': 'normal_username', 'normal_username': 'normal_username',
@@ -332,10 +332,10 @@ export const COL_MAP: Record<string, string> = {
   '设备来源（必填：new=新设备，legacy=存量设备）': 'asset_origin',
   '录入来源（必填：新设备或存量设备）': 'asset_origin',
   'Asset Origin (Required: new or legacy)': 'asset_origin',
-  '绑定凭据': 'credential_id', '绑定普通用户凭据': 'credential_id', '绑定普通用户凭据（推荐）': 'credential_id', '普通用户凭据': 'credential_id', '凭据名称': 'credential_id', '凭据ID': 'credential_id', 'Credential': 'credential_id', 'Normal Credential': 'credential_id', 'Normal Credential ID': 'credential_id', 'credential_id': 'credential_id',
+  '绑定凭据': 'credential_id', '绑定普通凭据': 'credential_id', '绑定普通用户凭据': 'credential_id', '绑定普通用户凭据（推荐）': 'credential_id', '普通用户凭据': 'credential_id', '凭据名称': 'credential_id', '凭据ID': 'credential_id', 'Credential': 'credential_id', 'Normal Credential': 'credential_id', 'Normal Credential ID': 'credential_id', 'credential_id': 'credential_id',
   '绑定特权凭据': 'admin_credential_id', '特权凭据': 'admin_credential_id', 'Admin Credential': 'admin_credential_id', 'admin_credential_id': 'admin_credential_id',
   '标签': 'tag_codes', '标签代码': 'tag_codes', 'Tags': 'tag_codes', 'Tag Codes': 'tag_codes', 'tag_codes': 'tag_codes',
-  '免上收投产原因': 'takeover_exempt_reason', 'Takeover Exemption Reason': 'takeover_exempt_reason', 'takeover_exempt_reason': 'takeover_exempt_reason',
+  '免上收投产原因': 'takeover_exempt_reason', '免上收原因': 'takeover_exempt_reason', 'Takeover Exemption Reason': 'takeover_exempt_reason', 'takeover_exempt_reason': 'takeover_exempt_reason',
 };
 
 export const IMPORT_VALUE_MAP: Record<string, Record<string, string>> = {

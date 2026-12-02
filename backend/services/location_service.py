@@ -597,11 +597,13 @@ def move_location(
     location_id: str,
     *,
     new_parent_id: str | None = None,
+    new_site_id: str | None = None,
     expected_revision: int | None = None,
     actor_id: str = "",
     commit: bool = True,
 ) -> dict[str, Any]:
     target_parent = str(new_parent_id or "").strip() or None
+    requested_site_id = str(new_site_id or "").strip() or None
     _lock_locations(conn, [location_id, target_parent or ""])
 
     existing = get_location(conn, location_id)
@@ -614,20 +616,31 @@ def move_location(
             details={"location_id": location_id, "expected_revision": expected_revision, "actual_revision": current_rev},
         )
 
+    source_site_id = str(existing["site_id"])
+    source_tenant_id = str(existing.get("tenant_id") or "tenant-default")
+    target_site_id = requested_site_id or source_site_id
+    descendants = get_descendant_ids(conn, location_id)
+    descendant_set = set(descendants)
+
     if target_parent is not None:
         parent = get_location(conn, target_parent)
-        if (
-            str(parent["site_id"]) != str(existing["site_id"])
-            or str(parent.get("tenant_id") or "tenant-default") != str(existing.get("tenant_id") or "tenant-default")
-        ):
+        if str(parent.get("tenant_id") or "tenant-default") != source_tenant_id:
             raise LocationError(
-                "CROSS_SITE_MOVE_DENIED",
-                "Cannot move a location under a parent from another tenant or site",
+                "CROSS_TENANT_MOVE_DENIED",
+                "Cannot move a location under a parent from another tenant",
                 status_code=409,
                 details={"location_id": location_id, "new_parent_id": target_parent},
             )
-        descendants = set(get_descendant_ids(conn, location_id))
-        if target_parent in descendants:
+        parent_site_id = str(parent["site_id"])
+        if requested_site_id and requested_site_id != parent_site_id:
+            raise LocationError(
+                "SITE_PARENT_MISMATCH",
+                "Target parent does not belong to the requested target site",
+                status_code=409,
+                details={"location_id": location_id, "new_site_id": requested_site_id, "new_parent_id": target_parent},
+            )
+        target_site_id = parent_site_id
+        if target_parent in descendant_set:
             raise LocationError(
                 "LOCATION_CYCLE_DETECTED",
                 "Cannot move a location under itself or one of its descendants",
@@ -635,21 +648,134 @@ def move_location(
                 details={"location_id": location_id, "new_parent_id": target_parent},
             )
 
+    is_cross_site = target_site_id != source_site_id
+    now = _utc_now()
     next_rev = current_rev + 1
-    conn.execute(
-        "UPDATE locations SET parent_id = ?, revision = ?, updated_at = ? WHERE id = ?",
-        (target_parent, next_rev, _utc_now(), location_id),
-    )
+
+    if is_cross_site:
+        site_row = conn.execute(
+            "SELECT id, site_code, site_name FROM sites WHERE id = ?",
+            (target_site_id,),
+        ).fetchone()
+        if not site_row:
+            raise LocationError(
+                "TARGET_SITE_NOT_FOUND",
+                "Target site does not exist",
+                status_code=404,
+                details={"new_site_id": target_site_id},
+            )
+        target_site = _row_to_dict(site_row)
+        target_dc_label = str(target_site.get("site_code") or target_site.get("site_name") or target_site_id)
+
+        # Pre-check rack name collisions in target site before mutating anything.
+        placeholders = ",".join("?" for _ in descendants)
+        moving_racks = [
+            _row_to_dict(r)
+            for r in conn.execute(
+                f"SELECT id, name FROM racks WHERE location_id IN ({placeholders})",
+                tuple(descendants),
+            ).fetchall()
+        ]
+        if moving_racks:
+            moving_names = [str(r["name"]) for r in moving_racks if str(r.get("name") or "").strip()]
+            if moving_names:
+                name_ph = ",".join("?" for _ in moving_names)
+                conflicts = [
+                    str(_row_to_dict(c)["name"])
+                    for c in conn.execute(
+                        f"SELECT name FROM racks WHERE site_id = ? AND name IN ({name_ph})",
+                        (target_site_id, *moving_names),
+                    ).fetchall()
+                ]
+                if conflicts:
+                    raise LocationError(
+                        "RACK_NAME_CONFLICT",
+                        f"Target site already has rack(s) with the same name: {', '.join(conflicts[:5])}",
+                        status_code=409,
+                        details={"conflicting_racks": conflicts, "new_site_id": target_site_id},
+                    )
+
+        # Avoid location code collisions in target site.
+        moving_loc_rows = [
+            _row_to_dict(r)
+            for r in conn.execute(
+                f"SELECT id, code FROM locations WHERE id IN ({placeholders})",
+                tuple(descendants),
+            ).fetchall()
+        ]
+        existing_target_codes = {
+            str(_row_to_dict(r)["code"])
+            for r in conn.execute(
+                "SELECT code FROM locations WHERE site_id = ?",
+                (target_site_id,),
+            ).fetchall()
+            if str(_row_to_dict(r).get("code") or "")
+        }
+        for loc_row in moving_loc_rows:
+            loc_id = str(loc_row["id"])
+            loc_code = str(loc_row.get("code") or "")
+            new_code = loc_code
+            if new_code and new_code in existing_target_codes:
+                suffix = loc_id.replace("-", "")[:6]
+                new_code = f"{loc_code[:56]}-{suffix}"
+            if new_code:
+                existing_target_codes.add(new_code)
+            conn.execute(
+                "UPDATE locations SET site_id = ?, code = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+                (target_site_id, new_code, now, loc_id),
+            )
+
+        # Update root parent_id (revision already incremented above for all descendants; align root revision cleanly).
+        conn.execute(
+            "UPDATE locations SET parent_id = ?, revision = ?, updated_at = ? WHERE id = ?",
+            (target_parent, next_rev, now, location_id),
+        )
+
+        # Relocate all racks in subtree to target site.
+        conn.execute(
+            f"UPDATE racks SET site_id = ?, datacenter = ?, updated_at = ? WHERE location_id IN ({placeholders})",
+            (target_site_id, target_dc_label, now, *descendants),
+        )
+
+        # Keep internal 2D floorplans of relocated nodes aligned with target site.
+        moved_plan_rows = conn.execute(
+            f"SELECT id FROM spatial_plans WHERE location_id IN ({placeholders})",
+            tuple(descendants),
+        ).fetchall()
+        moved_plan_ids = [str(_row_to_dict(r)["id"]) for r in moved_plan_rows if _row_to_dict(r).get("id")]
+        conn.execute(
+            f"UPDATE spatial_plans SET site_id = ?, updated_at = ? WHERE location_id IN ({placeholders})",
+            (target_site_id, now, *descendants),
+        )
+
+        # Remove stale external floorplan anchors referencing moved nodes on the old site's plans.
+        if moved_plan_ids:
+            mp_ph = ",".join("?" for _ in moved_plan_ids)
+            conn.execute(
+                f"DELETE FROM spatial_layout_items WHERE anchor_location_id IN ({placeholders}) AND plan_id NOT IN ({mp_ph})",
+                (*descendants, *moved_plan_ids),
+            )
+        else:
+            conn.execute(
+                f"DELETE FROM spatial_layout_items WHERE anchor_location_id IN ({placeholders})",
+                tuple(descendants),
+            )
+    else:
+        conn.execute(
+            "UPDATE locations SET parent_id = ?, revision = ?, updated_at = ? WHERE id = ?",
+            (target_parent, next_rev, now, location_id),
+        )
+
     sync_racks_for_location_subtree(conn, location_id)
     moved = get_location(conn, location_id)
     _record_change_log(
         conn,
-        tenant_id=str(existing.get("tenant_id") or "tenant-default"),
-        site_id=str(existing["site_id"]),
+        tenant_id=source_tenant_id,
+        site_id=target_site_id,
         entity_type="location",
         entity_id=location_id,
         actor_id=actor_id,
-        action="move",
+        action="relocate" if is_cross_site else "move",
         before=existing,
         after=moved,
         revision=next_rev,

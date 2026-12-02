@@ -72,7 +72,7 @@ import {
   Coins,
   BrainCircuit,
 } from 'lucide-react';
-import { navConfig } from './AppSidebar/navConfig';
+import { canViewNavItem, navConfig } from './AppSidebar/navConfig';
 import { useSystem } from '../hooks/useSystem';
 
 interface ModuleSubNavProps {
@@ -80,8 +80,6 @@ interface ModuleSubNavProps {
   userRole?: string;
   currentUser?: any;
 }
-
-const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, Viewer: 1 };
 
 const LS_KEY = 'nexora_module_nav';
 
@@ -150,7 +148,11 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
   // Find group that owns the current path
   const currentGroup = navConfig.find(group =>
     group.children.some(child => checkChildActive(child, pathname))
-  ) || (pathname.startsWith('/ai') ? navConfig.find(g => g.id === 'ai-center-group') : undefined);
+  )
+    || (pathname === '/dcim' || pathname.startsWith('/dcim/')
+      ? navConfig.find(g => g.id === 'dcim-group')
+      : undefined)
+    || (pathname.startsWith('/ai') ? navConfig.find(g => g.id === 'ai-center-group') : undefined);
 
   const [expandedNestedIds, setExpandedNestedIds] = useState<string[]>(() =>
     currentGroup?.id === 'ipam-group'
@@ -231,18 +233,7 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
 
   if (!currentGroup) return null;
 
-  const userLvl = ROLE_LEVEL[userRole ?? ''] ?? 0;
-  const canView = (item: any) => {
-    if (item.requiredRole && userLvl < (ROLE_LEVEL[item.requiredRole] ?? 99)) return false;
-    if (!item.requiredPermission) return true;
-    const customPermissions = Array.isArray(currentUser?.permissions) ? currentUser.permissions : [];
-    if (customPermissions.includes(item.requiredPermission)) return true;
-    if (item.requiredPermission === 'ai.copilot.use') {
-      return userLvl >= ROLE_LEVEL.Operator
-        || (userRole === 'Viewer' && currentUser?.ai_copilot_enabled === true);
-    }
-    return false;
-  };
+  const canView = (item: any) => canViewNavItem(item, userRole, currentUser);
   const visibleChildren = currentGroup.children.filter(canView);
 
   if (visibleChildren.length === 0) return null;

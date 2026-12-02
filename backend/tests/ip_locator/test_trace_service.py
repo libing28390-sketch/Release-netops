@@ -1363,6 +1363,95 @@ def test_per_port_lldp_verbose_recovers_from_full_snapshot_failure_without_dupli
     if mode != "empty":
         assert any("WXTJY-1F-SW4 (10.16.40.4)" in step for step in result["trace_steps"])
 
+
+def test_per_port_lldp_runs_when_full_snapshot_misses_physical_port(monkeypatch):
+    from services import ip_locator_trace_service as ts
+    from services import topology_lldp_snapshot_service as snapshot_service
+    from services.ip_locator_cli_service import LocatorCLIResult
+
+    device = {
+        "id": "access-switch",
+        "hostname": "WXTJY-1F-SW4",
+        "ip_address": "10.16.40.4",
+        "platform": "hp_comware",
+        "_ssh_username": "operator",
+        "_ssh_password": "secret",
+    }
+
+    class _Records(list):
+        status = {"status": "found", "coverage": "full"}
+
+    full_snapshot = _Records([{
+        "local_interface": "GigabitEthernet1/0/48",
+        "neighbor": "OTHER-SWITCH",
+        "neighbor_ip": "10.16.40.48",
+        "neighbor_port": "GigabitEthernet1/0/1",
+    }])
+    port_commands = []
+
+    def fake_send_command(_device, command, force_refresh=False):
+        port_commands.append(command)
+        return (
+            "LLDP neighbor-information of port 15[GigabitEthernet1/0/15]:\n"
+            "  LLDP agent nearest-bridge:\n"
+            "  LLDP neighbor index : 1\n"
+            "  Chassis ID : 38ad-be20-72c0\n"
+            "  Port ID : GigabitEthernet1/0/24\n"
+            "  System name : WXTJY-W103-SW11\n"
+            "  Management address : 10.16.40.11\n"
+        )
+
+    def fake_lease(_device, _operation, callback, **kwargs):
+        target = kwargs["task_context"]["target"]
+        if target.get("snapshot") == "port":
+            return LocatorCLIResult(
+                value=callback(), collected_at=ts._now_iso(),
+                task_id="port-1", status={},
+            )
+        return LocatorCLIResult(
+            value=callback(), collected_at=ts._now_iso(),
+            task_id="full-1", status=full_snapshot.status,
+        )
+
+    monkeypatch.setattr(snapshot_service, "get_lldp_snapshot_marker", lambda _device_id: None)
+    monkeypatch.setattr(ts, "_pending_fact_invalidation", lambda *_args: False)
+    monkeypatch.setattr(ts, "_find_fresh_observation", lambda **_kwargs: None)
+    monkeypatch.setattr(ts.legacy, "_collect_lldp_from_device", lambda _device: full_snapshot)
+    monkeypatch.setattr(ts.legacy, "_send_command", fake_send_command)
+    monkeypatch.setattr(ts, "_run_cli_with_device_lease", fake_lease)
+    monkeypatch.setattr(ts, "_persist_observation", lambda **_kwargs: {"generation": 1})
+
+    result = ts._initial_result("192.168.11.111", "default", {}, ts.TraceLimits())
+    selected, _, _, status = ts._load_lldp_snapshot(
+        device,
+        "GigabitEthernet1/0/15",
+        cache=None,
+        scope={},
+        scope_hash="scope",
+        tenant_id="tenant-default",
+        target_ip="192.168.11.111",
+        network_domain_id="",
+        site_id="site-1",
+        vrf="default",
+        force_refresh=False,
+        durable_run_id="",
+        run_owner_id="",
+        cancel_check=None,
+        result=result,
+        wait_seconds=10,
+        expanded_member_ports={"gigabitethernet1/0/15"},
+        physical_member_names=["GigabitEthernet1/0/15"],
+    )
+
+    assert port_commands == [
+        "display lldp neighbor-information interface GigabitEthernet1/0/15 verbose"
+    ]
+    assert status["status"] == "found"
+    assert status["source"] == "per_port_lldp_verbose"
+    assert selected[0]["neighbor_name"] == "WXTJY-W103-SW11"
+    assert selected[0]["neighbor_ip"] == "10.16.40.11"
+
+
 def test_lag_member_query_requires_coordinated_callback(monkeypatch):
     from services import ip_locator_trace_service as ts
     device = {"id": "sw", "platform": "hp_comware", "hostname": "sw"}

@@ -365,7 +365,12 @@ def test_failed_discovery_is_persisted_and_uses_retry_backoff(monkeypatch) -> No
 
 
 def test_rule_probe_exception_is_persisted(monkeypatch) -> None:
-    from services import librenms_rule_service, snmp_hardware_probe_service, snmp_service
+    from services import (
+        librenms_rule_service,
+        librenms_wireless_rule_service,
+        snmp_hardware_probe_service,
+        snmp_service,
+    )
 
     persisted: list[dict[str, Any]] = []
     identity_values = {
@@ -380,6 +385,12 @@ def test_rule_probe_exception_is_persisted(monkeypatch) -> None:
     async def fail_rule_probe(*_args, **_kwargs):
         raise RuntimeError("pinned rule probe failure")
 
+    async def no_os_probe(*_args, **_kwargs):
+        return {"sensors": [], "category_results": []}
+
+    async def no_wireless_probe(*_args, **_kwargs):
+        return {"sensors": [], "category_results": []}
+
     monkeypatch.setattr(librenms_rule_service, "ensure_rules_available", lambda: None)
     monkeypatch.setattr(snmp_service, "_snmp_get_versioned", get_identity)
     monkeypatch.setattr(poller, "_resolve_identity_and_rule", lambda **_kwargs: (
@@ -392,6 +403,8 @@ def test_rule_probe_exception_is_persisted(monkeypatch) -> None:
         },
     ))
     monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_hardware", fail_rule_probe)
+    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_os_hardware", no_os_probe)
+    monkeypatch.setattr(librenms_wireless_rule_service, "probe_librenms_wireless_hardware", no_wireless_probe)
     monkeypatch.setattr(poller, "_persist_discovery", lambda **kwargs: (
         persisted.append(kwargs) or {"results": kwargs["category_results"]}
     ))
@@ -411,6 +424,70 @@ def test_rule_probe_exception_is_persisted(monkeypatch) -> None:
         and item["reason_code"] == "rule_hardware_probe_error"
         for item in persisted[0]["category_results"]
     )
+
+
+def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch) -> None:
+    from services import (
+        librenms_rule_service,
+        librenms_wireless_rule_service,
+        snmp_hardware_probe_service,
+        snmp_service,
+    )
+
+    identity_values = {
+        snmp_service.SYS_NAME: "Huawei-CE",
+        snmp_service.SYS_DESCR: "Huawei Versatile Routing Platform Software",
+        snmp_service.SYS_OBJECT_ID: "1.3.6.1.4.1.2011.2.239",
+    }
+    os_probe_calls: list[dict[str, Any]] = []
+
+    async def get_identity(_ip, _community, oid, _port, _version):
+        return identity_values[oid]
+
+    async def no_rule_hardware(*_args, **_kwargs):
+        return {"sensors": [], "category_results": []}
+
+    async def os_hardware(*_args, **kwargs):
+        os_probe_calls.append(kwargs)
+        return {
+            "sensors": [],
+            "category_results": [{
+                "source_type": "librenms_os_rule",
+                "component_class": "memory_pool",
+                "status": "success",
+                "coverage_complete": True,
+            }],
+        }
+
+    async def no_wireless(*_args, **_kwargs):
+        return {"sensors": [], "category_results": []}
+
+    monkeypatch.setattr(librenms_rule_service, "ensure_rules_available", lambda: None)
+    monkeypatch.setattr(snmp_service, "_snmp_get_versioned", get_identity)
+    monkeypatch.setattr(poller, "_resolve_identity_and_rule", lambda **_kwargs: (
+        {"vendor": "Huawei", "model": "CE12800", "role": "network_device"},
+        {"id": "huawei-vrp", "vendor": "Huawei", "os_key": "vrp"},
+    ))
+    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_hardware", no_rule_hardware)
+    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_os_hardware", os_hardware)
+    monkeypatch.setattr(librenms_wireless_rule_service, "probe_librenms_wireless_hardware", no_wireless)
+    persisted: list[dict[str, Any]] = []
+    monkeypatch.setattr(poller, "_persist_discovery", lambda **kwargs: (
+        persisted.append(kwargs) or {"results": kwargs["category_results"]}
+    ))
+
+    result = asyncio.run(poller._discover_device(
+        device={"id": "device-huawei-vrp"},
+        ip="192.0.2.82",
+        community="test-only-community",
+        port=161,
+        version="2c",
+    ))
+
+    assert result["status"] == "no_sensors"
+    assert len(os_probe_calls) == 1
+    assert os_probe_calls[0]["rule"]["os_key"] == "vrp"
+    assert persisted[0]["category_results"][0]["component_class"] == "memory_pool"
 
 
 def test_collect_device_hardware_uses_bound_snmpv3_profile_without_community(monkeypatch) -> None:

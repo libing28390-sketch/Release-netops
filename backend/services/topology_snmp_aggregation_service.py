@@ -14,13 +14,15 @@ import re
 from typing import Any, Iterable
 
 from core.interface_utils import normalize_interface_name
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 
 
 SOURCE = "snmp"
 # ``MAX_ROWS`` is retained as a compatibility sentinel for existing callers;
 # complete inventory walks do not stop at a row count.
 MAX_ROWS = None
-WALK_TIMEOUT_SECONDS = 30.0
+# Kept as a module-level compatibility alias for existing internal callers.
+WALK_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 
 IF_NAME_OID = "1.3.6.1.2.1.31.1.1.1.1"
 IF_DESCR_OID = "1.3.6.1.2.1.2.2.1.2"
@@ -53,7 +55,7 @@ async def latebound_snmp_walk(
     port: int,
     version: str,
     max_rows: int | None = MAX_ROWS,
-    timeout: float = WALK_TIMEOUT_SECONDS,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[tuple[str, str]]:
     """Call the shared complete SNMP walker at runtime without row caps.
 

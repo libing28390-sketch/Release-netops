@@ -5,6 +5,13 @@ import {
   buildRackFleetLayout,
   computeRackPowerMetrics,
   computeRackThermalMetrics,
+  extractRoomSpatialCheckItems,
+  plan2DToWorld3D,
+  validateRoomSpatialIntegrity,
+  world3DToPlan2D,
+  type PlanPose2D,
+  type RoomCoordinateOrigin,
+  type RoomSpatialCheckItem,
 } from './fleetLayout';
 
 const makeRack = (index: number): RackSummary => ({
@@ -246,5 +253,134 @@ describe('buildRackFleetLayout', () => {
     // 260 kW hall scales UPS >= 3 units and perimeter CRAC-W >= 4 units
     expect(room.upsUnits.length).toBeGreaterThanOrEqual(3);
     expect(room.cracUnits.filter(c => c.cracRole === 'perimeter').length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('ROOM-002: round-trips 2D meter <-> 3D world coordinates with exact origin, rotation, and center/bottom anchors', () => {
+    const origin: RoomCoordinateOrigin = {
+      originX_m: 2.5,
+      originY_m: -1.5,
+      width_m: 16,
+      depth_m: 12,
+      ceilingY_m: 4.25,
+    };
+
+    const samples: PlanPose2D[] = [
+      { x_m: 10.5, y_m: 4.5, z_m: 0, width_m: 0.8, depth_m: 1.0, height_m: 2.0, rotation_deg: 0 },
+      { x_m: 4.2, y_m: 8.75, z_m: 1.2, width_m: 0.6, depth_m: 0.9, height_m: 1.8, rotation_deg: 90 },
+      { x_m: 15.0, y_m: 1.25, z_m: 0, width_m: 0.82, depth_m: 0.96, height_m: 2.0, rotation_deg: 180 },
+      { x_m: 6.1, y_m: 3.3, z_m: 0.4, width_m: 1.1, depth_m: 0.7, height_m: 2.2, rotation_deg: -45 },
+    ];
+
+    for (const pose of samples) {
+      for (const anchor of ['center', 'bottom'] as const) {
+        const w3d = plan2DToWorld3D(pose, origin, anchor);
+        expect(w3d.anchor).toBe(anchor);
+        expect(w3d.position[1]).toBeCloseTo(anchor === 'center' ? pose.z_m + pose.height_m / 2 : pose.z_m, 9);
+        expect(w3d.rotationY_rad).toBeCloseTo(-(pose.rotation_deg * Math.PI) / 180, 9);
+
+        const back = world3DToPlan2D(w3d, origin);
+        expect(back.x_m).toBeCloseTo(pose.x_m, 9);
+        expect(back.y_m).toBeCloseTo(pose.y_m, 9);
+        expect(back.z_m).toBeCloseTo(pose.z_m, 9);
+        expect(back.width_m).toBeCloseTo(pose.width_m, 9);
+        expect(back.depth_m).toBeCloseTo(pose.depth_m, 9);
+        expect(back.height_m).toBeCloseTo(pose.height_m, 9);
+        expect(back.rotation_deg).toBeCloseTo(pose.rotation_deg, 9);
+      }
+    }
+
+    expect(() =>
+      plan2DToWorld3D({ ...samples[0], width_m: 0 }, origin),
+    ).toThrow(RangeError);
+  });
+
+  it('ROOM-006: validates out-of-bounds, footprint/wall/column/tray collisions while permitting vertical stacking & exceptions', () => {
+    const bounds = { minX: -6, maxX: 6, minZ: -5, maxZ: 5, floorY: 0, ceilingY: 4.25 };
+
+    // Valid scene: floor rack + overhead fiber tray above it + wall-mounted rack with explicit allowWallContact
+    const cleanItems: RoomSpatialCheckItem[] = [
+      { id: 'r1', label: 'R-01', kind: 'rack', entitySource: 'cmdb_asset', position: [0, 1.0, 0], width: 0.8, height: 2.0, depth: 1.0 },
+      // Overhead tray at Y=2.68m above rack top (2.0m) -> valid vertical stacking!
+      { id: 't1', label: 'Fiber-Tray', kind: 'fiber_tray', entitySource: 'schematic', position: [0, 2.68, 0], width: 4.0, height: 0.08, depth: 0.3 },
+      // Same-kind perpendicular T-junction tray -> permitted
+      { id: 't2', label: 'Fiber-Spine', kind: 'fiber_tray', entitySource: 'schematic', position: [1.5, 2.68, 0], width: 0.3, height: 0.08, depth: 3.0 },
+      // Wall + explicitly wall-mounted cabinet
+      { id: 'w1', label: 'North Wall', kind: 'wall', entitySource: 'plan_item', position: [0, 1.5, -4.8], width: 10.0, height: 3.0, depth: 0.2 },
+      { id: 'r-wall', label: 'Wall-Cab', kind: 'rack', entitySource: 'cmdb_asset', position: [2, 1.5, -4.65], width: 0.6, height: 1.0, depth: 0.3, allowWallContact: true },
+    ];
+    const cleanReport = validateRoomSpatialIntegrity(cleanItems, bounds);
+    expect(cleanReport.valid).toBe(true);
+    expect(cleanReport.errorCount).toBe(0);
+
+    // Faulty scene: OOB + overlapping racks + column collision + low tray colliding with rack
+    const faultyItems: RoomSpatialCheckItem[] = [
+      { id: 'r1', label: 'R-01', kind: 'rack', entitySource: 'cmdb_asset', position: [0, 1.0, 0], width: 0.8, height: 2.0, depth: 1.0 },
+      { id: 'r2', label: 'R-02', kind: 'rack', entitySource: 'cmdb_asset', position: [0.3, 1.0, 0], width: 0.8, height: 2.0, depth: 1.0 },
+      { id: 'col-1', label: 'Col-A', kind: 'column', entitySource: 'plan_item', position: [-2.0, 2.0, 0], width: 0.6, height: 4.0, depth: 0.6 },
+      { id: 'r-col', label: 'R-Col', kind: 'rack', entitySource: 'cmdb_asset', position: [-2.1, 1.0, 0], width: 0.8, height: 2.0, depth: 1.0 },
+      { id: 'low-tray', label: 'Low-Tray', kind: 'power_tray', entitySource: 'schematic', position: [0, 1.5, 0], width: 3.0, height: 0.1, depth: 0.3 },
+      { id: 'r-oob', label: 'R-OOB', kind: 'rack', entitySource: 'cmdb_asset', position: [5.9, 1.0, 0], width: 0.8, height: 2.0, depth: 1.0 },
+    ];
+    const faultyReport = validateRoomSpatialIntegrity(faultyItems, bounds);
+    expect(faultyReport.valid).toBe(false);
+    expect(faultyReport.issues.some((i) => i.kind === 'footprint_overlap')).toBe(true);
+    expect(faultyReport.issues.some((i) => i.kind === 'column_collision')).toBe(true);
+    expect(faultyReport.issues.some((i) => i.kind === 'tray_collision')).toBe(true);
+    expect(faultyReport.issues.some((i) => i.kind === 'out_of_bounds')).toBe(true);
+  });
+
+  it('tags explicit entitySource on all generated room entities and passes spatial integrity validation', () => {
+    const racks = Array.from({ length: 10 }, (_, i) => makeRack(i));
+    const placements = buildRackFleetLayout(racks);
+    const room = buildDataCenterRoomModel(placements);
+
+    expect(placements.every((p) => p.entitySource === 'cmdb_asset')).toBe(true);
+    expect(room.cracUnits.every((u) => u.entitySource === 'schematic')).toBe(true);
+    expect(room.trays.every((t) => t.entitySource === 'schematic')).toBe(true);
+
+    const checkItems = extractRoomSpatialCheckItems(room, placements);
+    const report = validateRoomSpatialIntegrity(checkItems, room.bounds);
+    expect(report.valid).toBe(true);
+    expect(report.errorCount).toBe(0);
+  });
+
+  for (const size of [10, 100, 300, 1000]) {
+    it(`benchmarks full layout + room model + spatial validation for ${size} racks`, () => {
+      const racks = Array.from({ length: size }, (_, i) => ({
+        ...makeRack(i),
+        site_label: 'DC-A',
+        row: String.fromCharCode(65 + (Math.floor(i / 10) % 26)),
+      }));
+      const t0 = performance.now();
+      const placements = buildRackFleetLayout(racks);
+      const room = buildDataCenterRoomModel(placements);
+      const checkItems = extractRoomSpatialCheckItems(room, placements);
+      const report = validateRoomSpatialIntegrity(checkItems, room.bounds);
+      const elapsedMs = performance.now() - t0;
+
+      console.info(`[fleetLayout benchmark] ${size} racks: ${elapsedMs.toFixed(2)}ms (checked=${report.checkedItemCount}, valid=${report.valid})`);
+      expect(placements).toHaveLength(size);
+      expect(report.valid).toBe(true);
+      expect(elapsedMs).toBeLessThan(1500);
+    });
+  }
+
+  it('supports switching auto-layout between face-to-face cold_aisle and unidirectional same_direction', () => {
+    const racks = Array.from({ length: 40 }, (_, i) => ({
+      ...makeRack(i),
+      site_label: 'DC-A',
+      row: String.fromCharCode(65 + Math.floor(i / 10)),
+    }));
+
+    const coldPlacements = buildRackFleetLayout(racks, { facingMode: 'cold_aisle' });
+    const coldRoom = buildDataCenterRoomModel(coldPlacements, [], { facingMode: 'cold_aisle' });
+    expect(coldPlacements.some(p => p.facing === 1)).toBe(true);
+    expect(coldPlacements.some(p => p.facing === -1)).toBe(true);
+    expect(coldRoom.coldAisles.length).toBeGreaterThan(0);
+
+    const sameDirPlacements = buildRackFleetLayout(racks, { facingMode: 'same_direction' });
+    const sameDirRoom = buildDataCenterRoomModel(sameDirPlacements, [], { facingMode: 'same_direction' });
+    expect(sameDirPlacements.every(p => p.facing === 1 && p.rotationY === 0)).toBe(true);
+    expect(sameDirRoom.coldAisles).toHaveLength(0);
   });
 });

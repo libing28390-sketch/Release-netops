@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.snmp_entity_model_service import _walk_credential
 
 
@@ -30,9 +31,9 @@ _ENTITY_MODEL = 13
 _SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
 _ENTITY_LAST_CHANGE = "1.3.6.1.2.1.47.1.4.1.0"
 _MAX_ROWS = 2000
-_MAX_DEVICE_SECONDS = 60.0
-_WALK_TIMEOUT_SECONDS = 20.0
-_GET_TIMEOUT_SECONDS = 2.0
+_MAX_DEVICE_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
+_WALK_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
+_GET_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 _MAX_IN_FLIGHT = 3
 _SOURCE = "snmp_entity_discovery"
 _SNMP_MISSING = {"nosuchinstance", "nosuchobject", "nosuchoid", "endofmibview"}
@@ -258,7 +259,7 @@ async def read_chassis_serials(ip: str, settings: Mapping[str, Any], *, vendor: 
 
     The device is sampled before and after collection. Each ENTITY-MIB walk is
     bounded to 2,000 rows, no more than three SNMP operations run at once, and
-    the entire operation has a 60-second deadline.
+    the entire operation uses the shared SNMP collection deadline.
     """
     observed_at = _utc_iso(datetime.now(timezone.utc))
     if not isinstance(settings, Mapping):
@@ -433,7 +434,7 @@ async def read_chassis_serials(ip: str, settings: Mapping[str, Any], *, vendor: 
     huawei = vendor_key in {"huawei", "华为"}
     private_columns: list[_ColumnRead] = []
     if h3c:
-        private_tasks = [asyncio.create_task(read_column(oid, timeout=12.0)) for oid in _H3C_FRAME_COLUMNS]
+        private_tasks = [asyncio.create_task(read_column(oid, timeout=SNMP_COLLECTION_TIMEOUT_SECONDS)) for oid in _H3C_FRAME_COLUMNS]
         private_results = await settle(private_tasks, deadline)
         private_columns = [
             result if isinstance(result, _ColumnRead) else _ColumnRead() for result in private_results

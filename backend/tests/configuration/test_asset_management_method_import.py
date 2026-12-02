@@ -255,7 +255,7 @@ def test_batch_import_auto_identifies_device_and_binds_matching_platform_profile
     active_model_probes = 0
     max_active_model_probes = 0
 
-    async def fake_chassis_model(_ip, _settings):
+    async def fake_device_model(_ip, _settings, _vendor):
         nonlocal active_model_probes, max_active_model_probes
         active_model_probes += 1
         max_active_model_probes = max(max_active_model_probes, active_model_probes)
@@ -268,10 +268,10 @@ def test_batch_import_auto_identifies_device_and_binds_matching_platform_profile
             ).fetchone()
         assert current['hostname'] == identity_values_by_ip[_ip]["1.3.6.1.2.1.1.5.0"]
         active_model_probes -= 1
-        return "S5130-28S-HI"
+        return "S5130-28S-HI", "entity_mib"
 
     monkeypatch.setattr(librenms_enrollment_service, "enroll_imported_network_device", fake_enrollment)
-    monkeypatch.setattr(snmp_entity_model_service, "read_chassis_model", fake_chassis_model)
+    monkeypatch.setattr(snmp_entity_model_service, "read_device_model", fake_device_model)
 
     from services import snmp_import_identification_service as identification_service
     monkeypatch.setattr(identification_service, "ensure_rules_available", lambda: {"status": "cached"})
@@ -893,11 +893,11 @@ def test_batch_manual_snmp_sync_updates_hostname_model_and_rack(isolated_db, mak
         observed_gets.append(oid)
         return identity_values.get(oid)
 
-    async def fake_chassis_model(_ip, _settings):
-        return "H3C S6850"
+    async def fake_device_model(_ip, _settings, _vendor):
+        return "H3C S6850", "entity_mib"
 
     monkeypatch.setattr(snmp_service, "_snmp_get", fake_snmp_get)
-    monkeypatch.setattr(snmp_entity_model_service, "read_chassis_model", fake_chassis_model)
+    monkeypatch.setattr(snmp_entity_model_service, "read_device_model", fake_device_model)
     monkeypatch.setattr(snmp_import_identification_service, "ensure_rules_available", lambda: {"status": "cached"})
     monkeypatch.setattr(snmp_import_identification_service, "resolve_rule", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
@@ -919,7 +919,7 @@ def test_batch_manual_snmp_sync_updates_hostname_model_and_rack(isolated_db, mak
     )
 
     assert result["requested"] == 1
-    assert result["synced"] == 1
+    assert result["synced"] == 1, result["results"]
     assert result["partial"] == result["failed"] == result["skipped"] == 0
     item = result["results"][0]
     assert item["status"] == "synced"
@@ -957,6 +957,73 @@ def test_batch_manual_snmp_sync_updates_hostname_model_and_rack(isolated_db, mak
     assert audit_count == 1
 
 
+def test_huawei_mib_model_sync_writes_asset_and_network_device(isolated_db, make_user, monkeypatch):
+    from services import snmp_entity_model_service, snmp_import_identification_service, snmp_service
+
+    actor = make_user("huawei-model-sync", role="Administrator", tenant_id="tenant-default")
+    asset = _create_asset_deferred_enrichment(
+        assets.AssetCreate(
+            asset_type="network_device", asset_tag="HUAWEI-MODEL-SYNC", hostname="vrp-switch",
+            vendor="Huawei", platform="huawei_vrp", management_ip="192.0.2.189",
+            snmp_community="fixture-only",
+        ),
+        actor,
+    )
+    identity_values = {
+        snmp_service.SYS_OBJECT_ID: ".1.3.6.1.4.1.2011.2.23.13",
+        snmp_service.SYS_DESCR: "Huawei Versatile Routing Platform Software, Version 5.170",
+        snmp_service.SYS_NAME: "vrp-s12700",
+    }
+    model_oid = "1.3.6.1.4.1.2011.5.25.31.6.5"
+
+    async def fake_get(_ip, _community, oid, _port, **kwargs):
+        assert kwargs["timeout"] == 45
+        return identity_values.get(oid)
+
+    async def unsupported_entity_walk(*_args, **_kwargs):
+        return []
+
+    async def fake_get_many(_ip, _credential, oids, _port, _version):
+        assert oids == [f"{model_oid}.0"]
+        return {oids[0]: "S12700E-8"}
+
+    monkeypatch.setattr(snmp_service, "_snmp_get", fake_get)
+    monkeypatch.setattr(snmp_service, "_snmp_walk", unsupported_entity_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", fake_get_many)
+    def resolve_model_symbols(symbols):
+        if symbols == snmp_entity_model_service._ENTITY_MODEL_SYMBOLS:
+            return {
+                "entPhysicalModelName": ("1.3.6.1.2.1.47.1.1.1.1.13", "column"),
+                "entPhysicalClass": ("1.3.6.1.2.1.47.1.1.1.1.5", "column"),
+                "entPhysicalContainedIn": ("1.3.6.1.2.1.47.1.1.1.1.4", "column"),
+            }
+        return {"hwEntitySystemModel": (model_oid, "scalar")}
+
+    monkeypatch.setattr(snmp_entity_model_service, "_resolve_model_symbols", resolve_model_symbols)
+    monkeypatch.setattr(snmp_import_identification_service, "ensure_rules_available", lambda: {"status": "cached"})
+    monkeypatch.setattr(snmp_import_identification_service, "resolve_rule", lambda *_args: None)
+    monkeypatch.setattr(
+        snmp_import_identification_service,
+        "resolve_snmp_vendor_identity",
+        lambda *_args, **_kwargs: {
+            "status": "identified", "vendor": "Huawei", "platform": "huawei_vrp",
+            "os_key": "vrp", "model": "", "software_version": "5.170", "source": "sysObjectID",
+        },
+    )
+
+    response = assets.batch_snmp_sync_assets(assets.BatchAssetSnmpSyncRequest(asset_ids=[asset["id"]]), _user=actor)
+    assert response["synced"] == 1
+    assert response["results"][0]["model_source"] == "vendor_mib"
+    assert response["results"][0]["synced_model"] == "S12700E-8"
+    with get_db_connection() as conn:
+        stored = conn.execute(
+            "SELECT pa.model AS asset_model, d.model AS device_model FROM physical_assets pa "
+            "JOIN devices d ON d.asset_id = pa.id WHERE pa.id = ?",
+            (asset["id"],),
+        ).fetchone()
+    assert (stored["asset_model"], stored["device_model"]) == ("S12700E-8", "S12700E-8")
+
+
 def test_batch_manual_snmp_sync_marks_retained_model_partial_when_no_new_model_is_read(
     isolated_db,
     make_user,
@@ -987,11 +1054,11 @@ def test_batch_manual_snmp_sync_marks_retained_model_partial_when_no_new_model_i
     async def fake_snmp_get(_ip, _community, oid, _port, **_kwargs):
         return identity_values.get(oid)
 
-    async def no_chassis_model(_ip, _settings):
-        return ""
+    async def no_device_model(_ip, _settings, _vendor):
+        return "", ""
 
     monkeypatch.setattr(snmp_service, "_snmp_get", fake_snmp_get)
-    monkeypatch.setattr(snmp_entity_model_service, "read_chassis_model", no_chassis_model)
+    monkeypatch.setattr(snmp_entity_model_service, "read_device_model", no_device_model)
     monkeypatch.setattr(snmp_import_identification_service, "ensure_rules_available", lambda: {"status": "cached"})
     monkeypatch.setattr(snmp_import_identification_service, "resolve_rule", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
@@ -1018,7 +1085,7 @@ def test_batch_manual_snmp_sync_marks_retained_model_partial_when_no_new_model_i
     assert item["status"] == "partial"
     assert item["hostname"] == "retained-model-switch"
     assert item["synced_model"] == "S6850"
-    assert item["model_source"] == "existing"
+    assert item["model_source"] == "operator"
     assert "本次未获取到新型号" in item["message"]
     assert "当前型号已保留" in item["message"]
 
@@ -1065,12 +1132,12 @@ def test_batch_manual_snmp_sync_skips_disabled_or_non_network_assets(isolated_db
         observed_gets.append(True)
         return None
 
-    async def forbidden_chassis_walk(*_args, **_kwargs):
+    async def forbidden_device_model_read(*_args, **_kwargs):
         observed_walks.append(True)
-        return ""
+        return "", ""
 
     monkeypatch.setattr(snmp_service, "_snmp_get", forbidden_snmp_get)
-    monkeypatch.setattr(snmp_entity_model_service, "read_chassis_model", forbidden_chassis_walk)
+    monkeypatch.setattr(snmp_entity_model_service, "read_device_model", forbidden_device_model_read)
     result = assets.batch_snmp_sync_assets(
         assets.BatchAssetSnmpSyncRequest(asset_ids=[network_asset["id"], server_asset["id"]]),
         _user=actor,

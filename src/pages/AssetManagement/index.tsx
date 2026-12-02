@@ -1678,12 +1678,11 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
         const snmpPreflightErrors: string[] = [];
         const sshProfilePreflightErrors: string[] = [];
         let hasAssetSheet = false;
+        const managementEntrySheets: Array<(typeof wb.Sheets)[string]> = [];
         for (const name of wb.SheetNames) {
           const ws = wb.Sheets[name];
           if (MANAGEMENT_ENTRY_SHEET_RE.test(name.trim())) {
-            const parsed = parseManagementMethodSheet(ws);
-            managementMethods.push(...parsed.rows);
-            managementMethodErrors.push(...parsed.errors);
+            managementEntrySheets.push(ws);
             continue;
           }
           if (REMOTE_DESKTOP_PROFILE_SHEET_RE.test(name.trim())) {
@@ -1783,10 +1782,23 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
               // a legacy/device-local community remains a valid fallback.
               // Accept both fields so imports can migrate gradually without
               // treating SSH credentials as SNMP credentials.
+              // Simplify U-slot input: if user fills only U位 (numeric) or only 规划起始U, sync them automatically
+              if (!obj.planned_start_u && obj.rack_unit && /^\d+$/.test(obj.rack_unit)) {
+                obj.planned_start_u = obj.rack_unit;
+              } else if (!obj.rack_unit && obj.planned_start_u && /^\d+$/.test(obj.planned_start_u)) {
+                obj.rack_unit = obj.planned_start_u;
+              }
               obj.ssh_algorithm_profile = obj.ssh_algorithm_profile || 'auto';
               mapped.push(obj);
             }
           }
+        }
+        // Parse management entry sheets AFTER asset sheets so uncalculated formula cells
+        // (e.g. from openpyxl-generated templates) resolve cleanly against mapped assets.
+        for (const ws of managementEntrySheets) {
+          const parsed = parseManagementMethodSheet(ws, mapped);
+          managementMethods.push(...parsed.rows);
+          managementMethodErrors.push(...parsed.errors);
         }
         if (snmpPreflightErrors.length > 0) {
           setFeedbackMsg({
@@ -1812,7 +1824,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
           return;
         }
         const merged = mergeManagementMethods(mapped, managementMethods, {
-          requireEntryForAllAssets: hasAssetSheet,
+          defaultSshForMissingAssets: true,
         });
         const remoteDesktopMerged = mergeRemoteDesktopProfiles(merged.assets, remoteDesktopProfiles);
         const telemetryMerged = mergeTelemetrySubscriptions(remoteDesktopMerged.assets, telemetrySubscriptions);

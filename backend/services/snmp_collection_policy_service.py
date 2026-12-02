@@ -6,6 +6,9 @@ from collections.abc import Mapping
 from typing import Any
 
 
+SNMP_COLLECTION_TIMEOUT_SECONDS = 45
+SNMP_COLLECTION_TIMEOUT_MS = SNMP_COLLECTION_TIMEOUT_SECONDS * 1000
+
 _FALSE_VALUES = frozenset({"0", "false", "no", "off", "disabled"})
 
 

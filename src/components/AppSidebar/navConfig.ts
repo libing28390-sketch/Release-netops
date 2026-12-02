@@ -6,7 +6,110 @@
  * Use `activeMatch` for items that should highlight across
  * multiple sub-routes (e.g. /config/backup, /config/diff).
  */
-import type { NavGroup } from './types';
+import type { NavChild, NavGroup } from './types';
+import type { DcimPermissionMap } from '../../domain/dcimRoutes';
+
+export const ROLE_LEVEL: Record<string, number> = {
+  Administrator: 3,
+  Operator: 2,
+  Viewer: 1,
+};
+
+export interface NavAccessUser {
+  role?: string;
+  ai_copilot_enabled?: boolean;
+  permissions?: string[];
+  dcim_permissions?: DcimPermissionMap;
+}
+
+const DCIM_PERMISSION_BY_KEY = {
+  'dcim.overview.view': 'overview',
+  'dcim.rooms.view': 'rooms',
+  'dcim.racks.view': 'racks',
+  'dcim.odf.view': 'odf',
+} as const;
+
+export function resolveDcimPermissions(
+  userRole?: string,
+  currentUser?: NavAccessUser | null,
+): DcimPermissionMap {
+  const effectiveRole = userRole ?? currentUser?.role ?? '';
+  const userLvl = ROLE_LEVEL[effectiveRole] ?? 0;
+  const customPermissions = Array.isArray(currentUser?.permissions)
+    ? currentUser.permissions
+    : [];
+
+  if (currentUser?.dcim_permissions && typeof currentUser.dcim_permissions === 'object') {
+    return {
+      overview: Boolean(currentUser.dcim_permissions.overview),
+      rooms: Boolean(currentUser.dcim_permissions.rooms),
+      racks: Boolean(currentUser.dcim_permissions.racks),
+      odf: Boolean(currentUser.dcim_permissions.odf),
+    };
+  }
+
+  if (customPermissions.includes('dcim.none')) {
+    return { overview: false, rooms: false, racks: false, odf: false };
+  }
+
+  const hasExplicitDcimGrants = customPermissions.some((perm) => perm.startsWith('dcim.'));
+  if (hasExplicitDcimGrants) {
+    const allowAll = customPermissions.includes('dcim.*');
+    return {
+      overview: allowAll || customPermissions.includes('dcim.overview.view'),
+      rooms: allowAll || customPermissions.includes('dcim.rooms.view'),
+      racks: allowAll || customPermissions.includes('dcim.racks.view'),
+      odf: allowAll || customPermissions.includes('dcim.odf.view'),
+    };
+  }
+
+  const canViewByRole = userLvl >= ROLE_LEVEL.Viewer;
+  return {
+    overview: canViewByRole,
+    rooms: canViewByRole,
+    racks: canViewByRole,
+    odf: canViewByRole,
+  };
+}
+
+export function hasAnyDcimPermission(perms: DcimPermissionMap): boolean {
+  return Boolean(perms.overview || perms.rooms || perms.racks || perms.odf);
+}
+
+export function canViewNavItem(
+  item: Pick<NavChild, 'requiredRole' | 'requiredPermission'>,
+  userRole?: string,
+  currentUser?: NavAccessUser | null,
+): boolean {
+  const effectiveRole = userRole ?? currentUser?.role ?? '';
+  const userLvl = ROLE_LEVEL[effectiveRole] ?? 0;
+
+  if (item.requiredPermission && item.requiredPermission in DCIM_PERMISSION_BY_KEY) {
+    const key = DCIM_PERMISSION_BY_KEY[item.requiredPermission as keyof typeof DCIM_PERMISSION_BY_KEY];
+    const dcimPerms = resolveDcimPermissions(userRole, currentUser);
+    return Boolean(dcimPerms[key]);
+  }
+
+  if (item.requiredRole && userLvl < (ROLE_LEVEL[item.requiredRole] ?? 99)) {
+    return false;
+  }
+
+  if (!item.requiredPermission) return true;
+
+  const customPermissions = Array.isArray(currentUser?.permissions)
+    ? currentUser.permissions
+    : [];
+  if (customPermissions.includes(item.requiredPermission)) return true;
+
+  if (item.requiredPermission === 'ai.copilot.use') {
+    return (
+      userLvl >= ROLE_LEVEL.Operator ||
+      (effectiveRole === 'Viewer' && currentUser?.ai_copilot_enabled === true)
+    );
+  }
+
+  return false;
+}
 
 export const navConfig: NavGroup[] = [
   {
@@ -114,14 +217,24 @@ export const navConfig: NavGroup[] = [
     ],
   },
   {
+    id: 'dcim-group',
+    label: '基础设施管理',
+    labelEn: 'DCIM',
+    icon: 'Building2',
+    children: [
+      { id: 'dcim-overview', label: '资源总览', labelEn: 'Overview', path: '/dcim/overview', activeMatch: '/dcim/overview', icon: 'LayoutDashboard', requiredRole: 'Viewer', requiredPermission: 'dcim.overview.view' },
+      { id: 'dcim-rooms',    label: '机房管理', labelEn: 'Rooms',    path: '/dcim/rooms',    activeMatch: '/dcim/rooms',    icon: 'Building2',       requiredRole: 'Viewer', requiredPermission: 'dcim.rooms.view' },
+      { id: 'dcim-racks',    label: '机柜管理', labelEn: 'Racks',    path: '/dcim/racks',    activeMatch: '/dcim/racks',    icon: 'Columns3',        requiredRole: 'Viewer', requiredPermission: 'dcim.racks.view' },
+      { id: 'dcim-odf',      label: '光配管理', labelEn: 'ODF',      path: '/dcim/odf',      activeMatch: '/dcim/odf',      icon: 'Cable',           requiredRole: 'Viewer', requiredPermission: 'dcim.odf.view' },
+    ],
+  },
+  {
     id: 'cmdb-group',
     label: 'CMDB基础数据',
     labelEn: 'CMDB Core',
     icon: 'Database',
     children: [
       { id: 'cmdb-credentials', label: '凭据中心', labelEn: 'Credentials', path: '/cmdb/credentials', icon: 'Key', requiredRole: 'Operator' },
-      { id: 'cmdb-racks',       label: '机房管理', labelEn: 'Room & Spatial', path: '/cmdb/racks',      icon: 'Columns3', requiredRole: 'Operator' },
-      { id: 'cmdb-odf',         label: '光配管理', labelEn: 'ODF Frames',    path: '/cmdb/odf',         icon: 'Cable', requiredRole: 'Operator' },
       { id: 'cmdb-assets',      label: '资产目录', labelEn: 'Asset Catalog', path: '/cmdb/assets',      icon: 'Package', requiredRole: 'Viewer' },
       { id: 'cmdb-resources',   label: '资源检索', labelEn: 'Resource Search', path: '/cmdb/resources',  icon: 'Search', requiredRole: 'Viewer' },
       { id: 'cmdb-devices',     label: '设备骨架', labelEn: 'Devices',       path: '/cmdb/devices',     icon: 'Server', requiredRole: 'Operator' },

@@ -477,11 +477,12 @@ async function fetchLocalGeoData<T>(file: string): Promise<T> {
 }
 
 const CHINA_STATE_LABELS: Record<string, string> = {
-  AH: '安徽', BJ: '北京', CQ: '重庆', FJ: '福建', GS: '甘肃', GD: '广东', GX: '广西', GZ: '贵州',
-  HI: '海南', HE: '河北', HL: '黑龙江', HA: '河南', HK: '香港', HB: '湖北', HN: '湖南', IM: '内蒙古',
-  JS: '江苏', JX: '江西', JL: '吉林', LN: '辽宁', MO: '澳门', NX: '宁夏', QH: '青海', SN: '陕西',
-  SD: '山东', SH: '上海', SX: '山西', SC: '四川', TW: '台湾', TJ: '天津', XJ: '新疆', XZ: '西藏',
-  YN: '云南', ZJ: '浙江',
+  AH: '安徽省', BJ: '北京市', CQ: '重庆市', FJ: '福建省', GS: '甘肃省', GD: '广东省', GX: '广西壮族自治区', GZ: '贵州省',
+  HI: '海南省', HE: '河北省', HL: '黑龙江省', HA: '河南省', HK: '香港特别行政区', HB: '湖北省', HN: '湖南省',
+  IM: '内蒙古自治区', NM: '内蒙古自治区',
+  JS: '江苏省', JX: '江西省', JL: '吉林省', LN: '辽宁省', MO: '澳门特别行政区', NX: '宁夏回族自治区', QH: '青海省', SN: '陕西省',
+  SD: '山东省', SH: '上海市', SX: '山西省', SC: '四川省', TW: '台湾省', TJ: '天津市', XJ: '新疆维吾尔自治区', XZ: '西藏自治区',
+  YN: '云南省', ZJ: '浙江省',
 };
 
 function countryDisplayName(country: GeoCountry): string {
@@ -1655,9 +1656,20 @@ const SearchableGeoSelect: React.FC<SearchableGeoSelectProps> = ({
   );
 };
 
+function normalizeAdminGeoName(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/(壮族自治区|回族自治区|维吾尔自治区|特别行政区|自治区|省|市)$/g, '')
+    .trim();
+}
+
 function matchesGeoValue(value: string, ...candidates: string[]): boolean {
   const normalized = value.trim().toLowerCase();
-  return Boolean(normalized) && candidates.some(candidate => candidate.trim().toLowerCase() === normalized);
+  if (!normalized) return false;
+  if (candidates.some(candidate => candidate.trim().toLowerCase() === normalized)) return true;
+  const stripped = normalizeAdminGeoName(value);
+  return Boolean(stripped) && candidates.some(candidate => normalizeAdminGeoName(candidate) === stripped);
 }
 
 const CHINA_LEGACY_COUNTRY_VALUES = new Set(['中国', 'China', 'CN', '台湾', 'Taiwan', 'TW', '香港', 'Hong Kong', 'HK', '澳门', 'Macau', 'MO']);

@@ -59,6 +59,7 @@ class LocationAtomicEdit(BaseModel):
 
 class LocationMove(BaseModel):
     new_parent_id: Optional[str] = Field(default=None, max_length=128)
+    new_site_id: Optional[str] = Field(default=None, max_length=128)
     expected_revision: Optional[int] = Field(default=None, ge=1)
 
 
@@ -373,13 +374,25 @@ def api_move_location(location_id: str, body: LocationMove, user=require_role("O
     try:
         existing = location_service.get_location(conn, location_id)
         rack_scope_service.enforce_loaded_resource(user, existing, "rack", "update", conn=conn)
+        target_site_id = str(body.new_site_id or "").strip() or None
         if body.new_parent_id:
             target_parent = location_service.get_location(conn, body.new_parent_id)
             rack_scope_service.enforce_loaded_resource(user, target_parent, "rack", "update", conn=conn)
+            target_site_id = str(target_parent["site_id"])
+        elif target_site_id and target_site_id != str(existing["site_id"]):
+            rack_scope_service.resolve_and_enforce_site(
+                conn,
+                user,
+                site_id=target_site_id,
+                action="update",
+                resource_type="rack",
+                allow_single_active_fallback=False,
+            )
         moved = location_service.move_location(
             conn,
             location_id,
             new_parent_id=body.new_parent_id,
+            new_site_id=target_site_id,
             expected_revision=body.expected_revision,
             actor_id=_actor_id(user),
         )

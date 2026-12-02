@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
+  Cable,
   CheckSquare,
   ClipboardPaste,
   Copy,
@@ -32,11 +33,16 @@ import {
   SpatialPlan,
   SpatialPlanLayout,
   detectSpatialCollisions2D,
+  findCollisionFreePosition,
   isSpatialPlanCalibrated,
   snapMetersToGrid,
   spatialItemTo2D,
   spatialItemTo3D,
 } from '../spatialCoordinates';
+import {
+  computeFiberRoute,
+  type FiberRoutingMode,
+} from '../fiberRouting';
 
 export interface SpatialRackOption {
   id: string;
@@ -157,6 +163,13 @@ const ITEM_TYPE_STYLES: Record<
     badge: 'bg-teal-600 text-white',
     labelZh: '其他设备',
     labelEn: 'Asset',
+  },
+  fiber_tray: {
+    border: 'border-amber-400/90 border-dashed',
+    bg: 'bg-amber-400/20',
+    badge: 'bg-amber-500 text-slate-950',
+    labelZh: '光纤槽道',
+    labelEn: 'Fiber Tray',
   },
 };
 
@@ -304,6 +317,27 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   const [newItemType, setNewItemType] = useState<LayoutItemType>('rack');
   const [marqueeRect, setMarqueeRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [clipboardCount, setClipboardCount] = useState(0);
+
+  // L2 Fiber Optic Length & Route Calculator state (supports multiple simultaneous routes!)
+  const [fiberCalcOpen, setFiberCalcOpen] = useState(false);
+  const [fiberSourceId, setFiberSourceId] = useState('');
+  const [fiberTargetId, setFiberTargetId] = useState('');
+  const [fiberSourceU, setFiberSourceU] = useState<number>(21);
+  const [fiberTargetU, setFiberTargetU] = useState<number>(21);
+  const [fiberOdfId, setFiberOdfId] = useState<string>('');
+  const [fiberMode, setFiberMode] = useState<FiberRoutingMode>('overhead');
+  const [savedFiberRoutes, setSavedFiberRoutes] = useState<
+    Array<{
+      id: string;
+      sourceItemId: string;
+      targetItemId: string;
+      sourceU: number;
+      targetU: number;
+      odfItemId: string;
+      routingMode: FiberRoutingMode;
+      color: string;
+    }>
+  >([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgObjectUrlRef = useRef<string | null>(null);
@@ -776,9 +810,6 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
 
   const addItemOfType = useCallback((itemType: LayoutItemType) => {
     const id = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const offset = (itemsRef.current.length % 5) * 0.8;
-    const centerX = plan ? snapMetersToGrid(Math.max(0.5, plan.width_m / 2 - 1.5 + offset), gridM) : 2;
-    const centerY = plan ? snapMetersToGrid(Math.max(0.5, plan.depth_m / 2), gridM) : 2;
     const defaultsByType: Partial<
       Record<LayoutItemType, { w: number; d: number; h: number; z: number; surface: MountSurface }>
     > = {
@@ -795,11 +826,32 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       console: { w: 1.4, d: 0.8, h: 1.2, z: 0, surface: 'floor' },
       hotspot: { w: 0.5, d: 0.5, h: 0.4, z: 2.2, surface: 'ceiling' },
       asset: { w: 0.5, d: 0.5, h: 0.5, z: 0, surface: 'floor' },
+      fiber_tray: { w: 4.0, d: 0.3, h: 0.12, z: 2.4, surface: 'ceiling' },
     };
     const dims = defaultsByType[itemType] ?? { w: 0.6, d: 0.8, h: 1.8, z: 0, surface: 'floor' as MountSurface };
     const unboundRack = itemType === 'rack'
       ? directRoomRacks.find((r) => !itemsRef.current.some((existing) => existing.rack_id === r.id))
       : undefined;
+    const mountSurface: MountSurface =
+      unboundRack?.mount_form === 'wall_mount'
+        ? 'wall'
+        : unboundRack?.mount_form === 'pillar_mount'
+          ? 'pillar'
+          : dims.surface;
+    const placed = findCollisionFreePosition(
+      plan,
+      itemsRef.current,
+      {
+        item_type: itemType,
+        width_m: dims.w,
+        depth_m: dims.d,
+        height_m: dims.h,
+        z_m: dims.z,
+        rotation_deg: 0,
+        mount_surface: mountSurface,
+      },
+      gridM,
+    );
     const typeLabel = zh
       ? (ITEM_TYPE_STYLES[itemType]?.labelZh || itemType)
       : (ITEM_TYPE_STYLES[itemType]?.labelEn || itemType.toUpperCase());
@@ -809,24 +861,152 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
       item_type: itemType,
       label: unboundRack ? unboundRack.name : `${typeLabel}-${itemsRef.current.length + 1}`,
       rack_id: unboundRack ? unboundRack.id : null,
-      x_m: centerX,
-      y_m: centerY,
+      x_m: placed.x_m,
+      y_m: placed.y_m,
       z_m: dims.z,
       width_m: dims.w,
       depth_m: dims.d,
       height_m: dims.h,
       rotation_deg: 0,
-      mount_surface:
-        unboundRack?.mount_form === 'wall_mount'
-          ? 'wall'
-          : unboundRack?.mount_form === 'pillar_mount'
-            ? 'pillar'
-            : dims.surface,
+      mount_surface: mountSurface,
       is_authoritative: unboundRack ? 1 : 0,
     };
     commitHistory([...itemsRef.current, newItem]);
     setSelectedIds([id]);
+    if (!placed.foundFreeSlot) {
+      setStatusNotice(
+        zh
+          ? '当前机房平面已接近排满，新图元已放入中心位置，请手动拖动或扩大机房尺寸。'
+          : 'Floor plan is full; placed at center — please drag manually or expand room bounds.',
+      );
+    }
   }, [commitHistory, directRoomRacks, gridM, plan, zh]);
+
+  const fiberEndpointItems = useMemo(
+    () => items.filter((i) => i.item_type === 'rack' || i.item_type === 'odf'),
+    [items],
+  );
+  const fiberOdfItems = useMemo(
+    () => items.filter((i) => i.item_type === 'odf'),
+    [items],
+  );
+
+  const FIBER_ROUTE_PALETTE = ['#2563eb', '#059669', '#7c3aed', '#0891b2', '#d97706', '#e11d48'];
+
+  // Reset fiber calculator selections & load per-plan saved fiber routes when switching rooms
+  useEffect(() => {
+    setFiberSourceId('');
+    setFiberTargetId('');
+    setFiberOdfId('');
+    if (!planId || typeof window === 'undefined') {
+      setSavedFiberRoutes([]);
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`nexora.spatial.fiberRoutes.${planId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setSavedFiberRoutes(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setSavedFiberRoutes([]);
+    }
+  }, [planId]);
+
+  useEffect(() => {
+    if (!planId || typeof window === 'undefined') return;
+    try {
+      if (savedFiberRoutes.length === 0) {
+        window.localStorage.removeItem(`nexora.spatial.fiberRoutes.${planId}`);
+      } else {
+        window.localStorage.setItem(
+          `nexora.spatial.fiberRoutes.${planId}`,
+          JSON.stringify(savedFiberRoutes),
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [planId, savedFiberRoutes]);
+
+  // Clear deleted endpoints cleanly if user removes an item from the 2D canvas
+  useEffect(() => {
+    if (fiberSourceId && !items.some((i) => i.id === fiberSourceId)) setFiberSourceId('');
+    if (fiberTargetId && !items.some((i) => i.id === fiberTargetId)) setFiberTargetId('');
+    if (fiberOdfId && !items.some((i) => i.id === fiberOdfId)) setFiberOdfId('');
+  }, [items, fiberSourceId, fiberTargetId, fiberOdfId]);
+
+  const fiberRouteResult = useMemo(() => {
+    if (!fiberCalcOpen || !plan || !fiberSourceId || !fiberTargetId || fiberSourceId === fiberTargetId) {
+      return null;
+    }
+    return computeFiberRoute(plan, items, {
+      sourceItemId: fiberSourceId,
+      targetItemId: fiberTargetId,
+      sourceU: fiberSourceU,
+      targetU: fiberTargetU,
+      odfItemId: fiberOdfId || null,
+      routingMode: fiberMode,
+    });
+  }, [fiberCalcOpen, plan, items, fiberSourceId, fiberTargetId, fiberSourceU, fiberTargetU, fiberOdfId, fiberMode]);
+
+  // Recompute all pinned fiber routes live whenever racks or trays move
+  const computedSavedRoutes = useMemo(() => {
+    if (!plan || savedFiberRoutes.length === 0) return [];
+    const out: Array<{
+      spec: (typeof savedFiberRoutes)[number];
+      result: NonNullable<ReturnType<typeof computeFiberRoute>>;
+    }> = [];
+    for (const spec of savedFiberRoutes) {
+      const res = computeFiberRoute(plan, items, {
+        sourceItemId: spec.sourceItemId,
+        targetItemId: spec.targetItemId,
+        sourceU: spec.sourceU,
+        targetU: spec.targetU,
+        odfItemId: spec.odfItemId || null,
+        routingMode: spec.routingMode,
+      });
+      if (res) {
+        out.push({ spec, result: res });
+      }
+    }
+    return out;
+  }, [plan, items, savedFiberRoutes]);
+
+  // Aggregate standard SKU BOM across all pinned routes
+  const savedFiberBom = useMemo(() => {
+    const counts = new Map<number, number>();
+    let totalSkuM = 0;
+    for (const { result } of computedSavedRoutes) {
+      for (const hop of result.hops) {
+        counts.set(hop.recommendedSkuM, (counts.get(hop.recommendedSkuM) || 0) + 1);
+        totalSkuM += hop.recommendedSkuM;
+      }
+    }
+    const breakdown = Array.from(counts.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([sku, qty]) => `${sku}m×${qty}`)
+      .join('、');
+    return { totalSkuM, breakdown };
+  }, [computedSavedRoutes]);
+
+  const handleAddFiberRoute = useCallback(() => {
+    if (!fiberSourceId || !fiberTargetId || fiberSourceId === fiberTargetId || !fiberRouteResult) return;
+    setSavedFiberRoutes((prev) => {
+      const nextColor = FIBER_ROUTE_PALETTE[prev.length % FIBER_ROUTE_PALETTE.length];
+      return [
+        ...prev,
+        {
+          id: `fr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sourceItemId: fiberSourceId,
+          targetItemId: fiberTargetId,
+          sourceU: fiberSourceU,
+          targetU: fiberTargetU,
+          odfItemId: fiberOdfId,
+          routingMode: fiberMode,
+          color: nextColor,
+        },
+      ];
+    });
+  }, [fiberSourceId, fiberTargetId, fiberSourceU, fiberTargetU, fiberOdfId, fiberMode, fiberRouteResult]);
 
   const handleAddItem = useCallback(() => {
     addItemOfType(newItemType);
@@ -836,42 +1016,54 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     const target = unplacedRoomRacks[0];
     if (!target) return;
     const id = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const placedCount = itemsRef.current.filter((i) => i.item_type === 'rack').length;
-    const col = placedCount % 6;
-    const row = Math.floor(placedCount / 6);
-    const maxW = plan?.width_m ? Math.max(2, plan.width_m - 1) : 12;
-    const maxD = plan?.depth_m ? Math.max(2, plan.depth_m - 1.5) : 8;
-    const xM = snapMetersToGrid(Math.min(maxW, 1.2 + col * 1.1), gridM);
-    const yM = snapMetersToGrid(Math.min(maxD, 1.5 + row * 1.8), gridM);
+    const mountSurface: MountSurface =
+      target.mount_form === 'wall_mount'
+        ? 'wall'
+        : target.mount_form === 'pillar_mount'
+          ? 'pillar'
+          : 'floor';
+    const placed = findCollisionFreePosition(
+      plan,
+      itemsRef.current,
+      {
+        item_type: 'rack',
+        width_m: 0.6,
+        depth_m: 1.0,
+        height_m: 2.1,
+        z_m: 0,
+        rotation_deg: 0,
+        mount_surface: mountSurface,
+      },
+      gridM,
+    );
     const newItem: SpatialLayoutItem = {
       id,
       plan_id: plan?.id,
       item_type: 'rack',
       label: target.name,
       rack_id: target.id,
-      x_m: xM,
-      y_m: yM,
+      x_m: placed.x_m,
+      y_m: placed.y_m,
       z_m: 0,
       width_m: 0.6,
       depth_m: 1.0,
       height_m: 2.1,
       rotation_deg: 0,
-      mount_surface:
-        target.mount_form === 'wall_mount'
-          ? 'wall'
-          : target.mount_form === 'pillar_mount'
-            ? 'pillar'
-            : 'floor',
+      mount_surface: mountSurface,
       is_authoritative: 1,
     };
     commitHistory([...itemsRef.current, newItem]);
     setSelectedIds([id]);
     setStatusNotice(
-      zh
-        ? `已将机柜 ${target.name} 放入平面图，点击“保存布局”即可同步到 3D`
-        : `Placed rack ${target.name}. Click Save Layout to sync 3D.`,
+      placed.foundFreeSlot
+        ? (zh
+            ? `已自动避让并放置机柜 ${target.name}，点击“保存布局”即可同步到 3D`
+            : `Auto-placed rack ${target.name} without collision. Click Save Layout to sync 3D.`)
+        : (zh
+            ? `机房平面已接近排满，机柜 ${target.name} 已放入中心位置，请手动调整`
+            : `Floor plan is full; rack ${target.name} placed at center.`),
     );
-  }, [commitHistory, gridM, plan?.depth_m, plan?.id, plan?.width_m, unplacedRoomRacks, zh]);
+  }, [commitHistory, gridM, plan, unplacedRoomRacks, zh]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -1189,6 +1381,8 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
           <div className="flex flex-wrap items-center gap-1">
             {([
               ['rack', zh ? '+机柜' : '+Rack'],
+              ['odf', zh ? '+ODF' : '+ODF'],
+              ['fiber_tray', zh ? '+光纤槽道' : '+Fiber Tray'],
               ['crac', zh ? '+空调' : '+CRAC'],
               ['pdu', zh ? '+电柜' : '+PDU'],
               ['column', zh ? '+立柱' : '+Column'],
@@ -1197,11 +1391,36 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                 key={quickType}
                 type="button"
                 onClick={() => addItemOfType(quickType)}
-                className="inline-flex items-center gap-0.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20"
+                className={`inline-flex items-center gap-0.5 rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                  quickType === 'fiber_tray'
+                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                    : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20'
+                }`}
               >
                 {quickLabel}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => {
+                setFiberCalcOpen((prev) => {
+                  const next = !prev;
+                  if (next && (!fiberSourceId || !fiberTargetId) && fiberEndpointItems.length >= 2) {
+                    setFiberSourceId((cur) => cur || fiberEndpointItems[0].id);
+                    setFiberTargetId((cur) => cur || fiberEndpointItems[1].id);
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                fiberCalcOpen
+                  ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                  : 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20'
+              }`}
+            >
+              <Cable className="h-3.5 w-3.5" />
+              <span>{zh ? '光纤长度测算 (L2)' : 'Fiber Calc (L2)'}</span>
+            </button>
             {unplacedRoomRacks.length > 0 && (
               <button
                 type="button"
@@ -1394,6 +1613,258 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
         </div>
       )}
 
+      {/* L2 Fiber Optic Route & Length Calculator Bar */}
+      {fiberCalcOpen && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/95 dark:bg-slate-900/90 px-3 py-2.5 text-xs shrink-0 space-y-2 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+              <Cable className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              {zh ? 'L2 光纤长度测算' : 'L2 Fiber Length Calculator'}
+            </span>
+            <select
+              value={fiberSourceId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFiberSourceId(next);
+                if (next && next === fiberOdfId) setFiberOdfId('');
+              }}
+              className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-800 dark:text-slate-100"
+            >
+              <option value="">{zh ? '选择起点机柜 A' : 'Source Rack A'}</option>
+              {fiberEndpointItems.map((it) => (
+                <option key={it.id} value={it.id} disabled={it.id === fiberTargetId}>
+                  {it.label} ({it.x_m.toFixed(1)}, {it.y_m.toFixed(1)}m)
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+              <span>U:</span>
+              <input
+                type="number"
+                min={1}
+                max={48}
+                value={fiberSourceU}
+                onChange={(e) => setFiberSourceU(Math.max(1, Math.min(48, Number(e.target.value) || 21)))}
+                className="w-12 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-0.5 text-xs text-slate-800 dark:text-slate-100"
+              />
+            </label>
+            <button
+              type="button"
+              title={zh ? '互换起点与终点' : 'Swap source and target'}
+              onClick={() => {
+                setFiberSourceId(fiberTargetId);
+                setFiberTargetId(fiberSourceId);
+                setFiberSourceU(fiberTargetU);
+                setFiberTargetU(fiberSourceU);
+              }}
+              className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              ⇄
+            </button>
+            <select
+              value={fiberTargetId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFiberTargetId(next);
+                if (next && next === fiberOdfId) setFiberOdfId('');
+              }}
+              className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-800 dark:text-slate-100"
+            >
+              <option value="">{zh ? '选择终点机柜 B' : 'Target Rack B'}</option>
+              {fiberEndpointItems.map((it) => (
+                <option key={it.id} value={it.id} disabled={it.id === fiberSourceId}>
+                  {it.label} ({it.x_m.toFixed(1)}, {it.y_m.toFixed(1)}m)
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+              <span>U:</span>
+              <input
+                type="number"
+                min={1}
+                max={48}
+                value={fiberTargetU}
+                onChange={(e) => setFiberTargetU(Math.max(1, Math.min(48, Number(e.target.value) || 21)))}
+                className="w-12 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-0.5 text-xs text-slate-800 dark:text-slate-100"
+              />
+            </label>
+            {fiberOdfItems.length > 0 && (
+              <select
+                value={fiberOdfId}
+                onChange={(e) => setFiberOdfId(e.target.value)}
+                className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-800 dark:text-slate-100"
+              >
+                <option value="">{zh ? '直连（不经 ODF）' : 'Direct (No ODF)'}</option>
+                {fiberOdfItems
+                  .filter((it) => it.id !== fiberSourceId && it.id !== fiberTargetId)
+                  .map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {zh ? `经由 ${it.label}` : `Via ${it.label}`}
+                    </option>
+                  ))}
+              </select>
+            )}
+            <div className="inline-flex rounded-md border border-slate-300 dark:border-slate-700 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setFiberMode('overhead')}
+                className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  fiberMode === 'overhead'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {zh ? '上走线 (2.4m)' : 'Overhead'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFiberMode('underfloor')}
+                className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  fiberMode === 'underfloor'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {zh ? '下走线 (-0.4m)' : 'Underfloor'}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={!fiberRouteResult}
+              onClick={handleAddFiberRoute}
+              className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {zh ? '添加走线' : 'Add Route'}
+            </button>
+          </div>
+
+          {fiberRouteResult ? (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/80 px-3 py-2 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100 dark:border-slate-800/80">
+                <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                  fiberRouteResult.resolution === 'tray_graph'
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                    : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                }`}>
+                  {fiberRouteResult.resolution === 'tray_graph'
+                    ? (zh ? `沿光纤槽道图最短路（${fiberRouteResult.traySegmentCount} 段槽道）` : `Tray Graph (${fiberRouteResult.traySegmentCount} segments)`)
+                    : (zh ? '未绘制连通光纤槽道 · 按正交路径估算' : 'Orthogonal Fallback (No connected tray)')}
+                </span>
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  {zh ? '总精确长度 ' : 'Total '}
+                  <span className="font-mono text-slate-900 dark:text-white">{fiberRouteResult.totalExactLengthM.toFixed(2)}m</span>
+                  {' · '}
+                  <span className="text-blue-700 dark:text-blue-300">
+                    {fiberRouteResult.hops.length > 1
+                      ? (zh ? `共 ${fiberRouteResult.hops.length} 段领料合计 ${fiberRouteResult.totalRecommendedSkuM}m` : `${fiberRouteResult.hops.length} cords · ${fiberRouteResult.totalRecommendedSkuM}m`)
+                      : (zh ? `建议领料 ${fiberRouteResult.totalRecommendedSkuM}m` : `Order ${fiberRouteResult.totalRecommendedSkuM}m`)}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-col gap-1">
+                {fiberRouteResult.hops.map((hop, idx) => (
+                  <div
+                    key={`${hop.fromItemId}-${hop.toItemId}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50/80 dark:bg-slate-900/60 px-2.5 py-1 border-l-2 border-blue-500"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {hop.fromLabel} → {hop.toLabel}
+                      </span>
+                      <span>
+                        {zh
+                          ? `垂直 ${hop.verticalSourceM}+${hop.verticalTargetM}m · 水平 ${hop.horizontalWithMarginM}m · 柜内/盘留 ${(hop.inRackDressingM + hop.serviceLoopSlackM).toFixed(1)}m`
+                          : `V ${hop.verticalSourceM}+${hop.verticalTargetM}m · H ${hop.horizontalWithMarginM}m · Slack ${(hop.inRackDressingM + hop.serviceLoopSlackM).toFixed(1)}m`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                        {hop.exactLengthM.toFixed(2)}m
+                      </span>
+                      <span className="rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                        {zh ? `建议领料 ${hop.recommendedSkuM}m` : `Order ${hop.recommendedSkuM}m`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {zh
+                ? '请在平面图中放置至少 2 个机柜（或 ODF）并选择起点与终点；点击“+ 添加走线”可叠加规划多条光纤路径。'
+                : 'Place at least 2 racks/ODFs, select source & target, and click Add Route to plan multiple fibers.'}
+            </div>
+          )}
+
+          {/* Pinned Multi-Fiber Route List & Aggregated SKU BOM */}
+          {computedSavedRoutes.length > 0 && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/80 px-3 py-2 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100 dark:border-slate-800/80">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  {zh
+                    ? `已规划多条光纤（${computedSavedRoutes.length} 条）· 领料汇总：${savedFiberBom.breakdown}（共 ${savedFiberBom.totalSkuM}m）`
+                    : `Planned Routes (${computedSavedRoutes.length}) · BOM: ${savedFiberBom.breakdown} (${savedFiberBom.totalSkuM}m)`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSavedFiberRoutes([])}
+                  className="text-[11px] font-medium text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                >
+                  {zh ? '清空清单' : 'Clear All'}
+                </button>
+              </div>
+              <div className="flex flex-col gap-1 max-h-28 overflow-y-auto pr-1">
+                {computedSavedRoutes.map(({ spec, result }, idx) => (
+                  <div
+                    key={spec.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50/80 dark:bg-slate-900/60 px-2.5 py-1 text-[11px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: spec.color }}
+                      />
+                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        #{idx + 1} {result.hops[0]?.fromLabel}(U{spec.sourceU}) →{' '}
+                        {result.hops.length > 1
+                          ? `${result.hops[0]?.toLabel} → ${result.hops[1]?.toLabel}(U${spec.targetU})`
+                          : `${result.hops[0]?.toLabel}(U${spec.targetU})`}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {spec.routingMode === 'underfloor' ? (zh ? '下走线' : 'Underfloor') : (zh ? '上走线' : 'Overhead')}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-slate-700 dark:text-slate-200">
+                        {result.totalExactLengthM.toFixed(1)}m
+                      </span>
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                        style={{ backgroundColor: spec.color }}
+                      >
+                        {result.hops.map((h) => `${h.recommendedSkuM}m`).join(' + ')}
+                      </span>
+                      <button
+                        type="button"
+                        title={zh ? '移除该条走线' : 'Remove route'}
+                        onClick={() =>
+                          setSavedFiberRoutes((prev) => prev.filter((r) => r.id !== spec.id))
+                        }
+                        className="rounded px-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Split: 2D Canvas + Property Inspector */}
       <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Interactive 2D Metric Canvas */}
@@ -1449,6 +1920,158 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               </span>
             </div>
 
+            {/* L2 Fiber Optic Route Polylines (renders ALL pinned routes + live preview simultaneously, z-[5] below labels) */}
+            {(computedSavedRoutes.length > 0 || (fiberCalcOpen && fiberRouteResult)) && (() => {
+              const allRoutesToDraw: Array<{
+                key: string;
+                color: string;
+                isPreview: boolean;
+                offsetIdx: number;
+                hops: NonNullable<ReturnType<typeof computeFiberRoute>>['hops'];
+              }> = computedSavedRoutes.map((entry, idx) => ({
+                key: entry.spec.id,
+                color: entry.spec.color,
+                isPreview: false,
+                offsetIdx: idx,
+                hops: entry.result.hops,
+              }));
+
+              // Add live preview route if calculator is open and it's not an exact duplicate of an already pinned route
+              if (fiberCalcOpen && fiberRouteResult) {
+                const alreadyPinned = savedFiberRoutes.some(
+                  (r) =>
+                    r.sourceItemId === fiberSourceId &&
+                    r.targetItemId === fiberTargetId &&
+                    r.odfItemId === fiberOdfId &&
+                    r.routingMode === fiberMode,
+                );
+                if (!alreadyPinned) {
+                  allRoutesToDraw.push({
+                    key: '__preview__',
+                    color: fiberRouteResult.resolution === 'tray_graph' ? '#2563eb' : '#6366f1',
+                    isPreview: true,
+                    offsetIdx: allRoutesToDraw.length,
+                    hops: fiberRouteResult.hops,
+                  });
+                }
+              }
+
+              const originX = plan?.origin_x_m ?? 0;
+              const originY = plan?.origin_y_m ?? 0;
+
+              return (
+                <>
+                  <svg
+                    width={roomWidthPx}
+                    height={roomDepthPx}
+                    className="pointer-events-none absolute inset-0 z-[5]"
+                  >
+                    {allRoutesToDraw.map((route) => {
+                      const parallelShift = ((route.offsetIdx % 5) - Math.min(2, Math.floor(allRoutesToDraw.length / 2))) * 4;
+                      return route.hops.map((hop, hopIdx) => {
+                        const pts = hop.path2D.map((p) => ({
+                          x: (p.x_m - originX) * pxPerMeter + parallelShift,
+                          y: (p.y_m - originY) * pxPerMeter + parallelShift,
+                        }));
+                        const pointsAttr = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+                        const isTray = hop.resolution === 'tray_graph';
+                        return (
+                          <g key={`fiber-line-${route.key}-${hopIdx}`}>
+                            <polyline
+                              points={pointsAttr}
+                              fill="none"
+                              stroke="#ffffff"
+                              strokeWidth={route.isPreview ? 4.5 : 5}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              opacity={route.isPreview ? 0.65 : 0.85}
+                            />
+                            <polyline
+                              points={pointsAttr}
+                              fill="none"
+                              stroke={route.color}
+                              strokeWidth={route.isPreview ? 2.25 : 2.85}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeDasharray={isTray && !route.isPreview ? undefined : '7 5'}
+                              opacity={route.isPreview ? 0.78 : 0.95}
+                            />
+                          </g>
+                        );
+                      });
+                    })}
+                  </svg>
+
+                  {/* Floating Length Pills placed at each hop's longest open segment midpoint (z-30) */}
+                  <svg
+                    width={roomWidthPx}
+                    height={roomDepthPx}
+                    className="pointer-events-none absolute inset-0 z-30"
+                  >
+                    {allRoutesToDraw.map((route) => {
+                      const parallelShift = ((route.offsetIdx % 5) - Math.min(2, Math.floor(allRoutesToDraw.length / 2))) * 4;
+                      return route.hops.map((hop, hopIdx) => {
+                        const pts = hop.path2D.map((p) => ({
+                          x: (p.x_m - originX) * pxPerMeter + parallelShift,
+                          y: (p.y_m - originY) * pxPerMeter + parallelShift,
+                        }));
+                        let labelX = pts[0]?.x ?? 48;
+                        let labelY = pts[0]?.y ?? 20;
+                        let bestLen = -1;
+                        for (let i = 1; i < pts.length; i++) {
+                          const a = pts[i - 1];
+                          const b = pts[i];
+                          const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+                          if (segLen > bestLen) {
+                            bestLen = segLen;
+                            const mx = (a.x + b.x) / 2;
+                            const my = (a.y + b.y) / 2;
+                            const isMostlyHorizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+                            const stagger = (route.offsetIdx % 3) * 20;
+                            labelX = isMostlyHorizontal ? mx : mx + 52;
+                            labelY = isMostlyHorizontal ? my - 16 - stagger : my + stagger;
+                          }
+                        }
+                        labelX = Math.max(48, Math.min(roomWidthPx - 48, labelX));
+                        labelY = Math.max(16, Math.min(roomDepthPx - 14, labelY));
+
+                        const pillText = `${hop.exactLengthM.toFixed(1)}m · 领${hop.recommendedSkuM}m`;
+                        const pillW = Math.max(84, pillText.length * 6.8 + 14);
+                        return (
+                          <g
+                            key={`fiber-pill-${route.key}-${hopIdx}`}
+                            transform={`translate(${labelX.toFixed(1)}, ${labelY.toFixed(1)})`}
+                          >
+                            <rect
+                              x={-pillW / 2}
+                              y={-10}
+                              width={pillW}
+                              height={20}
+                              rx={10}
+                              fill="#ffffff"
+                              stroke={route.color}
+                              strokeWidth={1.35}
+                              opacity={0.96}
+                            />
+                            <text
+                              x={0}
+                              y={3.5}
+                              textAnchor="middle"
+                              fill="#1e293b"
+                              fontSize={10}
+                              fontWeight="600"
+                            >
+                              {pillText}
+                            </text>
+                          </g>
+                        );
+                      });
+                    })}
+                  </svg>
+                </>
+              );
+            })()}
+
             {/* Marquee Selection Box */}
             {marqueeRect && marqueeRect.w > 3 && marqueeRect.h > 3 && (
               <div
@@ -1474,6 +2097,9 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               const isSelected = selectedIdSet.has(item.id);
               const isColliding = collidingIds.has(item.id);
               const isElevated = item.mount_surface !== 'floor' || item.z_m !== 0;
+              const isFiberEndpoint =
+                fiberCalcOpen &&
+                (item.id === fiberSourceId || item.id === fiberTargetId || item.id === fiberOdfId);
 
               return (
                 <div
@@ -1540,7 +2166,13 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
                     isColliding
                       ? 'border-red-500 bg-red-500/20 ring-2 ring-red-500/60'
                       : `${style.border} ${style.bg}`
-                  } ${isSelected ? 'ring-2 ring-cyan-400 shadow-lg z-20' : 'z-10'}`}
+                  } ${
+                    isSelected
+                      ? 'ring-2 ring-cyan-400 shadow-lg z-20'
+                      : isFiberEndpoint
+                        ? 'ring-2 ring-blue-500/80 shadow-md z-10'
+                        : 'z-10'
+                  }`}
                 >
                   <span className="max-w-none whitespace-nowrap rounded bg-white/90 dark:bg-slate-900/90 px-1 text-[11px] font-semibold leading-tight text-slate-900 dark:text-slate-100 shadow-sm">
                     {item.label}

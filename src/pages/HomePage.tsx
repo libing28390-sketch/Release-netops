@@ -6,6 +6,7 @@ import {
   ArrowRight,
   BarChart2,
   Bell,
+  Building2,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -24,8 +25,10 @@ import {
   Bot,
   Sparkles,
 } from 'lucide-react';
-import type { DeviceSummary, Job, NotificationItem, HostResourceSnapshot } from '../types';
+import type { DeviceSummary, Job, NotificationItem, HostResourceSnapshot, SessionUser } from '../types';
 import { authHeaders } from '../api/http';
+import { hasAnyDcimPermission, resolveDcimPermissions } from '../components/AppSidebar/navConfig';
+import { resolveDefaultDcimPath } from '../domain/dcimRoutes';
 
 /* ─────────────── Types ─────────────── */
 
@@ -33,6 +36,7 @@ interface HomePageProps {
   language: string;
   navigate: (path: string) => void;
   userRole?: string;
+  currentUser?: SessionUser;
   isAuthenticated: boolean;
   autoRefreshEnabled?: boolean;
   jobs: Job[];
@@ -114,6 +118,7 @@ const apps: AppEntry[] = [
   { id: 'alerts',     label: '告警管理',   labelEn: 'Alerts',       desc: '告警查看与处置',     descEn: 'View & handle alerts', icon: Bell,              path: '/alerts/desk',        accent: '#fa8c16' },
   { id: 'assets',     label: '资产与配置', labelEn: 'Assets',       desc: '设备台账与资产',     descEn: 'Inventory & assets',   icon: Server,            path: '/assets/dashboard',   accent: '#1677ff' },
   { id: 'ipam',       label: 'IPAM地址管理', labelEn: 'IPAM',       desc: '网段前缀与IP分配',    descEn: 'IPAM & prefixes',      icon: Globe,             path: '/ipam/ips',           accent: '#06b6d4' },
+  { id: 'dcim',       label: '基础设施管理', labelEn: 'DCIM',       desc: '总览、机房、机柜与光配', descEn: 'Overview, rooms, racks & ODF', icon: Building2, path: '/dcim/overview', accent: '#0284c7' },
   { id: 'cmdb',       label: 'CMDB基础数据', labelEn: 'CMDB Core',  desc: '凭据、站点、VLAN', descEn: 'CMDB Core records',    icon: Database,          path: '/cmdb/credentials',   accent: '#6366f1' },
   { id: 'config',     label: '配置管理',   labelEn: 'Config',       desc: '备份、差异与合规',   descEn: 'Backup & compliance',  icon: FileCode2,         path: '/config/backup',      accent: '#722ed1' },
   { id: 'automation', label: '自动化',     labelEn: 'Automation',   desc: '作业执行与编排',     descEn: 'Jobs & orchestration', icon: Zap,               path: '/automation/quick-ops',   accent: '#0891b2' },
@@ -141,6 +146,8 @@ function timeAgo(ts: string, zh: boolean): string {
 const HomePage: React.FC<HomePageProps> = ({
   language,
   navigate,
+  userRole,
+  currentUser,
   isAuthenticated,
   autoRefreshEnabled = true,
   jobs,
@@ -149,6 +156,17 @@ const HomePage: React.FC<HomePageProps> = ({
   userCount,
 }) => {
   const zh = language === 'zh';
+  const visibleApps = useMemo(() => {
+    const hasIdentity = userRole !== undefined || currentUser !== undefined;
+    const dcimPerms = hasIdentity
+      ? resolveDcimPermissions(userRole, currentUser as any)
+      : { overview: true, rooms: true, racks: true, odf: true };
+    const canViewDcim = hasAnyDcimPermission(dcimPerms);
+    const dcimPath = resolveDefaultDcimPath(dcimPerms) || '/dcim/overview';
+    return apps
+      .filter((app) => (app.id === 'dcim' ? canViewDcim : true))
+      .map((app) => (app.id === 'dcim' ? { ...app, path: dcimPath } : app));
+  }, [userRole, currentUser]);
   const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'));
   const [deviceSummary, setDeviceSummary] = useState<DeviceSummary | null>(null);
   const [deviceSummaryLoading, setDeviceSummaryLoading] = useState(true);
@@ -372,7 +390,7 @@ const HomePage: React.FC<HomePageProps> = ({
         transition={{ duration: 0.3, delay: 0.08 }}
         className="grid grid-cols-2 sm:grid-cols-4 gap-3"
       >
-        {apps.map((app, idx) => {
+        {visibleApps.map((app, idx) => {
           const Icon = app.icon;
           return (
             <motion.button

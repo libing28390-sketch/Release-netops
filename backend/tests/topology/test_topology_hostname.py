@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from database import get_db_connection
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.topology_hostname_service import refresh_topology_hostname
 from services.topology_lldp_snapshot_service import begin_lldp_snapshot_attempt, lldp_snapshot_versions
 
@@ -109,7 +110,7 @@ def test_refresh_hostname_syncs_asset_and_device_from_snmp_sysname(isolated_db):
         "snmp-test-only",
         "1.3.6.1.2.1.1.5.0",
         port=1161,
-        timeout=3,
+        timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
         version="2c",
     )
     assert tuple(_read_identity(device["id"]))[:2] == ("core-sw-01", "core-sw-01.example.net\n")

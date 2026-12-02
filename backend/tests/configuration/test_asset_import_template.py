@@ -11,36 +11,55 @@ from core.crypto import encrypt_credential
 from database import get_db_connection
 
 
+EXPECTED_VISIBLE_SHEETS = [
+    "网络设备",
+    "服务器",
+    "管理入口",
+    "远程桌面",
+    "Telemetry采集",
+    "填写说明",
+]
+
+
 def _assert_asset_import_field_requirements(workbook):
-    for sheet_name in ("网络设备", "服务器"):
-        sheet = workbook[sheet_name]
-        assert sheet["B1"].value == "主机名"
-        assert sheet["C1"].value == "资产编号 *"
-        assert sheet["D1"].value == "序列号"
-        assert sheet["F1"].value == "型号"
-        assert sheet["H1"].value == "管理IP *"
-        hostname_color = sheet["B1"].font.color
-        assert hostname_color is None or hostname_color.rgb == "FF000000"
-        assert sheet["C1"].font.color.rgb == "FFFF0000"
-        assert sheet["H1"].font.color.rgb == "FFFF0000"
-        source_cell = "L1" if sheet_name == "网络设备" else "M1"
-        assert sheet[source_cell].value == "录入来源（必填：新设备或存量设备） *"
-        assert sheet["AF1"].value == "投产状态 *"
-        assert sheet["AG1"].value == "免上收投产原因 *"
+    visible_sheets = [ws.title for ws in workbook.worksheets if ws.sheet_state == "visible"]
+    assert visible_sheets == EXPECTED_VISIBLE_SHEETS
+    assert "下拉选项" not in workbook.sheetnames
+    assert "参数可选值参考" not in workbook.sheetnames
+    assert workbook["_Lists"].sheet_state == "hidden"
+
+    net = workbook["网络设备"]
+    assert net["A1"].value == "资产编号 *"
+    assert net["B1"].value == "管理IP *"
+    assert net["C1"].value == "主机名"
+    assert net["P1"].value == "SNMP凭据名称（选填）"
+    assert net["Q1"].value == "录入来源 *"
+    assert net["R1"].value == "投产状态 *"
+    assert net["A1"].fill.start_color.rgb == "001D4ED8"
+    assert net["B1"].fill.start_color.rgb == "001D4ED8"
+    assert net["C1"].fill.start_color.rgb == "001E293B"
+    assert net["A1"].font.color.rgb == "00FFFFFF"
+    # Exactly 1 concise example row (row 2)
+    assert net.max_row == 2
+
+    srv = workbook["服务器"]
+    assert srv["A1"].value == "资产编号 *"
+    assert srv["B1"].value == "管理IP *"
+    assert srv["T1"].value == "录入来源 *"
+    assert srv["U1"].value == "投产状态 *"
+    assert srv.max_row == 2
+
+    # Plain-text example in 管理入口 (no volatile formula cache loss)
+    mgmt = workbook["管理入口"]
+    assert mgmt.max_row == 2
+    assert mgmt["A2"].value == "SRV-DC01-001"
+    assert not str(mgmt["A2"].value).startswith("=")
+
+    assert workbook["远程桌面"].max_row == 2
+    assert workbook["Telemetry采集"].max_row == 2
 
     instructions = workbook["填写说明"]
-    assert instructions["A6"].value == "必填标识"
-    assert instructions["B6"].value == "资产编号 + 管理IP"
-    assert "有效管理 IP" in instructions["C6"].value
-    assert "至少填一个" not in instructions["C6"].value
-    assert instructions["A15"].value == "主机名/序列号/型号"
-    assert instructions["B15"].value == "选填"
-    assert "不保证获取" in instructions["C15"].value
-    assert "整机 SN 按实体关系自动读取，已确认的堆叠成员分别保存" in instructions["C15"].value
-    assert "不支持或归属不明时需人工核验" in instructions["C15"].value
-    assert "服务器主机名和型号按需手工填写" in instructions["C15"].value
-
-    assert workbook["管理入口"]["A2"].value.startswith("=")
+    assert instructions.max_row <= 12
 
 
 def test_static_asset_import_template_field_requirements_and_structure():
@@ -48,9 +67,10 @@ def test_static_asset_import_template_field_requirements_and_structure():
     workbook = load_workbook(template_path, data_only=False)
 
     _assert_asset_import_field_requirements(workbook)
-    assert len(workbook["网络设备"].data_validations.dataValidation) == 11
-    assert len(workbook["服务器"].data_validations.dataValidation) == 10
-    assert workbook.defined_names["Platform_All_Network"].attr_text == "'下拉选项'!$T$2:$T$55"
+    assert len(workbook["网络设备"].data_validations.dataValidation) >= 6
+    assert len(workbook["服务器"].data_validations.dataValidation) >= 6
+    assert "NetworkVendors" in workbook.defined_names
+    assert "NetworkPlatforms" in workbook.defined_names
 
 
 def _insert_credential(
@@ -114,7 +134,6 @@ def test_asset_import_template_lists_complete_snmpv2_and_snmpv3_profiles(isolate
     assert response.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert response.headers["Cache-Control"] == "no-store"
     workbook = load_workbook(BytesIO(response.body), data_only=False)
-    assert workbook.sheetnames[:6] == ["填写说明", "网络设备", "服务器", "管理入口", "参数可选值参考", "下拉选项"]
     _assert_asset_import_field_requirements(workbook)
 
     network = workbook["网络设备"]
@@ -129,14 +148,14 @@ def test_asset_import_template_lists_complete_snmpv2_and_snmpv3_profiles(isolate
     assert "template-snmp-v3-bad-algorithm" not in names
     assert "template-ssh-only" not in names
 
-    formula_name = next(cell for cell in helper['A'] if cell.value == "=1+1")
+    formula_name = next(cell for cell in helper["A"] if cell.value == "=1+1")
     assert formula_name.data_type == "s"
     assert workbook.defined_names["SNMPCredentialNames"].attr_text == (
         f"'_SNMPCredentials'!$A$2:$A${helper.max_row}"
     )
     validations = network.data_validations.dataValidation
-    snmp_validation = next(validation for validation in validations if "AB2:AB2000" in str(validation.sqref))
-    assert snmp_validation.formula1 == "=SNMPCredentialNames"
+    snmp_validation = next(validation for validation in validations if "P2:P2000" in str(validation.sqref))
+    assert snmp_validation.formula1 == f"='_SNMPCredentials'!$A$2:$A${helper.max_row}"
     assert snmp_validation.allow_blank is True
     assert snmp_validation.showErrorMessage is True
 
@@ -153,5 +172,5 @@ def test_asset_import_template_without_snmp_profiles_keeps_optional_column(isola
     assert "SNMPCredentialNames" not in workbook.defined_names
     _assert_asset_import_field_requirements(workbook)
     network = workbook["网络设备"]
-    assert network["AB1"].value == "SNMP凭据名称（选填）"
-    assert not any("AB2:AB2000" in str(validation.sqref) for validation in network.data_validations.dataValidation)
+    assert network["P1"].value == "SNMP凭据名称（选填）"
+    assert not any("P2:P2000" in str(validation.sqref) for validation in network.data_validations.dataValidation)

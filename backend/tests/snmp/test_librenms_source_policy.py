@@ -472,11 +472,14 @@ def test_rule_sensor_must_point_to_a_hashed_librenms_os_discovery_definition() -
 def test_pinned_ios_and_comware_os_rules_verify_exact_adapter_and_mib_sources() -> None:
     ios = _os_rule("ios")
     comware = _os_rule("comware")
+    vrp = _os_rule("vrp")
 
     assert verify_librenms_os_rule(ios)
     assert verify_librenms_os_rule(comware)
+    assert verify_librenms_os_rule(vrp)
     assert is_trusted_hardware_sensor(ios)
     assert is_trusted_hardware_sensor({"source": comware})
+    assert is_trusted_hardware_sensor(vrp)
     metadata_source = {
         "source_type": "librenms_os_rule",
         "component_class": "processor",
@@ -498,6 +501,19 @@ def test_os_rule_verification_rejects_changed_commit_unlisted_paths_and_inexact_
     assert not verify_librenms_os_rule({
         **valid,
         "mib_source_files": [*valid["mib_source_files"], "mibs/cisco/UNLISTED-MIB"],
+    })
+
+
+def test_vrp_os_rule_rejects_changed_adapter_and_mib_source_sets() -> None:
+    valid = _os_rule("vrp")
+    assert not verify_librenms_os_rule({**valid, "source_path": "LibreNMS/OS/Comware.php"})
+    assert not verify_librenms_os_rule({
+        **valid,
+        "adapter_source_files": [*valid["adapter_source_files"], "LibreNMS/OS/Comware.php"],
+    })
+    assert not verify_librenms_os_rule({
+        **valid,
+        "mib_source_files": [*valid["mib_source_files"], "mibs/huawei/UNLISTED-MIB"],
     })
 
 

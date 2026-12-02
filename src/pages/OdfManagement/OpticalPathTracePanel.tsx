@@ -65,6 +65,10 @@ interface FiberTraceResult {
   nodes?: Array<Record<string, unknown>>;
   edges?: Array<Record<string, unknown>>;
   break_point?: Record<string, unknown> | null;
+  evidence?: {
+    hop_count?: number;
+    total_attenuation_db?: number | null;
+  } | null;
 }
 
 export interface OpticalPathTracePanelProps {
@@ -83,12 +87,16 @@ const ENDPOINT_KIND_LABELS: Record<string, { zh: string; en: string; color: stri
   odf_port: { zh: 'ODF 端子', en: 'ODF Port', color: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300' },
   interface_channel: { zh: '设备光口', en: 'Device Optical Port', color: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300' },
   enclosure_port: { zh: '光交/接头盒', en: 'Enclosure Port', color: 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300' },
+  core_end: { zh: '光缆纤芯', en: 'Cable Core', color: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300' },
   cable_core: { zh: '光缆纤芯', en: 'Cable Core', color: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300' },
 };
 
 const CONNECTION_TYPE_LABELS: Record<string, { zh: string; en: string }> = {
   patch: { zh: '跳纤', en: 'Patch' },
   splice: { zh: '熔接', en: 'Splice' },
+  pass_through: { zh: '直通', en: 'Pass-Through' },
+  breakout: { zh: '分支', en: 'Breakout' },
+  core: { zh: '光缆纤芯', en: 'Fiber Core' },
   termination: { zh: '成端', en: 'Term' },
   direct: { zh: '直连', en: 'Direct' },
 };
@@ -395,7 +403,7 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
             <option value="">{zh ? '全部站点光缆' : 'All Sites'}</option>
             {sites.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.site_code} · {s.site_name}
+                {s.site_name || s.site_code}
               </option>
             ))}
           </select>
@@ -414,7 +422,7 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
               >
                 {sites.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.site_code} · {s.site_name}
+                    {s.site_name || s.site_code}
                   </option>
                 ))}
               </select>
@@ -642,6 +650,9 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
                     </div>
                     <span className="font-mono text-[11px] font-normal">
                       {traceNodes.length} {zh ? '个节点' : 'nodes'} · {traceEdges.length} {zh ? '跳' : 'hops'}
+                      {traceResult.evidence?.total_attenuation_db != null
+                        ? ` · ${zh ? '总衰耗' : 'Loss'} ${traceResult.evidence.total_attenuation_db} dB`
+                        : ''}
                       {traceResult.graph_revision != null ? ` · graph rev v${traceResult.graph_revision}` : ''}
                     </span>
                   </div>
@@ -659,7 +670,7 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
                       const label = String(node.label || node.id || `Node ${idx + 1}`);
                       const portNo = node.odf_port_no || node.enclosure_port_no;
                       const edge = traceEdges[idx];
-                      const edgeType = edge ? String(edge.connection_type || 'patch') : '';
+                      const edgeType = edge ? String(edge.edge_type || edge.connection_type || 'patch') : '';
                       const edgeLabel = CONNECTION_TYPE_LABELS[edgeType];
                       const atten = edge?.attenuation_db;
 
@@ -808,7 +819,8 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
                     >
                       <option value="patch">{zh ? '跳纤' : 'Patch'}</option>
                       <option value="splice">{zh ? '熔接' : 'Splice'}</option>
-                      <option value="direct">{zh ? '直连' : 'Direct'}</option>
+                      <option value="pass_through">{zh ? '直通' : 'Pass-Through'}</option>
+                      <option value="breakout">{zh ? '分支' : 'Breakout'}</option>
                     </select>
                     <select
                       value={dstEndpointId}

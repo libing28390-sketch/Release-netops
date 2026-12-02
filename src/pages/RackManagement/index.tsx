@@ -29,15 +29,28 @@ import {
   ZoomOut,
   Crosshair,
   Building2,
+  Globe,
   Map as MapIcon,
   ChevronDown,
   ChevronRight,
+  ArrowRightLeft,
+  ExternalLink,
 } from 'lucide-react';
 import { apiRequest } from '../../api/http';
 import { AssetReadonlyDetailInner, normalizeAssetApiRow } from '../../components/AssetReadonlyDetail';
 import PageHero from '../../components/PageHero';
 import { ActionButton, ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
-import { Rack, RackType, DeviceType, RackDevice, RackLayout, RackStats, Props } from './types';
+import {
+  Rack,
+  RackType,
+  DeviceType,
+  RackDevice,
+  RackLayout,
+  RackStats,
+  Props,
+  StackMemberItem,
+  RackPlacementSearchHit,
+} from './types';
 import { ROLE_COLORS, U_PX, RACK_W, LABEL_W, API, INSTALL_ASSET_PAGE_SIZE, STATUS_LABEL } from './constants';
 import { deviceRoleLabel } from '../../domain/deviceLabels';
 import {
@@ -53,10 +66,13 @@ import {
   hasConflict,
   findFirstFreeStartU
 } from './helpers';
-import { normalizeRackToVM, HealthMap, HealthInfo } from './adapters/rackViewModel';
+import { normalizeRackToVM, formatStackMemberBadge, HealthMap, HealthInfo } from './adapters/rackViewModel';
 import { getRackSiteLabel } from './siteLabel';
 const Rack3DContainer = React.lazy(() => import('./Rack3D').then(m => ({ default: m.Rack3DContainer })));
 const RackFleetOverview = React.lazy(() => import('./Rack3D/RackFleetOverview').then(m => ({ default: m.RackFleetOverview })));
+const BuildingDigitalTwinView = React.lazy(() =>
+  import('./components/BuildingDigitalTwinView').then(m => ({ default: m.BuildingDigitalTwinView }))
+);
 import { DevicePortMatrix } from './components/DevicePortMatrix';
 import { RackReadonlyInspector } from './components/RackReadonlyInspector';
 import RackElevation from './components/RackElevation';
@@ -64,18 +80,41 @@ import { SpatialRoom2DEditor } from './components/SpatialRoom2DEditor';
 import { RoomRackOverview } from './components/RoomRackOverview';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
+import type {
+  RoomBusinessView,
+  RoomCameraPreset,
+  RoomLayerVisibility,
+  RoomThemeMode,
+} from './Rack3D/DataCenterRoomScene';
 import {
   buildUnifiedInfraTree,
+  evaluateTreeDropTarget,
   getDescendantIds,
+  getEligibleParentLocations,
+  getLocationHierarchyRule,
   locationTypeLabel,
+  resolveImportRackLocation,
   resolveNewRackScope,
   validateImportRackTypes,
+  validateLocationHierarchy,
+  type TreeDragSource,
+  type TreeDropEvaluation,
+  type TreeDropTarget,
 } from './spatialTree';
 
 import DeviceIcon from './components/DeviceIcon';
 import PowerLed from './components/PowerLed';
+import {
+  buildDcimBuildingPath,
+  buildDcimBuildingsPath,
+  buildDcimRackDetailPath,
+  buildDcimRacksPath,
+  buildDcimRoomDetailPath,
+  buildDcimRoomsPath,
+  type DcimParsedSubView,
+} from '../../domain/dcimRoutes';
 
-interface Asset {
+export interface InstallAssetOption {
   id: string;
   asset_tag: string;
   serial_number: string;
@@ -83,6 +122,7 @@ interface Asset {
   model: string;
   hostname: string;
   status: string;
+  management_ip?: string;
   u_height?: number;
   planned_start_u?: number | null;
   rack_unit?: string;
@@ -92,12 +132,47 @@ interface Asset {
   rack_height_u?: number | null;
   rack_placement_status?: string | null;
   rack_location_note?: string | null;
+  stack_member_count?: number;
+  placed_member_count?: number;
+  unplaced_member_count?: number;
+}
+
+type Asset = InstallAssetOption;
+
+export function isAssetAvailableForMount(
+  asset: Pick<
+    InstallAssetOption,
+    'id' | 'serial_number' | 'hostname' | 'asset_tag' | 'stack_member_count' | 'unplaced_member_count'
+  >,
+  installedSet: { ids: Set<string>; snSet: Set<string>; nameSet: Set<string> },
+): boolean {
+  // Never hide a multi-member stack asset or an asset with unplaced physical members,
+  // even if another physical member sharing the same logical asset/IP is already in this rack.
+  if ((asset.unplaced_member_count ?? 0) > 0 || (asset.stack_member_count ?? 0) > 1) {
+    return true;
+  }
+  if (asset.id && installedSet.ids.has(asset.id)) return false;
+  const snNorm = (asset.serial_number || '').trim().toLowerCase();
+  if (snNorm && snNorm !== '—' && installedSet.snSet.has(snNorm)) return false;
+  const nameNorm = (asset.hostname || asset.asset_tag || '').trim().toLowerCase();
+  if (nameNorm && installedSet.nameSet.has(nameNorm)) return false;
+  return true;
 }
 
 interface SiteOption {
   id: string;
   site_code: string;
   site_name: string;
+  country?: string | null;
+  state_province?: string | null;
+  city?: string | null;
+  adcode?: string | null;
+  district?: string | null;
+  address?: string | null;
+  timezone?: string | null;
+  status?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 interface SpatialLocationOption {
@@ -111,18 +186,60 @@ interface SpatialLocationOption {
   rack_count?: number;
 }
 
-export const RackManagementTab: React.FC<Props> = ({ language }) => {
+export interface RackManagementDcimSubRoute {
+  subView?: DcimParsedSubView;
+  buildingId?: string;
+  floorId?: string;
+  roomId?: string;
+  rackId?: string;
+  siteId?: string;
+  scope?: string;
+}
+
+export interface RackManagementTabProps extends Props {
+  dcimSection?: 'rooms' | 'racks';
+  initialSubRoute?: RackManagementDcimSubRoute;
+  onNavigateDcim?: (path: string) => void;
+}
+
+type RackWorkspaceViewMode = 'room-overview' | 'building' | 'room-layout' | '2d' | '3d' | 'overview';
+
+function resolveDcimInitialViewMode(
+  dcimSection?: 'rooms' | 'racks',
+  subRoute?: RackManagementDcimSubRoute,
+): RackWorkspaceViewMode {
+  const sv = subRoute?.subView;
+  if (sv === 'rack-scene') return '3d';
+  if (sv === 'rack-elevation' || sv === 'rack-detail') return '2d';
+  if (dcimSection === 'racks' && subRoute?.rackId) return '2d';
+  if (sv === 'buildings' || sv === 'building-detail') return 'building';
+  if (sv === 'room-layout') return 'room-layout';
+  if (sv === 'room-scene') return 'overview';
+  if (sv === 'room-detail' || sv === 'list') return 'room-overview';
+  return 'room-overview';
+}
+
+export const RackManagementTab: React.FC<RackManagementTabProps> = ({
+  language,
+  dcimSection,
+  initialSubRoute,
+  onNavigateDcim,
+}) => {
   const zh = language === 'zh';
 
   const [rackTypes, setRackTypes] = useState<RackType[]>([]);
   const [sites, setSites] = useState<SiteOption[]>([]);
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [stats, setStats] = useState<RackStats | null>(null);
-  const [selectedRackId, setSelectedRackId] = useState('');
+  const [selectedRackId, setSelectedRackId] = useState(() => initialSubRoute?.rackId || '');
   const [viewSide, setViewSide] = useState<'front' | 'rear' | 'both'>('front');
-  const [viewMode, setViewMode] = useState<'room-overview' | 'room-layout' | '2d' | '3d' | 'overview'>('room-overview');
+  const [viewMode, setViewMode] = useState<RackWorkspaceViewMode>(() =>
+    resolveDcimInitialViewMode(dcimSection, initialSubRoute),
+  );
   const [locations, setLocations] = useState<SpatialLocationOption[]>([]);
-  const [selectedLocationId, setSelectedLocationId] = useState('');
+  const [selectedLocationId, setSelectedLocationId] = useState(
+    () => initialSubRoute?.roomId || initialSubRoute?.buildingId || '',
+  );
   const [spatialPlans, setSpatialPlans] = useState<SpatialPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [activeSpatialLayout, setActiveSpatialLayout] = useState<SpatialPlanLayout | null>(null);
@@ -148,7 +265,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [healthMap, setHealthMap] = useState<HealthMap>({});
   const [error, setError] = useState('');
 
-  const [selectedSiteId, setSelectedSiteId] = useState('');
+  const [selectedSiteId, setSelectedSiteId] = useState(() => initialSubRoute?.siteId || '');
   const [unassignedOnlySiteId, setUnassignedOnlySiteId] = useState('');
   const [overviewKeyword, setOverviewKeyword] = useState('');
   const [treeSearch, setTreeSearch] = useState('');
@@ -157,7 +274,22 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
   const [rackPage, setRackPage] = useState(1);
   const [overviewFilterDraft, setOverviewFilterDraft] = useState({ floor: '', room: '', row: '', health: '' });
   const [overviewFilters, setOverviewFilters] = useState({ floor: '', room: '', row: '', health: '' });
-  const [rackPageSize, setRackPageSize] = useState(200);
+  const [rackPageSize, setRackPageSize] = useState(48);
+
+  // ROOM-012 / ROOM-018: Preserve 3D Room context across single-rack drill-down & return
+  const [rackReturnViewMode, setRackReturnViewMode] = useState<'room-overview' | 'overview' | 'room-layout'>('room-overview');
+  const [room3dFocusNonce, setRoom3dFocusNonce] = useState(0);
+  const [room3dBusinessView, setRoom3dBusinessView] = useState<RoomBusinessView>('standard');
+  const [room3dCameraPreset, setRoom3dCameraPreset] = useState<RoomCameraPreset>('cutaway');
+  const [room3dThemeMode, setRoom3dThemeMode] = useState<RoomThemeMode>('light');
+  const [room3dInspectorOpen, setRoom3dInspectorOpen] = useState(true);
+  const [room3dLayers, setRoom3dLayers] = useState<RoomLayerVisibility | undefined>(undefined);
+
+  useEffect(() => {
+    if (viewMode === 'overview' || viewMode === 'room-overview' || viewMode === 'room-layout') {
+      setRackReturnViewMode(viewMode);
+    }
+  }, [viewMode]);
 
   const handleOverviewKeywordChange = useCallback((nextKeyword: string) => {
     setOverviewKeyword(prev => {
@@ -214,12 +346,31 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   const [confirmDeleteRack, setConfirmDeleteRack] = useState<{ rackId: string; rackName: string } | null>(null);
   const [blockedDeleteRack, setBlockedDeleteRack] = useState<{ rackName: string; deviceCount: number } | null>(null);
-  const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<{ deviceId: string; deviceName: string } | null>(null);
+  const [confirmRemoveDevice, setConfirmRemoveDevice] = useState<{
+    deviceId: string;
+    deviceName: string;
+    isStackMember?: boolean;
+    stackBadge?: string | null;
+  } | null>(null);
   const [confirmMoveDevice, setConfirmMoveDevice] = useState<{ deviceId: string; deviceName: string; oldU: number; newU: number; uHeight: number } | null>(null);
 
   const [showRackModal, setShowRackModal] = useState(false);
   const [editingRack, setEditingRack] = useState<Rack | null>(null);
   const [showDeviceModal, setShowDeviceModal] = useState(false);
+  const [treeDragSource, setTreeDragSource] = useState<TreeDragSource | null>(null);
+  const [treeDropHoverKey, setTreeDropHoverKey] = useState<string>('');
+  const [pendingRelocation, setPendingRelocation] = useState<{
+    source: TreeDragSource;
+    target: TreeDropTarget;
+    evaluation: TreeDropEvaluation;
+    subspaceCount: number;
+    rackCount: number;
+    deviceCount: number;
+    sourcePath: string;
+    targetPath: string;
+  } | null>(null);
+  const [relocating, setRelocating] = useState(false);
+  const [relocationError, setRelocationError] = useState('');
 
   const [rackForm, setRackForm] = useState({
     name: '',
@@ -250,16 +401,53 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     status: 'active',
     serial_number: '',
     asset_id: '',
+    stack_member_id: '',
+    height_u: null as number | null,
   });
   const [formError, setFormError] = useState('');
 
-  // Asset selection for device installation
+  // Asset selection & Step-2 physical stack member picker for device installation
   const [assets, setAssets] = useState<Asset[]>([]);
   const [assetsLoading, setAssetsLoading] = useState(false);
   const [assetTotal, setAssetTotal] = useState(0);
   const [assetPage, setAssetPage] = useState(1);
   const [assetSearch, setAssetSearch] = useState('');
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
+  const [assetStackMembers, setAssetStackMembers] = useState<StackMemberItem[]>([]);
+  const [assetStackMembersLoading, setAssetStackMembersLoading] = useState(false);
+  const [assetStackMembersError, setAssetStackMembersError] = useState('');
+  const [showAddMemberForm, setShowAddMemberForm] = useState(false);
+  const [addMemberSaving, setAddMemberSaving] = useState(false);
+  const [addMemberError, setAddMemberError] = useState('');
+  const [newMemberForm, setNewMemberForm] = useState({
+    member_number: 1,
+    role: 'member',
+    serial_number: '',
+    physical_asset_tag: '',
+    model: '',
+    u_height: 1,
+    notes: '',
+  });
+  const presetInstallStartURef = useRef<number | null>(null);
+  const assetMembersReqSeqRef = useRef(0);
+
+  // Global placement search (/api/racks/placements/search) & cross-rack focus
+  const [placementSearchQuery, setPlacementSearchQuery] = useState('');
+  const [placementSearchResults, setPlacementSearchResults] = useState<RackPlacementSearchHit[]>([]);
+  const [placementSearchLoading, setPlacementSearchLoading] = useState(false);
+  const [placementSearchOpen, setPlacementSearchOpen] = useState(false);
+  const placementSearchAbortRef = useRef<AbortController | null>(null);
+  const placementSearchBoxRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusPlacementRef = useRef<{ rackId: string; placementId?: string | null } | null>(null);
+  const pinnedJumpRackIdRef = useRef<string | null>(null);
+
+  // Drawer peer stack members & single-member relocation / cross-rack migration
+  const [drawerStackMembers, setDrawerStackMembers] = useState<StackMemberItem[]>([]);
+  const [drawerStackMembersLoading, setDrawerStackMembersLoading] = useState(false);
+  const [showRelocatePanel, setShowRelocatePanel] = useState(false);
+  const [relocateForm, setRelocateForm] = useState({ rack_id: '', start_u: 1, position: 'front' });
+  const [relocateSaving, setRelocateSaving] = useState(false);
+  const [relocateError, setRelocateError] = useState('');
 
   // Fast local hint for the selected rack. Cross-rack duplicate installation
   // is enforced transactionally by the backend and no longer requires loading
@@ -280,16 +468,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     return { ids, snSet, nameSet };
   }, [layout]);
 
-  // Filter available assets
+  // Filter available assets (never hiding multi-member stack assets or assets with unplaced members)
   const availableAssets = useMemo(() => {
-    return assets.filter(a => {
-      if (a.id && installedAssetSet.ids.has(a.id)) return false;
-      const snNorm = (a.serial_number || '').trim().toLowerCase();
-      if (snNorm && snNorm !== '—' && installedAssetSet.snSet.has(snNorm)) return false;
-      const nameNorm = (a.hostname || a.asset_tag || '').trim().toLowerCase();
-      if (nameNorm && installedAssetSet.nameSet.has(nameNorm)) return false;
-      return true;
-    });
+    return assets.filter(a => isAssetAvailableForMount(a, installedAssetSet));
   }, [assets, installedAssetSet]);
 
   const siteById = useMemo(() => new Map(sites.map(site => [site.id, site])), [sites]);
@@ -369,6 +550,41 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     }
     return racks;
   }, [locationById, racks, selectedLocationDescendantIds, selectedSiteId, unassignedOnlySiteId]);
+
+  const room3dScopedRacks = useMemo(() => {
+    if (!selectedPlanId || !activeSpatialLayout?.plan || activeSpatialLayout.plan.id !== selectedPlanId) {
+      return workspaceFilteredRacks;
+    }
+    const boundRackIds = new Set<string>();
+    for (const item of activeSpatialLayout.items) {
+      if (item.item_type !== 'rack') continue;
+      const rid = String(item.rack_id || '').trim();
+      if (rid) boundRackIds.add(rid);
+    }
+    const planLocId = activeSpatialLayout.plan.location_id || '';
+    const planDescendantIds = planLocId ? getDescendantIds(locations, planLocId) : null;
+    const seen = new Set<string>();
+    const scoped: typeof racks = [];
+    const push = (r: (typeof racks)[number]) => {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        scoped.push(r);
+      }
+    };
+    if (planDescendantIds && planDescendantIds.size > 0) {
+      for (const r of racks) {
+        if ((r.location_id && planDescendantIds.has(r.location_id)) || boundRackIds.has(r.id)) {
+          push(r);
+        }
+      }
+    } else {
+      for (const r of workspaceFilteredRacks) push(r);
+      for (const r of racks) {
+        if (boundRackIds.has(r.id)) push(r);
+      }
+    }
+    return scoped;
+  }, [activeSpatialLayout, locations, racks, selectedPlanId, workspaceFilteredRacks]);
 
   const rackTypeById = useMemo(() => {
     const map = new Map<string, RackType>();
@@ -602,8 +818,115 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     if (nextError) setError(nextError);
   }, [summaryError, layoutError]);
 
+  // Sync DCIM URL sub-route props on refresh / back / forward navigation
+  const dcimSubRouteKey = useMemo(
+    () =>
+      JSON.stringify({
+        dcimSection: dcimSection || '',
+        subView: initialSubRoute?.subView || '',
+        buildingId: initialSubRoute?.buildingId || '',
+        roomId: initialSubRoute?.roomId || '',
+        rackId: initialSubRoute?.rackId || '',
+        siteId: initialSubRoute?.siteId || '',
+      }),
+    [
+      dcimSection,
+      initialSubRoute?.subView,
+      initialSubRoute?.buildingId,
+      initialSubRoute?.roomId,
+      initialSubRoute?.rackId,
+      initialSubRoute?.siteId,
+    ],
+  );
+
+  useEffect(() => {
+    if (!dcimSection && !initialSubRoute) return;
+    const nextViewMode = resolveDcimInitialViewMode(dcimSection, initialSubRoute);
+    setViewMode(nextViewMode);
+    if (initialSubRoute?.siteId !== undefined) {
+      setSelectedSiteId(initialSubRoute.siteId);
+      setUnassignedOnlySiteId('');
+    }
+    if (initialSubRoute?.roomId) {
+      selectRoomLocation(initialSubRoute.roomId);
+    } else if (initialSubRoute?.buildingId) {
+      selectRoomLocation(initialSubRoute.buildingId);
+    }
+    if (initialSubRoute?.rackId) {
+      setSelectedRackId(initialSubRoute.rackId);
+    }
+  }, [dcimSubRouteKey, dcimSection, initialSubRoute, selectRoomLocation]);
+
+  // Ensure spatial plan binds once catalog finishes loading for deep-linked room routes
+  useEffect(() => {
+    if (!selectedLocationId || selectedPlanId || spatialPlans.length === 0) return;
+    const matchedPlan = spatialPlans.find(sp => sp.location_id === selectedLocationId);
+    if (matchedPlan) {
+      setSelectedPlanId(matchedPlan.id);
+    }
+  }, [selectedLocationId, selectedPlanId, spatialPlans]);
+
+  const syncDcimRoomUrl = useCallback(
+    (nextMode: RackWorkspaceViewMode, locId?: string) => {
+      if (!onNavigateDcim || dcimSection !== 'rooms') return;
+      const effLocId = locId ?? selectedLocationId;
+      const query = selectedSiteId ? { siteId: selectedSiteId } : undefined;
+      if (nextMode === 'building') {
+        onNavigateDcim(effLocId ? buildDcimBuildingPath(effLocId, query) : buildDcimBuildingsPath(query));
+        return;
+      }
+      if (nextMode === 'room-layout') {
+        onNavigateDcim(effLocId ? buildDcimRoomDetailPath(effLocId, 'layout', query) : buildDcimRoomsPath(query));
+        return;
+      }
+      if (nextMode === 'overview') {
+        onNavigateDcim(effLocId ? buildDcimRoomDetailPath(effLocId, 'scene', query) : buildDcimRoomsPath(query));
+        return;
+      }
+      if (nextMode === 'room-overview') {
+        onNavigateDcim(effLocId ? buildDcimRoomDetailPath(effLocId, 'overview', query) : buildDcimRoomsPath(query));
+      }
+    },
+    [dcimSection, onNavigateDcim, selectedLocationId, selectedSiteId],
+  );
+
+  const jumpToRackPlacement = useCallback((rackId: string, placementId?: string | null) => {
+    if (!rackId) return;
+    pinnedJumpRackIdRef.current = rackId;
+    pendingFocusPlacementRef.current = placementId ? { rackId, placementId } : null;
+    const targetRack = racks.find(r => r.id === rackId);
+    if (targetRack) {
+      if (targetRack.site_id) setSelectedSiteId(targetRack.site_id);
+      setUnassignedOnlySiteId('');
+      if (targetRack.location_id) selectRoomLocation(targetRack.location_id);
+    } else {
+      setSelectedSiteId('');
+      setUnassignedOnlySiteId('');
+      selectRoomLocation('');
+    }
+    setSelectedRackId(rackId);
+    setViewMode(prev => (prev === '3d' ? '3d' : '2d'));
+    if (selectedRackId === rackId && layout?.id === rackId && placementId) {
+      setSelectedDeviceId(placementId);
+      setDrawerVisible(true);
+      pendingFocusPlacementRef.current = null;
+      pinnedJumpRackIdRef.current = null;
+    }
+  }, [layout?.id, racks, selectRoomLocation, selectedRackId]);
+
   useEffect(() => {
     if (summaryLoading) return;
+    if (pinnedJumpRackIdRef.current && selectedRackId === pinnedJumpRackIdRef.current) {
+      return;
+    }
+    // Preserve deep-linked rackId in DCIM single-rack mode even if not in current summary page,
+    // without overriding an explicit user jump to another rack.
+    if (dcimSection === 'racks' && initialSubRoute?.rackId) {
+      if (!selectedRackId) {
+        setSelectedRackId(initialSubRoute.rackId);
+      }
+      return;
+    }
     if (racks.length === 0) {
       if (selectedRackId) {
         setSelectedRackId('');
@@ -614,13 +937,86 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     if (!selectedRackId || !racks.some(r => r.id === selectedRackId)) {
       setSelectedRackId(racks[0].id);
     }
-  }, [loadLayout, racks, selectedRackId, summaryLoading]);
+  }, [dcimSection, initialSubRoute?.rackId, loadLayout, racks, selectedRackId, summaryLoading]);
 
   useEffect(() => {
     setSelectedDeviceId(null);
     setDrawerVisible(false);
     setDrawerAssetDetail(null);
+    setDrawerStackMembers([]);
+    setShowRelocatePanel(false);
+    setRelocateError('');
   }, [selectedRackId]);
+
+  useEffect(() => {
+    const pending = pendingFocusPlacementRef.current;
+    if (!pending || !layout || layout.id !== pending.rackId) return;
+    const targetId = pending.placementId;
+    pendingFocusPlacementRef.current = null;
+    pinnedJumpRackIdRef.current = null;
+    if (targetId && layout.devices.some(d => d.id === targetId)) {
+      setSelectedDeviceId(targetId);
+      setDrawerVisible(true);
+    }
+  }, [layout]);
+
+  // Global placement search (/api/racks/placements/search) across all racks & stack members
+  useEffect(() => {
+    const q = placementSearchQuery.trim();
+    if (!q) {
+      placementSearchAbortRef.current?.abort();
+      setPlacementSearchResults([]);
+      setPlacementSearchLoading(false);
+      return;
+    }
+    setPlacementSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      placementSearchAbortRef.current?.abort();
+      const controller = new AbortController();
+      placementSearchAbortRef.current = controller;
+      const params = new URLSearchParams({ q });
+      if (selectedSiteId) params.set('site_id', selectedSiteId);
+      fetch(`${API}/racks/placements/search?${params.toString()}`, {
+        headers: authHeaders(),
+        signal: controller.signal,
+      })
+        .then(async res => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.json();
+        })
+        .then(payload => {
+          if (controller.signal.aborted) return;
+          const rawList = Array.isArray(payload)
+            ? payload
+            : Array.isArray(payload?.data)
+              ? payload.data
+              : Array.isArray(payload?.items)
+                ? payload.items
+                : [];
+          setPlacementSearchResults(rawList as RackPlacementSearchHit[]);
+        })
+        .catch(err => {
+          if (controller.signal.aborted || err?.name === 'AbortError') return;
+          setPlacementSearchResults([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setPlacementSearchLoading(false);
+        });
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [placementSearchQuery, selectedSiteId]);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (placementSearchBoxRef.current && !placementSearchBoxRef.current.contains(e.target as Node)) {
+        setPlacementSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   useEffect(() => {
     if (!showDeviceModal) return;
@@ -702,21 +1098,40 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     if (!drawerVisible || !selectedDeviceId || !layout) {
       setDrawerAssetDetail(null);
       setDrawerAssetLoading(false);
+      setDrawerStackMembers([]);
+      setDrawerStackMembersLoading(false);
+      setShowRelocatePanel(false);
+      setRelocateError('');
       return;
     }
     const device = layout.devices.find(d => d.id === selectedDeviceId);
+    setShowRelocatePanel(false);
+    setRelocateError('');
+    if (device) {
+      setRelocateForm({
+        rack_id: device.rack_id || selectedRackId || '',
+        start_u: device.start_u ?? 1,
+        position: device.position || 'front',
+      });
+    }
     if (!device?.asset_id) {
       setDrawerAssetDetail(null);
       setDrawerAssetLoading(false);
+      setDrawerStackMembers([]);
+      setDrawerStackMembersLoading(false);
       return;
     }
     let cancelled = false;
     setDrawerAssetLoading(true);
+    setDrawerStackMembersLoading(true);
     (async () => {
       try {
-        const res = await fetch(`${API}/assets/${device.asset_id}`, { headers: authHeaders() });
-        if (!res.ok) throw new Error('asset fetch failed');
-        const row = await res.json();
+        const [assetRes, membersRes] = await Promise.all([
+          fetch(`${API}/assets/${encodeURIComponent(device.asset_id)}`, { headers: authHeaders() }),
+          fetch(`${API}/assets/${encodeURIComponent(device.asset_id)}/stack-members`, { headers: authHeaders() }).catch(() => null),
+        ]);
+        if (!assetRes.ok) throw new Error('asset fetch failed');
+        const row = await assetRes.json();
         const normalized = normalizeAssetApiRow(row as Record<string, unknown>);
         if (!normalized.site_name) {
           const matchedSite = normalized.site_id
@@ -731,10 +1146,32 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           }
         }
         if (!cancelled) setDrawerAssetDetail(normalized);
+
+        if (membersRes && membersRes.ok) {
+          const mJson = await membersRes.json().catch(() => ({}));
+          const mItems: StackMemberItem[] = Array.isArray(mJson)
+            ? mJson
+            : Array.isArray(mJson?.items)
+              ? mJson.items
+              : Array.isArray(mJson?.data?.items)
+                ? mJson.data.items
+                : Array.isArray(mJson?.data)
+                  ? mJson.data
+                  : [];
+          if (!cancelled) setDrawerStackMembers(mItems);
+        } else if (!cancelled) {
+          setDrawerStackMembers([]);
+        }
       } catch {
-        if (!cancelled) setDrawerAssetDetail(null);
+        if (!cancelled) {
+          setDrawerAssetDetail(null);
+          setDrawerStackMembers([]);
+        }
       } finally {
-        if (!cancelled) setDrawerAssetLoading(false);
+        if (!cancelled) {
+          setDrawerAssetLoading(false);
+          setDrawerStackMembersLoading(false);
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -752,70 +1189,166 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   const COL_MAP: Record<string, string> = {
     '机柜名称*': 'name',
-    '站点': 'site_id',
-    '数据中心': 'site_id',
-    '楼层': 'floor',
-    '机房': 'room',
-    '列': 'row',
-    '总U位': 'total_u',
-    '最大功率(W)': 'power_capacity_watts',
-    '最大功率': 'power_capacity_watts',
-    '散热区域': 'cooling_zone',
-    '备注': 'remarks',
+    '机柜名称': 'name',
     'Name*': 'name',
     'Name': 'name',
-    '机柜名称': 'name',
     '机柜类型': 'rack_type_name',
-    '宽度(mm)': 'width_mm',
-    '深度(mm)': 'depth_mm',
-    '最大承重(kg)': 'max_weight_kg',
-    '允许正反面': 'allow_front_rear_mount',
     'Rack Type': 'rack_type_name',
     'Rack Type Name': 'rack_type_name',
     'rack_type': 'rack_type_name',
     'rack_type_name': 'rack_type_name',
+    '站点': 'site_id',
+    '数据中心': 'site_id',
     'Site': 'site_id',
     'Datacenter': 'site_id',
+    '所属楼栋': 'building',
+    '楼栋': 'building',
+    '楼宇/车间': 'building',
+    'Building': 'building',
+    '所属楼层': 'floor',
+    '楼层': 'floor',
     'Floor': 'floor',
+    '所属机房/空间': 'room',
+    '所属机房': 'room',
+    '机房/空间': 'room',
+    '空间': 'room',
+    '机房': 'room',
+    'Room/Space': 'room',
+    'Location/Room': 'room',
+    'Location': 'room',
     'Room': 'room',
+    '列': 'row',
     'Row': 'row',
+    '安装方式': 'mount_form',
+    'Mount Form': 'mount_form',
+    'mount_form': 'mount_form',
+    '防护等级': 'ip_rating',
+    'IP Rating': 'ip_rating',
+    'ip_rating': 'ip_rating',
+    '总U位': 'total_u',
     'Total U': 'total_u',
+    '宽度(mm)': 'width_mm',
     'Width(mm)': 'width_mm',
     'Width MM': 'width_mm',
+    '深度(mm)': 'depth_mm',
     'Depth(mm)': 'depth_mm',
     'Depth MM': 'depth_mm',
+    '最大承重(kg)': 'max_weight_kg',
     'Max Weight(kg)': 'max_weight_kg',
     'Max Weight KG': 'max_weight_kg',
+    '最大功率(W)': 'power_capacity_watts',
+    '最大功率': 'power_capacity_watts',
     'Max Power(W)': 'power_capacity_watts',
     'Max Power': 'power_capacity_watts',
+    '允许正反面': 'allow_front_rear_mount',
     'Allow Front/Rear': 'allow_front_rear_mount',
+    '散热区域': 'cooling_zone',
     'Cooling Zone': 'cooling_zone',
+    '备注': 'remarks',
     'Notes': 'remarks',
     'Description': 'remarks',
-    'Remarks': 'remarks'
+    'Remarks': 'remarks',
+  };
+
+  const normalizeMountFormImport = (rawVal: string): { value?: 'floor_standing' | 'wall_mount' | 'pillar_mount' | 'outdoor_cabinet'; invalid?: boolean } => {
+    const v = String(rawVal || '').trim().toLowerCase();
+    if (!v) return {};
+    if (['floor_standing', 'floor', '落地', '落地式', '落地机柜', '标准落地'].includes(v)) return { value: 'floor_standing' };
+    if (['wall_mount', 'wall', '壁挂', '壁挂式', '挂墙', '墙挂'].includes(v)) return { value: 'wall_mount' };
+    if (['pillar_mount', 'pillar', 'pole', '抱杆', '抱杆式', '立柱', '抱柱'].includes(v)) return { value: 'pillar_mount' };
+    if (['outdoor_cabinet', 'outdoor', '户外', '户外柜', '室外', '室外柜'].includes(v)) return { value: 'outdoor_cabinet' };
+    return { invalid: true };
   };
 
   const handleDownloadTemplate = async () => {
     const XLSX = await import('xlsx');
     const wb = XLSX.utils.book_new();
-    const headers = zh
-      ? ['机柜名称*', '站点', '机房', '列', '总U位', '最大功率(W)', '散热区域', '备注']
-      : ['Name*', 'Site', 'Floor', 'Room', 'Row', 'Total U', 'Max Power(W)', 'Cooling Zone', 'Notes'];
-    const example = zh
-      ? ['A-01', '北京第一数据中心', '302机房', 'A列', 42, 6000, '冷通道A区', '测试机柜']
-      : ['A-01', 'Beijing DC 1', '3F', 'Room 302', 'Row A', 42, 6000, 'Zone A', 'Test rack'];
-    void headers;
-    void example;
-    const templateHeaders = zh
-      ? ['机柜名称*', '机柜类型', '站点', '机房', '列', '总U位', '宽度(mm)', '深度(mm)', '最大承重(kg)', '最大功率(W)', '允许正反面', '散热区域', '备注']
-      : ['Name*', 'Rack Type', 'Site', 'Floor', 'Room', 'Row', 'Total U', 'Width(mm)', 'Depth(mm)', 'Max Weight(kg)', 'Max Power(W)', 'Allow Front/Rear', 'Cooling Zone', 'Notes'];
-    const templateExample = zh
-      ? ['A-01', '48U Network Cabinet', '北京第一数据中心', '302机房', 'A列', 48, 600, 1000, 1200, 12000, '是', '冷通道A区', '核心网络机柜']
-      : ['A-01', '48U Network Cabinet', 'Beijing DC 1', '3F', 'Room 302', 'Row A', 48, 600, 1000, 1200, 'yes', 'Zone A', 'Core network rack'];
+    const roomLocations = locations.filter(
+      loc => loc.location_type !== 'building' && loc.location_type !== 'campus' && loc.location_type !== 'floor',
+    );
+    const sampleRoom =
+      roomLocations.find(loc => {
+        const parent = loc.parent_id ? locationById.get(loc.parent_id) : undefined;
+        return parent?.location_type === 'floor' && Boolean(parent.parent_id);
+      }) || roomLocations[0];
+    const sampleFloor =
+      (sampleRoom?.parent_id ? locationById.get(sampleRoom.parent_id) : undefined) ||
+      locations.find(loc => loc.location_type === 'floor');
+    const sampleBuilding =
+      (sampleFloor?.parent_id ? locationById.get(sampleFloor.parent_id) : undefined) ||
+      locations.find(loc => loc.location_type === 'building');
+    const defaultSite =
+      (sampleRoom ? siteById.get(sampleRoom.site_id) : undefined) ||
+      (sampleBuilding ? siteById.get(sampleBuilding.site_id) : undefined) ||
+      siteOptions[0];
+    const defaultSiteLabel = defaultSite?.site_name || defaultSite?.site_code || (zh ? 'WH-DC-01' : 'DC-01');
+    const defaultBuildingLabel = sampleBuilding?.name || (zh ? '1号数据中心' : 'Building A');
+    const defaultFloorLabel = sampleFloor?.name || (zh ? '1楼' : '1F');
+    const defaultRoomLabel = sampleRoom?.name || (zh ? 'A1核心机房' : 'Hall A1');
+    const defaultRackTypeName = rackTypes[0]?.name || '48U Network Cabinet';
 
-    const ws = XLSX.utils.aoa_to_sheet([templateHeaders, templateExample]);
-    ws['!cols'] = templateHeaders.map(() => ({ wch: 15 }));
+    const templateHeaders = zh
+      ? [
+          '机柜名称*', '机柜类型', '站点', '所属楼栋', '所属楼层', '所属机房/空间', '列',
+          '安装方式', '防护等级', '总U位', '宽度(mm)', '深度(mm)',
+          '最大承重(kg)', '最大功率(W)', '允许正反面', '散热区域', '备注',
+        ]
+      : [
+          'Name*', 'Rack Type', 'Site', 'Building', 'Floor', 'Room/Space', 'Row',
+          'Mount Form', 'IP Rating', 'Total U', 'Width(mm)', 'Depth(mm)',
+          'Max Weight(kg)', 'Max Power(W)', 'Allow Front/Rear', 'Cooling Zone', 'Notes',
+        ];
+    const templateExamples = zh
+      ? [
+          ['A-01', defaultRackTypeName, defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, 'A列', '落地', 'IP20', 48, 600, 1000, 1200, 12000, '是', '冷通道A区', '核心网络机柜'],
+          ['WS-P01', '', defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, '产线东侧', '抱杆', 'IP65', 12, 600, 600, 120, 1500, '否', '车间区域', '防尘防水抱杆柜'],
+        ]
+      : [
+          ['A-01', defaultRackTypeName, defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, 'Row A', 'floor_standing', 'IP20', 48, 600, 1000, 1200, 12000, 'yes', 'Zone A', 'Core network rack'],
+          ['WS-P01', '', defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, 'East Line', 'pillar_mount', 'IP65', 12, 600, 600, 120, 1500, 'no', 'Workshop', 'IP65 pole cabinet'],
+        ];
+
+    const ws = XLSX.utils.aoa_to_sheet([templateHeaders, ...templateExamples]);
+    ws['!cols'] = templateHeaders.map((h) => ({ wch: Math.max(14, h.length + 4) }));
     XLSX.utils.book_append_sheet(wb, ws, zh ? '机柜模板' : 'Rack Template');
+
+    const liveRoomPaths = roomLocations.slice(0, 25).map((loc) => {
+      const siteLabel = siteById.get(loc.site_id)?.site_name || siteById.get(loc.site_id)?.site_code || loc.site_id;
+      return `${siteLabel} / ${formatLocationHierarchyPath(loc)}`;
+    });
+
+    // Second sheet: live reference dictionary (sites, buildings/floors/rooms hierarchy, rack types, mount forms)
+    const guideRows: Array<Array<string | number>> = zh
+      ? [
+          ['字段', '说明 / 可选值'],
+          ['机柜名称*', '必填，同一站点下唯一'],
+          ['层级归属规则', '严格遵循「站点 → 所属楼栋 → 所属楼层 → 所属机房/空间 → 机柜」四级物理层级，楼栋/楼层不可直接作为机柜所属机房'],
+          ['站点', `填写站点名称或编码（当前系统站点：${siteOptions.map(s => s.site_name || s.site_code || s.id).join('、') || '无'}）`],
+          ['所属楼栋', `填写该站点下已建楼栋名称（当前楼栋：${locations.filter(l => l.location_type === 'building').map(l => l.name).slice(0, 20).join('、') || '无'}）`],
+          ['所属楼层', `填写该楼栋下已建楼层名称（当前楼层：${locations.filter(l => l.location_type === 'floor').map(l => formatLocationHierarchyPath(l)).slice(0, 20).join('、') || '无'}）`],
+          ['所属机房/空间', `填写已建机房/设备间名称（也可写完整路径），不可填楼栋或楼层。当前可用机房路径：${liveRoomPaths.join('；') || '无'}`],
+          ['安装方式', '可选：落地 (floor_standing)、壁挂 (wall_mount)、抱杆 (pillar_mount)、户外柜 (outdoor_cabinet)，留空默认落地'],
+          ['防护等级', '可选，例如 IP20 / IP55 / IP65（车间壁挂/抱杆柜建议填写）'],
+          ['机柜类型', `可选，须匹配字典名称（当前可用：${rackTypes.map(t => t.name).join('、') || '无'}）`],
+          ['允许正反面', '填写 是 / 否（yes / no），默认 是'],
+        ]
+      : [
+          ['Field', 'Description / Allowed Values'],
+          ['Name*', 'Required, unique within the same site'],
+          ['Hierarchy Rule', 'Follows Site -> Building -> Floor -> Room/Space -> Rack. Buildings and floors cannot be assigned directly as a rack room.'],
+          ['Site', `Site name or code (available: ${siteOptions.map(s => s.site_name || s.site_code || s.id).join(', ') || 'none'})`],
+          ['Building', `Existing building under the site (available: ${locations.filter(l => l.location_type === 'building').map(l => l.name).slice(0, 20).join(', ') || 'none'})`],
+          ['Floor', `Existing floor under the building (available: ${locations.filter(l => l.location_type === 'floor').map(l => formatLocationHierarchyPath(l)).slice(0, 20).join(', ') || 'none'})`],
+          ['Room/Space', `Existing room/space name or full path (cannot be a building or floor). Available: ${liveRoomPaths.join('; ') || 'none'}`],
+          ['Mount Form', 'floor_standing | wall_mount | pillar_mount | outdoor_cabinet (default: floor_standing)'],
+          ['IP Rating', 'Optional, e.g. IP20 / IP55 / IP65'],
+          ['Rack Type', `Optional catalog match (available: ${rackTypes.map(t => t.name).join(', ') || 'none'})`],
+          ['Allow Front/Rear', 'yes / no (default: yes)'],
+        ];
+    const guideWs = XLSX.utils.aoa_to_sheet(guideRows);
+    guideWs['!cols'] = [{ wch: 18 }, { wch: 92 }];
+    XLSX.utils.book_append_sheet(wb, guideWs, zh ? '填写说明' : 'Field Guide');
+
     XLSX.writeFile(wb, zh ? '机柜导入模板.xlsx' : 'rack_import_template.xlsx');
   };
 
@@ -834,6 +1367,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         const raw = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { defval: '' });
 
         const parsedRows: Array<{ excelRow: number; obj: any }> = [];
+        const mountFormErrors: string[] = [];
         for (let idx = 0; idx < raw.length; idx += 1) {
           const row = raw[idx];
           const obj: any = {};
@@ -842,11 +1376,26 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
             if (key) {
               let mappedVal: any = String(val).trim();
               if (key === 'total_u') {
-                mappedVal = parseInt(mappedVal) || 42;
+                mappedVal = parseInt(mappedVal, 10) || 0;
               } else if (key === 'power_capacity_watts' || key === 'width_mm' || key === 'depth_mm' || key === 'max_weight_kg') {
-                mappedVal = parseInt(mappedVal) || 0;
+                mappedVal = parseInt(mappedVal, 10) || 0;
               } else if (key === 'allow_front_rear_mount') {
+                if (!mappedVal) continue;
                 mappedVal = !['false', '0', 'no', '否', '不允许'].includes(String(mappedVal).trim().toLowerCase());
+              } else if (key === 'mount_form') {
+                const norm = normalizeMountFormImport(mappedVal);
+                if (norm.invalid) {
+                  mountFormErrors.push(
+                    zh
+                      ? `第 ${idx + 2} 行安装方式“${mappedVal}”无效（仅支持 落地 / 壁挂 / 抱杆 / 户外柜）`
+                      : `Row ${idx + 2} invalid mount form "${mappedVal}" (allowed: floor_standing / wall_mount / pillar_mount / outdoor_cabinet)`,
+                  );
+                  continue;
+                }
+                if (!norm.value) continue;
+                mappedVal = norm.value;
+              } else if (key === 'ip_rating') {
+                mappedVal = String(mappedVal).trim().toUpperCase();
               }
               obj[key] = mappedVal;
             }
@@ -854,6 +1403,15 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           if (obj.name) {
             parsedRows.push({ excelRow: idx + 2, obj });
           }
+        }
+
+        if (mountFormErrors.length > 0) {
+          setError(
+            zh
+              ? `导入已中止：${mountFormErrors.join('；')}`
+              : `Import aborted: ${mountFormErrors.join('; ')}`,
+          );
+          return;
         }
 
         if (!parsedRows.length) {
@@ -893,7 +1451,52 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           return;
         }
 
+        const locationErrors: string[] = [];
         for (const { excelRow, obj } of parsedRows) {
+          // Resolve human site name / site_code -> canonical site_id
+          if (obj.site_id) {
+            const needle = String(obj.site_id).trim().toLowerCase();
+            const matchedSite = siteOptions.find(
+              (s) =>
+                s.id.toLowerCase() === needle ||
+                (s.site_code || '').trim().toLowerCase() === needle ||
+                (s.site_name || '').trim().toLowerCase() === needle,
+            );
+            if (matchedSite) {
+              obj.site_id = matchedSite.id;
+            } else {
+              obj.datacenter = obj.site_id;
+            }
+          }
+
+          // Resolve Site -> Building -> Floor -> Room/Space with strict hierarchy matching
+          const locResolution = resolveImportRackLocation({
+            excelRow,
+            siteId: obj.site_id,
+            buildingName: obj.building,
+            floorName: obj.floor,
+            roomName: obj.room,
+            locations,
+            zh,
+          });
+          if (!locResolution.valid && locResolution.error) {
+            locationErrors.push(locResolution.error);
+            continue;
+          }
+          if (locResolution.locationId) {
+            obj.location_id = locResolution.locationId;
+          }
+          if (locResolution.roomName !== undefined) {
+            obj.room = locResolution.roomName;
+          }
+          if (locResolution.floorName !== undefined) {
+            obj.floor = locResolution.floorName;
+          }
+          if (!obj.site_id && locResolution.siteId) {
+            obj.site_id = locResolution.siteId;
+          }
+          delete obj.building;
+
           const rackType = validation.matchedByExcelRow.get(excelRow);
           if (rackType) {
             obj.rack_type_id = rackType.id;
@@ -911,7 +1514,17 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           if (!obj.power_capacity_watts) obj.power_capacity_watts = 0;
           if (!obj.width_mm) obj.width_mm = 600;
           if (!obj.depth_mm) obj.depth_mm = 1000;
+          if (!obj.mount_form) obj.mount_form = 'floor_standing';
           mapped.push(obj);
+        }
+
+        if (locationErrors.length > 0) {
+          setError(
+            zh
+              ? `导入已中止，请修正空间层级后重试：${locationErrors.join('；')}`
+              : `Import aborted due to invalid spatial hierarchy: ${locationErrors.join('; ')}`,
+          );
+          return;
         }
 
         const r = await fetch(`${API}/racks/batch`, {
@@ -927,8 +1540,12 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           refresh();
           alert(zh ? `导入完成：成功导入 ${mapped.length} 个机柜` : `Import done: ${mapped.length} racks successfully imported`);
         } else {
-          const errData = await r.json();
-          setError(zh ? `导入失败: ${errData.detail || ''}` : `Import failed: ${errData.detail || ''}`);
+          const errData = await r.json().catch(() => ({}));
+          const detailMsg =
+            typeof errData?.detail === 'string'
+              ? errData.detail
+              : errData?.detail?.message || JSON.stringify(errData?.detail || '');
+          setError(zh ? `导入失败: ${detailMsg}` : `Import failed: ${detailMsg}`);
         }
       } catch (err: any) {
         setError(zh ? `文件解析失败: ${err.message}` : `Failed to parse file: ${err.message}`);
@@ -940,26 +1557,62 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   /* -- Rack CRUD -- */
 
-  const openNewRoomModal = (presetSiteId?: string | React.MouseEvent, presetParentId?: string) => {
+  const inferDefaultChildLocationType = (parentLoc?: SpatialLocationOption | null): string => {
+    if (!parentLoc) return 'building';
+    if (parentLoc.location_type === 'campus') return 'building';
+    if (parentLoc.location_type === 'building') return 'floor';
+    if (parentLoc.location_type === 'floor') return 'server_room';
+    return 'server_room';
+  };
+
+  const formatLocationHierarchyPath = (loc: SpatialLocationOption): string => {
+    const parts: string[] = [loc.name];
+    const visited = new Set<string>([loc.id]);
+    let currParentId = loc.parent_id;
+    while (currParentId && !visited.has(currParentId)) {
+      visited.add(currParentId);
+      const parent = locationById.get(currParentId);
+      if (!parent) break;
+      parts.unshift(parent.name);
+      currParentId = parent.parent_id;
+    }
+    return parts.join(' / ');
+  };
+
+  const openNewRoomModal = (
+    presetSiteId?: string | React.MouseEvent,
+    presetParentId?: string,
+    presetLocationType?: string,
+  ) => {
     const resolvedSiteId =
       typeof presetSiteId === 'string' && presetSiteId
         ? presetSiteId
         : (selectedSiteId || siteOptions[0]?.id || '');
-    const resolvedParentId =
-      typeof presetParentId === 'string' && presetParentId
-        ? presetParentId
-        : (selectedLocationId && (!resolvedSiteId || locationById.get(selectedLocationId)?.site_id === resolvedSiteId)
-          ? selectedLocationId
-          : '');
+    const hasExplicitParent = typeof presetParentId === 'string';
+    const resolvedParentId = hasExplicitParent
+      ? presetParentId
+      : (selectedLocationId && (!resolvedSiteId || locationById.get(selectedLocationId)?.site_id === resolvedSiteId)
+        ? selectedLocationId
+        : '');
+    const parentLoc = resolvedParentId ? locationById.get(resolvedParentId) : null;
+    const resolvedType = presetLocationType || inferDefaultChildLocationType(parentLoc);
+    const rule = getLocationHierarchyRule(resolvedType);
+    const eligibleParents = getEligibleParentLocations(locations, resolvedSiteId, resolvedType);
+    let effectiveParentId = '';
+    if (resolvedParentId && eligibleParents.some(p => p.id === resolvedParentId)) {
+      effectiveParentId = resolvedParentId;
+    } else if (rule.requireParent && eligibleParents.length > 0) {
+      effectiveParentId = eligibleParents[0].id;
+    }
     setEditingLocation(null);
     setRoomForm({
       site_id: resolvedSiteId,
-      parent_id: resolvedParentId,
-      location_type: 'server_room',
-      plan_kind: 'room',
+      parent_id: effectiveParentId,
+      location_type: resolvedType,
+      plan_kind: rule.planKind,
       name: '',
-      width_m: 16,
-      depth_m: 12,
+      width_m: resolvedType === 'building' ? 40 : 16,
+      depth_m: resolvedType === 'building' ? 30 : 12,
     });
     setRoomFormError('');
     setShowRoomModal(true);
@@ -1021,6 +1674,20 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       setRoomFormError(zh ? '请选择站点并输入机房/空间名称' : 'Select site and enter room/space name');
       return;
     }
+    const hierarchyCheck = validateLocationHierarchy({
+      locationType: roomForm.location_type,
+      parentId: roomForm.parent_id,
+      siteId,
+      locations,
+      isEditing: Boolean(editingLocation),
+      disallowedIds: editingDisallowedParentIds,
+      zh,
+    });
+    if (!hierarchyCheck.valid) {
+      setRoomFormError(hierarchyCheck.error);
+      return;
+    }
+    const canonicalPlanKind = getLocationHierarchyRule(roomForm.location_type).planKind;
     setRoomSaving(true);
     setRoomFormError('');
     try {
@@ -1056,7 +1723,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
           name: cleanName,
           parent_id: roomForm.parent_id || null,
           initial_plan: {
-            plan_kind: roomForm.plan_kind,
+            plan_kind: canonicalPlanKind,
             name: cleanName,
             width_m: Number(roomForm.width_m) || 16,
             depth_m: Number(roomForm.depth_m) || 12,
@@ -1077,6 +1744,48 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       setRoomFormError(e?.message || String(e));
     } finally {
       setRoomSaving(false);
+    }
+  };
+
+  const confirmRelocationAction = async () => {
+    if (!pendingRelocation || relocating) return;
+    const { source, evaluation } = pendingRelocation;
+    setRelocating(true);
+    setRelocationError('');
+    try {
+      if (source.kind === 'rack') {
+        await apiRequest(`${API}/racks/${encodeURIComponent(source.id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            site_id: evaluation.targetSiteId,
+            location_id: evaluation.targetParentId,
+          }),
+        });
+        setSelectedSiteId(evaluation.targetSiteId);
+        setUnassignedOnlySiteId('');
+        if (evaluation.targetParentId) {
+          selectRoomLocation(evaluation.targetParentId);
+        }
+      } else {
+        const currentLoc = locationById.get(source.id);
+        await apiRequest(`${API}/locations/${encodeURIComponent(source.id)}/move`, {
+          method: 'POST',
+          body: JSON.stringify({
+            new_parent_id: evaluation.targetParentId,
+            new_site_id: evaluation.targetSiteId,
+            ...(currentLoc?.revision != null ? { expected_revision: currentLoc.revision } : {}),
+          }),
+        });
+        setSelectedSiteId(evaluation.targetSiteId);
+        setUnassignedOnlySiteId('');
+        selectRoomLocation(source.id);
+      }
+      setPendingRelocation(null);
+      await Promise.all([loadSpatialCatalog(), reloadSummaries(), loadStats()]);
+    } catch (e: any) {
+      setRelocationError(e?.message || String(e));
+    } finally {
+      setRelocating(false);
     }
   };
 
@@ -1203,22 +1912,50 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   /* -- Device Install -- */
 
+  const resetInstallMemberState = () => {
+    assetMembersReqSeqRef.current += 1;
+    setAssetStackMembers([]);
+    setAssetStackMembersLoading(false);
+    setAssetStackMembersError('');
+    setShowAddMemberForm(false);
+    setAddMemberSaving(false);
+    setAddMemberError('');
+  };
+
   const closeInstallModal = () => {
+    presetInstallStartURef.current = null;
+    resetInstallMemberState();
     setFormError('');
     setShowDeviceModal(false);
   };
 
   const openInstallDevice = () => {
+    presetInstallStartURef.current = null;
+    resetInstallMemberState();
     setSelectedAsset(null);
     setAssetSearch('');
     setAssetTotal(0);
     setAssetPage(1);
-    setDeviceForm({ name: '', device_type_id: '', start_u: 1, mount_kind: 'u_mount', position: 'front', location_note: '', status: 'active', serial_number: '', asset_id: '' });
+    setDeviceForm({
+      name: '',
+      device_type_id: '',
+      start_u: 1,
+      mount_kind: 'u_mount',
+      position: 'front',
+      location_note: '',
+      status: 'active',
+      serial_number: '',
+      asset_id: '',
+      stack_member_id: '',
+      height_u: null,
+    });
     setFormError('');
     setShowDeviceModal(true);
   };
 
   const openInstallDeviceAtU = (uNumber: number) => {
+    presetInstallStartURef.current = uNumber;
+    resetInstallMemberState();
     setSelectedAsset(null);
     setAssetSearch('');
     setAssetTotal(0);
@@ -1228,11 +1965,13 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       device_type_id: '',
       start_u: uNumber,
       mount_kind: 'u_mount',
-      position: viewSide,
+      position: viewSide === 'rear' ? 'rear' : 'front',
       location_note: '',
       status: 'active',
       serial_number: '',
-      asset_id: ''
+      asset_id: '',
+      stack_member_id: '',
+      height_u: null,
     });
     setFormError('');
     setShowDeviceModal(true);
@@ -1266,8 +2005,75 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     return findFirstFreeStartU(layout.total_u, uH, sideDevices, layout.placement_strategy) ?? 1;
   };
 
+  const fetchAssetStackMembers = useCallback(async (assetId: string): Promise<StackMemberItem[]> => {
+    const seq = ++assetMembersReqSeqRef.current;
+    setAssetStackMembersLoading(true);
+    setAssetStackMembersError('');
+    try {
+      const res = await fetch(`${API}/assets/${encodeURIComponent(assetId)}/stack-members`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.detail?.message || errJson?.detail || `HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      if (seq !== assetMembersReqSeqRef.current) return [];
+      const items: StackMemberItem[] = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.items)
+          ? json.items
+          : Array.isArray(json?.data?.items)
+            ? json.data.items
+            : Array.isArray(json?.data)
+              ? json.data
+              : [];
+      setAssetStackMembers(items);
+      return items;
+    } catch (e: any) {
+      if (seq !== assetMembersReqSeqRef.current) return [];
+      setAssetStackMembers([]);
+      setAssetStackMembersError(e?.message || (zh ? '获取堆叠物理成员失败' : 'Failed to load stack members'));
+      return [];
+    } finally {
+      if (seq === assetMembersReqSeqRef.current) {
+        setAssetStackMembersLoading(false);
+      }
+    }
+  }, [zh]);
+
+  const handleSelectStackMember = (member: StackMemberItem, assetOverride?: Asset | null) => {
+    const targetAsset = assetOverride ?? selectedAsset;
+    const isPlaced = Boolean(member.is_placed || member.placement_id || member.rack_id);
+    if (isPlaced) return;
+    const baseName = targetAsset?.hostname || targetAsset?.asset_tag || deviceForm.name || 'Device';
+    const memberHeight = member.u_height != null && member.u_height > 0 ? member.u_height : null;
+    setFormError('');
+    setDeviceForm(prev => {
+      const nextMatchedId =
+        member.model && targetAsset
+          ? matchDeviceTypeId(
+              { vendor: targetAsset.vendor, model: member.model, u_height: memberHeight ?? targetAsset.u_height },
+              deviceTypes,
+            ) || prev.device_type_id
+          : prev.device_type_id;
+      return {
+        ...prev,
+        stack_member_id: member.id,
+        name: `${baseName} / Member ${member.member_number}`,
+        serial_number: member.serial_number || targetAsset?.serial_number || prev.serial_number,
+        device_type_id: nextMatchedId,
+        height_u: memberHeight,
+      };
+    });
+  };
+
   const handleAssetSelect = (asset: Asset) => {
     setSelectedAsset(asset);
+    setFormError('');
+    setShowAddMemberForm(false);
+    setAddMemberError('');
+    setAssetStackMembers([]);
     const matchedId = matchDeviceTypeId(asset, deviceTypes);
     const matchedType = matchedId ? deviceTypes.find(dt => dt.id === matchedId) : undefined;
     const mount_kind = asset.rack_mount_kind || matchedType?.default_mount_kind || 'u_mount';
@@ -1275,9 +2081,12 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     const uH = matchedType
       ? (matchedType.u_height ?? 0)
       : (asset.u_height != null && asset.u_height > 0 ? asset.u_height : 0);
+    const presetU = presetInstallStartURef.current;
     const startU =
       mount_kind === 'u_mount'
-        ? (asset.planned_start_u ?? (layout && selectedRackId ? pickStartUForAsset(layout, position, uH, asset) : 1))
+        ? (presetU != null
+          ? presetU
+          : (asset.planned_start_u ?? (layout && selectedRackId ? pickStartUForAsset(layout, position, uH, asset) : 1)))
         : 1;
     setDeviceForm({
       name: asset.hostname || asset.asset_tag || '',
@@ -1289,13 +2098,90 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       status: asset.status === 'in_storage' ? 'offline' : asset.status === 'active' ? 'active' : 'planned',
       serial_number: asset.serial_number || '',
       asset_id: asset.id || '',
+      stack_member_id: '',
+      height_u: asset.u_height != null && asset.u_height > 0 ? asset.u_height : null,
     });
+    setNewMemberForm({
+      member_number: 1,
+      role: 'member',
+      serial_number: '',
+      physical_asset_tag: '',
+      model: asset.model || '',
+      u_height: asset.u_height != null && asset.u_height > 0 ? asset.u_height : 1,
+      notes: '',
+    });
+    void fetchAssetStackMembers(asset.id).then(items => {
+      const nextNum = items.reduce((maxN, m) => Math.max(maxN, m.member_number || 0), 0) + 1;
+      setNewMemberForm(prev => ({ ...prev, member_number: nextNum }));
+    });
+  };
+
+  const handleCreateStackMember = async () => {
+    if (!selectedAsset || addMemberSaving) return;
+    const memberNumber = Math.max(1, parseInt(String(newMemberForm.member_number), 10) || 1);
+    setAddMemberSaving(true);
+    setAddMemberError('');
+    try {
+      const res = await fetch(`${API}/assets/${encodeURIComponent(selectedAsset.id)}/stack-members`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          member_number: memberNumber,
+          role: newMemberForm.role || 'member',
+          serial_number: newMemberForm.serial_number.trim(),
+          physical_asset_tag: newMemberForm.physical_asset_tag.trim(),
+          model: newMemberForm.model.trim() || selectedAsset.model || '',
+          u_height: Math.max(1, parseInt(String(newMemberForm.u_height), 10) || 1),
+          notes: newMemberForm.notes.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          typeof json?.detail === 'string'
+            ? json.detail
+            : json?.detail?.message || json?.message || `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      const created: StackMemberItem | null =
+        json?.item || json?.data || (json?.id ? json : null);
+      const updatedItems = await fetchAssetStackMembers(selectedAsset.id);
+      const nextNum = updatedItems.reduce((maxN, m) => Math.max(maxN, m.member_number || 0), 0) + 1;
+      setNewMemberForm({
+        member_number: nextNum,
+        role: 'member',
+        serial_number: '',
+        physical_asset_tag: '',
+        model: selectedAsset.model || '',
+        u_height: selectedAsset.u_height != null && selectedAsset.u_height > 0 ? selectedAsset.u_height : 1,
+        notes: '',
+      });
+      setShowAddMemberForm(false);
+      const target =
+        (created?.id && updatedItems.find(m => m.id === created.id)) ||
+        updatedItems.find(m => m.member_number === memberNumber && !m.is_placed && !m.placement_id && !m.rack_id);
+      if (target) {
+        handleSelectStackMember(target, selectedAsset);
+      }
+    } catch (e: any) {
+      setAddMemberError(e?.message || (zh ? '新增物理成员失败' : 'Failed to create physical member'));
+    } finally {
+      setAddMemberSaving(false);
+    }
   };
 
   const saveDevice = async () => {
     setFormError('');
     if (!deviceForm.name.trim()) {
       setFormError(zh ? '设备名称不能为空' : 'Device name is required');
+      return;
+    }
+    if (assetStackMembers.length > 0 && !deviceForm.stack_member_id) {
+      setFormError(
+        zh
+          ? '该逻辑设备包含物理堆叠成员，请先在第二步选择要上架的待上架物理成员。'
+          : 'This logical device has physical stack members; select an unplaced member in Step 2 first.',
+      );
       return;
     }
     if (!deviceForm.device_type_id) {
@@ -1307,7 +2193,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       return;
     }
     const dt = deviceTypes.find(x => x.id === deviceForm.device_type_id);
-    const uH = dt?.u_height ?? 0;
+    const uH = deviceForm.height_u != null && deviceForm.height_u > 0 ? deviceForm.height_u : (dt?.u_height ?? 0);
     const isUMount = deviceForm.mount_kind === 'u_mount';
     if (isUMount && uH < 1) {
       setFormError(zh ? '该设备类型未提供有效 U 高度，不能按标准 U 位安装；请先补齐型号尺寸或选择非标准安装方式。' : 'This device type has no valid U height. Add the verified height or choose a non-U mount kind.');
@@ -1356,6 +2242,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         status: deviceForm.status,
         serial_number: deviceForm.serial_number || '',
         asset_id: deviceForm.asset_id || '',
+        ...(deviceForm.stack_member_id ? { stack_member_id: deviceForm.stack_member_id } : {}),
       });
       closeInstallModal();
       invalidateLayout(selectedRackId);
@@ -1365,8 +2252,55 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     } catch (e: any) { setFormError(e.message); }
   };
 
-  const handleRemoveDevice = async (deviceId: string, deviceName: string) => {
-    setConfirmRemoveDevice({ deviceId, deviceName });
+  const handleSaveDeviceRelocation = async (device: RackDevice) => {
+    if (relocateSaving) return;
+    const targetRackId = relocateForm.rack_id || selectedRackId;
+    if (!targetRackId) {
+      setRelocateError(zh ? '请选择目标机柜' : 'Please select a target rack');
+      return;
+    }
+    const isUMount = (device.mount_kind || 'u_mount') === 'u_mount';
+    const nextStartU = Math.max(1, parseInt(String(relocateForm.start_u), 10) || 1);
+    setRelocateSaving(true);
+    setRelocateError('');
+    try {
+      await patchJson(`${API}/rack-placements/${encodeURIComponent(device.id)}`, {
+        rack_id: targetRackId,
+        start_u: isUMount ? nextStartU : null,
+        position: relocateForm.position || device.position || 'front',
+        ...(device.stack_member_id ? { stack_member_id: device.stack_member_id } : {}),
+      });
+      setShowRelocatePanel(false);
+      invalidateLayout(selectedRackId);
+      if (targetRackId !== selectedRackId) {
+        invalidateLayout(targetRackId);
+        reloadSummaries();
+        loadStats();
+        jumpToRackPlacement(targetRackId, device.id);
+      } else {
+        await loadLayout(selectedRackId, true);
+        reloadSummaries();
+        loadStats();
+      }
+    } catch (e: any) {
+      // Preserve original placement on failure and surface backend validation/conflict reason cleanly
+      setRelocateError(e?.message || (zh ? '位置调整失败，原机柜位置已保留' : 'Relocation failed; original placement preserved'));
+    } finally {
+      setRelocateSaving(false);
+    }
+  };
+
+  const handleRemoveDevice = async (
+    deviceId: string,
+    deviceName: string,
+    options?: { isStackMember?: boolean; stackBadge?: string | null },
+  ) => {
+    setConfirmRemoveDevice({
+      deviceId,
+      deviceName,
+      isStackMember: options?.isStackMember,
+      stackBadge: options?.stackBadge,
+    });
   };
 
   const confirmRemoveDeviceAction = async () => {
@@ -1446,10 +2380,12 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
     const minStartU = Math.min(...mounted.map(d => d.start_u ?? 1));
     const midU = (maxEndU + minStartU) / 2;
     const targetY = (layout.total_u - midU) * U_PX * rackScale;
-    container.scrollTo({
-      top: Math.max(0, targetY - container.clientHeight * 0.42),
-      behavior: 'smooth',
-    });
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({
+        top: Math.max(0, targetY - container.clientHeight * 0.42),
+        behavior: 'smooth',
+      });
+    }
   }, [layout, rackScale]);
 
   // Auto-scroll 2D rack to installed equipment when switching racks so bottom-mounted devices are immediately visible
@@ -1677,29 +2613,66 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
   const selectedRack = racks.find(r => r.id === selectedRackId);
 
+  // Sync top PageHero KPI badges with currently selected left-tree scope (Site / Room / Floor)
+  const heroStats = useMemo(() => {
+    const isFilteredScope = Boolean(selectedSiteId || selectedLocationId || unassignedOnlySiteId);
+    if (!isFilteredScope) return stats;
+    const scoped = racks.filter((r) => {
+      if (unassignedOnlySiteId) return r.site_id === unassignedOnlySiteId && !r.location_id;
+      if (selectedLocationDescendantIds) return Boolean(r.location_id && selectedLocationDescendantIds.has(r.location_id));
+      if (selectedSiteId) return r.site_id === selectedSiteId;
+      return true;
+    });
+    const totalRacks = scoped.length;
+    const totalDevices = scoped.reduce((s, r) => s + (r.device_count || 0), 0);
+    const usedU = scoped.reduce((s, r) => s + (r.used_u || 0), 0);
+    const totalU = scoped.reduce((s, r) => s + Math.max(1, r.total_u || 42), 0);
+    const utilization = totalU > 0 ? Number(((usedU / totalU) * 100).toFixed(1)) : 0;
+    const powerUsed = scoped.reduce((s, r) => s + (r.power_used_watts || 0), 0);
+    const powerCap = scoped.reduce((s, r) => s + (r.power_capacity_watts || 0), 0);
+    return {
+      total_racks: totalRacks,
+      total_devices: totalDevices,
+      used_u: usedU,
+      total_u: totalU,
+      utilization,
+      total_power_used_watts: powerUsed,
+      total_power_capacity_watts: powerCap,
+      power_utilization_pct: powerCap > 0 ? Math.round((powerUsed / powerCap) * 100) : 0,
+    };
+  }, [stats, racks, selectedSiteId, selectedLocationId, selectedLocationDescendantIds, unassignedOnlySiteId]);
+
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImport} />
       <PageHero
         compact
         icon={Building2}
-        title={zh ? '机房管理' : 'Room Management'}
-        subtitle={zh ? '物理资源树 · 2D/3D 空间布局 · 单机柜 U 位编排' : 'Infrastructure tree · 2D/3D layout · U-slot mounting'}
+        title={
+          dcimSection === 'racks'
+            ? (zh ? '机柜管理' : 'Rack Management')
+            : (zh ? '机房管理' : 'Room Management')
+        }
+        subtitle={
+          dcimSection === 'racks'
+            ? (zh ? '单机柜 2D 正反面板 · 3D 视图 · U 位上下架编排' : '2D front/rear elevation · Single-rack 3D · U-slot mounting')
+            : (zh ? '物理资源树 · 2D/3D 空间布局 · 单机柜 U 位编排' : 'Infrastructure tree · 2D/3D layout · U-slot mounting')
+        }
         actions={(
           <div className="flex items-center gap-2">
-            {stats && (
+            {heroStats && (
               <div className="hidden items-center gap-1.5 lg:flex">
                 {[
-                  { label: zh ? '机柜' : 'Racks', value: stats.total_racks, color: '#06b6d4', icon: <LayoutGrid size={13} /> },
-                  { label: zh ? '设备' : 'Devices', value: stats.total_devices, color: '#6366f1', icon: <Server size={13} /> },
-                  { label: zh ? 'U位' : 'U', value: `${stats.used_u}/${stats.total_u}`, color: '#10b981', icon: <Layers size={13} /> },
-                  { label: zh ? '利用率' : 'Util', value: `${stats.utilization}%`, color: stats.utilization > 80 ? '#ef4444' : stats.utilization > 60 ? '#f59e0b' : '#10b981', icon: <Eye size={13} /> },
-                  ...(stats.total_power_used_watts != null ? [{
+                  { label: zh ? '机柜' : 'Racks', value: heroStats.total_racks, color: '#06b6d4', icon: <LayoutGrid size={13} /> },
+                  { label: zh ? '设备' : 'Devices', value: heroStats.total_devices, color: '#6366f1', icon: <Server size={13} /> },
+                  { label: zh ? 'U位' : 'U', value: `${heroStats.used_u}/${heroStats.total_u}`, color: '#10b981', icon: <Layers size={13} /> },
+                  { label: zh ? '利用率' : 'Util', value: `${heroStats.utilization}%`, color: heroStats.utilization > 80 ? '#ef4444' : heroStats.utilization > 60 ? '#f59e0b' : '#10b981', icon: <Eye size={13} /> },
+                  ...(heroStats.total_power_used_watts != null ? [{
                     label: zh ? '总功耗' : 'Power',
-                    value: stats.total_power_capacity_watts
-                      ? `${stats.total_power_used_watts}/${stats.total_power_capacity_watts}W`
-                      : `${stats.total_power_used_watts}W`,
-                    color: stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 80 ? '#ef4444' : stats.total_power_capacity_watts && (stats.power_utilization_pct ?? 0) > 60 ? '#f59e0b' : '#10b981',
+                    value: heroStats.total_power_capacity_watts
+                      ? `${heroStats.total_power_used_watts}/${heroStats.total_power_capacity_watts}W`
+                      : `${heroStats.total_power_used_watts}W`,
+                    color: heroStats.total_power_capacity_watts && (heroStats.power_utilization_pct ?? 0) > 80 ? '#ef4444' : heroStats.total_power_capacity_watts && (heroStats.power_utilization_pct ?? 0) > 60 ? '#f59e0b' : '#10b981',
                     icon: <Zap size={13} />,
                   }] : []),
                 ].map((s, i) => (
@@ -1738,9 +2711,10 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 <button
                   type="button"
                   onClick={() => openNewRoomModal()}
+                  title={zh ? '按当前选中层级新增楼栋 / 楼层 / 机房' : 'Add building, floor, or room'}
                   className="inline-flex items-center gap-0.5 rounded-md bg-blue-600/15 px-1.5 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-600/25 dark:text-blue-400"
                 >
-                  <Plus size={11} /> {zh ? '机房' : 'Room'}
+                  <Plus size={11} /> {zh ? '空间' : 'Space'}
                 </button>
                 <button
                   type="button"
@@ -1801,7 +2775,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span>{zh ? '全部资源' : 'All Resources'}</span>
                 <span className="rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-600 dark:text-cyan-400">
-                  {rackTotal} {zh ? '柜' : ''}
+                  {stats?.total_racks ?? rackTotal} {zh ? '柜' : ''}
                 </span>
               </div>
             </button>
@@ -1812,21 +2786,143 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 (row.kind === 'site' && !isRackScope && selectedSiteId === row.siteId && !selectedLocationId && !unassignedOnlySiteId) ||
                 (row.kind === 'unassigned' && !isRackScope && unassignedOnlySiteId === row.siteId) ||
                 (row.kind === 'location' && !isRackScope && selectedLocationId === row.loc?.id) ||
-                (row.kind === 'rack' && isRackScope && selectedRackId === row.rack?.id);
+                (row.kind === 'rack' && (isRackScope || viewMode === 'overview') && selectedRackId === row.rack?.id);
               const isCollapsed = !treeSearch.trim() && collapsedTreeKeys.has(row.key);
+
+              const isDraggable = row.kind === 'location' || row.kind === 'rack';
+              const dropTarget: TreeDropTarget | null =
+                row.kind === 'site' && row.site
+                  ? { kind: 'site', siteId: row.siteId, name: row.site.site_name || row.site.site_code || row.siteId }
+                  : row.kind === 'location' && row.loc
+                    ? { kind: 'location', siteId: row.siteId, locationId: row.loc.id, locationType: row.loc.location_type, name: row.loc.name }
+                    : null;
+              const dropEval =
+                treeDragSource && dropTarget
+                  ? evaluateTreeDropTarget(treeDragSource, dropTarget, locations)
+                  : null;
+              const isDropHover = treeDropHoverKey === row.key && Boolean(dropEval);
+              const isValidDropHover = isDropHover && Boolean(dropEval?.allowed);
+              const isInvalidDropHover = isDropHover && !dropEval?.allowed;
 
               return (
                 <div
                   key={row.key}
+                  draggable={isDraggable}
+                  onDragStart={(e) => {
+                    if (!isDraggable) return;
+                    const src: TreeDragSource =
+                      row.kind === 'rack' && row.rack
+                        ? {
+                            kind: 'rack',
+                            id: row.rack.id,
+                            siteId: row.rack.site_id || row.siteId,
+                            locationId: row.rack.location_id || null,
+                            name: row.rack.name,
+                          }
+                        : {
+                            kind: 'location',
+                            id: row.loc!.id,
+                            siteId: row.loc!.site_id,
+                            locationType: row.loc!.location_type,
+                            parentId: row.loc!.parent_id || null,
+                            name: row.loc!.name,
+                          };
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', `${src.kind}:${src.id}`);
+                    setTreeDragSource(src);
+                    setTreeDropHoverKey('');
+                  }}
+                  onDragEnd={() => {
+                    setTreeDragSource(null);
+                    setTreeDropHoverKey('');
+                  }}
+                  onDragOver={(e) => {
+                    if (!treeDragSource || !dropEval) return;
+                    if (dropEval.allowed) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                    }
+                    if (treeDropHoverKey !== row.key) setTreeDropHoverKey(row.key);
+                  }}
+                  onDragLeave={() => {
+                    if (treeDropHoverKey === row.key) setTreeDropHoverKey('');
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setTreeDropHoverKey('');
+                    if (!treeDragSource || !dropTarget || !dropEval?.allowed) {
+                      setTreeDragSource(null);
+                      return;
+                    }
+                    const srcSiteName = siteNameById.get(treeDragSource.siteId) || treeDragSource.siteId;
+                    const dstSiteName = siteNameById.get(dropTarget.siteId) || dropTarget.siteId;
+                    let sourcePath = srcSiteName;
+                    let subspaceCount = 0;
+                    let rackCount = 0;
+                    let deviceCount = 0;
+                    if (treeDragSource.kind === 'rack') {
+                      const rk = racks.find(r => r.id === treeDragSource.id);
+                      const srcLoc = treeDragSource.locationId ? locationById.get(treeDragSource.locationId) : undefined;
+                      sourcePath = srcLoc
+                        ? `${srcSiteName} / ${formatLocationHierarchyPath(srcLoc)} / ${treeDragSource.name}`
+                        : `${srcSiteName} / ${treeDragSource.name}`;
+                      rackCount = 1;
+                      deviceCount = Number(rk?.device_count || 0);
+                    } else {
+                      const srcLoc = locationById.get(treeDragSource.id);
+                      sourcePath = srcLoc ? `${srcSiteName} / ${formatLocationHierarchyPath(srcLoc)}` : `${srcSiteName} / ${treeDragSource.name}`;
+                      const descSet = getDescendantIds(locations, treeDragSource.id);
+                      subspaceCount = Math.max(0, descSet.size - 1);
+                      const affectedRacks = racks.filter(r => r.location_id && descSet.has(r.location_id));
+                      rackCount = affectedRacks.length;
+                      deviceCount = affectedRacks.reduce((acc, r) => acc + Number(r.device_count || 0), 0);
+                    }
+                    const targetLoc = dropTarget.locationId ? locationById.get(dropTarget.locationId) : undefined;
+                    const targetPath = targetLoc
+                      ? `${dstSiteName} / ${formatLocationHierarchyPath(targetLoc)}`
+                      : dstSiteName;
+
+                    setRelocationError('');
+                    setPendingRelocation({
+                      source: treeDragSource,
+                      target: dropTarget,
+                      evaluation: dropEval,
+                      subspaceCount,
+                      rackCount,
+                      deviceCount,
+                      sourcePath,
+                      targetPath,
+                    });
+                    setTreeDragSource(null);
+                  }}
                   style={{
                     paddingLeft: `${6 + row.depth * 12}px`,
-                    background: isSelected ? 'var(--app-hover-bg)' : 'transparent',
+                    background: isValidDropHover
+                      ? 'rgba(16, 185, 129, 0.14)'
+                      : isInvalidDropHover
+                        ? 'rgba(244, 63, 94, 0.08)'
+                        : isSelected
+                          ? 'var(--app-hover-bg)'
+                          : 'transparent',
                     color: 'var(--body-text)',
                   }}
                   className={`group relative w-full rounded-lg pr-1.5 py-1.5 transition-all ${
-                    isSelected ? 'ring-1 ring-cyan-500/60' : 'hover:bg-slate-500/5'
+                    isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
+                  } ${
+                    isValidDropHover
+                      ? 'ring-2 ring-emerald-500'
+                      : isInvalidDropHover
+                        ? 'ring-1 ring-rose-400/70'
+                        : isSelected
+                          ? 'ring-1 ring-cyan-500/60'
+                          : 'hover:bg-slate-500/5'
                   }`}
                 >
+                  {isValidDropHover && (
+                    <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 z-10 rounded bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-sm">
+                      {dropEval?.isCrossSite ? (zh ? '跨站搬迁至此' : 'Relocate here') : (zh ? '移至此下' : 'Move here')}
+                    </span>
+                  )}
                   <div className="flex items-center gap-1">
                     {row.hasChildren ? (
                       <button
@@ -1870,9 +2966,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            openNewRoomModal(row.siteId, '');
+                            openNewRoomModal(row.siteId, '', 'building');
                           }}
-                          title={zh ? '在此站点新建机房' : 'New room in site'}
+                          title={zh ? '在此站点新增楼栋' : 'New building in site'}
                           className="hidden shrink-0 rounded p-1 group-hover:inline-flex hover:bg-slate-500/15 hover:text-cyan-600"
                         >
                           <Plus size={11} />
@@ -1939,9 +3035,21 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              openNewRackFor(row.loc!.id, row.loc!.site_id);
+                              if (row.loc!.location_type === 'building') {
+                                openNewRoomModal(row.loc!.site_id, row.loc!.id, 'floor');
+                              } else if (row.loc!.location_type === 'floor') {
+                                openNewRoomModal(row.loc!.site_id, row.loc!.id, 'server_room');
+                              } else {
+                                openNewRackFor(row.loc!.id, row.loc!.site_id);
+                              }
                             }}
-                            title={zh ? `在 ${row.loc.name} 新建机柜` : `New rack in ${row.loc.name}`}
+                            title={
+                              row.loc.location_type === 'building'
+                                ? (zh ? `在 ${row.loc.name} 新增楼层` : `New floor in ${row.loc.name}`)
+                                : row.loc.location_type === 'floor'
+                                  ? (zh ? `在 ${row.loc.name} 新增机房` : `New room in ${row.loc.name}`)
+                                  : (zh ? `在 ${row.loc.name} 新建机柜` : `New rack in ${row.loc.name}`)
+                            }
                             className="rounded p-0.5 hover:bg-slate-500/15 hover:text-cyan-600"
                           >
                             <Plus size={11} />
@@ -1988,7 +3096,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                             } else {
                               selectRoomLocation('');
                             }
-                            if (viewMode !== '3d') {
+                            if (viewMode === 'overview') {
+                              setRoom3dFocusNonce(n => n + 1);
+                            } else if (viewMode !== '3d') {
                               setViewMode('2d');
                             }
                           }}
@@ -2054,7 +3164,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
             )}
           </div>
           <div className="flex items-center justify-between border-t px-2.5 py-1.5 text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
-            <span>{zh ? `${locations.length} 空间 · ${rackTotal} 机柜` : `${locations.length} spaces · ${rackTotal} racks`}</span>
+            <span>{zh ? `${locations.length} 空间 · ${stats?.total_racks ?? rackTotal} 机柜` : `${locations.length} spaces · ${stats?.total_racks ?? rackTotal} racks`}</span>
           </div>
         </div>
         )}
@@ -2163,6 +3273,100 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Global Placement Search across all racks & stack members */}
+              <div ref={placementSearchBoxRef} className="relative">
+                <div
+                  className="flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px]"
+                  style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
+                >
+                  <Search size={12} style={{ color: 'var(--muted-text)' }} />
+                  <input
+                    type="text"
+                    aria-label={zh ? '全局搜索已上架设备或堆叠成员' : 'Search rack placements and stack members'}
+                    value={placementSearchQuery}
+                    onFocus={() => setPlacementSearchOpen(true)}
+                    onChange={e => {
+                      setPlacementSearchQuery(e.target.value);
+                      setPlacementSearchOpen(true);
+                    }}
+                    placeholder={zh ? '全局搜 IP / 主机 / SN / 成员…' : 'Search IP / host / SN / member…'}
+                    className="w-40 bg-transparent text-[11px] outline-none sm:w-52"
+                    style={{ color: 'var(--body-text)' }}
+                  />
+                  {placementSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlacementSearchQuery('');
+                        setPlacementSearchResults([]);
+                        setPlacementSearchOpen(false);
+                      }}
+                      aria-label={zh ? '清空全局搜索' : 'Clear global search'}
+                      className="rounded p-0.5 hover:bg-slate-500/15"
+                    >
+                      <X size={11} style={{ color: 'var(--muted-text)' }} />
+                    </button>
+                  )}
+                </div>
+                {placementSearchOpen && placementSearchQuery.trim().length > 0 && (
+                  <div
+                    role="listbox"
+                    aria-label={zh ? '机柜上架位置搜索结果' : 'Rack placement search results'}
+                    className="absolute right-0 top-full z-50 mt-1 max-h-72 w-80 overflow-y-auto rounded-xl border shadow-2xl"
+                    style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
+                  >
+                    {placementSearchLoading ? (
+                      <div className="flex items-center justify-center gap-1.5 p-3 text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                        <RefreshCw size={11} className="animate-spin" />
+                        {zh ? '正在跨机柜检索…' : 'Searching placements…'}
+                      </div>
+                    ) : placementSearchResults.length === 0 ? (
+                      <div className="p-3 text-center text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                        {zh ? '未找到匹配的已上架设备或堆叠成员' : 'No matching mounted devices or stack members'}
+                      </div>
+                    ) : (
+                      <div className="divide-y" style={{ borderColor: 'var(--card-border)' }}>
+                        {placementSearchResults.map(hit => {
+                          const hitBadge = formatStackMemberBadge(hit.stack_member_number, hit.stack_member_role);
+                          const hitSn = hit.stack_member_sn || hit.serial_number;
+                          const hitPlacementId = hit.placement_id || hit.id;
+                          return (
+                            <button
+                              key={hitPlacementId}
+                              type="button"
+                              onClick={() => {
+                                setPlacementSearchOpen(false);
+                                jumpToRackPlacement(hit.rack_id, hitPlacementId);
+                              }}
+                              className="flex w-full flex-col gap-0.5 px-3 py-2 text-left transition-colors hover:bg-cyan-500/10"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate text-[11px] font-semibold" style={{ color: 'var(--heading-text)' }}>
+                                    {hit.name}
+                                  </span>
+                                  {hitBadge && (
+                                    <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.2 font-mono text-[9px] font-bold text-indigo-600 dark:text-indigo-300">
+                                      {hitBadge}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
+                                  {hit.rack_name}{hit.start_u != null ? ` · U${hit.start_u}` : ''}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 font-mono text-[9.5px]" style={{ color: 'var(--muted-text)' }}>
+                                <span className="truncate">{hit.network_ip ? `IP: ${hit.network_ip}` : (hit.network_hostname || '—')}</span>
+                                <span className="truncate">{hitSn ? `SN: ${hitSn}` : ''}</span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
               {viewMode === '2d' || viewMode === '3d' ? (
                 <>
                   <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
@@ -2173,7 +3377,17 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       <button
                         key={id}
                         type="button"
-                        onClick={() => setViewMode(id)}
+                        onClick={() => {
+                          setViewMode(id);
+                          if (dcimSection === 'racks' && selectedRackId && onNavigateDcim) {
+                            onNavigateDcim(
+                              buildDcimRackDetailPath(selectedRackId, id === '3d' ? 'scene' : 'elevation', {
+                                ...(selectedSiteId ? { siteId: selectedSiteId } : {}),
+                                ...(selectedLocationId ? { roomId: selectedLocationId } : {}),
+                              }),
+                            );
+                          }
+                        }}
                         className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all ${
                           viewMode === id ? 'bg-cyan-600 text-white shadow-sm' : ''
                         }`}
@@ -2184,31 +3398,93 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('room-overview')}
-                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
-                    style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
-                  >
-                    {zh ? '返回机房' : 'Back to Room'}
-                  </button>
+                  {dcimSection === 'racks' && onNavigateDcim ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onNavigateDcim(
+                            buildDcimRacksPath({
+                              ...(selectedSiteId ? { siteId: selectedSiteId } : {}),
+                            }),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                        style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                      >
+                        {zh ? '返回机柜目录' : 'Back to Rack Directory'}
+                      </button>
+                      {(selectedRack?.location_id || initialSubRoute?.roomId) && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetRoomId = selectedRack?.location_id || initialSubRoute?.roomId || '';
+                              onNavigateDcim(
+                                buildDcimRoomDetailPath(
+                                  targetRoomId,
+                                  'layout',
+                                  selectedSiteId ? { siteId: selectedSiteId } : undefined,
+                                ),
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                            style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                          >
+                            <MapIcon size={12} />
+                            {zh ? '机房 2D' : 'Room 2D'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetRoomId = selectedRack?.location_id || initialSubRoute?.roomId || '';
+                              onNavigateDcim(
+                                buildDcimRoomDetailPath(
+                                  targetRoomId,
+                                  'scene',
+                                  selectedSiteId ? { siteId: selectedSiteId } : undefined,
+                                ),
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                            style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                          >
+                            <LayoutGrid size={12} />
+                            {zh ? '机房 3D' : 'Room 3D'}
+                          </button>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode(rackReturnViewMode)}
+                      className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                      style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                    >
+                      {zh ? '返回机房' : 'Back to Room'}
+                    </button>
+                  )}
                 </>
               ) : (
                 <>
-                  <div className="flex items-center rounded-lg p-0.5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+                  <div className="flex items-center rounded-lg p-0.5 shrink-0" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
                     {([
-                      { id: 'room-overview', label: zh ? '立面总览' : 'Overview', icon: Building2 },
-                      { id: 'room-layout', label: zh ? '2D 平面图' : '2D Plan', icon: MapIcon },
-                      { id: 'overview', label: zh ? '3D 机房' : '3D Hall', icon: LayoutGrid },
-                    ] as const).map(({ id, label, icon: Icon }) => (
+                      { id: 'room-overview', label: zh ? '总览' : 'List', title: zh ? '机房立面总览' : 'Room Overview', icon: Building2 },
+                      { id: 'building', label: zh ? '楼栋' : 'Bldg', title: zh ? '楼栋 3D/2D 分层孪生' : 'Building 3D/2D Twin', icon: Layers },
+                      { id: 'room-layout', label: '2D', title: zh ? '机房 2D 平面图' : '2D Room Plan', icon: MapIcon },
+                      { id: 'overview', label: '3D', title: zh ? '3D 机房实景' : '3D Room Hall', icon: LayoutGrid },
+                    ] as const).map(({ id, label, title, icon: Icon }) => (
                       <button
                         key={id}
                         type="button"
+                        title={title}
                         onClick={() => {
                           if (id === 'overview') setRackPage(1);
                           setViewMode(id);
+                          syncDcimRoomUrl(id);
                         }}
-                        className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                        className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition-all ${
                           viewMode === id ? 'bg-cyan-600 text-white shadow-sm' : ''
                         }`}
                         style={viewMode !== id ? { color: 'var(--muted-text)' } : {}}
@@ -2223,16 +3499,25 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     onClick={() => openNewRoomModal()}
                     className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
                   >
-                    <Plus size={12} /> {zh ? '新增机房' : 'New Room'}
+                    <Plus size={12} />
+                    {(() => {
+                      const selLoc = selectedLocationId ? locationById.get(selectedLocationId) : null;
+                      if (!selLoc) return zh ? '新增楼栋' : 'New Building';
+                      if (selLoc.location_type === 'building') return zh ? '新增楼层' : 'New Floor';
+                      if (selLoc.location_type === 'floor') return zh ? '新增机房' : 'New Room';
+                      return zh ? '新增空间' : 'New Space';
+                    })()}
                   </button>
-                  <button
-                    type="button"
-                    onClick={openNewRack}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
-                    style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
-                  >
-                    <Plus size={12} /> {zh ? '新增机柜' : 'New Rack'}
-                  </button>
+                  {(selectedSiteId || selectedLocationId) && (
+                    <button
+                      type="button"
+                      onClick={openNewRack}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600"
+                      style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                    >
+                      <Plus size={12} /> {zh ? '新增机柜' : 'New Rack'}
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -2253,6 +3538,10 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               page={rackPage}
               pageSize={rackPageSize}
               onPageChange={setRackPage}
+              onPageSizeChange={(nextSize) => {
+                setRackPageSize(nextSize);
+                setRackPage(1);
+              }}
               onServerKeywordChange={handleOverviewKeywordChange}
               onOpenRack={(rackId) => {
                 const target = racks.find(r => r.id === rackId);
@@ -2272,6 +3561,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   selectRoomLocation(locId);
                 }
                 setViewMode('room-layout');
+                syncDcimRoomUrl('room-layout', locId);
               }}
               onOpen3DRoom={(locId) => {
                 if (locId) {
@@ -2282,6 +3572,7 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 selectRoomLocation(locId || '');
                 setRackPage(1);
                 setViewMode('overview');
+                syncDcimRoomUrl('overview', locId || '');
               }}
               onMoveRackToLocation={async (rack, targetLocationId) => {
                 await putJson(`${API}/racks/${rack.id}`, { location_id: targetLocationId });
@@ -2289,6 +3580,53 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 await Promise.all([reloadSummaries(), loadSpatialCatalog(), loadStats()]);
               }}
             />
+          ) : viewMode === 'building' ? (
+            <React.Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs" style={{ color: 'var(--muted-text)' }}>
+                  {zh ? '正在加载楼栋 3D/2D 视图...' : 'Loading building 3D/2D view...'}
+                </div>
+              }
+            >
+              <BuildingDigitalTwinView
+                locations={locations}
+                racks={racks}
+                selectedSiteId={selectedSiteId}
+                selectedLocationId={selectedLocationId}
+                siteNameById={siteNameById}
+                zh={zh}
+                onSelectLocation={(locId) => {
+                  if (locId === selectedLocationId) return;
+                  const matchedLoc = locId ? locationById.get(locId) : undefined;
+                  if (matchedLoc) setSelectedSiteId(matchedLoc.site_id);
+                  setUnassignedOnlySiteId('');
+                  selectRoomLocation(locId);
+                }}
+                onDrillToRoomOverview={(locId) => {
+                  const matchedLoc = locationById.get(locId);
+                  if (matchedLoc) setSelectedSiteId(matchedLoc.site_id);
+                  setUnassignedOnlySiteId('');
+                  selectRoomLocation(locId);
+                  setViewMode('room-overview');
+                }}
+                onDrillToRoom2D={(locId) => {
+                  const matchedLoc = locationById.get(locId);
+                  if (matchedLoc) setSelectedSiteId(matchedLoc.site_id);
+                  setUnassignedOnlySiteId('');
+                  selectRoomLocation(locId);
+                  setViewMode('room-layout');
+                }}
+                onDrillToRoom3D={(locId) => {
+                  const matchedLoc = locationById.get(locId);
+                  if (matchedLoc) setSelectedSiteId(matchedLoc.site_id);
+                  setUnassignedOnlySiteId('');
+                  selectRoomLocation(locId);
+                  setRackPage(1);
+                  setViewMode('overview');
+                }}
+                onNewRoom={() => openNewRoomModal()}
+              />
+            </React.Suspense>
           ) : viewMode === 'room-layout' ? (
             <div className="flex flex-1 flex-col min-h-0 overflow-hidden p-3 gap-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--card-border)' }}>
@@ -2497,24 +3835,46 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     </div>
                   }>
                     <RackFleetOverview
-                      racks={selectedPlanId ? racks : workspaceFilteredRacks}
+                      racks={room3dScopedRacks}
                       selectedRackId={selectedRackId}
                       onSelectRack={(rackId) => {
                         setSelectedRackId(rackId);
                       }}
                       onOpenRack={rackId => {
-                        const target = racks.find(r => r.id === rackId);
                         setSelectedRackId(rackId);
-                        if (target?.site_id) setSelectedSiteId(target.site_id);
-                        setUnassignedOnlySiteId('');
-                        if (target?.location_id) selectRoomLocation(target.location_id);
+                        setRackReturnViewMode('overview');
                         setViewMode('3d');
                       }}
+                      onGoTo2DLayout={() => setViewMode('room-layout')}
                       spatialLayout={
                         selectedPlanId && activeSpatialLayout?.plan?.id === selectedPlanId
                           ? activeSpatialLayout
                           : null
                       }
+                      roomName={
+                        (selectedPlanId && activeSpatialLayout?.plan?.id === selectedPlanId
+                          ? activeSpatialLayout.plan.name
+                          : selectedLocationChain[selectedLocationChain.length - 1]?.name) ||
+                        (selectedSiteId ? siteNameById.get(selectedSiteId) : undefined)
+                      }
+                      focusRackNonce={room3dFocusNonce}
+                      hasActiveFilters={Boolean(
+                        overviewFilters.floor ||
+                          overviewFilters.room ||
+                          overviewFilters.row ||
+                          overviewFilters.health ||
+                          overviewKeyword.trim(),
+                      )}
+                      businessView={room3dBusinessView}
+                      onBusinessViewChange={setRoom3dBusinessView}
+                      cameraPreset={room3dCameraPreset}
+                      onCameraPresetChange={setRoom3dCameraPreset}
+                      themeMode={room3dThemeMode}
+                      onThemeModeChange={setRoom3dThemeMode}
+                      inspectorOpen={room3dInspectorOpen}
+                      onInspectorOpenChange={setRoom3dInspectorOpen}
+                      layers={room3dLayers}
+                      onLayersChange={setRoom3dLayers}
                       zh={zh}
                     />
                   </React.Suspense>
@@ -2707,6 +4067,9 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 const placementLabel = isUMount
                   ? `U${startU}${endU !== startU ? `–U${endU}` : ''}`
                   : `${device.mount_kind || 'unknown'} / ${device.position || 'unknown'}`;
+                const deviceStackBadge = formatStackMemberBadge(device.stack_member_number, device.stack_member_role);
+                const sharedMgmtIp = device.network_ip || drawerAssetDetail?.management_ip || '';
+                const placedPeersCount = drawerStackMembers.filter(m => m.is_placed || Boolean(m.placement_id || m.rack_id)).length;
                 return (
                   <AnimatePresence>
                     <motion.div
@@ -2726,8 +4089,15 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                       className="absolute right-0 top-0 bottom-0 z-50 flex flex-col w-96 rounded-xl overflow-hidden"
                       style={{ background: 'var(--card-bg)', boxShadow: '-2px 0 12px rgba(0,0,0,0.15)' }}
                     >
-                      <div className="flex items-center justify-between px-4 py-3 border-b" style={{ borderColor: 'var(--card-border)' }}>
-                        <h3 className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}>{device.name}</h3>
+                      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b" style={{ borderColor: 'var(--card-border)' }}>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <h3 className="truncate text-sm font-bold" style={{ color: 'var(--heading-text)' }}>{device.name}</h3>
+                          {deviceStackBadge && (
+                            <span className="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-300">
+                              {deviceStackBadge}
+                            </span>
+                          )}
+                        </div>
                         <button onClick={handleDrawerClose} className="p-1 rounded-lg hover:bg-black/5">
                           <X size={18} style={{ color: 'var(--muted-text)' }} />
                         </button>
@@ -2738,6 +4108,86 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                             <RefreshCw size={12} className="animate-spin" />
                             {zh ? '正在加载资产详情…' : 'Loading asset details...'}
                           </div>
+                        )}
+                        {/* Peer-Member Navigation Card for Stack Devices (2D & 3D) */}
+                        {(drawerStackMembers.length > 0 || device.stack_member_id) && (
+                          <section
+                            className="rounded-xl border border-indigo-500/30 bg-indigo-500/[0.06] p-3 space-y-2"
+                            aria-label={zh ? '同组堆叠成员' : 'Stack Group Members'}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                                <Layers size={12} />
+                                <span>{zh ? '同组堆叠成员' : 'Stack Group Members'}</span>
+                              </div>
+                              <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                {drawerStackMembers.length > 0
+                                  ? (zh ? `${placedPeersCount}/${drawerStackMembers.length} 已上架` : `${placedPeersCount}/${drawerStackMembers.length} mounted`)
+                                  : (deviceStackBadge || 'Stack')}
+                              </span>
+                            </div>
+                            {sharedMgmtIp && (
+                              <div className="flex items-center justify-between text-[10px] font-mono" style={{ color: 'var(--muted-text)' }}>
+                                <span>{zh ? '共享管理入口' : 'Shared Mgmt IP'}</span>
+                                <span className="font-semibold text-cyan-700 dark:text-cyan-300">{sharedMgmtIp}</span>
+                              </div>
+                            )}
+                            {drawerStackMembersLoading ? (
+                              <div className="text-[10px]" style={{ color: 'var(--muted-text)' }}>
+                                {zh ? '正在加载同组成员…' : 'Loading peers…'}
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                {drawerStackMembers.map(member => {
+                                  const mBadge = formatStackMemberBadge(member.member_number, member.role) || `M${member.member_number}`;
+                                  const isCurrent = member.id === device.stack_member_id || member.placement_id === device.id;
+                                  const isPlaced = Boolean(member.is_placed || member.placement_id || member.rack_id);
+                                  const locText = isPlaced
+                                    ? `${member.rack_name || member.rack_id}${member.start_u != null ? ` / U${member.start_u}` : ''}`
+                                    : (zh ? '待上架' : 'Unplaced');
+                                  return (
+                                    <div
+                                      key={member.id}
+                                      className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[10.5px] ${
+                                        isCurrent
+                                          ? 'border-indigo-500/50 bg-indigo-500/10'
+                                          : 'border-slate-500/20 bg-white/60 dark:bg-slate-900/40'
+                                      }`}
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">{mBadge}</span>
+                                          {isCurrent && (
+                                            <span className="rounded bg-cyan-500/20 px-1 text-[9px] font-semibold text-cyan-700 dark:text-cyan-300">
+                                              {zh ? '当前' : 'Current'}
+                                            </span>
+                                          )}
+                                          {member.presence_status === 'offline' && (
+                                            <span className="rounded bg-rose-500/15 px-1 text-[9px] font-semibold text-rose-600 dark:text-rose-300">
+                                              {zh ? '离线' : 'Offline'}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="truncate font-mono text-[9.5px]" style={{ color: 'var(--muted-text)' }}>
+                                          {member.serial_number ? `SN: ${member.serial_number}` : 'SN: —'} · {locText}
+                                        </div>
+                                      </div>
+                                      {isPlaced && !isCurrent && member.rack_id && (
+                                        <button
+                                          type="button"
+                                          onClick={() => jumpToRackPlacement(member.rack_id!, member.placement_id)}
+                                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
+                                        >
+                                          <ExternalLink size={9} />
+                                          {zh ? '跳转' : 'Jump'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </section>
                         )}
                         {viewMode === '3d' ? (
                           rackDeviceVM ? (
@@ -2753,19 +4203,36 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                           )
                         ) : (
                           <>
-                            {/* Always-available Quick U-Position Relocation + 3D Macro Jump */}
+                            {/* Always-available Quick U-Position Relocation, Cross-Rack Migration + 3D Macro Jump */}
                             <div className="p-3 rounded-xl border space-y-2" style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)' }}>
-                              <div className="flex items-center justify-between">
+                              <div className="flex items-center justify-between gap-1.5">
                                 <label className="text-[11px] font-bold" style={{ color: 'var(--heading-text)' }}>
-                                  {zh ? '调整安装 U 位' : 'Adjust U Position'}
+                                  {zh ? '调整安装 U 位 / 跨柜迁移' : 'Adjust U / Cross-Rack Move'}
                                 </label>
-                                <button
-                                  type="button"
-                                  onClick={() => setViewMode('3d')}
-                                  className="inline-flex items-center gap-1 rounded-md bg-cyan-600/15 border border-cyan-500/35 px-2 py-0.5 text-[10px] font-semibold text-cyan-600 hover:bg-cyan-600/25 transition-colors"
-                                >
-                                  <Box size={10} /> {zh ? '在 3D 中微距查看' : 'Inspect in 3D'}
-                                </button>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRelocateError('');
+                                      setRelocateForm({
+                                        rack_id: device.rack_id || selectedRackId || '',
+                                        start_u: device.start_u ?? 1,
+                                        position: device.position || 'front',
+                                      });
+                                      setShowRelocatePanel(prev => !prev);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 hover:bg-indigo-500/20 dark:text-indigo-300 transition-colors"
+                                  >
+                                    <ArrowRightLeft size={10} /> {zh ? '跨柜迁移' : 'Migrate'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewMode('3d')}
+                                    className="inline-flex items-center gap-1 rounded-md bg-cyan-600/15 border border-cyan-500/35 px-2 py-0.5 text-[10px] font-semibold text-cyan-600 hover:bg-cyan-600/25 transition-colors"
+                                  >
+                                    <Box size={10} /> {zh ? '3D 查看' : '3D'}
+                                  </button>
+                                </div>
                               </div>
                               <div className="flex items-center gap-2">
                                 <button
@@ -2800,6 +4267,100 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                                   +1U (上移)
                                 </button>
                               </div>
+                              {showRelocatePanel && (
+                                <div className="mt-2 space-y-2 border-t pt-2.5" style={{ borderColor: 'var(--card-border)' }}>
+                                  <div>
+                                    <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                                      {zh ? '目标机柜' : 'Target Rack'}
+                                    </label>
+                                    <select
+                                      aria-label={zh ? '目标机柜' : 'Target Rack'}
+                                      value={relocateForm.rack_id}
+                                      onChange={e => {
+                                        setRelocateForm(prev => ({ ...prev, rack_id: e.target.value }));
+                                        setRelocateError('');
+                                      }}
+                                      className="mt-0.5 w-full rounded-lg border px-2 py-1.5 text-xs outline-none"
+                                      style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                                    >
+                                      {racks.map(r => (
+                                        <option key={r.id} value={r.id}>
+                                          {r.name} ({r.total_u}U{r.room ? ` · ${r.room}` : ''})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                                        {zh ? '目标起始 U 位' : 'Target Start U'}
+                                      </label>
+                                      <input
+                                        aria-label={zh ? '目标起始 U 位' : 'Target Start U'}
+                                        type="number"
+                                        min={1}
+                                        max={racks.find(r => r.id === relocateForm.rack_id)?.total_u || layout?.total_u || 60}
+                                        disabled={!isUMount}
+                                        value={relocateForm.start_u}
+                                        onChange={e => {
+                                          setRelocateForm(prev => ({ ...prev, start_u: parseInt(e.target.value, 10) || 1 }));
+                                          setRelocateError('');
+                                        }}
+                                        className="mt-0.5 w-full rounded-lg border px-2 py-1.5 text-xs outline-none"
+                                        style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                                        {zh ? '安装面' : 'Position'}
+                                      </label>
+                                      <select
+                                        aria-label={zh ? '目标安装面' : 'Target Position'}
+                                        value={relocateForm.position}
+                                        onChange={e => {
+                                          setRelocateForm(prev => ({ ...prev, position: e.target.value }));
+                                          setRelocateError('');
+                                        }}
+                                        className="mt-0.5 w-full rounded-lg border px-2 py-1.5 text-xs outline-none"
+                                        style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                                      >
+                                        <option value="front">{zh ? '前面板' : 'Front'}</option>
+                                        <option value="rear">{zh ? '后面板' : 'Rear'}</option>
+                                        <option value="full_depth">{zh ? '全深度' : 'Full depth'}</option>
+                                        <option value="left_side">{zh ? '左侧挂' : 'Left side'}</option>
+                                        <option value="right_side">{zh ? '右侧挂' : 'Right side'}</option>
+                                      </select>
+                                    </div>
+                                  </div>
+                                  {relocateError && (
+                                    <p className="rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                      {relocateError}
+                                    </p>
+                                  )}
+                                  <div className="flex justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={relocateSaving}
+                                      onClick={() => {
+                                        setShowRelocatePanel(false);
+                                        setRelocateError('');
+                                      }}
+                                      className="rounded-lg border px-2.5 py-1 text-[11px]"
+                                      style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                                    >
+                                      {zh ? '取消' : 'Cancel'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={relocateSaving}
+                                      onClick={() => void handleSaveDeviceRelocation(device)}
+                                      className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                    >
+                                      {relocateSaving ? (zh ? '提交中…' : 'Saving…') : (zh ? '确认迁移' : 'Confirm Move')}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
 
                             {/* Live Physical Port Matrix (synced with real CMDB+SNMP profile) */}
@@ -2813,7 +4374,11 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
                             {drawerAssetDetail ? (
                               <div className="rounded-xl border border-black/10 bg-white p-3">
-                                <AssetReadonlyDetailInner asset={drawerAssetDetail} zh={zh} />
+                                <AssetReadonlyDetailInner
+                                  asset={drawerAssetDetail}
+                                  zh={zh}
+                                  onJumpToRack={jumpToRackPlacement}
+                                />
                               </div>
                             ) : (
                               <>
@@ -2866,7 +4431,17 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
 
                       <div className="p-4 border-t" style={{ borderColor: 'var(--card-border)' }}>
                         {viewMode === '2d' ? (
-                          <button onClick={() => handleRemoveDevice(device.id, device.name)} className="w-full px-3 py-2 rounded-lg text-[12px] font-medium text-red-500 hover:bg-red-50/80">{zh ? '设备下架' : 'Unmount Device'}</button>
+                          <button
+                            onClick={() =>
+                              handleRemoveDevice(device.id, device.name, {
+                                isStackMember: Boolean(device.stack_member_id || drawerStackMembers.length > 0),
+                                stackBadge: deviceStackBadge,
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg text-[12px] font-medium text-red-500 hover:bg-red-50/80"
+                          >
+                            {zh ? '设备下架' : 'Unmount Device'}
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -2929,7 +4504,14 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                           <DeviceIcon role={d.device_role} name={d.name} model={d.model} size={12} />
                         </div>
                         <div className="flex-1 min-w-0">
-                          <p className="font-semibold truncate" style={{ color: 'var(--heading-text)' }}>{d.name}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-semibold truncate" style={{ color: 'var(--heading-text)' }}>{d.name}</p>
+                            {formatStackMemberBadge(d.stack_member_number, d.stack_member_role) && (
+                              <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.2 font-mono text-[8.5px] font-bold text-indigo-600 dark:text-indigo-300">
+                                {formatStackMemberBadge(d.stack_member_number, d.stack_member_role)}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-2 text-[10px]" style={{ color: 'var(--muted-text)' }}>
                             <span className={!isUMount ? 'text-amber-600 font-semibold' : undefined}>{placement}</span>
                             <span>•</span>
@@ -3077,8 +4659,8 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   <h3 className="text-lg font-semibold text-amber-900">{zh ? '确认设备下架' : 'Confirm Unmount Device'}</h3>
                   <p className="mt-2 text-sm text-black/70">
                     {zh
-                      ? `确认要将设备 ${confirmRemoveDevice.deviceName} 从机柜中移除吗？该设备记录将保留。`
-                      : `Remove ${confirmRemoveDevice.deviceName} from the rack? The asset record will remain intact.`}
+                      ? `确认要将「${confirmRemoveDevice.deviceName}${confirmRemoveDevice.stackBadge ? ` (${confirmRemoveDevice.stackBadge})` : ''}」从当前机柜下架吗？此操作仅解除该物理成员的机柜安装位置，不会删除逻辑设备、其他堆叠成员或已配置的采集监控任务。`
+                      : `Unmount "${confirmRemoveDevice.deviceName}${confirmRemoveDevice.stackBadge ? ` (${confirmRemoveDevice.stackBadge})` : ''}" from this rack? This only removes this physical member's rack placement and will NOT delete the logical device, other stack members, or polling tasks.`}
                   </p>
                 </div>
               </div>
@@ -3126,18 +4708,55 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
         {showRoomModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onClick={() => setShowRoomModal(false)}>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="nx-form-dialog-surface max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }} onClick={e => e.stopPropagation()}>
-              <h3 className="text-base font-bold mb-4" style={{ color: 'var(--heading-text)' }}>
+              <h3 className="text-base font-bold mb-1" style={{ color: 'var(--heading-text)' }}>
                 {editingLocation
-                  ? (zh ? '编辑机房 / 空间节点' : 'Edit Room / Space')
-                  : (zh ? '新增机房 / 空间平面布局' : 'Create Room / Spatial Plan')}
+                  ? (zh ? '编辑空间节点' : 'Edit Space Node')
+                  : (zh ? '新增楼栋 / 楼层 / 机房空间' : 'Create Building / Floor / Room')}
               </h3>
+              <p className="text-[11px] mb-3.5" style={{ color: 'var(--muted-text)' }}>
+                {zh
+                  ? '层级约束：站点 → 楼栋 → 楼层 → 机房/设备间 → 机柜'
+                  : 'Hierarchy: Site → Building → Floor → Room → Rack'}
+              </p>
+              {(() => {
+                const hierarchyRule = getLocationHierarchyRule(roomForm.location_type);
+                const eligibleParents = getEligibleParentLocations(
+                  locations,
+                  roomForm.site_id,
+                  roomForm.location_type,
+                  editingDisallowedParentIds,
+                );
+                const isParentBlocked =
+                  hierarchyRule.requireParent && eligibleParents.length === 0 && !editingLocation;
+                const planKindBadge =
+                  hierarchyRule.planKind === 'campus'
+                    ? (zh ? '园区/楼栋总图' : 'Campus / Building')
+                    : hierarchyRule.planKind === 'floor'
+                      ? (zh ? '楼层平面' : 'Floor Plan')
+                      : (zh ? '机房平面' : 'Room Plan');
+                return (
+                <>
               <div className="space-y-3 text-sm">
                 <div>
                   <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '所属站点' : 'Site'} *</label>
                   <select
                     disabled={Boolean(editingLocation)}
                     value={roomForm.site_id}
-                    onChange={e => setRoomForm({ ...roomForm, site_id: e.target.value, parent_id: '' })}
+                    onChange={e => {
+                      const nextSiteId = e.target.value;
+                      const nextEligible = getEligibleParentLocations(
+                        locations,
+                        nextSiteId,
+                        roomForm.location_type,
+                        editingDisallowedParentIds,
+                      );
+                      setRoomForm({
+                        ...roomForm,
+                        site_id: nextSiteId,
+                        parent_id: hierarchyRule.requireParent && nextEligible.length > 0 ? nextEligible[0].id : '',
+                      });
+                      setRoomFormError('');
+                    }}
                     className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
                     style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
                   >
@@ -3147,11 +4766,38 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 </div>
                 <div className={editingLocation ? '' : 'grid grid-cols-2 gap-3'}>
                   <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '空间类型' : 'Location Type'}</label>
-                    <select value={roomForm.location_type} onChange={e => setRoomForm({ ...roomForm, location_type: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                      <option value="server_room">{zh ? '机房 / 设备间 (server_room)' : 'Server Room'}</option>
-                      <option value="building">{zh ? '建筑物 / 车间 (building)' : 'Building'}</option>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '空间类型' : 'Location Type'} *</label>
+                    <select
+                      value={roomForm.location_type}
+                      onChange={e => {
+                        const nextType = e.target.value;
+                        const nextRule = getLocationHierarchyRule(nextType);
+                        const nextEligible = getEligibleParentLocations(
+                          locations,
+                          roomForm.site_id,
+                          nextType,
+                          editingDisallowedParentIds,
+                        );
+                        let nextParentId = '';
+                        if (roomForm.parent_id && nextEligible.some(l => l.id === roomForm.parent_id)) {
+                          nextParentId = roomForm.parent_id;
+                        } else if (nextRule.requireParent && nextEligible.length > 0) {
+                          nextParentId = nextEligible[0].id;
+                        }
+                        setRoomForm({
+                          ...roomForm,
+                          location_type: nextType,
+                          parent_id: nextParentId,
+                          plan_kind: nextRule.planKind,
+                        });
+                        setRoomFormError('');
+                      }}
+                      className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    >
+                      <option value="building">{zh ? '楼栋 / 车间 (building)' : 'Building'}</option>
                       <option value="floor">{zh ? '楼层 (floor)' : 'Floor'}</option>
+                      <option value="server_room">{zh ? '机房 / 设备间 (server_room)' : 'Server Room'}</option>
                       <option value="telecom_closet">{zh ? '弱电间 (telecom_closet)' : 'Telecom Closet'}</option>
                       <option value="workshop">{zh ? '车间 (workshop)' : 'Workshop'}</option>
                       <option value="zone">{zh ? '区域 (zone)' : 'Zone'}</option>
@@ -3163,29 +4809,86 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                   </div>
                   {!editingLocation && (
                     <div>
-                      <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面图级别' : 'Plan Kind'}</label>
-                      <select value={roomForm.plan_kind} onChange={e => setRoomForm({ ...roomForm, plan_kind: e.target.value as PlanKind })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                        <option value="room">{zh ? '机房平面 (room)' : 'Room'}</option>
-                        <option value="floor">{zh ? '楼层平面 (floor)' : 'Floor'}</option>
-                        <option value="campus">{zh ? '园区总图 (campus)' : 'Campus'}</option>
-                      </select>
+                      <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '平面图级别（自动匹配）' : 'Plan Kind (Auto)'}</label>
+                      <div
+                        className="mt-1 flex h-[38px] items-center rounded-lg px-3 text-xs font-medium"
+                        style={{ background: 'var(--app-hover-bg)', color: 'var(--muted-text)', border: '1px solid var(--card-border)' }}
+                      >
+                        {planKindBadge}
+                      </div>
                     </div>
                   )}
                 </div>
+                {hierarchyRule.allowedParentTypes.length === 0 ? (
+                  <div className="rounded-lg border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)', color: 'var(--muted-text)' }}>
+                    {zh
+                      ? '楼栋直接归属所属站点（站点根级），创建后可在其下添加楼层。'
+                      : 'Buildings sit directly under the site; add floors beneath it after creation.'}
+                  </div>
+                ) : (
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? hierarchyRule.parentLabelZh : hierarchyRule.parentLabelEn}
+                      {hierarchyRule.requireParent ? ' *' : ''}
+                    </label>
+                    <select
+                      value={roomForm.parent_id}
+                      disabled={eligibleParents.length === 0}
+                      onChange={e => {
+                        setRoomForm({ ...roomForm, parent_id: e.target.value });
+                        setRoomFormError('');
+                      }}
+                      className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    >
+                      {!hierarchyRule.requireParent ? (
+                        <option value="">{zh ? '无上级（直接挂接在站点下）' : 'None (site root)'}</option>
+                      ) : eligibleParents.length === 0 ? (
+                        <option value="">{zh ? `暂无可选${hierarchyRule.parentLabelZh}` : `No eligible ${hierarchyRule.parentLabelEn}`}</option>
+                      ) : (
+                        <option value="" disabled>{zh ? `请选择${hierarchyRule.parentLabelZh}` : `Select ${hierarchyRule.parentLabelEn}`}</option>
+                      )}
+                      {eligibleParents.map(loc => {
+                        const pathText = formatLocationHierarchyPath(loc);
+                        const orphanNote =
+                          loc.location_type === 'floor' && !loc.parent_id
+                            ? (zh ? ' · 未归属楼栋' : ' · unassigned building')
+                            : '';
+                        return (
+                          <option key={loc.id} value={loc.id}>
+                            {pathText} ({locationTypeLabel(loc.location_type, zh)}{orphanNote})
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {hierarchyRule.requireParent && eligibleParents.length === 0 && (
+                      <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                        {zh ? hierarchyRule.missingParentHintZh : hierarchyRule.missingParentHintEn}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <div>
-                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '上级空间(可选)' : 'Parent Location (optional)'}</label>
-                  <select value={roomForm.parent_id} onChange={e => setRoomForm({ ...roomForm, parent_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                    <option value="">{zh ? '无上级(站点根级)' : 'None (site root)'}</option>
-                    {locations
-                      .filter(loc => (!roomForm.site_id || loc.site_id === roomForm.site_id) && !editingDisallowedParentIds.has(loc.id))
-                      .map(loc => (
-                        <option key={loc.id} value={loc.id}>{loc.name} ({locationTypeLabel(loc.location_type, zh)})</option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机房/空间名称' : 'Name'} *</label>
-                  <input value={roomForm.name} onChange={e => setRoomForm({ ...roomForm, name: e.target.value })} placeholder={zh ? '如 A1核心机房 / 2号车间' : 'e.g. Hall A1'} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                    {roomForm.location_type === 'building'
+                      ? (zh ? '楼栋名称' : 'Building Name')
+                      : roomForm.location_type === 'floor'
+                        ? (zh ? '楼层名称' : 'Floor Name')
+                        : (zh ? '机房 / 空间名称' : 'Room / Space Name')} *
+                  </label>
+                  <input
+                    value={roomForm.name}
+                    onChange={e => setRoomForm({ ...roomForm, name: e.target.value })}
+                    placeholder={
+                      roomForm.location_type === 'building'
+                        ? (zh ? '如 1号数据中心楼 / 4号楼' : 'e.g. Building A / Bldg 4')
+                        : roomForm.location_type === 'floor'
+                          ? (zh ? '如 1楼 / F2' : 'e.g. 1F / Floor 2')
+                          : (zh ? '如 A1核心机房 / 201设备间' : 'e.g. Hall A1 / Room 201')
+                    }
+                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                    style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                  />
                 </div>
                 {!editingLocation && (
                   <div className="grid grid-cols-2 gap-3">
@@ -3203,12 +4906,111 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
               </div>
               <div className="flex justify-end gap-2 mt-5">
                 <button type="button" onClick={() => { setShowRoomModal(false); setEditingLocation(null); }} className="px-4 py-1.5 rounded-lg text-xs font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '取消' : 'Cancel'}</button>
-                <button type="button" disabled={roomSaving} onClick={() => void saveRoomOrLocation()} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50">
+                <button type="button" disabled={roomSaving || isParentBlocked} onClick={() => void saveRoomOrLocation()} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50">
                   {roomSaving
                     ? (zh ? '保存中…' : 'Saving…')
                     : editingLocation
                       ? (zh ? '保存修改' : 'Save Changes')
                       : (zh ? '创建并进入 2D 布局' : 'Create & Open 2D Layout')}
+                </button>
+              </div>
+                </>
+                );
+              })()}
+            </motion.div>
+          </motion.div>
+        )}
+
+        {pendingRelocation && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4"
+            onClick={() => { if (!relocating) setPendingRelocation(null); }}
+          >
+            <motion.div
+              initial={{ scale: 0.97, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.97, opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              className="w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl"
+              style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3 border-b p-5" style={{ borderColor: 'var(--card-border)' }}>
+                <div className={`rounded-xl p-2.5 ${pendingRelocation.evaluation.isCrossSite ? 'bg-amber-500/15 text-amber-600' : 'bg-cyan-500/15 text-cyan-600'}`}>
+                  <Building2 size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-semibold" style={{ color: 'var(--heading-text)' }}>
+                      {pendingRelocation.evaluation.isCrossSite
+                        ? (zh ? '确认跨数据中心整体搬迁' : 'Confirm Cross-Site Relocation')
+                        : (zh ? '确认物理位置调整' : 'Confirm Physical Move')}
+                    </h3>
+                    {pendingRelocation.evaluation.isCrossSite && (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        {zh ? '跨站点' : 'Cross-Site'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs" style={{ color: 'var(--muted-text)' }}>
+                    {zh ? '请核对源路径、目标路径及受影响资产数量后再执行。' : 'Verify source, target, and impacted assets before proceeding.'}
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-3 p-5 text-xs">
+                <div className="rounded-lg border p-3 space-y-2" style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }}>
+                  <div>
+                    <span className="font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '原位置：' : 'From: '}</span>
+                    <span className="font-medium" style={{ color: 'var(--body-text)' }}>{pendingRelocation.sourcePath}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">{zh ? '目标位置：' : 'To: '}</span>
+                    <span className="font-semibold" style={{ color: 'var(--heading-text)' }}>{pendingRelocation.targetPath}</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg border p-2" style={{ borderColor: 'var(--card-border)' }}>
+                    <div className="text-base font-bold" style={{ color: 'var(--heading-text)' }}>{pendingRelocation.subspaceCount}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{zh ? '联动子空间' : 'Sub-spaces'}</div>
+                  </div>
+                  <div className="rounded-lg border p-2" style={{ borderColor: 'var(--card-border)' }}>
+                    <div className="text-base font-bold text-cyan-600 dark:text-cyan-400">{pendingRelocation.rackCount}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{zh ? '受影响机柜' : 'Racks'}</div>
+                  </div>
+                  <div className="rounded-lg border p-2" style={{ borderColor: 'var(--card-border)' }}>
+                    <div className="text-base font-bold" style={{ color: 'var(--heading-text)' }}>{pendingRelocation.deviceCount}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--muted-text)' }}>{zh ? '机柜内设备' : 'Devices'}</div>
+                  </div>
+                </div>
+                {pendingRelocation.evaluation.isCrossSite && (
+                  <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                    {zh
+                      ? '说明：跨站点搬迁将原子级联更新所有子空间与机柜的所属站点，并保留机房内部 2D 布局，同时解除原站点平面图上的外部引用。'
+                      : 'Cross-site relocation atomically updates site ownership for all nested spaces and racks, preserving internal 2D plans while removing stale anchors on the old site.'}
+                  </p>
+                )}
+                {relocationError && <p className="text-xs text-rose-600 dark:text-rose-400">{relocationError}</p>}
+              </div>
+              <div className="flex justify-end gap-2 border-t px-5 py-3.5" style={{ borderColor: 'var(--card-border)' }}>
+                <button
+                  type="button"
+                  disabled={relocating}
+                  onClick={() => setPendingRelocation(null)}
+                  className="rounded-lg px-4 py-1.5 text-xs font-medium"
+                  style={{ color: 'var(--muted-text)' }}
+                >
+                  {zh ? '取消' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={relocating}
+                  onClick={() => void confirmRelocationAction()}
+                  className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {relocating ? (zh ? '搬迁中…' : 'Relocating…') : (zh ? '确认执行搬迁' : 'Confirm Relocation')}
                 </button>
               </div>
             </motion.div>
@@ -3263,38 +5065,79 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
       {/* ========== MODAL: Create/Edit Rack ========== */}
       <AnimatePresence>
         {showRackModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onClick={() => setShowRackModal(false)}>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="nx-form-dialog-surface max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }} onClick={e => e.stopPropagation()}>
-              <h3 className="text-base font-bold mb-4" style={{ color: 'var(--heading-text)' }}>
-                {editingRack ? (zh ? '编辑机柜' : 'Edit Rack') : (zh ? '新建机柜' : 'New Rack')}
-              </h3>
-              <div className="space-y-3">
-                <div>
-                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机柜名称' : 'Name'} *</label>
-                  <input value={rackForm.name} onChange={e => setRackForm({ ...rackForm, name: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} placeholder="A-01" />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机柜类型模板' : 'Rack Type Template'}</label>
-                  <select
-                    value={rackForm.rack_type_id}
-                    onChange={e => applyRackTypeToForm(e.target.value)}
-                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30"
-                    style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
-                  >
-                    <option value="">{zh ? '不使用模板 / 自定义' : 'Custom / No template'}</option>
-                    {rackTypes.map(rt => (
-                      <option key={rt.id} value={rt.id}>
-                        {rt.name} · {rt.total_u}U{rt.width_mm || rt.depth_mm ? ` · ${rt.width_mm || '-'}x${rt.depth_mm || '-'}mm` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[10px] mt-0.5" style={{ color: 'var(--muted-text)' }}>
-                    {zh ? '选择模板会自动填充规格，保存前仍可覆盖。' : 'Selecting a template pre-fills specs; you can still override them.'}
-                  </p>
-                </div>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-[1px]"
+            onClick={() => setShowRackModal(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              className="nx-form-dialog-surface flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border shadow-2xl"
+              style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Sticky Header */}
+              <div
+                className="flex shrink-0 items-center justify-between border-b px-5 py-3.5"
+                style={{ borderColor: 'var(--card-border)' }}
+              >
+                <h3 className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}>
+                  {editingRack ? (zh ? '编辑机柜' : 'Edit Rack') : (zh ? '新建机柜' : 'New Rack')}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowRackModal(false)}
+                  aria-label={zh ? '关闭' : 'Close'}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-500/10 hover:text-slate-600"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Compact Zero-Scroll Body */}
+              <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '站点' : 'Site'} *</label>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '机柜名称' : 'Name'} <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      value={rackForm.name}
+                      onChange={e => setRackForm({ ...rackForm, name: e.target.value })}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      placeholder="A-01"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '机柜类型模板' : 'Rack Type Template'}
+                    </label>
+                    <select
+                      value={rackForm.rack_type_id}
+                      onChange={e => applyRackTypeToForm(e.target.value)}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    >
+                      <option value="">{zh ? '不使用模板 / 自定义' : 'Custom / No template'}</option>
+                      {rackTypes.map(rt => (
+                        <option key={rt.id} value={rt.id}>
+                          {rt.name} · {rt.total_u}U
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '站点' : 'Site'} <span className="text-rose-500">*</span>
+                    </label>
                     <select
                       value={rackForm.site_id}
                       onChange={e => {
@@ -3308,111 +5151,275 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                           ...(keepLoc ? {} : { room: '', floor: '' }),
                         });
                       }}
-                      className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30"
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
                       style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
                     >
                       <option value="">{zh ? '请选择站点' : 'Select site'}</option>
-                      {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_name || site.site_code}</option>)}
+                      {siteOptions.map(site => (
+                        <option key={site.id} value={site.id}>
+                          {site.site_name || site.site_code}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '所属空间/立柱/设备间' : 'Spatial Location'}</label>
-                    <select value={rackForm.location_id} onChange={e => setRackForm({ ...rackForm, location_id: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
-                      <option value="">{zh ? '不指定(沿用传统楼层/机房)' : 'None (legacy floor/room)'}</option>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '所属空间 / 机房' : 'Room / Space'}
+                    </label>
+                    <select
+                      value={rackForm.location_id}
+                      onChange={e => {
+                        const nextLocId = e.target.value;
+                        const matched = locations.find(l => l.id === nextLocId);
+                        setRackForm({
+                          ...rackForm,
+                          location_id: nextLocId,
+                          ...(matched ? { room: matched.name } : {}),
+                        });
+                      }}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    >
+                      <option value="">{zh ? '未归属空间（仅挂站点）' : 'Unassigned to room'}</option>
                       {locations
                         .filter(loc => !rackForm.site_id || loc.site_id === rackForm.site_id)
-                        .map(loc => <option key={loc.id} value={loc.id}>{loc.name} ({loc.location_type})</option>)}
+                        .map(loc => {
+                          const typeText = locationTypeLabel(loc.location_type, zh);
+                          return (
+                            <option key={loc.id} value={loc.id}>
+                              {loc.name}（{typeText}）
+                            </option>
+                          );
+                        })}
                     </select>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机柜安装形态' : 'Mount Form'}</label>
-                    <select value={rackForm.mount_form} onChange={e => setRackForm({ ...rackForm, mount_form: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '安装形态' : 'Mount Form'}
+                    </label>
+                    <select
+                      value={rackForm.mount_form}
+                      onChange={e => setRackForm({ ...rackForm, mount_form: e.target.value })}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    >
                       <option value="floor_standing">{zh ? '落地机柜' : 'Floor standing'}</option>
                       <option value="wall_mount">{zh ? '壁挂机柜' : 'Wall mount'}</option>
-                      <option value="pillar_mount">{zh ? '车间抱柱机柜' : 'Pillar mount'}</option>
+                      <option value="pillar_mount">{zh ? '抱柱机柜' : 'Pillar mount'}</option>
                       <option value="outdoor_cabinet">{zh ? '户外机柜' : 'Outdoor cabinet'}</option>
                     </select>
                   </div>
                   <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '防护等级 (IP)' : 'IP Rating'}</label>
-                    <input value={rackForm.ip_rating} onChange={e => setRackForm({ ...rackForm, ip_rating: e.target.value })} placeholder="IP54 / IP65" className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '楼层' : 'Floor'}</label>
-                    <input value={rackForm.floor} onChange={e => setRackForm({ ...rackForm, floor: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} placeholder={zh ? '例如 3F' : 'e.g. 3F'} />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '机房' : 'Room'}</label>
-                    <input value={rackForm.room} onChange={e => setRackForm({ ...rackForm, room: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '列' : 'Row'}</label>
-                    <input value={rackForm.row} onChange={e => setRackForm({ ...rackForm, row: e.target.value })} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '总U位' : 'Total U'}</label>
-                    <input type="number" min={1} max={60} value={rackForm.total_u ?? ''} onChange={e => {
-                      const val = e.target.value;
-                      setRackForm({ ...rackForm, total_u: val === '' ? '' as any : (parseInt(val) || 0) });
-                    }} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '最大功率 (W)' : 'Max Power (W)'}</label>
-                    <input type="number" min={0} value={rackForm.power_capacity_watts ?? ''} onChange={e => {
-                      const val = e.target.value;
-                      setRackForm({ ...rackForm, power_capacity_watts: val === '' ? '' as any : (parseInt(val) || 0) });
-                    }} placeholder="e.g. 6000" className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                    <p className="text-[10px] mt-0.5" style={{ color: 'var(--muted-text)' }}>{zh ? '机柜 PDU 最大承载功率，0 表示不限制' : 'PDU capacity, 0 = unlimited'}</p>
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '上架安装策略' : 'Placement Strategy'}</label>
-                    <select
-                      value={rackForm.placement_strategy || 'bottom_first'}
-                      onChange={e => setRackForm({ ...rackForm, placement_strategy: e.target.value })}
-                      className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30"
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '列 / 区域' : 'Row / Zone'}
+                    </label>
+                    <input
+                      value={rackForm.row}
+                      onChange={e => setRackForm({ ...rackForm, row: e.target.value })}
+                      placeholder={zh ? '如 A列' : 'e.g. Row A'}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
                       style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
-                    >
-                      <option value="bottom_first">{zh ? '底部优先 (Bottom First)' : 'Bottom First'}</option>
-                      <option value="top_first">{zh ? '顶部优先 (Top First)' : 'Top First'}</option>
-                    </select>
-                    <p className="text-[10px] mt-0.5" style={{ color: 'var(--muted-text)' }}>{zh ? '推荐空闲U位时的搜索方向' : 'Recommendation search direction'}</p>
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '总U位' : 'Total U'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={rackForm.total_u ?? ''}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setRackForm({ ...rackForm, total_u: val === '' ? '' as any : (parseInt(val) || 0) });
+                      }}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '楼层' : 'Floor'}
+                    </label>
+                    <input
+                      value={rackForm.floor}
+                      onChange={e => setRackForm({ ...rackForm, floor: e.target.value })}
+                      placeholder={zh ? '如 3F' : 'e.g. 3F'}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '最大功率 (W)' : 'Max Power (W)'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={rackForm.power_capacity_watts ?? ''}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setRackForm({ ...rackForm, power_capacity_watts: val === '' ? '' as any : (parseInt(val) || 0) });
+                      }}
+                      placeholder={zh ? '0 不限' : '0 = unlimited'}
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '防护等级 (IP)' : 'IP Rating'}
+                    </label>
+                    <input
+                      value={rackForm.ip_rating}
+                      onChange={e => setRackForm({ ...rackForm, ip_rating: e.target.value })}
+                      placeholder="IP20 / IP65"
+                      className="mt-1 w-full rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '备注' : 'Description'}</label>
-                  <div className="mb-3 grid grid-cols-2 gap-3">
-                    <input aria-label="rack width mm" type="number" min={0} value={rackForm.width_mm ?? ''} onChange={e => {
-                      const val = e.target.value;
-                      setRackForm({ ...rackForm, width_mm: val === '' ? '' as any : (parseInt(val) || 0) });
-                    }} placeholder={zh ? '宽度(mm)' : 'Width (mm)'} className="w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                    <input aria-label="rack depth mm" type="number" min={0} value={rackForm.depth_mm ?? ''} onChange={e => {
-                      const val = e.target.value;
-                      setRackForm({ ...rackForm, depth_mm: val === '' ? '' as any : (parseInt(val) || 0) });
-                    }} placeholder={zh ? '深度(mm)' : 'Depth (mm)'} className="w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                    <input aria-label="rack max weight kg" type="number" min={0} value={rackForm.max_weight_kg ?? ''} onChange={e => {
-                      const val = e.target.value;
-                      setRackForm({ ...rackForm, max_weight_kg: val === '' ? '' as any : (parseInt(val) || 0) });
-                    }} placeholder={zh ? '最大承重(kg)' : 'Max Weight (kg)'} className="w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
-                    <select
-                      aria-label="rack front rear mount"
-                      value={rackForm.allow_front_rear_mount ? 'true' : 'false'}
-                      onChange={e => setRackForm({ ...rackForm, allow_front_rear_mount: e.target.value === 'true' })}
-                      className="w-full rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 ring-cyan-500/30"
-                      style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
-                    >
-                      <option value="true">{zh ? '允许正反面' : 'Front/Rear allowed'}</option>
-                      <option value="false">{zh ? '仅单面' : 'Single side only'}</option>
-                    </select>
-                  </div>
-                  <textarea value={rackForm.description} onChange={e => setRackForm({ ...rackForm, description: e.target.value })} rows={2} className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none resize-none focus:ring-2 ring-cyan-500/30" style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }} />
+                  <label className="text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                    {zh ? '备注' : 'Notes'}
+                  </label>
+                  <textarea
+                    value={rackForm.description}
+                    onChange={e => setRackForm({ ...rackForm, description: e.target.value })}
+                    rows={2}
+                    placeholder={zh ? '可选备注…' : 'Optional notes…'}
+                    className="mt-1 w-full resize-none rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 ring-blue-500/30"
+                    style={{ background: 'var(--app-hover-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                  />
                 </div>
+
+                {/* Collapsible Advanced Specs (properly labeled, zero clutter by default) */}
+                <details
+                  className="rounded-lg border px-3 py-2"
+                  style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }}
+                >
+                  <summary className="cursor-pointer select-none text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
+                    {zh
+                      ? `高级规格（${rackForm.width_mm || 600}×${rackForm.depth_mm || 1000}mm · ${rackForm.allow_front_rear_mount ? '正反面' : '单面'} · 上架策略）`
+                      : `Advanced Specs (${rackForm.width_mm || 600}×${rackForm.depth_mm || 1000}mm)`}
+                  </summary>
+                  <div className="mt-2.5 grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '宽度 (mm)' : 'Width (mm)'}</label>
+                      <input
+                        aria-label="rack width mm"
+                        type="number"
+                        min={0}
+                        value={rackForm.width_mm ?? ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setRackForm({ ...rackForm, width_mm: val === '' ? '' as any : (parseInt(val) || 0) });
+                        }}
+                        className="mt-0.5 w-full rounded-md px-2 py-1 text-xs outline-none"
+                        style={{ background: 'var(--card-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '深度 (mm)' : 'Depth (mm)'}</label>
+                      <input
+                        aria-label="rack depth mm"
+                        type="number"
+                        min={0}
+                        value={rackForm.depth_mm ?? ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setRackForm({ ...rackForm, depth_mm: val === '' ? '' as any : (parseInt(val) || 0) });
+                        }}
+                        className="mt-0.5 w-full rounded-md px-2 py-1 text-xs outline-none"
+                        style={{ background: 'var(--card-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '最大承重 (kg)' : 'Max Weight (kg)'}</label>
+                      <input
+                        aria-label="rack max weight kg"
+                        type="number"
+                        min={0}
+                        value={rackForm.max_weight_kg ?? ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setRackForm({ ...rackForm, max_weight_kg: val === '' ? '' as any : (parseInt(val) || 0) });
+                        }}
+                        className="mt-0.5 w-full rounded-md px-2 py-1 text-xs outline-none"
+                        style={{ background: 'var(--card-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '正反面安装' : 'Front/Rear'}</label>
+                      <select
+                        aria-label="rack front rear mount"
+                        value={rackForm.allow_front_rear_mount ? 'true' : 'false'}
+                        onChange={e => setRackForm({ ...rackForm, allow_front_rear_mount: e.target.value === 'true' })}
+                        className="mt-0.5 w-full rounded-md px-2 py-1 text-xs outline-none"
+                        style={{ background: 'var(--card-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      >
+                        <option value="true">{zh ? '允许正反面' : 'Front/Rear'}</option>
+                        <option value="false">{zh ? '仅单面' : 'Single side'}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '上架策略' : 'Strategy'}</label>
+                      <select
+                        value={rackForm.placement_strategy || 'bottom_first'}
+                        onChange={e => setRackForm({ ...rackForm, placement_strategy: e.target.value })}
+                        className="mt-0.5 w-full rounded-md px-2 py-1 text-xs outline-none"
+                        style={{ background: 'var(--card-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      >
+                        <option value="bottom_first">{zh ? '底部优先' : 'Bottom First'}</option>
+                        <option value="top_first">{zh ? '顶部优先' : 'Top First'}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '传统机房名' : 'Legacy Room'}</label>
+                      <input
+                        value={rackForm.room}
+                        onChange={e => setRackForm({ ...rackForm, room: e.target.value })}
+                        className="mt-0.5 w-full rounded-md px-2 py-1 text-xs outline-none"
+                        style={{ background: 'var(--card-bg)', color: 'var(--body-text)', border: '1px solid var(--card-border)' }}
+                      />
+                    </div>
+                  </div>
+                </details>
               </div>
-              {formError && <p className="text-xs text-red-500 mt-2">{formError}</p>}
-              <div className="flex justify-end gap-2 mt-5">
-                <button onClick={() => setShowRackModal(false)} className="px-4 py-1.5 rounded-lg text-xs font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '取消' : 'Cancel'}</button>
-                <button onClick={saveRack} className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors">{zh ? '保存' : 'Save'}</button>
+
+              {/* Sticky Footer — always visible, zero scroll to submit */}
+              <div
+                className="flex shrink-0 items-center justify-between gap-3 border-t px-5 py-3"
+                style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)' }}
+              >
+                <div className="min-w-0 flex-1 text-xs text-rose-500">
+                  {formError}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowRackModal(false)}
+                    className="rounded-lg border px-3.5 py-1.5 text-xs font-medium hover:bg-slate-500/10"
+                    style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                  >
+                    {zh ? '取消' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveRack}
+                    className="nx-dialog-action-primary rounded-lg border px-4 py-1.5 text-xs font-semibold transition-colors"
+                  >
+                    {editingRack ? (zh ? '保存修改' : 'Save') : (zh ? '确认创建' : 'Create')}
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>
@@ -3464,24 +5471,45 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                     </div>
                   ) : (
                     <div className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }}>
-                      {availableAssets.map(a => (
-                        <button
-                          key={a.id}
-                          onClick={() => {
-                            handleAssetSelect(a);
-                            setAssetSearch('');
-                          }}
-                          className={`w-full text-left p-3 border-b transition-colors hover:opacity-80 ${
-                            selectedAsset?.id === a.id ? 'bg-cyan-500/20' : ''
-                          }`}
-                          style={{ borderColor: 'var(--card-border)' }}
-                        >
-                          <div className="font-semibold text-[11px]">{a.hostname || a.asset_tag}</div>
-                          <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted-text)' }}>
-                            {a.vendor} {a.model} • SN: {a.serial_number || '—'}
-                          </div>
-                        </button>
-                      ))}
+                      {availableAssets.map(a => {
+                        const stackTotal = a.stack_member_count ?? 0;
+                        const stackPlaced = a.placed_member_count ?? 0;
+                        const stackUnplaced = a.unplaced_member_count ?? Math.max(0, stackTotal - stackPlaced);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => {
+                              handleAssetSelect(a);
+                              setAssetSearch('');
+                            }}
+                            className={`w-full text-left p-3 border-b transition-colors hover:opacity-80 ${
+                              selectedAsset?.id === a.id ? 'bg-cyan-500/20' : ''
+                            }`}
+                            style={{ borderColor: 'var(--card-border)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-semibold text-[11px]">{a.hostname || a.asset_tag}</span>
+                              {stackTotal > 0 && (
+                                <span
+                                  className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                    stackUnplaced > 0
+                                      ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                                      : 'border-slate-400/40 bg-slate-500/10 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {zh ? `堆叠 ${stackPlaced}/${stackTotal} 已上架` : `Stack ${stackPlaced}/${stackTotal} mounted`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] mt-0.5 flex flex-wrap items-center gap-x-1.5" style={{ color: 'var(--muted-text)' }}>
+                              <span>{a.vendor} {a.model}</span>
+                              {a.management_ip && <span className="font-mono text-cyan-700 dark:text-cyan-300">• IP: {a.management_ip}</span>}
+                              <span className="font-mono">• SN: {a.serial_number || '—'}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   {assets.length > 0 && (
@@ -3507,39 +5535,266 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 </div>
 
                 {selectedAsset && (
-                  <div className="rounded-lg p-4" style={{ background: 'var(--app-hover-bg)', border: '2px solid var(--card-border)' }}>
-                    <div className="text-sm font-bold mb-3" style={{ color: 'var(--heading-text)' }}>
-                      {zh ? '✓ 已选择设备信息' : '✓ Selected Device Information'}
+                  <div className="rounded-lg p-4 space-y-3" style={{ background: 'var(--app-hover-bg)', border: '2px solid var(--card-border)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}>
+                        {zh ? '✓ 第 1 步：已选逻辑设备' : '✓ Step 1: Selected Logical Device'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddMemberError('');
+                          setShowAddMemberForm(prev => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                      >
+                        <Plus size={11} /> {zh ? '+ 添加物理成员' : '+ Add Physical Member'}
+                      </button>
                     </div>
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-2 gap-3 text-[11px]">
-                        <div>
-                          <span style={{ color: 'var(--muted-text)' }}>{zh ? '设备名称' : 'Device Name'}:</span>
-                          <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>{selectedAsset.hostname || selectedAsset.asset_tag}</div>
+                    <div className="grid grid-cols-2 gap-3 text-[11px]">
+                      <div>
+                        <span style={{ color: 'var(--muted-text)' }}>{zh ? '设备名称' : 'Device Name'}:</span>
+                        <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>{selectedAsset.hostname || selectedAsset.asset_tag}</div>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--muted-text)' }}>{zh ? '管理 IP / 序列号' : 'Mgmt IP / Serial No'}:</span>
+                        <div style={{ color: 'var(--body-text)', fontWeight: 600, fontFamily: 'monospace' }}>
+                          {[selectedAsset.management_ip, selectedAsset.serial_number].filter(Boolean).join(' · ') || '—'}
                         </div>
-                        <div>
-                          <span style={{ color: 'var(--muted-text)' }}>{zh ? '序列号' : 'Serial No'}:</span>
-                          <div style={{ color: 'var(--body-text)', fontWeight: 600, fontFamily: 'monospace' }}>{selectedAsset.serial_number || '—'}</div>
-                        </div>
-                        <div>
-                          <span style={{ color: 'var(--muted-text)' }}>{zh ? '制造商' : 'Vendor'}:</span>
-                          <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>{selectedAsset.vendor}</div>
-                        </div>
-                        <div>
-                          <span style={{ color: 'var(--muted-text)' }}>{zh ? '型号' : 'Model'}:</span>
-                          <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>{selectedAsset.model}</div>
-                        </div>
-                        <div>
-                          <span style={{ color: 'var(--muted-text)' }}>{zh ? '状态' : 'Status'}:</span>
-                          <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>
-                            {selectedAsset.status === 'active' ? (zh ? '在用' : 'In Use') :
-                             selectedAsset.status === 'in_storage' ? (zh ? '库存中' : 'In Storage') :
-                             selectedAsset.status === 'maintenance' ? (zh ? '维护中' : 'Maintenance') :
-                             selectedAsset.status === 'inactive' ? (zh ? '闲置' : 'Idle') : selectedAsset.status}
-                          </div>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--muted-text)' }}>{zh ? '制造商 / 型号' : 'Vendor / Model'}:</span>
+                        <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>{selectedAsset.vendor} {selectedAsset.model}</div>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--muted-text)' }}>{zh ? '状态' : 'Status'}:</span>
+                        <div style={{ color: 'var(--body-text)', fontWeight: 600 }}>
+                          {selectedAsset.status === 'active' ? (zh ? '在用' : 'In Use') :
+                           selectedAsset.status === 'in_storage' ? (zh ? '库存中' : 'In Storage') :
+                           selectedAsset.status === 'maintenance' ? (zh ? '维护中' : 'Maintenance') :
+                           selectedAsset.status === 'inactive' ? (zh ? '闲置' : 'Idle') : selectedAsset.status}
                         </div>
                       </div>
                     </div>
+
+                    {/* Inline pre-registration of physical stack members for offline planning */}
+                    {showAddMemberForm && (
+                      <div className="rounded-lg border border-indigo-500/35 bg-indigo-500/[0.05] p-3 space-y-2.5">
+                        <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                          {zh ? '预录入物理堆叠成员' : 'Pre-register Physical Stack Member'}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-[11px]">
+                          <div>
+                            <label className="block text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '成员编号' : 'Member #'}</label>
+                            <input
+                              aria-label={zh ? '新成员编号' : 'New member number'}
+                              type="number"
+                              min={1}
+                              value={newMemberForm.member_number}
+                              onChange={e => setNewMemberForm(prev => ({ ...prev, member_number: parseInt(e.target.value, 10) || 1 }))}
+                              className="mt-0.5 w-full rounded border px-2 py-1 text-xs outline-none"
+                              style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '角色' : 'Role'}</label>
+                            <select
+                              aria-label={zh ? '新成员角色' : 'New member role'}
+                              value={newMemberForm.role}
+                              onChange={e => setNewMemberForm(prev => ({ ...prev, role: e.target.value }))}
+                              className="mt-0.5 w-full rounded border px-2 py-1 text-xs outline-none"
+                              style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            >
+                              <option value="master">Master</option>
+                              <option value="standby">Standby</option>
+                              <option value="member">Member</option>
+                              <option value="unknown">Unknown</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? 'U高' : 'U Height'}</label>
+                            <input
+                              aria-label={zh ? '新成员U高' : 'New member U height'}
+                              type="number"
+                              min={1}
+                              max={20}
+                              value={newMemberForm.u_height}
+                              onChange={e => setNewMemberForm(prev => ({ ...prev, u_height: parseInt(e.target.value, 10) || 1 }))}
+                              className="mt-0.5 w-full rounded border px-2 py-1 text-xs outline-none"
+                              style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div>
+                            <label className="block text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '物理序列号 (SN)' : 'Physical SN'}</label>
+                            <input
+                              aria-label={zh ? '新成员物理SN' : 'New member serial number'}
+                              value={newMemberForm.serial_number}
+                              onChange={e => setNewMemberForm(prev => ({ ...prev, serial_number: e.target.value }))}
+                              placeholder="SN-MEMBER-02"
+                              className="mt-0.5 w-full rounded border px-2 py-1 text-xs font-mono outline-none"
+                              style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{zh ? '物理资产标签' : 'Asset Tag'}</label>
+                            <input
+                              aria-label={zh ? '新成员资产标签' : 'New member asset tag'}
+                              value={newMemberForm.physical_asset_tag}
+                              onChange={e => setNewMemberForm(prev => ({ ...prev, physical_asset_tag: e.target.value }))}
+                              placeholder="TAG-M2"
+                              className="mt-0.5 w-full rounded border px-2 py-1 text-xs outline-none"
+                              style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            />
+                          </div>
+                        </div>
+                        {addMemberError && <p className="text-[11px] text-rose-500">{addMemberError}</p>}
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={addMemberSaving}
+                            onClick={() => {
+                              setShowAddMemberForm(false);
+                              setAddMemberError('');
+                            }}
+                            className="rounded border px-2.5 py-1 text-[11px]"
+                            style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                          >
+                            {zh ? '取消' : 'Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={addMemberSaving}
+                            onClick={() => void handleCreateStackMember()}
+                            className="rounded bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                          >
+                            {addMemberSaving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存物理成员' : 'Save Member')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Step 2: Physical Stack Member Picker Table */}
+                    {assetStackMembersLoading ? (
+                      <div className="flex items-center gap-2 rounded-lg border p-2.5 text-[11px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
+                        <RefreshCw size={12} className="animate-spin" />
+                        {zh ? '正在加载物理堆叠成员…' : 'Loading physical stack members…'}
+                      </div>
+                    ) : assetStackMembersError ? (
+                      <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+                        {assetStackMembersError}
+                      </div>
+                    ) : assetStackMembers.length > 0 ? (
+                      <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: 'var(--card-border)' }}>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                            {zh ? '第 2 步：选择要上架的物理成员' : 'Step 2: Select Physical Stack Member'} *
+                          </span>
+                          <span className="text-[10px]" style={{ color: 'var(--muted-text)' }}>
+                            {zh
+                              ? `共 ${assetStackMembers.length} 个成员 · ${assetStackMembers.filter(m => !m.is_placed && !m.placement_id && !m.rack_id).length} 待上架`
+                              : `${assetStackMembers.length} total · ${assetStackMembers.filter(m => !m.is_placed && !m.placement_id && !m.rack_id).length} unplaced`}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto rounded-lg border" style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)' }}>
+                          <table className="w-full border-collapse text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)', background: 'var(--app-hover-bg)' }}>
+                                <th className="px-2.5 py-1.5">{zh ? '成员编号 / 角色' : 'Member / Role'}</th>
+                                <th className="px-2.5 py-1.5">{zh ? '物理身份 (SN · U高)' : 'Physical ID (SN · U)'}</th>
+                                <th className="px-2.5 py-1.5">{zh ? '当前状态' : 'Status'}</th>
+                                <th className="px-2.5 py-1.5 text-right">{zh ? '操作' : 'Action'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y" style={{ borderColor: 'var(--card-border)' }}>
+                              {assetStackMembers.map(member => {
+                                const isPlaced = Boolean(member.is_placed || member.placement_id || member.rack_id);
+                                const isPicked = deviceForm.stack_member_id === member.id;
+                                const mBadge = formatStackMemberBadge(member.member_number, member.role) || `M${member.member_number}`;
+                                const uText = `${member.u_height ?? selectedAsset.u_height ?? 1}U`;
+                                return (
+                                  <tr
+                                    key={member.id}
+                                    className={
+                                      isPicked
+                                        ? 'bg-cyan-500/15'
+                                        : isPlaced
+                                          ? 'opacity-75'
+                                          : 'hover:bg-slate-500/5'
+                                    }
+                                  >
+                                    <td className="px-2.5 py-2 font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                                      <label className={`inline-flex items-center gap-1.5 ${isPlaced ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                                        <input
+                                          type="radio"
+                                          name="stack_member_picker"
+                                          aria-label={mBadge}
+                                          disabled={isPlaced}
+                                          checked={isPicked}
+                                          onChange={() => handleSelectStackMember(member)}
+                                        />
+                                        <span>{mBadge}</span>
+                                      </label>
+                                    </td>
+                                    <td className="px-2.5 py-2 font-mono text-[10.5px]" style={{ color: 'var(--body-text)' }}>
+                                      <div>{member.serial_number || '—'} · {uText}</div>
+                                      {member.physical_asset_tag && (
+                                        <div className="text-[9.5px]" style={{ color: 'var(--muted-text)' }}>
+                                          Tag: {member.physical_asset_tag}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="px-2.5 py-2">
+                                      {isPlaced ? (
+                                        <span className="inline-flex items-center rounded bg-slate-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                                          {zh ? '已上架' : 'Mounted'} {member.rack_name || member.rack_id}
+                                          {member.start_u != null ? ` / U${member.start_u}` : ''}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                          {zh ? '待上架' : 'Unplaced'}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-2.5 py-2 text-right">
+                                      {isPlaced ? (
+                                        member.rack_id ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              closeInstallModal();
+                                              jumpToRackPlacement(member.rack_id!, member.placement_id);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
+                                          >
+                                            <ExternalLink size={10} /> {zh ? '跳转机柜' : 'Jump to Rack'}
+                                          </button>
+                                        ) : (
+                                          <span className="text-[10px]" style={{ color: 'var(--muted-text)' }}>—</span>
+                                        )
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSelectStackMember(member)}
+                                          className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                            isPicked
+                                              ? 'bg-cyan-600 text-white'
+                                              : 'border border-indigo-500/40 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300'
+                                          }`}
+                                        >
+                                          {isPicked ? (zh ? '已选择' : 'Selected') : (zh ? '选择成员' : 'Select')}
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 )}
 
@@ -3689,10 +5944,23 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 {selectedAsset && (
                   <button
                     onClick={() => {
+                      resetInstallMemberState();
                       setFormError('');
                       setSelectedAsset(null);
                       setAssetSearch('');
-                      setDeviceForm({ name: '', device_type_id: '', start_u: 1, mount_kind: 'u_mount', position: 'front', location_note: '', status: 'active', serial_number: '', asset_id: '' });
+                      setDeviceForm({
+                        name: '',
+                        device_type_id: '',
+                        start_u: 1,
+                        mount_kind: 'u_mount',
+                        position: 'front',
+                        location_note: '',
+                        status: 'active',
+                        serial_number: '',
+                        asset_id: '',
+                        stack_member_id: '',
+                        height_u: null,
+                      });
                     }}
                     className="px-4 py-1.5 rounded-lg text-xs font-medium"
                     style={{ color: 'var(--muted-text)' }}
@@ -3709,11 +5977,17 @@ export const RackManagementTab: React.FC<Props> = ({ language }) => {
                 </button>
                 <button
                   onClick={saveDevice}
-                  disabled={!selectedAsset}
+                  disabled={!selectedAsset || (assetStackMembers.length > 0 && !deviceForm.stack_member_id)}
                   className="nx-dialog-action-primary rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50"
                   style={{
-                    background: selectedAsset ? 'rgb(37, 99, 235)' : 'rgb(156, 163, 175)',
-                    cursor: selectedAsset ? 'pointer' : 'not-allowed',
+                    background:
+                      selectedAsset && !(assetStackMembers.length > 0 && !deviceForm.stack_member_id)
+                        ? 'rgb(37, 99, 235)'
+                        : 'rgb(156, 163, 175)',
+                    cursor:
+                      selectedAsset && !(assetStackMembers.length > 0 && !deviceForm.stack_member_id)
+                        ? 'pointer'
+                        : 'not-allowed',
                   }}
                 >
                   {zh ? '确认安装' : 'Confirm Install'}

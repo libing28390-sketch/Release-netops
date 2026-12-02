@@ -481,6 +481,7 @@ const normalizeCredentialMode = (value: string): 'inherit_asset' | 'independent'
 
 export function parseManagementMethodSheet(
   worksheet: XLSX.WorkSheet,
+  fallbackAssets?: Array<{ asset_tag?: string; hostname?: string }>,
 ): { rows: ManagementMethodImportRow[]; errors: string[] } {
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
   const rows: ManagementMethodImportRow[] = [];
@@ -488,13 +489,29 @@ export function parseManagementMethodSheet(
 
   rawRows.forEach((raw, index) => {
     const rowNumber = index + 2;
-    const assetTag = cellValue(raw, 'assetTag');
-    const hostname = cellValue(raw, 'hostname');
+    let assetTag = cellValue(raw, 'assetTag');
+    let hostname = cellValue(raw, 'hostname');
     const methodValue = cellValue(raw, 'method');
     if (!assetTag && !hostname && !methodValue) return;
     if (!assetTag && !hostname) {
-      errors.push(`管理入口第 ${rowNumber} 行：资产编号和主机名至少填写一项`);
-      return;
+      // Downloaded templates re-saved by openpyxl strip cached values from Excel formulas
+      // in A2:B2000. When the cell carries an uncalculated formula, resolve identity from
+      // the parsed asset sheets in the exact same row order and skip trailing template rows.
+      const cellA = worksheet[`A${rowNumber}`] as XLSX.CellObject | undefined;
+      const cellB = worksheet[`B${rowNumber}`] as XLSX.CellObject | undefined;
+      const hasUncalculatedFormula = Boolean((cellA?.f && cellA?.v == null) || (cellB?.f && cellB?.v == null));
+      if (hasUncalculatedFormula && fallbackAssets) {
+        const matchedAsset = fallbackAssets[index];
+        if (!matchedAsset) {
+          return;
+        }
+        assetTag = String(matchedAsset.asset_tag || '').trim();
+        hostname = String(matchedAsset.hostname || '').trim();
+      }
+      if (!assetTag && !hostname) {
+        errors.push(`管理入口第 ${rowNumber} 行：资产编号和主机名至少填写一项`);
+        return;
+      }
     }
     const method = normalizeMethod(methodValue);
     if (!method) {
@@ -536,7 +553,7 @@ export function parseManagementMethodSheet(
 export function mergeManagementMethods(
   assets: Record<string, any>[],
   methods: ManagementMethodImportRow[],
-  options: { requireEntryForAllAssets?: boolean } = {},
+  options: { requireEntryForAllAssets?: boolean; defaultSshForMissingAssets?: boolean } = {},
 ): { assets: Record<string, any>[]; errors: string[] } {
   const errors: string[] = [];
   const byAssetTag = new Map<string, Record<string, any>>();
@@ -561,7 +578,15 @@ export function mergeManagementMethods(
     grouped.set(asset, existing);
   });
 
-  if (options.requireEntryForAllAssets) {
+  if (options.defaultSshForMissingAssets) {
+    assets.forEach(asset => {
+      if (!grouped.has(asset)) {
+        asset.connection_method = asset.connection_method || 'ssh';
+        asset.management_port = asset.management_port || '22';
+        asset.web_profiles = Array.isArray(asset.web_profiles) ? asset.web_profiles : [];
+      }
+    });
+  } else if (options.requireEntryForAllAssets) {
     assets.forEach(asset => {
       if (!grouped.has(asset)) {
         errors.push(`${asset.asset_tag || asset.hostname || '未命名资产'}：请在“管理入口”中至少配置一行；没有登录入口时填写 NONE`);

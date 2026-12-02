@@ -1322,10 +1322,444 @@ function buildRackUps(heightU = 2) {
 }
 
 // ---------------------------------------------------------------------------
-// Build & Publish All 25 Production PBR Assets
+// Data Center Room Facility Models (1 GLB unit = 1m, Y-up, bottom at Y = 0)
+// ---------------------------------------------------------------------------
+
+/** 1. Precision Air Conditioner (CRAC) - 1.2m W x 2.1m H x 0.9m D */
+function buildRoomCrac() {
+  const b = new BatchBuilder();
+  const mBody = b.mat('MAT_CRAC_BODY', '#e2e8f0', 0.25, 0.42);
+  const mPlinth = b.mat('MAT_CRAC_PLINTH', '#1e293b', 0.6, 0.48);
+  const mGrille = b.mat('MAT_CRAC_GRILLE', '#475569', 0.65, 0.4);
+  const mDark = b.mat('MAT_CRAC_DARK', '#0f172a', 0.4, 0.6);
+  const mAccent = b.mat('MAT_CRAC_BLUE', '#0284c7', 0.3, 0.25, { emissive: [0.02, 0.28, 0.48] });
+  const mScreen = b.mat('MAT_CRAC_HMI', '#0ea5e9', 0.1, 0.18, { emissive: [0.08, 0.45, 0.68] });
+
+  const W = 1.2, H = 2.1, D = 0.9;
+  const plinthH = 0.10;
+  b.add(mPlinth, box(W, plinthH, D, 0, plinthH / 2, 0));
+  b.add(mBody, box(W, H - plinthH - 0.14, D - 0.02, 0, plinthH + (H - plinthH - 0.14) / 2, 0));
+  // Top discharge plenum hood
+  b.add(mPlinth, box(W + 0.01, 0.14, D, 0, H - 0.07, 0));
+  b.add(mGrille, box(W - 0.14, 0.04, D - 0.18, 0, H - 0.015, 0));
+  // Front double service doors seam & louvers
+  b.add(mDark, box(0.012, H - plinthH - 0.20, 0.014, 0, plinthH + (H - plinthH - 0.14) / 2, D / 2));
+  for (const sx of [-0.29, 0.29]) {
+    b.add(mGrille, box(0.46, 0.72, 0.016, sx, 0.56, D / 2));
+    for (let i = 0; i < 8; i++) {
+      b.add(mDark, box(0.40, 0.018, 0.02, sx, 0.26 + i * 0.085, D / 2 + 0.004));
+    }
+    // Upper return grille
+    b.add(mGrille, box(0.46, 0.42, 0.016, sx, 1.52, D / 2));
+  }
+  // Blue cooling status bar & HMI touch panel
+  b.add(mAccent, box(W - 0.04, 0.032, 0.018, 0, H - 0.16, D / 2 + 0.004));
+  b.add(mDark, box(0.24, 0.16, 0.02, 0.28, 1.18, D / 2 + 0.004));
+  b.add(mScreen, box(0.19, 0.11, 0.024, 0.28, 1.18, D / 2 + 0.006));
+  return b.toGlb();
+}
+
+/** 2. Power Distribution Unit / Feeder Cabinet (PDU/PDF) - 0.8m W x 1.9m H x 0.8m D */
+function buildRoomPdu() {
+  const b = new BatchBuilder();
+  const mBody = b.mat('MAT_PDU_BODY', '#1e293b', 0.62, 0.42);
+  const mDoor = b.mat('MAT_PDU_DOOR', '#283548', 0.55, 0.38);
+  const mAmber = b.mat('MAT_PDU_AMBER', '#f59e0b', 0.35, 0.3, { emissive: [0.45, 0.24, 0.02] });
+  const mDark = b.mat('MAT_PDU_DARK', '#090d14', 0.4, 0.6);
+  const mChrome = b.mat('MAT_PDU_CHROME', '#94a3b8', 0.85, 0.22);
+  const mMeter = b.mat('MAT_PDU_METER', '#38bdf8', 0.12, 0.2, { emissive: [0.06, 0.35, 0.55] });
+
+  const W = 0.8, H = 1.9, D = 0.8;
+  b.add(mDark, box(W, 0.09, D, 0, 0.045, 0));
+  b.add(mBody, box(W, H - 0.09, D - 0.03, 0, 0.09 + (H - 0.09) / 2, -0.01));
+  b.add(mDoor, box(W - 0.05, H - 0.16, 0.025, 0, 0.09 + (H - 0.09) / 2, D / 2 - 0.012));
+  // High-voltage amber stripe top & vertical trim
+  b.add(mAmber, box(W - 0.04, 0.04, 0.028, 0, H - 0.08, D / 2 - 0.005));
+  b.add(mAmber, box(0.022, H - 0.28, 0.028, -W / 2 + 0.04, H * 0.48, D / 2 - 0.005));
+  // Digital power analyzer screen
+  b.add(mDark, box(0.24, 0.15, 0.026, 0, 1.48, D / 2 + 0.002));
+  b.add(mMeter, box(0.19, 0.10, 0.03, 0, 1.48, D / 2 + 0.004));
+  // Dual columns of feeder breaker switches
+  for (let row = 0; row < 6; row++) {
+    for (const sx of [-0.14, 0.14]) {
+      b.add(mDark, box(0.18, 0.055, 0.028, sx, 0.52 + row * 0.13, D / 2 + 0.004));
+      b.add(mChrome, box(0.05, 0.018, 0.034, sx, 0.52 + row * 0.13, D / 2 + 0.006));
+    }
+  }
+  b.add(mChrome, box(0.028, 0.16, 0.035, W / 2 - 0.08, 0.95, D / 2 + 0.008));
+  return b.toGlb();
+}
+
+/** 3. Floor-Standing Industrial UPS Cabinet - 0.8m W x 1.8m H x 1.0m D */
+function buildRoomUps() {
+  const b = new BatchBuilder();
+  const mBody = b.mat('MAT_ROOM_UPS_BODY', '#18202c', 0.58, 0.42);
+  const mFace = b.mat('MAT_ROOM_UPS_FACE', '#0f172a', 0.48, 0.48);
+  const mAccent = b.mat('MAT_ROOM_UPS_ORANGE', '#f97316', 0.3, 0.28, { emissive: [0.42, 0.16, 0.02] });
+  const mScreen = b.mat('MAT_ROOM_UPS_LCD', '#0ea5e9', 0.1, 0.18, { emissive: [0.06, 0.42, 0.65] });
+  const mGreen = b.mat('MAT_ROOM_UPS_LED', '#22c55e', 0.1, 0.2, { emissive: [0.08, 0.55, 0.18] });
+  const mSteel = b.mat('MAT_ROOM_UPS_STEEL', '#94a3b8', 0.85, 0.24);
+
+  const W = 0.8, H = 1.8, D = 1.0;
+  b.add(mFace, box(W, 0.08, D, 0, 0.04, 0));
+  b.add(mBody, box(W, H - 0.08, D - 0.03, 0, 0.08 + (H - 0.08) / 2, -0.01));
+  // Front upper & lower perforated intake grilles
+  for (const gy of [0.38, 0.72, 1.06]) {
+    b.add(mFace, box(W - 0.12, 0.22, 0.024, 0, gy, D / 2 - 0.004));
+    for (let s = -2; s <= 2; s++) {
+      b.add(mSteel, box(W - 0.20, 0.012, 0.028, 0, gy + s * 0.036, D / 2 - 0.001));
+    }
+  }
+  // Upper control bay with HMI screen + online LEDs + orange power bar
+  b.add(mFace, box(W - 0.08, 0.36, 0.026, 0, 1.50, D / 2 - 0.002));
+  b.add(mScreen, box(0.24, 0.15, 0.03, -0.10, 1.51, D / 2 + 0.004));
+  for (let i = 0; i < 3; i++) {
+    b.add(mGreen, box(0.024, 0.024, 0.03, 0.14 + i * 0.055, 1.54, D / 2 + 0.004));
+  }
+  b.add(mAccent, box(W - 0.06, 0.03, 0.03, 0, H - 0.06, D / 2 + 0.002));
+  return b.toGlb();
+}
+
+/** 4. Battery Bank Cabinet - 0.8m W x 1.8m H x 0.8m D */
+function buildRoomBattery() {
+  const b = new BatchBuilder();
+  const mFrame = b.mat('MAT_BAT_FRAME', '#1e293b', 0.65, 0.4);
+  const mPack = b.mat('MAT_BAT_PACK', '#334155', 0.45, 0.5);
+  const mCap = b.mat('MAT_BAT_CAP', '#0f172a', 0.35, 0.55);
+  const mOrange = b.mat('MAT_BAT_WARN', '#ea580c', 0.3, 0.3, { emissive: [0.35, 0.12, 0.01] });
+  const mBreaker = b.mat('MAT_BAT_BREAKER', '#dc2626', 0.3, 0.35);
+
+  const W = 0.8, H = 1.8, D = 0.8;
+  b.add(mCap, box(W, 0.08, D, 0, 0.04, 0));
+  b.add(mCap, box(W, 0.06, D, 0, H - 0.03, 0));
+  // Outer structural frame walls (open-front industrial rack style)
+  b.add(mFrame, box(0.045, H - 0.14, D, -W / 2 + 0.0225, H / 2, 0));
+  b.add(mFrame, box(0.045, H - 0.14, D, W / 2 - 0.0225, H / 2, 0));
+  b.add(mFrame, box(W - 0.09, H - 0.14, 0.04, 0, H / 2, -D / 2 + 0.02));
+  // 4 tiers of modular battery blocks
+  for (let tier = 0; tier < 4; tier++) {
+    const ty = 0.25 + tier * 0.36;
+    b.add(mFrame, box(W - 0.09, 0.024, D - 0.06, 0, ty - 0.12, 0.01));
+    for (let col = 0; col < 3; col++) {
+      const bx = -0.21 + col * 0.21;
+      b.add(mPack, box(0.18, 0.22, D - 0.12, bx, ty, 0.02));
+      b.add(mCap, box(0.16, 0.04, 0.04, bx, ty + 0.11, D / 2 - 0.08));
+    }
+  }
+  // DC isolation breaker & orange hazard band
+  b.add(mOrange, box(W - 0.04, 0.036, 0.02, 0, H - 0.09, D / 2 - 0.01));
+  b.add(mBreaker, box(0.09, 0.11, 0.03, W / 2 - 0.14, 1.56, D / 2 - 0.01));
+  return b.toGlb();
+}
+
+/** 5. ODF Optical Distribution Frame - 0.6m W x 2.0m H x 0.8m D */
+function buildRoomOdf() {
+  const b = new BatchBuilder();
+  const mFrame = b.mat('MAT_ODF_FRAME', '#cbd5e1', 0.55, 0.35);
+  const mSide = b.mat('MAT_ODF_SIDE', '#94a3b8', 0.5, 0.42);
+  const mTray = b.mat('MAT_ODF_TRAY', '#1e293b', 0.55, 0.42);
+  const mFiber = b.mat('MAT_ODF_FIBER', '#6366f1', 0.25, 0.28, { emissive: [0.12, 0.14, 0.48] });
+  const mYellow = b.mat('MAT_ODF_PATCH', '#eab308', 0.25, 0.32);
+
+  const W = 0.6, H = 2.0, D = 0.8;
+  b.add(mTray, box(W, 0.08, D, 0, 0.04, 0));
+  b.add(mFrame, box(W, 0.06, D, 0, H - 0.03, 0));
+  b.add(mSide, box(0.035, H - 0.14, D - 0.04, -W / 2 + 0.0175, H / 2, 0));
+  b.add(mSide, box(0.035, H - 0.14, D - 0.04, W / 2 - 0.0175, H / 2, 0));
+  b.add(mSide, box(W - 0.07, H - 0.14, 0.03, 0, H / 2, -D / 2 + 0.015));
+  // 10 stacked high-density fiber splice/patch trays + side cable rings
+  for (let i = 0; i < 10; i++) {
+    const ty = 0.24 + i * 0.16;
+    b.add(mTray, box(W - 0.10, 0.095, D - 0.14, 0, ty, 0.02));
+    b.add(mFiber, box(W - 0.14, 0.022, 0.02, 0, ty + 0.018, D / 2 - 0.045));
+    b.add(mYellow, box(0.022, 0.06, 0.04, -W / 2 + 0.055, ty, D / 2 - 0.03));
+  }
+  b.add(mFiber, box(W - 0.04, 0.03, 0.02, 0, H - 0.08, D / 2 - 0.01));
+  return b.toGlb();
+}
+
+/** 6. Structural Building Column (Load-Bearing Pillar) - 0.5m W x 3.0m H x 0.5m D */
+function buildRoomColumn() {
+  const b = new BatchBuilder();
+  const mConcrete = b.mat('MAT_COL_CONCRETE', '#94a3b8', 0.12, 0.78);
+  const mPlinth = b.mat('MAT_COL_PLINTH', '#475569', 0.35, 0.58);
+  const mYellow = b.mat('MAT_COL_SAFETY', '#facc15', 0.25, 0.45);
+  const mDark = b.mat('MAT_COL_BUMPER', '#1e293b', 0.35, 0.55);
+
+  const W = 0.5, H = 3.0, D = 0.5;
+  // Base collar
+  b.add(mPlinth, box(W, 0.14, D, 0, 0.07, 0));
+  // Main pillar shaft
+  b.add(mConcrete, box(W - 0.04, H - 0.28, D - 0.04, 0, H / 2, 0));
+  // Floor-level safety guard bands (high visibility hazard stripes)
+  b.add(mDark, box(W - 0.01, 0.18, D - 0.01, 0, 0.23, 0));
+  b.add(mYellow, box(W - 0.005, 0.06, D - 0.005, 0, 0.23, 0));
+  // Top ceiling capital collar
+  b.add(mPlinth, box(W, 0.14, D, 0, H - 0.07, 0));
+  return b.toGlb();
+}
+
+/** 7. Access-Controlled Data Center Door - 1.0m W x 2.2m H x 0.2m D */
+function buildRoomDoor() {
+  const b = new BatchBuilder();
+  const mFrame = b.mat('MAT_DOOR_FRAME', '#334155', 0.7, 0.35);
+  const mLeaf = b.mat('MAT_DOOR_LEAF', '#64748b', 0.55, 0.38);
+  const mGlass = b.mat('MAT_DOOR_GLASS', '#38bdf8', 0.15, 0.12, { alpha: 0.45, alphaBlend: true, doubleSided: true });
+  const mChrome = b.mat('MAT_DOOR_HANDLE', '#e2e8f0', 0.9, 0.2);
+  const mReader = b.mat('MAT_DOOR_READER', '#10b981', 0.2, 0.25, { emissive: [0.05, 0.42, 0.24] });
+
+  const W = 1.0, H = 2.2, D = 0.2;
+  // Outer door jambs & header
+  b.add(mFrame, box(0.06, H, D, -W / 2 + 0.03, H / 2, 0));
+  b.add(mFrame, box(0.06, H, D, W / 2 - 0.03, H / 2, 0));
+  b.add(mFrame, box(W, 0.06, D, 0, H - 0.03, 0));
+  // Door leaf
+  b.add(mLeaf, box(W - 0.12, H - 0.07, 0.06, 0, (H - 0.07) / 2, 0));
+  // Narrow security vision window
+  b.add(mFrame, box(0.24, 0.66, 0.072, 0.16, 1.48, 0));
+  b.add(mGlass, box(0.18, 0.60, 0.02, 0.16, 1.48, 0));
+  // Dual-side stainless push bar & badge reader
+  b.add(mChrome, box(0.54, 0.04, 0.12, -0.06, 1.02, 0));
+  b.add(mReader, box(0.06, 0.12, 0.04, W / 2 - 0.03, 1.28, D / 2 + 0.01));
+  b.add(mReader, box(0.06, 0.12, 0.04, W / 2 - 0.03, 1.28, -D / 2 - 0.01));
+  return b.toGlb();
+}
+
+/** 8. Architectural Partition Wall - 2.0m W x 3.0m H x 0.2m D */
+function buildRoomWall() {
+  const b = new BatchBuilder();
+  const mWall = b.mat('MAT_WALL_MAIN', '#cbd5e1', 0.15, 0.72);
+  const mTrim = b.mat('MAT_WALL_TRIM', '#475569', 0.4, 0.5);
+
+  const W = 2.0, H = 3.0, D = 0.2;
+  b.add(mTrim, box(W, 0.10, D, 0, 0.05, 0));
+  b.add(mWall, box(W, H - 0.18, D - 0.02, 0, 0.10 + (H - 0.18) / 2, 0));
+  b.add(mTrim, box(W, 0.08, D, 0, H - 0.04, 0));
+  return b.toGlb();
+}
+
+/** 9. Gas Fire Suppression Cabinet (FM-200 / IG541) - 0.8m W x 1.9m H x 0.6m D */
+function buildRoomFire() {
+  const b = new BatchBuilder();
+  const mCab = b.mat('MAT_FIRE_CAB', '#991b1b', 0.45, 0.38);
+  const mRed = b.mat('MAT_FIRE_CYL', '#dc2626', 0.5, 0.3);
+  const mBrass = b.mat('MAT_FIRE_VALVE', '#eab308', 0.85, 0.24);
+  const mDark = b.mat('MAT_FIRE_DARK', '#1e293b', 0.5, 0.5);
+  const mAlarm = b.mat('MAT_FIRE_LED', '#ef4444', 0.15, 0.2, { emissive: [0.65, 0.08, 0.06] });
+
+  const W = 0.8, H = 1.9, D = 0.6;
+  b.add(mDark, box(W, 0.08, D, 0, 0.04, 0));
+  // Open-front protective cabinet frame with back & side panels
+  b.add(mCab, box(0.04, H - 0.14, D, -W / 2 + 0.02, H / 2, 0));
+  b.add(mCab, box(0.04, H - 0.14, D, W / 2 - 0.02, H / 2, 0));
+  b.add(mCab, box(W, H - 0.14, 0.04, 0, H / 2, -D / 2 + 0.02));
+  b.add(mCab, box(W, 0.16, D, 0, H - 0.08, 0));
+  // Twin pressurized red agent cylinders inside
+  for (const cx of [-0.18, 0.18]) {
+    b.add(mRed, cyl(0.14, 0.14, 1.32, 16, cx, 0.74, 0.02));
+    b.add(mBrass, cyl(0.05, 0.07, 0.12, 12, cx, 1.46, 0.02));
+  }
+  // Top manifold pipe & strobe alarm beacon
+  b.add(mDark, cyl(0.026, 0.026, 0.48, 12, 0, 1.56, 0.02, 0, Math.PI / 2));
+  b.add(mAlarm, box(0.14, 0.06, 0.04, 0, H - 0.08, D / 2));
+  return b.toGlb();
+}
+
+/** 10. NOC Operations Console / KVM Workstation - 1.4m W x 1.2m H x 0.8m D */
+function buildRoomConsole() {
+  const b = new BatchBuilder();
+  const mFrame = b.mat('MAT_CONS_FRAME', '#334155', 0.7, 0.35);
+  const mDesk = b.mat('MAT_CONS_DESK', '#475569', 0.3, 0.5);
+  const mBezel = b.mat('MAT_CONS_BEZEL', '#0f172a', 0.4, 0.45);
+  const mScreen = b.mat('MAT_CONS_SCREEN', '#0284c7', 0.12, 0.2, { emissive: [0.05, 0.32, 0.52] });
+
+  const W = 1.4, D = 0.8;
+  // Steel legs & crossbar
+  for (const sx of [-W / 2 + 0.08, W / 2 - 0.08]) {
+    b.add(mFrame, box(0.06, 0.74, D - 0.14, sx, 0.37, 0));
+  }
+  b.add(mFrame, box(W - 0.16, 0.22, 0.04, 0, 0.48, -D / 2 + 0.12));
+  // Worktop at 0.76m
+  b.add(mDesk, box(W, 0.04, D, 0, 0.76, 0));
+  // Dual widescreen NOC monitors (total height ~1.20m)
+  for (const mx of [-0.32, 0.32]) {
+    b.add(mBezel, box(0.04, 0.22, 0.04, mx, 0.89, -0.18));
+    b.add(mBezel, box(0.56, 0.34, 0.03, mx, 1.03, -0.16));
+    b.add(mScreen, box(0.52, 0.30, 0.01, mx, 1.03, -0.142));
+  }
+  // Keyboard & mouse pad on desk
+  b.add(mBezel, box(0.44, 0.015, 0.15, -0.06, 0.788, 0.12));
+  b.add(mBezel, box(0.08, 0.018, 0.11, 0.26, 0.789, 0.12));
+  return b.toGlb();
+}
+
+/** 11. Environmental / Thermal / Wireless Hotspot Sensor - 0.5m W x 0.4m H x 0.5m D */
+function buildRoomHotspot() {
+  const b = new BatchBuilder();
+  const mBase = b.mat('MAT_HOT_BASE', '#e2e8f0', 0.3, 0.35);
+  const mDark = b.mat('MAT_HOT_DARK', '#1e293b', 0.45, 0.45);
+  const mGlow = b.mat('MAT_HOT_RING', '#f43f5e', 0.2, 0.25, { emissive: [0.58, 0.1, 0.24] });
+
+  b.add(mDark, cyl(0.25, 0.25, 0.06, 20, 0, 0.03, 0));
+  b.add(mBase, cyl(0.20, 0.24, 0.18, 20, 0, 0.15, 0));
+  b.add(mGlow, cyl(0.16, 0.16, 0.04, 20, 0, 0.26, 0));
+  b.add(mBase, cyl(0.08, 0.14, 0.12, 20, 0, 0.34, 0));
+  return b.toGlb();
+}
+
+/** 12. Generic Facility / Auxiliary Equipment Enclosure - 0.6m W x 0.8m H x 0.6m D */
+function buildRoomAsset() {
+  const b = new BatchBuilder();
+  const mBody = b.mat('MAT_ASSET_BODY', '#334155', 0.55, 0.42);
+  const mDark = b.mat('MAT_ASSET_DARK', '#0f172a', 0.4, 0.55);
+  const mTeal = b.mat('MAT_ASSET_TEAL', '#14b8a6', 0.25, 0.28, { emissive: [0.04, 0.36, 0.32] });
+
+  const W = 0.6, H = 0.8, D = 0.6;
+  b.add(mDark, box(W, 0.06, D, 0, 0.03, 0));
+  b.add(mBody, box(W, H - 0.06, D, 0, 0.06 + (H - 0.06) / 2, 0));
+  b.add(mDark, box(W - 0.12, 0.16, 0.02, 0, 0.46, D / 2));
+  b.add(mTeal, box(W - 0.10, 0.03, 0.02, 0, H - 0.09, D / 2));
+  return b.toGlb();
+}
+
+// ---------------------------------------------------------------------------
+// Building Architectural Twin Modules (Y-up 1 unit = 1m, resting at Y=0)
+// ---------------------------------------------------------------------------
+function buildBuildingRooftopHvac() {
+  const b = new BatchBuilder();
+  const mPlinth = b.mat('MAT_BLDG_PLINTH', '#cbd5e1', 0.12, 0.72);
+  const mShell = b.mat('MAT_BLDG_ALABASTER', '#eef2f6', 0.16, 0.42);
+  const mMetal = b.mat('MAT_BLDG_ALUM', '#94a3b8', 0.55, 0.34);
+  const mLouver = b.mat('MAT_BLDG_LOUVER', '#475569', 0.35, 0.52);
+  const mDark = b.mat('MAT_BLDG_FAN_WELL', '#1e293b', 0.25, 0.65);
+  const mCyan = b.mat('MAT_BLDG_BEACON', '#0284c7', 0.2, 0.25, { emissive: [0.04, 0.28, 0.42] });
+
+  // Base equipment plinth (5.4m x 0.14m x 2.8m)
+  b.add(mPlinth, box(5.4, 0.14, 2.8, 0, 0.07, 0));
+
+  // Left mechanical penthouse (2.2m x 1.35m x 2.2m)
+  b.add(mShell, box(2.2, 1.35, 2.2, -1.35, 0.14 + 0.675, 0));
+  b.add(mMetal, box(2.28, 0.08, 2.28, -1.35, 0.14 + 1.39, 0));
+  // Intake louvers on front & back of penthouse
+  for (let i = 0; i < 4; i++) {
+    const y = 0.48 + i * 0.22;
+    b.add(mLouver, box(1.4, 0.08, 0.05, -1.35, y, 1.11));
+    b.add(mLouver, box(1.4, 0.08, 0.05, -1.35, y, -1.11));
+  }
+  // Telemetry strip
+  b.add(mCyan, box(1.5, 0.04, 0.04, -1.35, 1.38, 1.12));
+
+  // Twin rooftop dry-cooler / chiller units on right side
+  for (const cx of [0.65, 1.95]) {
+    b.add(mShell, box(1.05, 0.95, 2.1, cx, 0.14 + 0.475, 0));
+    b.add(mMetal, box(1.1, 0.06, 2.15, cx, 0.14 + 0.98, 0));
+    // Dual recessed fan cowls on top
+    for (const cz of [-0.52, 0.52]) {
+      b.add(mMetal, cyl(0.36, 0.38, 0.16, 18, cx, 0.14 + 1.06, cz));
+      b.add(mDark, cyl(0.31, 0.31, 0.17, 18, cx, 0.14 + 1.065, cz));
+      b.add(mMetal, cyl(0.08, 0.08, 0.19, 12, cx, 0.14 + 1.07, cz));
+    }
+    // Side coil fins
+    for (let i = 0; i < 3; i++) {
+      b.add(mLouver, box(0.05, 0.16, 1.65, cx + 0.53, 0.38 + i * 0.24, 0));
+    }
+  }
+
+  // Connecting chilled-water header pipes
+  b.add(mMetal, cyl(0.055, 0.055, 2.3, 12, 0.5, 0.42, -0.78, 0, Math.PI / 2));
+  b.add(mMetal, cyl(0.055, 0.055, 2.3, 12, 0.5, 0.58, -0.78, 0, Math.PI / 2));
+
+  return b.toGlb();
+}
+
+function buildBuildingEntranceCanopy() {
+  const b = new BatchBuilder();
+  const mStone = b.mat('MAT_ENTRANCE_STONE', '#e2e8f0', 0.08, 0.72);
+  const mFrame = b.mat('MAT_ENTRANCE_FRAME', '#64748b', 0.52, 0.32);
+  const mAlum = b.mat('MAT_ENTRANCE_ALUM', '#cbd5e1', 0.65, 0.25);
+  const mGlass = b.mat('MAT_ENTRANCE_GLASS', '#bae6fd', 0.12, 0.1, { alpha: 0.48, alphaBlend: true, doubleSided: true });
+  const mDoorGlass = b.mat('MAT_DOOR_GLASS', '#3b82f6', 0.18, 0.18, { alpha: 0.35, alphaBlend: true, doubleSided: true });
+  const mLight = b.mat('MAT_LOBBY_LIGHT', '#f8fafc', 0.05, 0.2, { emissive: [0.45, 0.62, 0.8] });
+
+  // Sleek low entrance plinth (3.4m x 0.10m x 1.35m)
+  b.add(mStone, box(3.4, 0.10, 1.35, 0, 0.05, 0.22));
+
+  // Light architectural aluminum portal surround (no heavy dark block)
+  b.add(mFrame, box(0.14, 1.85, 0.22, -1.36, 0.10 + 0.925, -0.28));
+  b.add(mFrame, box(0.14, 1.85, 0.22, 1.36, 0.10 + 0.925, -0.28));
+  b.add(mFrame, box(2.86, 0.16, 0.26, 0, 0.10 + 1.77, -0.28));
+  // Subtle lobby soffit light bar
+  b.add(mLight, box(2.4, 0.04, 0.08, 0, 0.10 + 1.67, -0.22));
+
+  // Airy glazed entrance doors + slim mullions
+  b.add(mDoorGlass, box(2.54, 1.62, 0.04, 0, 0.10 + 0.81, -0.3));
+  b.add(mAlum, box(0.04, 1.62, 0.08, 0, 0.10 + 0.81, -0.28));
+  b.add(mAlum, box(0.035, 1.62, 0.08, -0.66, 0.10 + 0.81, -0.28));
+  b.add(mAlum, box(0.035, 1.62, 0.08, 0.66, 0.10 + 0.81, -0.28));
+
+  // Cantilevered frosted glass canopy (+Z)
+  b.add(mAlum, box(3.15, 0.05, 1.05, 0, 1.76, 0.34));
+  b.add(mGlass, box(3.0, 0.03, 0.94, 0, 1.78, 0.34));
+  // Twin slim aluminum tension rods
+  for (const rx of [-1.15, 1.15]) {
+    b.add(mAlum, cyl(0.015, 0.015, 0.92, 8, rx, 1.9, 0.26, 0.38, 0));
+  }
+
+  return b.toGlb();
+}
+
+function buildBuildingRiserShaft() {
+  const b = new BatchBuilder();
+  const mFrame = b.mat('MAT_RISER_FRAME', '#64748b', 0.6, 0.32);
+  const mGlass = b.mat('MAT_RISER_GLASS', '#e0f2fe', 0.1, 0.15, { alpha: 0.24, alphaBlend: true, doubleSided: true });
+  const mFiberTray = b.mat('MAT_RISER_FIBER', '#eab308', 0.35, 0.35, { emissive: [0.16, 0.12, 0.0] });
+  const mBusbar = b.mat('MAT_RISER_BUSBAR', '#0284c7', 0.45, 0.3, { emissive: [0.02, 0.18, 0.28] });
+
+  // Unit-normalized 1.0m x 1.0m x 1.0m vertical shaft module (resting at Y=0..1)
+  const h = 1.0;
+  const s = 0.46;
+  // 4 aluminum corner mullions
+  for (const [cx, cz] of [[-s, -s], [s, -s], [-s, s], [s, s]]) {
+    b.add(mFrame, box(0.06, h, 0.06, cx, h / 2, cz));
+  }
+  // Top & bottom collar rings
+  for (const cy of [0.02, 0.98]) {
+    b.add(mFrame, box(0.96, 0.04, 0.05, 0, cy, s));
+    b.add(mFrame, box(0.96, 0.04, 0.05, 0, cy, -s));
+    b.add(mFrame, box(0.05, 0.04, 0.96, s, cy, 0));
+    b.add(mFrame, box(0.05, 0.04, 0.96, -s, cy, 0));
+  }
+  // Translucent shaft glazing
+  b.add(mGlass, box(0.88, h, 0.88, 0, h / 2, 0));
+  // Internal fiber riser ladder + power busbar trunk
+  b.add(mFiberTray, box(0.14, h, 0.08, -0.16, h / 2, 0));
+  b.add(mBusbar, box(0.14, h, 0.08, 0.16, h / 2, 0));
+
+  return b.toGlb();
+}
+
+// ---------------------------------------------------------------------------
+// Build & Publish All Production PBR Assets
 // ---------------------------------------------------------------------------
 const ASSETS = [
   ['rack_42u_600x1000.glb', buildRack42U],
+  // Data Center Room Facilities (Y-up 1 unit = 1m, resting at Y=0)
+  ['room_crac.glb', buildRoomCrac],
+  ['room_pdu.glb', buildRoomPdu],
+  ['room_ups.glb', buildRoomUps],
+  ['room_battery.glb', buildRoomBattery],
+  ['room_odf.glb', buildRoomOdf],
+  ['room_column.glb', buildRoomColumn],
+  ['room_door.glb', buildRoomDoor],
+  ['room_wall.glb', buildRoomWall],
+  ['room_fire.glb', buildRoomFire],
+  ['room_console.glb', buildRoomConsole],
+  ['room_hotspot.glb', buildRoomHotspot],
+  ['room_asset.glb', buildRoomAsset],
+  // Building Architectural Twin Modules (Y-up 1 unit = 1m, resting at Y=0)
+  ['building_rooftop_hvac.glb', buildBuildingRooftopHvac],
+  ['building_entrance_canopy.glb', buildBuildingEntranceCanopy],
+  ['building_riser_shaft.glb', buildBuildingRiserShaft],
   // H3C (Box DC, Box Campus/Agg, Modular 8U Chassis)
   ['h3c_s6800_family.glb', buildH3cS6800],
   ['h3c_s6850_family.glb', buildH3cS6800],

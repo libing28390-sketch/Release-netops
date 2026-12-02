@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useMemo } from 'react';
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import { useSystem } from '../hooks/useSystem';
 import { useInventoryStore } from '../store/inventoryStore';
 import { useMonitoringStore } from '../store/monitoringStore';
@@ -10,6 +11,14 @@ import { useTopologyContext } from '../contexts/TopologyContext';
 import { useAccessFavorites } from '../hooks/useAccessFavorites';
 import { getPlatformLabel as getAssetPlatformLabel, PLATFORM_LABELS } from '../types';
 import { sectionHeaderRowClass } from './shared';
+import { hasAnyDcimPermission, resolveDcimPermissions } from './AppSidebar/navConfig';
+import {
+  buildDcimOdfPath,
+  buildDcimOverviewPath,
+  buildDcimRacksPath,
+  buildDcimRoomsPath,
+  resolveDefaultDcimPath,
+} from '../domain/dcimRoutes';
 
 const MonitoringCenter = lazy(() => import('./MonitoringCenter.tsx'));
 const OutboundHealthPage = lazy(() => import('../pages/OutboundHealthPage'));
@@ -62,6 +71,8 @@ const SnmpWalkPage = lazy(() => import('../pages/SnmpWalkPage'));
 const SnmpMetricTemplatesTab = lazy(() => import('../pages/SnmpMetricTemplatesTab'));
 const RackManagementTab = lazy(() => import('../pages/RackManagementTab'));
 const OdfManagementTab = lazy(() => import('../pages/OdfManagement'));
+const DcimOverviewPage = lazy(() => import('../pages/Dcim/DcimOverviewPage'));
+const DcimRackDirectoryPage = lazy(() => import('../pages/Dcim/DcimRackDirectoryPage'));
 const CmdbManagementTab = lazy(() => import('../pages/CmdbManagementTab'));
 const CmdbAssetManagementTab = lazy(() => import('../pages/CmdbAssetManagementTab'));
 const CmdbResourceSearchTab = lazy(() => import('../pages/CmdbResourceSearchTab'));
@@ -109,6 +120,7 @@ const AppMainContent: React.FC = () => {
     changeOrderPage,
     ipamPage,
     cmdbPage,
+    dcimRoute,
     language,
     t,
     navigate,
@@ -119,6 +131,10 @@ const AppMainContent: React.FC = () => {
     currentUser,
     devices,
   } = coreApp;
+  const dcimPermissions = useMemo(
+    () => resolveDcimPermissions(currentUser?.role, currentUser as any),
+    [currentUser],
+  );
   const shouldLoadAssetSummary = activeTab === 'overview' || activeTab === 'access';
 
   const managedAssetPlatformData = useMemo(() => {
@@ -555,6 +571,7 @@ const AppMainContent: React.FC = () => {
             language={language}
             navigate={navigate}
             userRole={currentUser?.role}
+            currentUser={currentUser}
             isAuthenticated={isAuthenticated}
             autoRefreshEnabled={autoRefreshEnabled}
             jobs={jobs}
@@ -859,19 +876,184 @@ const AppMainContent: React.FC = () => {
         </Suspense>
       )}
 
-      {activeTab === 'racks' && (
-        <Suspense fallback={lazyPanelFallback}>
-          <RackManagementTab language={language} t={t} />
-        </Suspense>
-      )}
+      {activeTab === 'dcim' && (() => {
+        const zh = language === 'zh';
+        const hasAnyPerm = hasAnyDcimPermission(dcimPermissions);
+        const defaultDcimPath = resolveDefaultDcimPath(dcimPermissions);
+        const sectionPermitted = Boolean(
+          hasAnyPerm && (!dcimRoute || dcimRoute.isRoot || !dcimRoute.isValid || dcimPermissions[dcimRoute.section]),
+        );
+
+        if (!hasAnyPerm || !sectionPermitted) {
+          return (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div
+                role="alert"
+                className="w-full max-w-lg rounded-2xl border border-amber-200/80 bg-white/95 p-6 shadow-sm dark:border-amber-500/30 dark:bg-slate-900/90"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400">
+                    <ShieldAlert size={20} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      {zh ? '无权访问该基础设施模块' : 'Access Denied to DCIM Workspace'}
+                    </h2>
+                    <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
+                      {zh
+                        ? '当前账号缺少访问该基础设施（DCIM）页面的权限。请联系管理员分配相应的 DCIM 查看权限。'
+                        : 'Your account does not have permission to view this DCIM section. Contact an administrator for access.'}
+                    </p>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {defaultDcimPath && (
+                        <button
+                          type="button"
+                          onClick={() => navTo(defaultDcimPath)}
+                          className="rounded-lg bg-[#0078d4] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#106ebe] transition-colors"
+                        >
+                          {zh ? '前往已授权 DCIM 页面' : 'Open Permitted DCIM Page'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => navTo('/dashboard')}
+                        className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10 transition-colors"
+                      >
+                        {zh ? '返回首页' : 'Back to Home'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        if (!dcimRoute || !dcimRoute.isValid) {
+          const permittedEntries = [
+            dcimPermissions.overview ? { label: zh ? '资源总览' : 'Overview', path: buildDcimOverviewPath() } : null,
+            dcimPermissions.rooms ? { label: zh ? '机房管理' : 'Rooms', path: buildDcimRoomsPath() } : null,
+            dcimPermissions.racks ? { label: zh ? '机柜管理' : 'Racks', path: buildDcimRacksPath() } : null,
+            dcimPermissions.odf ? { label: zh ? '光配管理' : 'ODF', path: buildDcimOdfPath() } : null,
+          ].filter(Boolean) as Array<{ label: string; path: string }>;
+
+          return (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div
+                role="alert"
+                className="w-full max-w-lg rounded-2xl border border-rose-200/80 bg-white/95 p-6 shadow-sm dark:border-rose-500/30 dark:bg-slate-900/90"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+                    <AlertTriangle size={20} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      {zh ? '未找到对应的 DCIM 路径' : 'Invalid DCIM Route'}
+                    </h2>
+                    <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
+                      {zh
+                        ? '请求的基础设施路径无效或不受支持，系统不会自动跳转到无关资源。请选择下方入口返回有效工作台：'
+                        : 'The requested DCIM path is invalid or unsupported. Select a valid DCIM workspace below:'}
+                    </p>
+                    {dcimRoute?.invalidPath && (
+                      <p className="mt-2 rounded-lg bg-slate-100 px-3 py-1.5 font-mono text-xs text-slate-700 break-all dark:bg-white/10 dark:text-slate-200">
+                        {dcimRoute.invalidPath}
+                      </p>
+                    )}
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {permittedEntries.map((entry) => (
+                        <button
+                          key={entry.path}
+                          type="button"
+                          onClick={() => navTo(entry.path)}
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0078d4] hover:text-[#0078d4] dark:border-white/15 dark:bg-white/5 dark:text-slate-200 transition-colors"
+                        >
+                          {entry.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        if (dcimRoute.isRoot) {
+          return lazyPanelFallback;
+        }
+
+        return (
+          <Suspense fallback={lazyPanelFallback}>
+            {dcimRoute.section === 'overview' && (
+              <DcimOverviewPage
+                language={language}
+                initialSubView={
+                  dcimRoute.subView === 'map' || dcimRoute.subView === 'globe'
+                    ? dcimRoute.subView
+                    : 'default'
+                }
+                initialSiteId={dcimRoute.siteId}
+                onNavigateDcim={navTo}
+              />
+            )}
+            {dcimRoute.section === 'rooms' && (
+              <RackManagementTab
+                language={language}
+                t={t}
+                dcimSection="rooms"
+                initialSubRoute={{
+                  subView: dcimRoute.subView,
+                  buildingId: dcimRoute.buildingId,
+                  floorId: dcimRoute.floorId,
+                  roomId: dcimRoute.roomId,
+                  siteId: dcimRoute.siteId,
+                  scope: dcimRoute.scope,
+                }}
+                onNavigateDcim={navTo}
+              />
+            )}
+            {dcimRoute.section === 'racks' && (
+              <DcimRackDirectoryPage
+                language={language}
+                t={t}
+                initialSubView={
+                  dcimRoute.subView === 'rack-detail'
+                  || dcimRoute.subView === 'rack-elevation'
+                  || dcimRoute.subView === 'rack-scene'
+                    ? dcimRoute.subView
+                    : 'directory'
+                }
+                initialRackId={dcimRoute.rackId}
+                initialSiteId={dcimRoute.siteId}
+                initialRoomId={dcimRoute.roomId}
+                onNavigateDcim={navTo}
+              />
+            )}
+            {dcimRoute.section === 'odf' && (
+              <OdfManagementTab
+                language={language}
+                initialFrameId={dcimRoute.frameId}
+                initialPanelId={dcimRoute.panelId}
+                initialTab={
+                  dcimRoute.subView === 'cables'
+                  || dcimRoute.subView === 'jumpers'
+                  || dcimRoute.subView === 'trace'
+                    ? dcimRoute.subView
+                    : 'frames'
+                }
+                initialSiteId={dcimRoute.siteId}
+                onNavigateDcim={navTo}
+              />
+            )}
+          </Suspense>
+        );
+      })()}
 
       {activeTab === 'cmdb' && (
         <Suspense fallback={lazyPanelFallback}>
-          {cmdbPage === 'racks' ? (
-            <RackManagementTab language={language} t={t} />
-          ) : cmdbPage === 'odf' ? (
-            <OdfManagementTab language={language} />
-          ) : cmdbPage === 'assets' ? (
+          {cmdbPage === 'assets' ? (
             <CmdbAssetManagementTab language={language} currentUser={currentUser} />
           ) : cmdbPage === 'resources' ? (
             <CmdbResourceSearchTab language={language} />

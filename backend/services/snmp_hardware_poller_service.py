@@ -479,7 +479,7 @@ async def _discover_device(
                 "reason_code": "rule_hardware_probe_error",
                 "reason": f"Rule-based hardware discovery failed: {type(exc).__name__}",
             })
-        if str(rule.get("os_key") or "").strip().casefold() in {"ios", "comware"}:
+        if str(rule.get("os_key") or "").strip().casefold() in {"ios", "comware", "vrp"}:
             try:
                 os_hardware = await probe_librenms_os_hardware(
                     ip,

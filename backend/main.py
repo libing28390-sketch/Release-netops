@@ -87,6 +87,7 @@ from api.locations import router as locations_router
 from api.spatial import router as spatial_router
 from api.fiber import router as fiber_router
 from api.odf import router as odf_router
+from api.dcim import router as dcim_router
 from api.credentials import router as credentials_router
 from api.librenms_native import router as librenms_native_router
 from api.cmdb import router as cmdb_router
@@ -942,6 +943,7 @@ app.include_router(locations_router,     prefix="/api")
 app.include_router(spatial_router,       prefix="/api")
 app.include_router(fiber_router,         prefix="/api")
 app.include_router(odf_router,           prefix="/api")
+app.include_router(dcim_router,          prefix="/api")
 app.include_router(credentials_router,   prefix="/api")
 app.include_router(librenms_native_router, prefix="/api")
 app.include_router(cmdb_router,          prefix="/api")

@@ -289,3 +289,316 @@ export const CameraController: React.FC<CameraControllerProps> = ({
 
   return null;
 };
+
+// ---------------------------------------------------------------------------
+// 3D Data Center Room Camera, Cutaway Visibility, LOD & Label Collision Helpers
+// (ROOM-005, ROOM-011, ROOM-017)
+// ---------------------------------------------------------------------------
+export type RoomCameraPresetKey =
+  | 'cutaway'
+  | 'overview'
+  | 'top'
+  | 'reset'
+  | 'aisle'
+  | 'trays'
+  | 'section'
+  | 'cooling'
+  | 'odf_inside'
+  | 'zone';
+
+export interface RoomCameraBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  width: number;
+  depth: number;
+  centerX: number;
+  centerZ: number;
+  ceilingY: number;
+}
+
+export interface RoomCameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+  distance: number;
+  azimuthDeg: number;
+  elevationDeg: number;
+}
+
+export interface RoomCameraPoseOptions {
+  lowFovMode?: boolean;
+  padding?: number;
+}
+
+export function calculateRoomCameraPose(
+  bounds: RoomCameraBounds,
+  preset: RoomCameraPresetKey,
+  aspect: number,
+  options?: RoomCameraPoseOptions,
+): RoomCameraPose {
+  const safeAspect = Math.max(0.35, Number.isFinite(aspect) ? aspect : 16 / 9);
+  const lowFov = Boolean(options?.lowFovMode);
+  const fov = lowFov ? 22 : 38;
+  const padding = options?.padding ?? 1.18;
+  const width = Math.max(4, bounds.width || 10);
+  const depth = Math.max(4, bounds.depth || 10);
+  const ceilingY = Math.max(2.6, bounds.ceilingY || 4.25);
+  const centerX = Number.isFinite(bounds.centerX) ? bounds.centerX : 0;
+  const centerZ = Number.isFinite(bounds.centerZ) ? bounds.centerZ : 0;
+
+  if (preset === 'top') {
+    const elevationDeg = 86;
+    const elRad = THREE.MathUtils.degToRad(elevationDeg);
+    const fitDistance = THREE.MathUtils.clamp(
+      calculateRackFitDistance(depth, width, fov, safeAspect, padding),
+      5.5,
+      220,
+    );
+    const targetY = 0.8;
+    const zOffset = Math.max(0.18, fitDistance * Math.cos(elRad));
+    return {
+      position: [centerX, targetY + fitDistance * Math.sin(elRad), centerZ + zOffset],
+      target: [centerX, targetY, centerZ],
+      fov,
+      distance: fitDistance,
+      azimuthDeg: 0,
+      elevationDeg,
+    };
+  }
+
+  if (preset === 'trays') {
+    const elevationDeg = 66;
+    const azimuthDeg = 22;
+    const elRad = THREE.MathUtils.degToRad(elevationDeg);
+    const azRad = THREE.MathUtils.degToRad(azimuthDeg);
+    const fitDistance = THREE.MathUtils.clamp(
+      calculateRackFitDistance(depth * 0.95, width * 0.95, fov, safeAspect, 1.12),
+      6.0,
+      200,
+    );
+    const targetY = 2.2;
+    return {
+      position: [
+        centerX + fitDistance * Math.cos(elRad) * Math.sin(azRad),
+        targetY + fitDistance * Math.sin(elRad),
+        centerZ + fitDistance * Math.cos(elRad) * Math.cos(azRad),
+      ],
+      target: [centerX, targetY, centerZ],
+      fov,
+      distance: fitDistance,
+      azimuthDeg,
+      elevationDeg,
+    };
+  }
+
+  if (preset === 'section') {
+    const elevationDeg = 14;
+    const azimuthDeg = 86;
+    const elRad = THREE.MathUtils.degToRad(elevationDeg);
+    const azRad = THREE.MathUtils.degToRad(azimuthDeg);
+    const fitDistance = THREE.MathUtils.clamp(
+      calculateRackFitDistance(Math.max(3.6, ceilingY), depth, fov, safeAspect, 1.18),
+      5.5,
+      180,
+    );
+    const targetY = 1.45;
+    return {
+      position: [
+        centerX + fitDistance * Math.cos(elRad) * Math.sin(azRad),
+        targetY + fitDistance * Math.sin(elRad),
+        centerZ + fitDistance * Math.cos(elRad) * Math.cos(azRad),
+      ],
+      target: [centerX, targetY, centerZ],
+      fov,
+      distance: fitDistance,
+      azimuthDeg,
+      elevationDeg,
+    };
+  }
+
+  // Default oblique isometric-like cutaway / overview / reset (~45° azimuth, 40° elevation)
+  const azimuthDeg = 45;
+  const elevationDeg = preset === 'overview' ? 42 : 40;
+  const azRad = THREE.MathUtils.degToRad(azimuthDeg);
+  const elRad = THREE.MathUtils.degToRad(elevationDeg);
+
+  // Project the 3D room bounding box onto camera screen axes so narrow viewports
+  // (e.g. when collapsible right side panel is open) fit cleanly without clipping.
+  const rackBlockH = Math.max(2.4, Math.min(ceilingY, 3.2));
+  const projectedW = width * Math.cos(azRad) + depth * Math.sin(azRad);
+  const projectedH = (width * Math.sin(azRad) + depth * Math.cos(azRad)) * Math.sin(elRad)
+    + rackBlockH * Math.cos(elRad);
+
+  const fitDistance = THREE.MathUtils.clamp(
+    calculateRackFitDistance(projectedH, projectedW, fov, safeAspect, padding),
+    5.2,
+    240,
+  );
+  const targetY = 1.0;
+
+  return {
+    position: [
+      centerX + fitDistance * Math.cos(elRad) * Math.sin(azRad),
+      targetY + fitDistance * Math.sin(elRad),
+      centerZ + fitDistance * Math.cos(elRad) * Math.cos(azRad),
+    ],
+    target: [centerX, targetY, centerZ],
+    fov,
+    distance: fitDistance,
+    azimuthDeg,
+    elevationDeg,
+  };
+}
+
+export interface CutawayWallState {
+  showBackWall: boolean;
+  showLeftWall: boolean;
+  showFrontWall: boolean;
+  showRightWall: boolean;
+  showCeiling: boolean;
+  /** Always false in cutaway/top/overview so walls never block rack picking */
+  wallRaycastEnabled: boolean;
+}
+
+export function resolveCutawayWallState(
+  preset: RoomCameraPresetKey,
+  cameraPosition?: readonly [number, number, number],
+  roomCenter: readonly [number, number, number] = [0, 1, 0],
+): CutawayWallState {
+  // Top-down view hides all tall walls and ceiling completely so every rack is unobstructed
+  if (preset === 'top') {
+    return {
+      showBackWall: false,
+      showLeftWall: false,
+      showFrontWall: false,
+      showRightWall: false,
+      showCeiling: false,
+      wallRaycastEnabled: false,
+    };
+  }
+
+  // Dynamic quadrant cutaway: hide the two near-side walls facing the camera & hide roof/ceiling
+  const dx = (cameraPosition ? cameraPosition[0] : roomCenter[0] + 10) - roomCenter[0];
+  const dz = (cameraPosition ? cameraPosition[2] : roomCenter[2] + 10) - roomCenter[2];
+
+  const showFrontWall = dz < -0.5;
+  const showBackWall = dz >= -0.5;
+  const showRightWall = dx < -0.5;
+  const showLeftWall = dx >= -0.5;
+
+  // Never show opaque roof/ceiling in cutaway/overview/reset/trays/section; only show ceiling trusses inside aisle walk
+  const showCeiling = preset === 'aisle';
+
+  return {
+    showBackWall,
+    showLeftWall,
+    showFrontWall,
+    showRightWall,
+    showCeiling,
+    wallRaycastEnabled: false,
+  };
+}
+
+export type RackLodTier = 'high' | 'medium' | 'low';
+
+export function resolveRackLodTier(rackCount: number): RackLodTier {
+  if (rackCount > 100) return 'low';
+  if (rackCount > 30) return 'medium';
+  return 'high';
+}
+
+export interface SmartLabelCandidate {
+  id: string;
+  screenX: number;
+  screenY: number;
+  width: number;
+  height: number;
+  priority: number;
+  distance: number;
+}
+
+export interface PlacedSmartLabel {
+  id: string;
+  offsetY: number;
+}
+
+/**
+ * Pure screen-space billboard label collision avoidance & priority culling (ROOM-011).
+ * Selected/hovered labels (priority >= 900) ALWAYS render; crowded lower-priority labels
+ * attempt small vertical nudges or are cleanly culled so labels never pile into blobs.
+ */
+export function layoutScreenSpaceLabels(
+  candidates: SmartLabelCandidate[],
+  viewportWidth: number,
+  viewportHeight: number,
+  maxVisible = 16,
+  paddingPx = 6,
+): PlacedSmartLabel[] {
+  if (!candidates.length || viewportWidth <= 0 || viewportHeight <= 0) return [];
+
+  const sorted = [...candidates].sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return a.distance - b.distance;
+  });
+
+  const acceptedRects: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const placed: PlacedSmartLabel[] = [];
+  const offsets = [0, -24, 24];
+
+  const collides = (x1: number, y1: number, x2: number, y2: number) =>
+    acceptedRects.some(
+      r => !(x2 + paddingPx < r.x1 || x1 - paddingPx > r.x2 || y2 + paddingPx < r.y1 || y1 - paddingPx > r.y2),
+    );
+
+  for (const item of sorted) {
+    const isPinned = item.priority >= 900;
+    if (!isPinned && placed.length >= maxVisible) continue;
+
+    // Cull off-screen non-pinned labels cleanly
+    if (
+      !isPinned
+      && (item.screenX < -20
+        || item.screenX > viewportWidth + 20
+        || item.screenY < -20
+        || item.screenY > viewportHeight + 20)
+    ) {
+      continue;
+    }
+
+    const halfW = item.width / 2;
+    const halfH = item.height / 2;
+
+    if (isPinned) {
+      acceptedRects.push({
+        x1: item.screenX - halfW,
+        y1: item.screenY - halfH,
+        x2: item.screenX + halfW,
+        y2: item.screenY + halfH,
+      });
+      placed.push({ id: item.id, offsetY: 0 });
+      continue;
+    }
+
+    let chosenOffset: number | null = null;
+    for (const dy of offsets) {
+      const cy = item.screenY + dy;
+      const x1 = item.screenX - halfW;
+      const y1 = cy - halfH;
+      const x2 = item.screenX + halfW;
+      const y2 = cy + halfH;
+      if (!collides(x1, y1, x2, y2)) {
+        acceptedRects.push({ x1, y1, x2, y2 });
+        chosenOffset = dy;
+        break;
+      }
+    }
+
+    if (chosenOffset !== null) {
+      placed.push({ id: item.id, offsetY: chosenOffset });
+    }
+  }
+
+  return placed;
+}

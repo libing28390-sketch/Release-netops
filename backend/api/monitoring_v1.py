@@ -60,6 +60,7 @@ from services.collector_artifact_service import (
     ArtifactStoreError, CollectorArtifactStore, collector_artifact_is_current,
 )
 from services.rack_scope_service import RackScope, allowed_resource_scope, device_scope_predicate
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_MS, SNMP_COLLECTION_TIMEOUT_SECONDS
 
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring-v1"])
@@ -624,8 +625,8 @@ class VariantRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=200)
     max_repetitions: int = Field(default=25, ge=1, le=1000)
     retries: int = Field(default=2, ge=0, le=10)
-    request_timeout_ms: int = Field(default=3000, ge=100, le=120000)
-    scrape_timeout_ms: int = Field(default=20000, ge=1000, le=300000)
+    request_timeout_ms: int = Field(default=SNMP_COLLECTION_TIMEOUT_MS, ge=100, le=120000)
+    scrape_timeout_ms: int = Field(default=SNMP_COLLECTION_TIMEOUT_MS, ge=1000, le=300000)
     supported_platforms: list[str] = Field(default_factory=list, max_length=128)
     supported_models: list[str] = Field(default_factory=list, max_length=128)
     supported_version_scope: list[str] = Field(default_factory=list, max_length=128)
@@ -1322,7 +1323,7 @@ def compile_test_monitoring_plan(plan_id: str, _user=require_role("Operator")):
                 errors.append(f"MODULE_VARIANT_NOT_PUBLISHED:{item.get('variant') or item.get('variant_key')}")
             try:
                 interval = duration_seconds(item.get("interval", 60), field="interval")
-                timeout = duration_seconds(item.get("scrape_timeout", 20), field="scrape_timeout")
+                timeout = duration_seconds(item.get("scrape_timeout", item.get("scrape_timeout_seconds", SNMP_COLLECTION_TIMEOUT_SECONDS)), field="scrape_timeout")
                 if timeout >= interval:
                     errors.append("TIMEOUT_INVALID")
             except CompileError as exc:

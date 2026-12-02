@@ -170,19 +170,31 @@ interface Vec3Point {
  *   waterproof floor dam curb + continuous yellow leak-detection rope & zone monitor.
  * - Electrical Grounding: Continuous copper equipotential bonding bar along back/left walls + MEB terminal box.
  */
+const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
+
+function configureSignTex(tex: THREE.CanvasTexture): THREE.CanvasTexture {
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 export const DataCenterMepFireLayer: React.FC<{
   room: DataCenterRoomModel;
   zh: boolean;
-}> = ({ room }) => {
+  hideOverhead?: boolean;
+}> = ({ room, hideOverhead = false }) => {
   const nozzleRef = useRef<THREE.InstancedMesh>(null);
   const hangerRef = useRef<THREE.InstancedMesh>(null);
   const detectorBodyRef = useRef<THREE.InstancedMesh>(null);
   const detectorLedRef = useRef<THREE.InstancedMesh>(null);
 
-  const exitTex = useMemo(() => getExitSignTexture(), []);
-  const gasTex = useMemo(() => getGasWarningTexture(), []);
-  const leakTex = useMemo(() => getLeakPanelTexture(), []);
-  const mebTex = useMemo(() => getMebPanelTexture(), []);
+  const exitTex = useMemo(() => configureSignTex(getExitSignTexture()), []);
+  const gasTex = useMemo(() => configureSignTex(getGasWarningTexture()), []);
+  const leakTex = useMemo(() => configureSignTex(getLeakPanelTexture()), []);
+  const mebTex = useMemo(() => configureSignTex(getMebPanelTexture()), []);
 
   const { minX, maxX, minZ, maxZ, centerX, ceilingY } = room.bounds;
   const FIRE_PIPE_Y = 3.55; // Well above FIBER_TRAY_Y (2.68m) and below ceilingY (4.25m)
@@ -462,50 +474,55 @@ export const DataCenterMepFireLayer: React.FC<{
         </mesh>
       </group>
 
-      {/* Ceiling Seamless Red Fire Suppression Pipe Network */}
-      {firePipes.map((seg, idx) => (
-        <mesh
-          key={`fpipe-${idx}`}
-          position={[seg.cx, seg.cy, seg.cz]}
-          rotation={[
-            seg.axis === 'z' ? Math.PI / 2 : 0,
-            0,
-            seg.axis === 'x' ? Math.PI / 2 : 0,
-          ]}
-        >
-          <cylinderGeometry args={[0.038, 0.038, seg.len, 10]} />
-          <meshStandardMaterial color="#dc2626" roughness={0.34} metalness={0.6} />
-        </mesh>
-      ))}
+      {/* Ceiling Seamless Red Fire Suppression Pipe Network (non-raycast, hidden in top cutaway) */}
+      {!hideOverhead && (
+        <group>
+          {firePipes.map((seg, idx) => (
+            <mesh
+              key={`fpipe-${idx}`}
+              raycast={NOOP_RAYCAST}
+              position={[seg.cx, seg.cy, seg.cz]}
+              rotation={[
+                seg.axis === 'z' ? Math.PI / 2 : 0,
+                0,
+                seg.axis === 'x' ? Math.PI / 2 : 0,
+              ]}
+            >
+              <cylinderGeometry args={[0.038, 0.038, seg.len, 10]} />
+              <meshStandardMaterial color="#dc2626" roughness={0.34} metalness={0.6} />
+            </mesh>
+          ))}
 
-      {/* Instanced 360° Full-Flooding Discharge Nozzles */}
-      {nozzles.length > 0 && (
-        <instancedMesh ref={nozzleRef} args={[undefined, undefined, nozzles.length]}>
-          <cylinderGeometry args={[0.022, 0.044, 0.14, 10]} />
-          <meshStandardMaterial color="#cbd5e1" roughness={0.25} metalness={0.88} />
-        </instancedMesh>
-      )}
+          {/* Instanced 360° Full-Flooding Discharge Nozzles */}
+          {nozzles.length > 0 && (
+            <instancedMesh ref={nozzleRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, nozzles.length]}>
+              <cylinderGeometry args={[0.022, 0.044, 0.14, 10]} />
+              <meshStandardMaterial color="#cbd5e1" roughness={0.25} metalness={0.88} />
+            </instancedMesh>
+          )}
 
-      {/* Instanced Fire Pipe Ceiling Hangers */}
-      {pipeHangers.length > 0 && (
-        <instancedMesh ref={hangerRef} args={[undefined, undefined, pipeHangers.length]}>
-          <boxGeometry args={[1, 1, 1]} />
-          <meshStandardMaterial color="#64748b" roughness={0.35} metalness={0.85} />
-        </instancedMesh>
-      )}
+          {/* Instanced Fire Pipe Ceiling Hangers */}
+          {pipeHangers.length > 0 && (
+            <instancedMesh ref={hangerRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, pipeHangers.length]}>
+              <boxGeometry args={[1, 1, 1]} />
+              <meshStandardMaterial color="#64748b" roughness={0.35} metalness={0.85} />
+            </instancedMesh>
+          )}
 
-      {/* Dual Smoke + Thermal Ceiling Detector Matrix */}
-      {detectors.length > 0 && (
-        <>
-          <instancedMesh ref={detectorBodyRef} args={[undefined, undefined, detectors.length]}>
-            <cylinderGeometry args={[0.075, 0.085, 0.055, 14]} />
-            <meshStandardMaterial color="#e2e8f0" roughness={0.35} metalness={0.2} />
-          </instancedMesh>
-          <instancedMesh ref={detectorLedRef} args={[undefined, undefined, detectors.length]}>
-            <sphereGeometry args={[0.014, 8, 8]} />
-            <meshBasicMaterial color="#ef4444" toneMapped={false} />
-          </instancedMesh>
-        </>
+          {/* Dual Smoke + Thermal Ceiling Detector Matrix */}
+          {detectors.length > 0 && (
+            <>
+              <instancedMesh ref={detectorBodyRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, detectors.length]}>
+                <cylinderGeometry args={[0.075, 0.085, 0.055, 14]} />
+                <meshStandardMaterial color="#e2e8f0" roughness={0.35} metalness={0.2} />
+              </instancedMesh>
+              <instancedMesh ref={detectorLedRef} raycast={NOOP_RAYCAST} args={[undefined, undefined, detectors.length]}>
+                <sphereGeometry args={[0.014, 8, 8]} />
+                <meshBasicMaterial color="#ef4444" toneMapped={false} />
+              </instancedMesh>
+            </>
+          )}
+        </group>
       )}
 
       {/* Fail-Open Fire-Link Electromagnetic Latch Strips on Enclosed Cold Aisle Roofs */}

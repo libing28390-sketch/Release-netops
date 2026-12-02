@@ -6,6 +6,27 @@ import pytest
 
 from services import snmp_entity_model_service as service
 
+ENTITY_MODEL_OID = "1.3.6.1.2.1.47.1.1.1.1.13"
+ENTITY_CLASS_OID = "1.3.6.1.2.1.47.1.1.1.1.5"
+ENTITY_CONTAINED_IN_OID = "1.3.6.1.2.1.47.1.1.1.1.4"
+
+
+@pytest.fixture(autouse=True)
+def pinned_entity_symbols(monkeypatch):
+    resolved = {
+        "entPhysicalModelName": (ENTITY_MODEL_OID, "column"),
+        "entPhysicalClass": (ENTITY_CLASS_OID, "column"),
+        "entPhysicalContainedIn": (ENTITY_CONTAINED_IN_OID, "column"),
+    }
+    original = service._resolve_model_symbols
+
+    def resolve(symbols):
+        if symbols == service._ENTITY_MODEL_SYMBOLS:
+            return resolved
+        return original(symbols)
+
+    monkeypatch.setattr(service, "_resolve_model_symbols", resolve)
+
 
 def run(coro):
     return asyncio.run(coro)
@@ -65,6 +86,171 @@ def test_entity_columns_are_joined_by_index_not_list_position():
     contained_rows = [("9", "0"), ("80", "9"), ("3", "9")]
 
     assert service._select_chassis_model(model_rows, class_rows, contained_rows) == "MSR56-60"
+
+
+@pytest.mark.parametrize("chassis_index,scalar_value,expected", [
+    ("77123", "S12700E-8", "S12700E-8"),
+    ("77123", "", "USG6650"),
+])
+def test_huawei_model_uses_scalars_or_matches_private_table_to_chassis(
+    monkeypatch, chassis_index, scalar_value, expected,
+):
+    from services import snmp_service
+
+    table = "1.3.6.1.4.1.2011.5.25.31.1.1.2.1.13"
+    scalar = "1.3.6.1.4.1.2011.5.25.31.6.5"
+    product_name = "1.3.6.1.4.1.2011.5.25.188.1.4"
+    product_model = "1.3.6.1.4.1.2011.5.25.188.1.6"
+    alt_table = "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.60"
+    symbols = {
+        "hwEntitySystemModel": (scalar, "scalar"),
+        "hwProductName": (product_name, "scalar"),
+        "hwProductModel": (product_model, "scalar"),
+        "hwEntityModel": (table, "table"),
+        "hwEntityModelName": (alt_table, "table"),
+    }
+    columns = {
+        ENTITY_MODEL_OID: [],
+        ENTITY_CLASS_OID: [(chassis_index, "3"), ("82", "9")],
+        ENTITY_CONTAINED_IN_OID: [(chassis_index, "0"), ("82", chassis_index)],
+    }
+
+    async def fake_walk(_ip, _credential, oid, **kwargs):
+        assert kwargs["timeout"] == 45
+        return columns[oid]
+
+    async def fake_get_many(_ip, _credential, oids, _port, _version):
+        assert oids == [
+            f"{scalar}.0", f"{product_name}.0", f"{product_model}.0",
+            f"{table}.{chassis_index}", f"{alt_table}.{chassis_index}",
+        ]
+        return {f"{scalar}.0": scalar_value, f"{table}.{chassis_index}": "USG6650", f"{table}.82": "line-card"}
+
+    monkeypatch.setattr(snmp_service, "_snmp_walk", fake_walk)
+
+    def resolve_symbols(specifications):
+        if specifications == service._ENTITY_MODEL_SYMBOLS:
+            return {
+                "entPhysicalModelName": (ENTITY_MODEL_OID, "column"),
+                "entPhysicalClass": (ENTITY_CLASS_OID, "column"),
+                "entPhysicalContainedIn": (ENTITY_CONTAINED_IN_OID, "column"),
+            }
+        return symbols
+
+    monkeypatch.setattr(service, "_resolve_model_symbols", resolve_symbols)
+    monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", fake_get_many)
+    assert run(service.read_device_model("192.0.2.10", {"version": "2c", "community": "fixture"}, "Huawei")) == (
+        expected, "vendor_mib",
+    )
+
+
+@pytest.mark.parametrize(
+    "vendor,resolved,expected",
+    [
+        (
+            "Ruijie",
+            {"ruijieDeviceHWVersion": ("1.3.6.1.4.1.13464.1.3.10.2.21.1.2.1.9", "fixed_index_1")},
+            ["1.3.6.1.4.1.13464.1.3.10.2.21.1.2.1.9.1"],
+        ),
+    ],
+)
+def test_vendor_model_candidates_follow_pinned_librenms_mib_symbols(vendor, resolved, expected):
+    assert service._vendor_model_candidates(vendor, resolved, chassis_indexes=()) == expected
+
+
+@pytest.mark.parametrize(
+    "os_key,resolved,expected",
+    [
+        (
+            "clearpass",
+            {"cppmSystemModel": ("1.3.6.1.4.1.14823.1.6.1.1.1.1.1.1", "fixed_index_0")},
+            ["1.3.6.1.4.1.14823.1.6.1.1.1.1.1.1.0"],
+        ),
+        (
+            "ruckuswireless",
+            {"ruckusZDSystemModel": ("1.3.6.1.4.1.25053.1.2.1.1.1.1.9", "fixed_index_0")},
+            ["1.3.6.1.4.1.25053.1.2.1.1.1.1.9.0"],
+        ),
+        (
+            "airos-af60",
+            {"af60DevModel": ("1.3.6.1.4.1.41112.1.11.1.2.2", "fixed_index_1")},
+            ["1.3.6.1.4.1.41112.1.11.1.2.2.1"],
+        ),
+        (
+            "ciena-sds",
+            {"cienaCesChassisPartNumber": ("1.3.6.1.4.1.1271.2.1.5.1.1.3", "fixed_index_0")},
+            ["1.3.6.1.4.1.1271.2.1.5.1.1.3.0"],
+        ),
+    ],
+)
+def test_os_specific_model_candidates_use_verified_fixed_mib_indexes(os_key, resolved, expected):
+    assert service._model_candidates(
+        service._OS_MODEL_SYMBOLS[os_key], resolved, chassis_indexes=()
+    ) == expected
+
+
+def test_device_model_uses_pinned_os_profile_mib_after_entity_mib(monkeypatch):
+    from services import snmp_service
+
+    model_oid = "1.3.6.1.4.1.14823.1.6.1.1.1.1.1.1"
+
+    async def no_entity_model(*_args, **_kwargs):
+        return "", ()
+
+    async def fake_get_many(_ip, _credential, oids, _port, _version):
+        assert oids == [f"{model_oid}.0"]
+        return {oids[0]: "C3010"}
+
+    monkeypatch.setattr(service, "_read_entity_columns", no_entity_model)
+    monkeypatch.setattr(
+        service,
+        "_resolve_model_symbols",
+        lambda symbols: {"cppmSystemModel": (model_oid, "fixed_index_0")},
+    )
+    monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", fake_get_many)
+
+    assert run(service.read_device_model(
+        "192.0.2.10",
+        {"version": "2c", "community": "fixture"},
+        "Aruba",
+        os_key="clearpass",
+    )) == ("C3010", "vendor_mib")
+
+
+def test_os_specific_model_mib_is_not_probed_for_a_different_vendor(monkeypatch):
+    async def no_entity_model(*_args, **_kwargs):
+        return "", ()
+
+    def unexpected_mib_resolution(_symbols):
+        raise AssertionError("cross-vendor OS model MIB must not be resolved")
+
+    monkeypatch.setattr(service, "_read_entity_columns", no_entity_model)
+    monkeypatch.setattr(service, "_resolve_model_symbols", unexpected_mib_resolution)
+
+    assert run(service.read_device_model(
+        "192.0.2.10",
+        {"version": "2c", "community": "fixture"},
+        "Cisco",
+        os_key="clearpass",
+    )) == ("", "")
+
+
+def test_dcn_software_name_and_hardware_version_are_not_used_as_chassis_model(monkeypatch):
+    async def no_entity_model(*_args, **_kwargs):
+        return "", ()
+
+    def unexpected_mib_resolution(_symbols):
+        raise AssertionError("ambiguous DCN hardware fields must not be written as chassis model")
+
+    monkeypatch.setattr(service, "_read_entity_columns", no_entity_model)
+    monkeypatch.setattr(service, "_resolve_model_symbols", unexpected_mib_resolution)
+
+    assert run(service.read_device_model(
+        "192.0.2.10",
+        {"version": "2c", "community": "fixture"},
+        "DCN",
+        os_key="dcn-software",
+    )) == ("", "")
 
 
 def test_different_root_chassis_models_are_ambiguous():
@@ -166,7 +352,7 @@ def test_v3_profile_fields_are_adapted_and_walk_limits_are_bounded(monkeypatch):
         }
         assert kwargs == {
             "port": 1161,
-            "timeout": 3,
+            "timeout": 45,
             "max_rows": 2000,
             "version": "3",
             "raise_on_error": True,
@@ -196,7 +382,7 @@ def test_v2c_community_is_passed_to_bounded_walks(monkeypatch):
     )) == "MSR56-60"
     assert len(observed) == 3
     assert all(credential == "read-only" for credential, _kwargs in observed)
-    assert all(kwargs["timeout"] == 3 and kwargs["max_rows"] == 2000 for _, kwargs in observed)
+    assert all(kwargs["timeout"] == 45 and kwargs["max_rows"] == 2000 for _, kwargs in observed)
     assert all(kwargs["raise_on_error"] is True for _, kwargs in observed)
 
 
