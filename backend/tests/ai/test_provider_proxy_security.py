@@ -101,10 +101,10 @@ def test_disallowed_proxy_is_blocked_before_provider_or_http_client_creation(mon
     assert client.calls == []
 
 
-def test_existing_cloud_provider_is_blocked_when_deployment_allowlist_is_empty(monkeypatch):
+def test_existing_cloud_provider_is_blocked_when_deployment_allowlist_excludes_host(monkeypatch):
     import ai.gateway.llm_gateway as gateway_module
 
-    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "")
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "other.allowed.test")
     row = (
         "provider-test", "Legacy provider", "openai_compatible",
         "https://api.allowed.test/v1", None, 30, 0, None, 1,
