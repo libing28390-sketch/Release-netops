@@ -15,6 +15,7 @@ from services.monitoring_compiler import (
     plan_entry_matches_device,
     plan_entry_match_reason,
     render_exporter_modules,
+    render_target_snapshot,
     render_vmagent_config,
     variant_matches_device,
     validate_oid_config,
@@ -54,6 +55,35 @@ def _device(**overrides):
     }
     value.update(overrides)
     return value
+
+
+@pytest.mark.parametrize(
+    ("device_overrides", "expected_assignment_target", "expected_port", "expected_exporter_target"),
+    [
+        ({"snmp_port": 161}, "192.0.2.10", 161, "192.0.2.10"),
+        ({"snmp_port": 1161}, "192.0.2.10", 1161, "192.0.2.10:1161"),
+        ({"ip_address": "2001:db8::10", "snmp_port": 1161}, "2001:db8::10", 1161, "[2001:db8::10]:1161"),
+    ],
+)
+def test_compiled_snmp_targets_use_asset_udp_port(
+    device_overrides,
+    expected_assignment_target,
+    expected_port,
+    expected_exporter_target,
+):
+    assignments = build_assignments(
+        [_device(**device_overrides)],
+        PLANS,
+        MODULES,
+        VARIANTS,
+        COLLECTORS,
+        credential_aliases={"cred-1": "auth_opaque"},
+    )
+
+    assert assignments[0]["target"] == expected_assignment_target
+    assert assignments[0]["snmp_port"] == expected_port
+    snapshot = render_target_snapshot(assignments, collector_id="collector-local")
+    assert snapshot[0]["targets"] == [expected_exporter_target]
 
 
 def test_existing_snmp_plans_migrate_to_45_second_timeout_and_compile(isolated_db):

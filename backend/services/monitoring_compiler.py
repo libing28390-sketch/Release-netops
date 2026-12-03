@@ -9,6 +9,7 @@ database or device.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import shutil
@@ -45,7 +46,40 @@ _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", re.I)
 _NUMERIC_OID_RE = re.compile(r"^\.?\d+(?:\.\d+)+$")
 _MIB_OID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*::[A-Za-z][A-Za-z0-9_-]*(?:\.\d+)*$")
 _METRIC_NAME_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
-_COMPILER_VERSION = "monitoring-compiler-1.1.0"
+_COMPILER_VERSION = "monitoring-compiler-1.1.1"
+
+
+def _normalize_snmp_port(raw_port: Any) -> int:
+    if raw_port is None or str(raw_port).strip() in {"", "0"}:
+        return 161
+    if isinstance(raw_port, bool) or (isinstance(raw_port, float) and not raw_port.is_integer()):
+        raise CompileError("SNMP_PORT_INVALID")
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise CompileError("SNMP_PORT_INVALID") from exc
+    if not 1 <= port <= 65535:
+        raise CompileError("SNMP_PORT_INVALID")
+    return port
+
+
+def _snmp_exporter_target(host: str, port: int) -> str:
+    """Format an SNMP endpoint for the exporter, preserving default-port labels."""
+    target = str(host or "").strip()
+    if not target:
+        return target
+    if port == 161:
+        return target
+
+    try:
+        address = ipaddress.ip_address(target)
+    except ValueError:
+        host_target = target
+    else:
+        host_target = f"[{target}]" if address.version == 6 else target
+    return f"{host_target}:{port}"
+
+
 _LEGACY_LOOKUP_METADATA = {
     "ifName": ("1.3.6.1.2.1.31.1.1.1.1", "DisplayString"),
     "ifDescr": ("1.3.6.1.2.1.2.2.1.2", "DisplayString"),
@@ -387,6 +421,7 @@ class Assignment:
     id: str
     asset_id: str
     target: str
+    snmp_port: int
     collector_id: str
     module_variant_id: str
     module_key: str
@@ -414,6 +449,7 @@ class Assignment:
             "asset_id": self.asset_id,
             "hostname": self.hostname,
             "target": self.target,
+            "snmp_port": self.snmp_port,
             "collector_id": self.collector_id,
             "module_variant_id": self.module_variant_id,
             "module_key": self.module_key,
@@ -860,8 +896,11 @@ def build_assignments(
             scrape_timeout = duration_seconds(entry.get("scrape_timeout", entry.get("scrape_timeout_seconds", SNMP_COLLECTION_TIMEOUT_SECONDS)), field="scrape_timeout")
             if scrape_timeout >= interval:
                 raise CompileError(f"TIMEOUT_INVALID: scrape_timeout ({scrape_timeout}s) must be less than interval ({interval}s)")
+            snmp_port = _normalize_snmp_port(device.get("snmp_port"))
             assignment_payload = {
                 "asset_id": asset_id,
+                "target": target,
+                "snmp_port": snmp_port,
                 "collector_id": collector_id,
                 "module_variant_id": str(variant.get("id") or ""),
                 "auth_alias": auth_alias,
@@ -886,6 +925,7 @@ def build_assignments(
                 asset_id=asset_id,
                 hostname=hostname,
                 target=target,
+                snmp_port=snmp_port,
                 collector_id=collector_id,
                 module_variant_id=str(variant.get("id") or ""),
                 module_key=str(module.get("module_key") or module_key),
@@ -930,6 +970,10 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
             raise CompileError("TIMEOUT_INVALID: scrape timeout must be less than interval")
         hostname = str(assignment.get("hostname") or "").strip()
         target = str(assignment.get("target") or "").strip()
+        exporter_target = _snmp_exporter_target(
+            target,
+            _normalize_snmp_port(assignment.get("snmp_port")),
+        )
         labels = {
             "nexora_asset_id": str(assignment.get("asset_id") or ""),
             "nexora_hostname": hostname or target,
@@ -946,7 +990,7 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
         }
         if not labels["nexora_auth"].startswith("auth_"):
             raise CompileError("AUTH_ALIAS_INVALID")
-        output.append({"targets": [str(assignment.get("target") or "")], "labels": labels})
+        output.append({"targets": [exporter_target], "labels": labels})
     return sorted(output, key=lambda item: (item["labels"].get("nexora_asset_id", ""), item["labels"].get("nexora_module", "")))
 
 
