@@ -7,6 +7,7 @@ OID candidates remain available for existing discovery callers.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -89,7 +90,7 @@ _SUPPORTED_SKIP_OPERATORS = {
 }
 _AUTO_SYNC_LOCK = threading.Lock()
 _AUTO_SYNC_DONE = False
-_AUTO_SYNC_KEY: tuple[str, str, str] | None = None
+_AUTO_SYNC_KEY: tuple[str, str, str, str] | None = None
 
 
 def _now() -> str:
@@ -120,6 +121,14 @@ def source_commit(root: Path) -> str:
         ).stdout.strip()[:64]
     except Exception:
         return ""
+
+
+def _database_cache_identity() -> str:
+    """Fingerprint the active PostgreSQL database for the process sync cache."""
+    from database import core as database_core
+
+    database_url = str(database_core._DATABASE_URL or "").strip()
+    return hashlib.sha256(database_url.encode("utf-8")).hexdigest()
 
 
 def _json_safe(value: Any) -> Any:
@@ -1948,14 +1957,24 @@ def ensure_rules_available() -> dict[str, Any]:
 
     root = source_root()
     current_source_commit = source_commit(root)
-    sync_key = (current_source_commit, PARSER_VERSION, RULE_CONTRACT_VERSION)
+    sync_key = (
+        current_source_commit,
+        PARSER_VERSION,
+        RULE_CONTRACT_VERSION,
+        _database_cache_identity(),
+    )
 
     if _AUTO_SYNC_DONE and _AUTO_SYNC_KEY == sync_key:
         return {"status": "cached"}
     with _AUTO_SYNC_LOCK:
         root = source_root()
         current_source_commit = source_commit(root)
-        sync_key = (current_source_commit, PARSER_VERSION, RULE_CONTRACT_VERSION)
+        sync_key = (
+            current_source_commit,
+            PARSER_VERSION,
+            RULE_CONTRACT_VERSION,
+            _database_cache_identity(),
+        )
         if _AUTO_SYNC_DONE and _AUTO_SYNC_KEY == sync_key:
             return {"status": "cached"}
         detection_dir = root / "resources" / "definitions" / "os_detection"

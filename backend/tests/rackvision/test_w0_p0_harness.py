@@ -28,23 +28,28 @@ from backend.tests.rackvision.w1_p0_fixtures import (
 
 
 def test_w0_postgres_migration_and_constraint_baseline(isolated_db):
-    """Confirm m0210 unique index and m0298 version tables exist in isolated PG."""
+    """Confirm the active placement constraints and version tables in isolated PG."""
     conn = isolated_db["module"].get_db_connection()
     try:
         odf_service.ensure_odf_tables(conn, force=True)
-        idx = conn.execute(
-            """SELECT idx.indexname, idx.indexdef, pgi.indisvalid, pgi.indisready
-               FROM pg_indexes idx
-               JOIN pg_class c ON c.relname = idx.indexname
-               JOIN pg_index pgi ON pgi.indexrelid = c.oid
-               WHERE idx.tablename = 'rack_devices'
-                 AND idx.indexname = 'uq_rack_devices_nonempty_asset'"""
-        ).fetchone()
-        assert idx is not None, "m0210 partial unique index uq_rack_devices_nonempty_asset is missing"
-        assert "UNIQUE INDEX" in idx["indexdef"]
-        assert "asset_id" in idx["indexdef"]
-        assert idx["indisvalid"] is True, "m0210 partial unique index must be indisvalid=true"
-        assert idx["indisready"] is True, "m0210 partial unique index must be indisready=true"
+        indexes = conn.execute(
+            """SELECT c.relname, pg_get_indexdef(pgi.indexrelid, 1, TRUE) AS key_column,
+                      pg_get_expr(pgi.indpred, pgi.indrelid) AS predicate,
+                      pgi.indisunique, pgi.indisvalid, pgi.indisready
+               FROM pg_index pgi JOIN pg_class c ON c.oid = pgi.indexrelid
+               WHERE pgi.indrelid = 'rack_devices'::regclass
+                 AND c.relname IN ('uq_rack_devices_stack_member', 'uq_rack_devices_standalone_asset')"""
+        ).fetchall()
+        indexes = {idx["relname"]: idx for idx in indexes}
+        for name, key in (
+            ("uq_rack_devices_stack_member", "stack_member_id"),
+            ("uq_rack_devices_standalone_asset", "asset_id"),
+        ):
+            idx = indexes[name]
+            assert idx["key_column"] == key
+            assert key in idx["predicate"]
+            assert idx["indisunique"] and idx["indisvalid"] and idx["indisready"]
+        assert "stack_member_id IS NULL" in indexes["uq_rack_devices_standalone_asset"]["predicate"]
 
         mig = conn.execute(
             "SELECT COUNT(*) AS cnt, MAX(version) AS max_ver FROM schema_migrations"

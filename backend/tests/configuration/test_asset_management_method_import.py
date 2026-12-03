@@ -927,7 +927,7 @@ def test_batch_manual_snmp_sync_updates_hostname_model_and_rack(isolated_db, mak
     assert item["detected_model"] == item["synced_model"] == "S6850"
     assert item["model_source"] == "entity_mib"
     assert item["rack_sync"]["status"] == "synced"
-    assert set(observed_gets) == set(identity_values)
+    assert set(identity_values).issubset(observed_gets)
     assert "manual-retry-community" not in str(result)
 
     with get_db_connection() as conn:
@@ -976,18 +976,17 @@ def test_huawei_mib_model_sync_writes_asset_and_network_device(isolated_db, make
     }
     model_oid = "1.3.6.1.4.1.2011.5.25.31.6.5"
 
-    async def fake_get(_ip, _community, oid, _port, **kwargs):
-        assert kwargs["timeout"] == 45
-        return identity_values.get(oid)
-
     async def unsupported_entity_walk(*_args, **_kwargs):
         return []
 
-    async def fake_get_many(_ip, _credential, oids, _port, _version):
-        assert oids == [f"{model_oid}.0"]
-        return {oids[0]: "S12700E-8"}
+    identity_requests = []
 
-    monkeypatch.setattr(snmp_service, "_snmp_get", fake_get)
+    async def fake_get_many(_ip, _credential, oids, _port, _version):
+        if oids == [f"{model_oid}.0"]:
+            return {oids[0]: "S12700E-8"}
+        identity_requests.append(list(oids))
+        return {oid: identity_values.get(oid) for oid in oids}
+
     monkeypatch.setattr(snmp_service, "_snmp_walk", unsupported_entity_walk)
     monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", fake_get_many)
     def resolve_model_symbols(symbols):
@@ -1012,7 +1011,9 @@ def test_huawei_mib_model_sync_writes_asset_and_network_device(isolated_db, make
     )
 
     response = assets.batch_snmp_sync_assets(assets.BatchAssetSnmpSyncRequest(asset_ids=[asset["id"]]), _user=actor)
-    assert response["synced"] == 1
+    assert response["synced"] == 1, repr(response["results"][0])
+    assert len(identity_requests) == 1
+    assert set(identity_values).issubset(identity_requests[0])
     assert response["results"][0]["model_source"] == "vendor_mib"
     assert response["results"][0]["synced_model"] == "S12700E-8"
     with get_db_connection() as conn:

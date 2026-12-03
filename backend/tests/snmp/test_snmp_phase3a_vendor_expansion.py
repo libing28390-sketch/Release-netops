@@ -139,6 +139,38 @@ def test_phase3a_vendor_registry_and_bundled_rule_verification() -> None:
         assert policy.verify_bundled_rule(rule) is True
 
 
+def test_phase3a_rule_sync_cache_is_scoped_to_active_database(monkeypatch) -> None:
+    import database.core as database_core
+
+    source_commit = rule_svc.source_commit(rule_svc.source_root())
+    monkeypatch.setattr(rule_svc, "_AUTO_SYNC_DONE", False)
+    monkeypatch.setattr(rule_svc, "_AUTO_SYNC_KEY", None)
+    monkeypatch.setattr(database_core, "_DATABASE_URL", "postgresql://test/first")
+    sync_calls: list[Path] = []
+    mib_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        rule_svc,
+        "sync_rules_from_repository",
+        lambda root: sync_calls.append(root) or {"imported": 1, "source_commit": source_commit},
+    )
+    monkeypatch.setattr(
+        mib_svc,
+        "import_mibs_from_directory",
+        lambda **kwargs: mib_calls.append(kwargs) or {"success": True},
+    )
+
+    result = rule_svc.ensure_rules_available()
+    cached = rule_svc.ensure_rules_available()
+    monkeypatch.setattr(database_core, "_DATABASE_URL", "postgresql://test/second")
+    switched = rule_svc.ensure_rules_available()
+
+    assert result["status"] == "synced_local"
+    assert cached["status"] == "cached"
+    assert switched["status"] == "synced_local"
+    assert sync_calls == [rule_svc.source_root(), rule_svc.source_root()]
+    assert len(mib_calls) == 2
+
+
 @pytest.mark.parametrize(
     "sys_object_id,sys_descr,expected_os,expected_vendor",
     [

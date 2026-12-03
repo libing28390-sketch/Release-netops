@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import services.librenms_mib_service as mib_service
+from services.librenms_mib_service import build_symbol_index
 
 
 SOURCE_ID = "source-librenms-cache-test"
@@ -29,6 +30,39 @@ def _bundle(tmp_path, content: bytes = b"TEST-MIB\r\nline\r\n"):
         json.dumps(manifest), encoding="utf-8"
     )
     return mibs_dir.parent, mib_path
+
+
+def test_symbol_index_resolves_same_named_vendor_modules_in_their_own_scope(tmp_path):
+    mibs_dir = tmp_path / "mibs"
+    files = []
+    for vendor, enterprise in (("bdcom", 3320), ("ruijie", 52642)):
+        vendor_dir = mibs_dir / vendor
+        vendor_dir.mkdir(parents=True)
+        smi = vendor_dir / "NMS-SMI"
+        smi.write_text(
+            f"""NMS-SMI DEFINITIONS ::= BEGIN
+nms OBJECT IDENTIFIER ::= {{ enterprises {enterprise} }}
+nmstemporary OBJECT IDENTIFIER ::= {{ nms 3 }}
+END
+""",
+            encoding="utf-8",
+        )
+        chassis = vendor_dir / "NMS-CHASSIS"
+        chassis.write_text(
+            """NMS-CHASSIS DEFINITIONS ::= BEGIN
+IMPORTS nmstemporary FROM NMS-SMI;
+nmschassis OBJECT IDENTIFIER ::= { nmstemporary 6 }
+nmscardMEMUtilization OBJECT IDENTIFIER ::= { nmschassis 10 }
+END
+""",
+            encoding="utf-8",
+        )
+        files.extend((chassis, smi))
+
+    _global_symbols, symbols_by_vendor = build_symbol_index(files, mibs_dir)
+
+    assert symbols_by_vendor["bdcom"]["nmscardMEMUtilization"] == "1.3.6.1.4.1.3320.3.6.10"
+    assert symbols_by_vendor["ruijie"]["nmscardMEMUtilization"] == "1.3.6.1.4.1.52642.3.6.10"
 
 
 def _seed_marker(conn, mibs_dir, mib_path, *, node_count=2, unresolved=False, source_commit=SOURCE_COMMIT):

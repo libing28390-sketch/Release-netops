@@ -158,13 +158,18 @@ def test_catalog_covers_the_complete_v2_dashboard_set(catalog):
     gauge_count = sum(panel.get("type") == "gauge" for panel in panels)
     piechart_count = sum(panel.get("type") == "piechart" for panel in panels)
     bargauge_count = sum(panel.get("type") == "bargauge" for panel in panels)
-    assert len(panels) == 271
+    assert len(panels) == 273
     assert row_count == 57
-    assert len(panels) - row_count == 214
+    assert len(panels) - row_count == 216
     assert stat_count == 84
     assert gauge_count == 18
     assert piechart_count == 4
     assert bargauge_count == 5
+    device_panels = _panels_by_id(catalog["nexora-network-device"])
+    assert device_panels["32"]["type"] == "timeseries"
+    assert device_panels["33"]["type"] == "table"
+    for panel_id in ("32", "33"):
+        assert any("nexora_hw_fan_speed_percent" in target["expr"] for target in device_panels[panel_id]["targets"])
 
 
 def test_generated_catalog_uses_every_effective_source_field_config(

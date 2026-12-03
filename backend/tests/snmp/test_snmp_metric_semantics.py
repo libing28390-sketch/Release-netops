@@ -124,9 +124,20 @@ def test_interface_probe_requires_paired_counter_width(monkeypatch) -> None:
 
 
 def test_interface_probe_bounds_unresponsive_oid_walks(monkeypatch) -> None:
+    from services import snmp_service
+    from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
+
+    assert snmp_service.INTERFACE_PROBE_OID_TIMEOUT_SECONDS == SNMP_COLLECTION_TIMEOUT_SECONDS
+    monkeypatch.setattr(snmp_service, "INTERFACE_PROBE_OID_TIMEOUT_SECONDS", 0.05)
+    started = cancelled = 0
+
     async def slow_walk(*_args, **_kwargs):
-        await asyncio.sleep(10)
-        return []
+        nonlocal started, cancelled
+        started += 1
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled += 1
 
     monkeypatch.setattr("services.snmp_service._snmp_bulk_walk", slow_walk)
     monkeypatch.setattr("services.snmp_service._snmp_bulk_walk_typed", slow_walk)
@@ -143,6 +154,7 @@ def test_interface_probe_bounds_unresponsive_oid_walks(monkeypatch) -> None:
 
     assert result["passed"] is False
     assert result["status"] == "missing"
+    assert cancelled == started > 1
 
 
 def test_interface_collector_honors_forced_counter_width(monkeypatch) -> None:

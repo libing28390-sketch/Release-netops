@@ -379,6 +379,11 @@ def build_symbol_index(
     symbols_by_vendor: dict[str, dict[str, str]] = {
         vendor_key: {} for vendor_key in vendor_definitions
     }
+    vendor_modules = {
+        vendor_key: {module_name for module_name, _definitions, _imports in records if module_name}
+        for vendor_key, records in vendor_file_records.items()
+    }
+    vendor_module_symbols: dict[tuple[str, str], dict[str, str]] = {}
     module_symbols: dict[str, dict[str, str]] = {}
     pass_count = 0
 
@@ -406,7 +411,9 @@ def build_symbol_index(
             # Extreme Networks' NORTEL-MIB) before resolving local declarations.
             for _module_name, _definitions, imports_by_module in records:
                 for source_module, imported_names in imports_by_module.items():
-                    resolved_from_module = module_symbols.get(source_module)
+                    resolved_from_module = vendor_module_symbols.get((vendor_key, source_module))
+                    if resolved_from_module is None and source_module not in vendor_modules[vendor_key]:
+                        resolved_from_module = module_symbols.get(source_module)
                     if not resolved_from_module:
                         continue
                     for sym_name in imported_names:
@@ -417,21 +424,22 @@ def build_symbol_index(
                             added += 1
 
             for module_name, definitions, _imports_by_module in records:
+                scoped_module_symbols = vendor_module_symbols.setdefault((vendor_key, module_name), {})
                 for name, raw_oid in definitions.items():
                     if name in vendor_symbols:
-                        if module_name and name not in module_symbols.get(module_name, {}):
-                            module_symbols.setdefault(module_name, {})[name] = vendor_symbols[name]
+                        scoped_module_symbols.setdefault(name, vendor_symbols[name])
+                        module_symbols.setdefault(module_name, {}).setdefault(name, vendor_symbols[name])
                         continue
                     if name in global_symbols:
-                        if module_name and name not in module_symbols.get(module_name, {}):
-                            module_symbols.setdefault(module_name, {})[name] = global_symbols[name]
+                        scoped_module_symbols.setdefault(name, global_symbols[name])
+                        module_symbols.setdefault(module_name, {}).setdefault(name, global_symbols[name])
                         continue
                     oid = resolve_indexed_oid(raw_oid, scope_symbols)
                     if oid:
                         vendor_symbols[name] = oid
                         scope_symbols[name] = oid
-                        if module_name:
-                            module_symbols.setdefault(module_name, {})[name] = oid
+                        scoped_module_symbols[name] = oid
+                        module_symbols.setdefault(module_name, {}).setdefault(name, oid)
                         added += 1
 
         pass_count = pass_number + 1

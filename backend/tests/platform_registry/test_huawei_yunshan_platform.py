@@ -90,20 +90,19 @@ def test_config_vendor_platform_accepts_yunshan_aliases(alias: str) -> None:
 def test_dynamic_asset_import_workbook_lists_yunshan_for_huawei_and_networks() -> None:
     content = assets._build_asset_import_template([])
     workbook = load_workbook(BytesIO(content), data_only=False)
-    options = workbook["下拉选项"]
-
-    for defined_name in ("Platform_Huawei", "Platform_All_Network"):
-        attr_text = workbook.defined_names[defined_name].attr_text
-        sheet_name, reference = attr_text.rsplit("!", 1)
-        sheet_name = sheet_name.strip("'")
-        min_col, min_row, max_col, max_row = range_boundaries(reference)
-        values = [
-            str(options.cell(row=row, column=column).value or "").strip()
-            for row in range(min_row, max_row + 1)
-            for column in range(min_col, max_col + 1)
-        ]
-        assert sheet_name == "下拉选项"
-        assert "Huawei YunShan OS" in values
+    options = workbook["_Lists"]
+    assert options.sheet_state == "hidden"
+    attr_text = workbook.defined_names["NetworkPlatforms"].attr_text
+    sheet_name, reference = attr_text.rsplit("!", 1)
+    sheet_name = sheet_name.strip("'")
+    min_col, min_row, max_col, max_row = range_boundaries(reference)
+    values = [
+        str(options.cell(row=row, column=column).value or "").strip()
+        for row in range(min_row, max_row + 1)
+        for column in range(min_col, max_col + 1)
+    ]
+    assert sheet_name == "_Lists"
+    assert "Huawei YunShan OS" in values
 
 
 def test_identification_prefers_yunshan_to_the_shared_vrp_title(isolated_db) -> None:

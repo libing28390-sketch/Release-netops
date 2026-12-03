@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from services.snmp_service import (
     SnmpWalkResult,
     SnmpWalkTimeoutError,
@@ -62,7 +63,7 @@ def test_lldp_uses_dedicated_timeout_and_row_budget_for_thirteen_neighbors():
     assert batch.max_rows == 10000
     assert len(calls) == 10
     assert all(port == 1161 for _oid, port, _timeout, _max_rows, _raise, _preserve in calls)
-    assert all(timeout == 30.0 for _oid, _port, timeout, _max_rows, _raise, _preserve in calls)
+    assert all(timeout == SNMP_COLLECTION_TIMEOUT_SECONDS for _oid, _port, timeout, _max_rows, _raise, _preserve in calls)
     assert all(max_rows == 10000 for _oid, _port, _timeout, max_rows, _raise, _preserve in calls)
     assert all(raise_on_error for _oid, _port, _timeout, _max_rows, raise_on_error, _preserve in calls)
     assert all(

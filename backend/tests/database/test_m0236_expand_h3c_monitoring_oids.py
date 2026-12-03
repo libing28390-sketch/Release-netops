@@ -6,6 +6,7 @@ import database
 from database.migrations import m0236_expand_h3c_monitoring_oids as migration
 from database.migrations import m0237_sync_h3c_oid_runtime_defaults as runtime_defaults
 from database.migrations import m0238_sync_h3c_metric_types as metric_types
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_MS
 
 
 def _as_json(value):
@@ -65,13 +66,18 @@ def test_m0236_refreshes_h3c_oid_catalog_and_is_idempotent(isolated_db):
 def test_m0237_syncs_h3c_runtime_defaults(isolated_db):
     connection = database.get_db_connection()
     try:
+        connection.execute(
+            "UPDATE snmp_module_variants SET retries = 1, request_timeout_ms = 3000, scrape_timeout_ms = 20000 "
+            "WHERE variant_key = ?",
+            ("h3c_common_std",),
+        )
         runtime_defaults.upgrade(connection.cursor(), use_pg=True)
         connection.commit()
         row = connection.execute(
-            "SELECT retries, request_timeout_ms FROM snmp_module_variants WHERE variant_key = ?",
+            "SELECT retries, request_timeout_ms, scrape_timeout_ms FROM snmp_module_variants WHERE variant_key = ?",
             ("h3c_common_std",),
         ).fetchone()
-        assert tuple(row) == (3, 5000)
+        assert tuple(row) == (3, SNMP_COLLECTION_TIMEOUT_MS, SNMP_COLLECTION_TIMEOUT_MS)
     finally:
         connection.close()
 

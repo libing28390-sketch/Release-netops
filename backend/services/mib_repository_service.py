@@ -20,7 +20,7 @@ from typing import Any, Iterable
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_REPOSITORY_ROOT = BACKEND_DIR / "data" / "mib_repository"
 MIB_FILE_SUFFIXES = {"", ".mib", ".my", ".txt", ".asn"}
-PARSER_VERSION = "mib-regex-v2"
+PARSER_VERSION = "mib-regex-v3"
 
 _VENDOR_NAMES = {
     "rfc": "Standard",
