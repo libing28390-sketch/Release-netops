@@ -5,9 +5,9 @@ Provides REST endpoints for managing racks, device types, and rack device instal
 """
 
 import logging
-from typing import Optional, List
+from typing import Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from database import get_db_connection
 from core.rbac import require_role
 from core.read_cache import (
@@ -26,6 +26,7 @@ from services import rack_asset_resolver
 from services import rack_placement_service
 from services import rack_data_quality_service
 from services import rack_scope_service
+from services import rack_spatial_import_service
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,16 @@ router = APIRouter()
 
 class RackQualityIssueResolution(BaseModel):
     resolution_note: str = Field(default='', max_length=2000)
+
+
+class RackSpatialImportRow(RackCreate):
+    building: str = ""
+    excel_row: int | None = Field(default=None, ge=1, strict=True)
+
+
+class RackSpatialImportRequest(BaseModel):
+    dry_run: bool = True
+    racks: list[Any]
 
 
 def _rack_http_exception(exc: ValueError, *, default_status: int = 400) -> HTTPException:
@@ -155,6 +166,107 @@ def _rack_payload_with_reconciled_power(body: RackCreate) -> dict:
     payload["power_capacity_watts"] = effective
     payload["power_capacity_w"] = effective
     return payload
+
+
+def _rack_import_row_error(exc: Exception, row_number: int) -> HTTPException:
+    """Add the source spreadsheet row to a rack import validation failure."""
+
+    if isinstance(exc, HTTPException):
+        mapped = exc
+        if isinstance(exc.detail, dict):
+            detail = dict(exc.detail)
+        else:
+            code = "SITE_SCOPE_DENIED" if exc.status_code == 403 else "RACK_IMPORT_ERROR"
+            detail = {"code": code, "message": str(exc.detail)}
+    elif isinstance(exc, ValueError):
+        mapped = _rack_http_exception(exc)
+        detail = dict(mapped.detail) if isinstance(mapped.detail, dict) else {"message": str(mapped.detail)}
+    else:
+        conflict = _maybe_rack_conflict_http_exception(exc)
+        if conflict is not None:
+            mapped = conflict
+            detail = dict(conflict.detail)
+        else:
+            mapped = _rack_internal_exception(f"Rack import row {row_number}")
+            detail = dict(mapped.detail)
+
+    details = detail.get("details")
+    details = dict(details) if isinstance(details, dict) else {}
+    details["row"] = row_number
+    detail["details"] = details
+    return HTTPException(status_code=mapped.status_code, detail=detail)
+
+
+def _parse_rack_spatial_import_rows(raw_rows: list[Any]) -> list[dict[str, Any]]:
+    parsed: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_rows):
+        fallback_row = index + 1
+        if not isinstance(raw, dict):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "VALIDATION_ERROR",
+                    "message": "Each rack import row must be an object",
+                    "details": {"row": fallback_row},
+                },
+            )
+
+        excel_value = raw.get("excel_row")
+        try:
+            source_row = int(excel_value)
+            if isinstance(excel_value, bool) or source_row < 1 or float(excel_value) != source_row:
+                source_row = fallback_row
+        except (TypeError, ValueError):
+            source_row = fallback_row
+        try:
+            import_row = RackSpatialImportRow.model_validate(raw)
+        except ValidationError as exc:
+            errors = exc.errors(include_context=False)
+            first = errors[0] if errors else {}
+            field = ".".join(str(part) for part in first.get("loc", ()) if str(part))
+            message = str(first.get("msg") or "Invalid rack data")
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "VALIDATION_ERROR",
+                    "message": f"{field}: {message}" if field else message,
+                    "details": {"row": source_row},
+                },
+            ) from exc
+
+        rack = RackCreate.model_validate(
+            import_row.model_dump(include=set(RackCreate.model_fields))
+        )
+        building = import_row.building.strip()
+        has_spatial_input = bool(
+            building
+            or str(rack.floor or "").strip()
+            or str(rack.room or "").strip()
+            or str(rack.location_id or "").strip()
+        )
+        parsed.append(
+            {
+                "row": import_row.excel_row or source_row,
+                "rack": rack,
+                "building": building,
+                "has_spatial_input": has_spatial_input,
+            }
+        )
+    return parsed
+
+
+def _resolve_rack_import_site(conn, user: dict, item: dict[str, Any]) -> dict[str, Any]:
+    rack: RackCreate = item["rack"]
+    try:
+        return rack_spatial_import_service.resolve_import_site(
+            conn,
+            user,
+            site_id=str(rack.site_id or ""),
+            datacenter=str(rack.datacenter or ""),
+            has_spatial_input=item["has_spatial_input"],
+        )
+    except Exception as exc:
+        raise _rack_import_row_error(exc, item["row"]) from exc
 
 
 # ─── Racks ──────────────────────────────────────────────
@@ -783,6 +895,117 @@ def api_batch_create_racks(body: List[RackCreate], user=require_role("Operator")
         conn.rollback()
         logger.exception("Rack batch creation failed")
         raise _rack_internal_exception("Rack batch creation") from e
+    finally:
+        conn.close()
+
+
+@router.post("/racks/import")
+def api_import_racks_with_spatial_paths(
+    body: RackSpatialImportRequest,
+    user=require_role("Operator"),
+):
+    """Import racks with an optional atomic building/floor/room hierarchy."""
+
+    rows = _parse_rack_spatial_import_rows(body.racks)
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN")
+
+        # Resolve and authorize every row before writing. The resulting site
+        # rows define a deterministic lock set for imports that share sites.
+        for item in rows:
+            item["site"] = _resolve_rack_import_site(conn, user, item)
+
+        initial_site_by_id = {
+            str(item["site"]["id"]): item["site"]
+            for item in rows
+        }
+        try:
+            rack_spatial_import_service.lock_import_sites(
+                conn,
+                set(initial_site_by_id),
+            )
+        except Exception as exc:
+            details = getattr(exc, "details", {})
+            failed_site = str((details or {}).get("site_id") or "")
+            failed_row = next(
+                (
+                    item["row"]
+                    for item in rows
+                    if not failed_site or str(item["site"].get("id") or "") == failed_site
+                ),
+                rows[0]["row"] if rows else 1,
+            )
+            raise _rack_import_row_error(exc, failed_row) from exc
+
+        # Re-resolve the original request after taking site locks so a dry run
+        # and a confirmed import use the same current site and permission state.
+        for item in rows:
+            current_site = _resolve_rack_import_site(conn, user, item)
+            if str(current_site.get("id") or "") != str(item["site"].get("id") or ""):
+                exc = location_service.LocationError(
+                    "SITE_CHANGED_DURING_IMPORT",
+                    "The resolved site changed while the import was waiting for its site lock",
+                    status_code=409,
+                )
+                raise _rack_import_row_error(exc, item["row"]) from exc
+            item["site"] = current_site
+
+        location_indexes = {
+            site_id: rack_spatial_import_service.load_location_index(conn, site_id)
+            for site_id in sorted(initial_site_by_id)
+        }
+        actor_id = str(user.get("id") or user.get("user_id") or user.get("username") or "")
+        result_rows: list[dict[str, Any]] = []
+        for item in rows:
+            rack_data: RackCreate = item["rack"]
+            site = item["site"]
+            site_id = str(site["id"])
+            try:
+                location, location_path, created_spaces = (
+                    rack_spatial_import_service.resolve_or_create_import_location(
+                        conn,
+                        site_id=site_id,
+                        location_index=location_indexes[site_id],
+                        building=item["building"],
+                        floor=rack_data.floor,
+                        room=rack_data.room,
+                        location_id=str(rack_data.location_id or ""),
+                        actor_id=actor_id,
+                    )
+                )
+                rack_payload = _rack_payload_with_reconciled_power(rack_data)
+                rack_payload["site_id"] = site_id
+                rack_payload["location_id"] = str(location["id"]) if location else None
+                rack_service.create_rack(conn, commit=False, **rack_payload)
+                result_rows.append(
+                    {
+                        "row": item["row"],
+                        "name": rack_data.name,
+                        "site_name": str(site.get("site_name") or ""),
+                        "location_path": location_path,
+                        "created_spaces": created_spaces,
+                    }
+                )
+            except Exception as exc:
+                logger.exception("Rack spatial import row %s failed", item["row"])
+                raise _rack_import_row_error(exc, item["row"]) from exc
+
+        if body.dry_run:
+            conn.rollback()
+            message = f"Dry run validated {len(result_rows)} rack rows"
+        else:
+            conn.commit()
+            invalidate_read_cache("rack_page")
+            message = f"Imported {len(result_rows)} racks"
+        return {"success": True, "data": result_rows, "message": message}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as exc:
+        conn.rollback()
+        logger.exception("Rack spatial import failed")
+        raise _rack_internal_exception("Rack spatial import") from exc
     finally:
         conn.close()
 

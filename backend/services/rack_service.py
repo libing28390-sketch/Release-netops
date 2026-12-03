@@ -655,7 +655,7 @@ def get_rack(conn, rack_id: str) -> dict:
     return _row_to_dict(row)
 
 
-def resolve_rack_reference(conn, reference: str) -> dict | None:
+def resolve_rack_reference(conn, reference: str, *, site_id: str = '') -> dict | None:
     """Resolve a rack by stable ID/code or by a legacy display name.
 
     IDs and rack codes are authoritative.  Legacy asset forms may still send
@@ -668,6 +668,8 @@ def resolve_rack_reference(conn, reference: str) -> dict | None:
     if not normalized:
         return None
 
+    site_filter = ' AND r.site_id = ?' if site_id else ''
+    site_params = (site_id,) if site_id else ()
     for column in ('id', 'rack_code'):
         row = conn.execute(
             f"""SELECT r.*, s.site_code, s.site_name,
@@ -678,15 +680,16 @@ def resolve_rack_reference(conn, reference: str) -> dict | None:
             (normalized,),
         ).fetchone()
         if row:
-            return _row_to_dict(row)
+            rack = _row_to_dict(row)
+            return rack if not site_id or rack.get('site_id') == site_id else None
 
     rows = conn.execute(
-        """SELECT r.*, s.site_code, s.site_name,
+        f"""SELECT r.*, s.site_code, s.site_name,
                          s.tenant_id AS site_tenant_id
                   FROM racks r LEFT JOIN sites s ON s.id = r.site_id
-                 WHERE r.name = ? OR r.rack_name = ?
+                 WHERE (r.name = ? OR r.rack_name = ?){site_filter}
                  ORDER BY r.id""",
-        (normalized, normalized),
+        (normalized, normalized, *site_params),
     ).fetchall()
     unique_rows: dict[str, dict] = {}
     for row in rows:

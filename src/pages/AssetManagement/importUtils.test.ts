@@ -193,6 +193,19 @@ describe('asset management method import', () => {
     });
   });
 
+  it('reads the short management protocol header without accepting an empty protocol', () => {
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['资产编号', '主机名', '管理协议', '端口', '登录路径', '是否启用', '凭据模式', '绑定凭据', '绑定特权凭据', '备注'],
+      ['NET-001', 'switch-01', 'SSH', 2222, '', '是', '继承资产凭据'],
+      ['NET-002', 'switch-02', '', 22],
+    ]);
+
+    const parsed = parseManagementMethodSheet(sheet);
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0]).toMatchObject({ assetTag: 'NET-001', method: 'ssh', port: '2222' });
+    expect(parsed.errors).toEqual(['管理入口第 3 行：不支持的管理方式“空”']);
+  });
+
   it('accepts the compact template and treats Web SSH as an SSH display label', () => {
     const sheet = XLSX.utils.aoa_to_sheet([
       ['资产编号', '主机名', '管理协议（SSH/HTTP/HTTPS/NONE）', '登录方式（可不填）', '端口（可留空）', '登录路径（仅 HTTP/HTTPS）', '说明（可不填）'],

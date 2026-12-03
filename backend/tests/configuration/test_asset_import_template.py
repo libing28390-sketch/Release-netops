@@ -42,6 +42,7 @@ def _assert_asset_import_field_requirements(workbook):
     assert net["A1"].font.color.rgb == "00FFFFFF"
     # Exactly 1 concise example row (row 2)
     assert net.max_row == 2
+    assert net['K2'].value in (None, '') and net['L2'].value in (None, '')
 
     srv = workbook["服务器"]
     assert srv["A1"].value == "资产编号 *"
@@ -49,9 +50,15 @@ def _assert_asset_import_field_requirements(workbook):
     assert srv["T1"].value == "录入来源 *"
     assert srv["U1"].value == "投产状态 *"
     assert srv.max_row == 2
+    assert srv['O2'].value in (None, '') and srv['P2'].value in (None, '')
 
     # Plain-text example in 管理入口 (no volatile formula cache loss)
     mgmt = workbook["管理入口"]
+    assert [cell.value for cell in mgmt[1]] == [
+        "资产编号", "主机名", "管理协议（SSH/NETCONF/HTTP/HTTPS/NONE）", "端口（可留空自动默认）",
+        "登录路径（Web填写，如 /login）", "是否启用", "凭据模式（默认继承资产）", "绑定凭据（推荐）",
+        "绑定特权凭据（推荐）", "备注（填写场景）",
+    ]
     assert mgmt.max_row == 2
     assert mgmt["A2"].value == "SRV-DC01-001"
     assert not str(mgmt["A2"].value).startswith("=")

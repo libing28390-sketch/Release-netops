@@ -1538,53 +1538,16 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
   const handleValidationConfirm = async (resolutions: Record<string, RackResolution>) => {
     setValidationModalSaving(true);
     try {
-      let finalPayload = [...pendingImportPayload];
-      const skipKeys = new Set<string>();
-      const mapConfig: Record<string, string> = {};
-      const autoCreateList: { name: string; site_id: string; total_u: number }[] = [];
-      const createdKeys = new Set<string>();
-
-      Object.entries(resolutions).forEach(([key, res]) => {
-        const [dc, rk] = key.split('|');
-        if (res.action === 'skip') {
-          skipKeys.add(key);
-        } else if (res.action === 'map' && res.targetRack) {
-          mapConfig[key] = res.targetRack;
-        } else if (res.action === 'create') {
-          if (!createdKeys.has(key)) {
-            autoCreateList.push({ name: rk, site_id: dc, total_u: 42 });
-            createdKeys.add(key);
-          }
-        }
-      });
-
-      if (autoCreateList.length > 0) {
-        const token = localStorage.getItem('netops_token');
-        const r = await fetch('/api/racks/batch', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify(autoCreateList),
-        });
-        if (!r.ok) {
-          const errData = await r.json().catch(() => ({}));
-          throw new Error(errData.detail || (zh ? '自动新建机柜失败' : 'Failed to auto-create racks'));
-        }
-      }
-
-      finalPayload = finalPayload.filter(row => {
+      const finalPayload = pendingImportPayload.flatMap(row => {
         const dc = row.site_id || row.datacenter || '';
         const rk = row.rack || '';
-        const key = `${dc}|${rk}`;
-        if (skipKeys.has(key)) {
-          return false;
+        const resolution = resolutions[`${dc}|${rk}`];
+        if (resolution?.action === 'skip') return [];
+        if (resolution?.action === 'map') return [{ ...row, rack_id: resolution.targetRack }];
+        if (resolution?.action === 'unplaced') {
+          return [{ ...row, rack: '', rack_id: null, rack_unit: '', planned_start_u: null }];
         }
-        if (mapConfig[key]) {
-          row.rack = mapConfig[key];
-        }
-        return true;
+        return [row];
       });
 
       if (finalPayload.length > 0) {
@@ -1846,19 +1809,22 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
         }
         if (!mapped.length) { setFeedbackMsg({ type: 'error', text: zh ? '未找到有效 data 行' : 'No valid rows found' }); return; }
         
-        // Index rack names by every accepted site alias before checking imported rows.
+        // Index cabinet names and codes by the same site aliases the server accepts.
         const existingRackKeys = new Set<string>();
         allRacks.forEach((rack) => {
-          const rackName = String(rack.name || '');
           [rack.site_id, rack.site_code, rack.site_name, rack.datacenter]
             .filter(Boolean)
-            .forEach((siteAlias) => existingRackKeys.add(`${siteAlias}\u0000${rackName}`));
+            .forEach(siteAlias => {
+              [rack.id, rack.rack_code, rack.name, rack.rack_name].filter(Boolean).forEach(reference => {
+                existingRackKeys.add(`${String(siteAlias).trim().toLowerCase()}\u0000${String(reference).trim()}`);
+              });
+            });
         });
         const missingMap: Record<string, { datacenter: string; rack: string; rowCount: number }> = {};
         mapped.forEach(row => {
           if (row.rack) {
             const dcName = row.site_id || row.datacenter || '';
-            const exists = existingRackKeys.has(`${dcName}\u0000${row.rack}`);
+            const exists = existingRackKeys.has(`${String(dcName).trim().toLowerCase()}\u0000${String(row.rack).trim()}`);
             if (!exists) {
               const key = `${dcName}|${row.rack}`;
               if (!missingMap[key]) {
@@ -1927,6 +1893,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
       ['服务器', '每台设备一行', '只填写服务器；资产类型固定填写“服务器”，不要混入网络设备。'],
       ['资产类型', '必填', '按当前工作表填写对应值：“网络设备”或“服务器”。'],
       ['资产编号 / 管理 IP', '必填 *', '每台设备必须填写资产编号和有效管理 IP。'],
+      ['机柜与 U 位', '选填', '先导入站点和机柜。上架时填写站点、该站点下已有的机柜名称或编码及起始 U 位；不同于 1U 时填写 U 高度。机房位置从机柜读取。'],
       ['主机名 / 整机 SN / 型号', '选填', '网络设备配置有效 SNMP Profile 后可尝试补齐主机名和型号；H3C 整机 SN 可自动读取，堆叠成员分别保存；其它厂商 SN 按需手工填写。'],
       ['录入来源', '必填', '填写“新设备”或“存量设备”。'],
       ['投产状态', '必填', '新设备填“待投产”；存量设备按实际状态填写。'],
@@ -1953,6 +1920,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
       ['Servers', 'One row per device', 'Enter servers only; keep Asset Type as server.'],
       ['Asset Type', 'Required', 'Use the value matching the current sheet: network_device or server.'],
       ['Asset Tag / Management IP', 'Required *', 'Enter an asset tag and a valid management IP for every device.'],
+      ['Rack and U position', 'Optional', 'Import sites and racks first. For mounted assets, enter the site, an existing rack name or code at that site, and the starting U. Specify the height for devices taller than 1U. The room is derived from the rack.'],
       ['Hostname / Chassis SN / Model', 'Optional', 'Valid SNMP profiles can help collect network hostname and model. H3C chassis SNs can be collected automatically; stack chassis are stored separately. Enter SNs manually for other vendors.'],
       ['Asset Origin', 'Required', 'Use new or legacy.'],
       ['Lifecycle', 'Required', 'Use staging for new devices; use the actual state for legacy devices.'],

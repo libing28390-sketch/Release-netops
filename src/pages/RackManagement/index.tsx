@@ -79,6 +79,7 @@ import { RackReadonlyInspector } from './components/RackReadonlyInspector';
 import RackElevation from './components/RackElevation';
 import { SpatialRoom2DEditor } from './components/SpatialRoom2DEditor';
 import { RoomRackOverview } from './components/RoomRackOverview';
+import RackImportPreviewDialog, { type RackImportPreviewRow } from './components/RackImportPreviewDialog';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
 import type {
@@ -94,7 +95,6 @@ import {
   getEligibleParentLocations,
   getLocationHierarchyRule,
   locationTypeLabel,
-  resolveImportRackLocation,
   resolveNewRackScope,
   validateImportRackTypes,
   validateLocationHierarchy,
@@ -205,6 +205,16 @@ export interface RackManagementTabProps extends Props {
 
 type RackWorkspaceViewMode = 'room-overview' | 'building' | 'room-layout' | '2d' | '3d' | 'overview';
 
+type RackImportPayload = Record<string, unknown> & {
+  name: string;
+  excel_row: number;
+};
+
+interface RackImportPending {
+  racks: RackImportPayload[];
+  rows: RackImportPreviewRow[];
+}
+
 function resolveDcimInitialViewMode(
   dcimSection?: 'rooms' | 'racks',
   subRoute?: RackManagementDcimSubRoute,
@@ -266,6 +276,10 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   const [deletingLocation, setDeletingLocation] = useState(false);
   const [healthMap, setHealthMap] = useState<HealthMap>({});
   const [error, setError] = useState('');
+  const [rackImportPending, setRackImportPending] = useState<RackImportPending | null>(null);
+  const [rackImportStage, setRackImportStage] = useState<'reading' | 'previewing' | 'importing' | null>(null);
+  const [rackImportError, setRackImportError] = useState('');
+  const [rackImportNotice, setRackImportNotice] = useState('');
 
   const [selectedSiteId, setSelectedSiteId] = useState(() => initialSubRoute?.siteId || '');
   const [unassignedOnlySiteId, setUnassignedOnlySiteId] = useState('');
@@ -336,6 +350,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   const [drawerAssetLoading, setDrawerAssetLoading] = useState(false);
   const rackScrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const rackImportButtonRef = useRef<HTMLButtonElement>(null);
   const rackWorkspaceRef = useRef<HTMLDivElement>(null);
   const installAssetsAbortRef = useRef<AbortController | null>(null);
   const installAssetsRequestSeqRef = useRef(0);
@@ -1211,9 +1226,9 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     'rack_type': 'rack_type_name',
     'rack_type_name': 'rack_type_name',
     '站点': 'site_id',
-    '数据中心': 'site_id',
+    '数据中心': 'datacenter',
     'Site': 'site_id',
-    'Datacenter': 'site_id',
+    'Datacenter': 'datacenter',
     '所属楼栋': 'building',
     '楼栋': 'building',
     '楼宇/车间': 'building',
@@ -1276,30 +1291,18 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   const handleDownloadTemplate = async () => {
     const XLSX = await import('xlsx');
     const wb = XLSX.utils.book_new();
-    const roomLocations = locations.filter(
-      loc => loc.location_type !== 'building' && loc.location_type !== 'campus' && loc.location_type !== 'floor',
-    );
-    const sampleRoom =
-      roomLocations.find(loc => {
-        const parent = loc.parent_id ? locationById.get(loc.parent_id) : undefined;
-        return parent?.location_type === 'floor' && Boolean(parent.parent_id);
-      }) || roomLocations[0];
-    const sampleFloor =
-      (sampleRoom?.parent_id ? locationById.get(sampleRoom.parent_id) : undefined) ||
-      locations.find(loc => loc.location_type === 'floor');
-    const sampleBuilding =
-      (sampleFloor?.parent_id ? locationById.get(sampleFloor.parent_id) : undefined) ||
-      locations.find(loc => loc.location_type === 'building');
-    const defaultSite =
-      (sampleRoom ? siteById.get(sampleRoom.site_id) : undefined) ||
-      (sampleBuilding ? siteById.get(sampleBuilding.site_id) : undefined) ||
-      siteOptions[0];
-    const defaultSiteLabel = defaultSite?.site_name || defaultSite?.site_code || (zh ? 'WH-DC-01' : 'DC-01');
-    const defaultBuildingLabel = sampleBuilding?.name || (zh ? '1号数据中心' : 'Building A');
-    const defaultFloorLabel = sampleFloor?.name || (zh ? '1楼' : '1F');
-    const defaultRoomLabel = sampleRoom?.name || (zh ? 'A1核心机房' : 'Hall A1');
-    const defaultRackTypeName = rackTypes[0]?.name || '48U Network Cabinet';
-
+    const importRoomTypes = new Set(['server_room', 'telecom_closet', 'workshop', 'zone', 'outdoor']);
+    const roomLocations = locations.filter((loc) => {
+      if (!importRoomTypes.has(loc.location_type)) return false;
+      const floor = loc.parent_id ? locationById.get(loc.parent_id) : undefined;
+      const building = floor?.parent_id ? locationById.get(floor.parent_id) : undefined;
+      return Boolean(
+        floor?.location_type === 'floor' &&
+        building?.location_type === 'building' &&
+        floor.site_id === loc.site_id &&
+        building.site_id === loc.site_id,
+      );
+    });
     const templateHeaders = zh
       ? [
           '机柜名称*', '机柜类型', '站点', '所属楼栋', '所属楼层', '所属机房/空间', '列',
@@ -1311,23 +1314,15 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
           'Mount Form', 'IP Rating', 'Total U', 'Width(mm)', 'Depth(mm)',
           'Max Weight(kg)', 'Max Power(W)', 'Allow Front/Rear', 'Cooling Zone', 'Notes',
         ];
-    const templateExamples = zh
-      ? [
-          ['A-01', defaultRackTypeName, defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, 'A列', '落地', 'IP20', 48, 600, 1000, 1200, 12000, '是', '冷通道A区', '核心网络机柜'],
-          ['WS-P01', '', defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, '产线东侧', '抱杆', 'IP65', 12, 600, 600, 120, 1500, '否', '车间区域', '防尘防水抱杆柜'],
-        ]
-      : [
-          ['A-01', defaultRackTypeName, defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, 'Row A', 'floor_standing', 'IP20', 48, 600, 1000, 1200, 12000, 'yes', 'Zone A', 'Core network rack'],
-          ['WS-P01', '', defaultSiteLabel, defaultBuildingLabel, defaultFloorLabel, defaultRoomLabel, 'East Line', 'pillar_mount', 'IP65', 12, 600, 600, 120, 1500, 'no', 'Workshop', 'IP65 pole cabinet'],
-        ];
-
-    const ws = XLSX.utils.aoa_to_sheet([templateHeaders, ...templateExamples]);
+    const ws = XLSX.utils.aoa_to_sheet([templateHeaders]);
     ws['!cols'] = templateHeaders.map((h) => ({ wch: Math.max(14, h.length + 4) }));
     XLSX.utils.book_append_sheet(wb, ws, zh ? '机柜模板' : 'Rack Template');
 
     const liveRoomPaths = roomLocations.slice(0, 25).map((loc) => {
-      const siteLabel = siteById.get(loc.site_id)?.site_name || siteById.get(loc.site_id)?.site_code || loc.site_id;
-      return `${siteLabel} / ${formatLocationHierarchyPath(loc)}`;
+      const floor = loc.parent_id ? locationById.get(loc.parent_id) : undefined;
+      const building = floor?.parent_id ? locationById.get(floor.parent_id) : undefined;
+      const siteLabel = siteById.get(loc.site_id)?.site_code || siteById.get(loc.site_id)?.site_name || loc.site_id;
+      return `${siteLabel}：${[building?.name, floor?.name, loc.name].filter(Boolean).join(' / ')}`;
     });
 
     // Second sheet: live reference dictionary (sites, buildings/floors/rooms hierarchy, rack types, mount forms)
@@ -1335,11 +1330,13 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
       ? [
           ['字段', '说明 / 可选值'],
           ['机柜名称*', '必填，同一站点下唯一'],
-          ['层级归属规则', '严格遵循「站点 → 所属楼栋 → 所属楼层 → 所属机房/空间 → 机柜」四级物理层级，楼栋/楼层不可直接作为机柜所属机房'],
-          ['站点', `填写站点名称或编码（当前系统站点：${siteOptions.map(s => s.site_name || s.site_code || s.id).join('、') || '无'}）`],
-          ['所属楼栋', `填写该站点下已建楼栋名称（当前楼栋：${locations.filter(l => l.location_type === 'building').map(l => l.name).slice(0, 20).join('、') || '无'}）`],
-          ['所属楼层', `填写该楼栋下已建楼层名称（当前楼层：${locations.filter(l => l.location_type === 'floor').map(l => formatLocationHierarchyPath(l)).slice(0, 20).join('、') || '无'}）`],
-          ['所属机房/空间', `填写已建机房/设备间名称（也可写完整路径），不可填楼栋或楼层。当前可用机房路径：${liveRoomPaths.join('；') || '无'}`],
+          ['站点', `只能填写系统已有站点的名称或编码；本表不会创建站点。当前站点：${siteOptions.map(s => s.site_name || s.site_code || s.id).join('、') || '无'}`],
+          ['空间层级', '复用已有机房时，可在「机房/空间」列填“楼栋/楼层/机房”完整路径，并在「站点」列单独指定站点。创建空间时，必须分别填写楼栋、楼层、机房/空间；已存在的层级会复用，缺失层级会在其上级之下创建。不要把不同路径的同名空间拼在一行。'],
+          ['所属楼栋', '填写目标路径中的楼栋；缺失层级会在当前站点下创建。'],
+          ['所属楼层', '填写所选楼栋下的楼层；新空间将创建在此楼栋下。'],
+          ['所属机房/空间', '创建新空间时，填写所选楼层下的机房/空间名称；复用已有空间时，也可填写“楼栋/楼层/机房”路径。站点仍需单独填写。'],
+          ['已建机房路径', `可复用的当前完整路径：${liveRoomPaths.join('；') || '无'}`],
+          ['无空间（兼容旧流程）', '仅导入不分配机房的机柜时，保留原有站点/数据中心字段，并将楼栋、楼层、机房/空间三列全部留空；不会创建空间。'],
           ['安装方式', '可选：落地 (floor_standing)、壁挂 (wall_mount)、抱杆 (pillar_mount)、户外柜 (outdoor_cabinet)，留空默认落地'],
           ['防护等级', '可选，例如 IP20 / IP55 / IP65（车间壁挂/抱杆柜建议填写）'],
           ['机柜类型', `可选，须匹配字典名称（当前可用：${rackTypes.map(t => t.name).join('、') || '无'}）`],
@@ -1348,11 +1345,13 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
       : [
           ['Field', 'Description / Allowed Values'],
           ['Name*', 'Required, unique within the same site'],
-          ['Hierarchy Rule', 'Follows Site -> Building -> Floor -> Room/Space -> Rack. Buildings and floors cannot be assigned directly as a rack room.'],
-          ['Site', `Site name or code (available: ${siteOptions.map(s => s.site_name || s.site_code || s.id).join(', ') || 'none'})`],
-          ['Building', `Existing building under the site (available: ${locations.filter(l => l.location_type === 'building').map(l => l.name).slice(0, 20).join(', ') || 'none'})`],
-          ['Floor', `Existing floor under the building (available: ${locations.filter(l => l.location_type === 'floor').map(l => formatLocationHierarchyPath(l)).slice(0, 20).join(', ') || 'none'})`],
-          ['Room/Space', `Existing room/space name or full path (cannot be a building or floor). Available: ${liveRoomPaths.join('; ') || 'none'}`],
+          ['Site', `Enter the name or code of an existing site; this workbook does not create sites. Available: ${siteOptions.map(s => s.site_name || s.site_code || s.id).join(', ') || 'none'}`],
+          ['Space hierarchy', 'To reuse an existing room, enter the full Building/Floor/Room path in Room/Space and specify the Site separately. To create spaces, fill Building, Floor, and Room/Space in separate columns. Existing levels are reused and missing levels are created under their specified parent. Do not combine names from unrelated paths.'],
+          ['Building', 'Enter the building in the target path; a missing level is created under the selected site.'],
+          ['Floor', 'Enter a floor under the selected building; a missing floor is created under that building.'],
+          ['Room/Space', 'For new spaces, enter a room under the selected floor. For an existing room, this column may contain the full Building/Floor/Room path; keep Site in its own column.'],
+          ['Existing room paths', `Current full paths available for reuse: ${liveRoomPaths.join('; ') || 'none'}`],
+          ['No location (legacy flow)', 'For racks that remain unassigned, keep the existing Site/Datacenter field and leave Building, Floor, and Room/Space all blank. No spaces are created.'],
           ['Mount Form', 'floor_standing | wall_mount | pillar_mount | outdoor_cabinet (default: floor_standing)'],
           ['IP Rating', 'Optional, e.g. IP20 / IP55 / IP65'],
           ['Rack Type', `Optional catalog match (available: ${rackTypes.map(t => t.name).join(', ') || 'none'})`],
@@ -1365,207 +1364,256 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     XLSX.writeFile(wb, zh ? '机柜导入模板.xlsx' : 'rack_import_template.xlsx');
   };
 
-  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      try {
-        const XLSX = await import('xlsx');
-        const data = new Uint8Array(ev.target?.result as ArrayBuffer);
-        const wb = XLSX.read(data, { type: 'array' });
-        const mapped: any[] = [];
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const raw = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { defval: '' });
-
-        const parsedRows: Array<{ excelRow: number; obj: any }> = [];
-        const mountFormErrors: string[] = [];
-        for (let idx = 0; idx < raw.length; idx += 1) {
-          const row = raw[idx];
-          const obj: any = {};
-          for (const [col, val] of Object.entries(row)) {
-            const key = COL_MAP[col.trim()];
-            if (key) {
-              let mappedVal: any = String(val).trim();
-              if (key === 'total_u') {
-                mappedVal = parseInt(mappedVal, 10) || 0;
-              } else if (key === 'power_capacity_watts' || key === 'width_mm' || key === 'depth_mm' || key === 'max_weight_kg') {
-                mappedVal = parseInt(mappedVal, 10) || 0;
-              } else if (key === 'allow_front_rear_mount') {
-                if (!mappedVal) continue;
-                mappedVal = !['false', '0', 'no', '否', '不允许'].includes(String(mappedVal).trim().toLowerCase());
-              } else if (key === 'mount_form') {
-                const norm = normalizeMountFormImport(mappedVal);
-                if (norm.invalid) {
-                  mountFormErrors.push(
-                    zh
-                      ? `第 ${idx + 2} 行安装方式“${mappedVal}”无效（仅支持 落地 / 壁挂 / 抱杆 / 户外柜）`
-                      : `Row ${idx + 2} invalid mount form "${mappedVal}" (allowed: floor_standing / wall_mount / pillar_mount / outdoor_cabinet)`,
-                  );
-                  continue;
-                }
-                if (!norm.value) continue;
-                mappedVal = norm.value;
-              } else if (key === 'ip_rating') {
-                mappedVal = String(mappedVal).trim().toUpperCase();
-              }
-              obj[key] = mappedVal;
-            }
-          }
-          if (obj.name) {
-            parsedRows.push({ excelRow: idx + 2, obj });
-          }
-        }
-
-        if (mountFormErrors.length > 0) {
-          setError(
-            zh
-              ? `导入已中止：${mountFormErrors.join('；')}`
-              : `Import aborted: ${mountFormErrors.join('; ')}`,
-          );
-          return;
-        }
-
-        if (!parsedRows.length) {
-          setError(zh ? '未找到有效的机柜数据' : 'No valid rack data found');
-          return;
-        }
-
-        // Item 06: Ensure rack type dictionary is loaded and validate every non-empty rack_type_name.
-        const hasAnyRackTypeName = parsedRows.some(({ obj }) => Boolean((obj.rack_type_name || '').trim()));
-        let effectiveRackTypes = rackTypes;
-        if (!rackTypesLoadedRef.current || effectiveRackTypes.length === 0) {
-          try {
-            effectiveRackTypes = await loadRackTypes();
-          } catch (dictErr: any) {
-            if (hasAnyRackTypeName) {
-              setError(
-                zh
-                  ? `机柜类型字典加载失败，无法校验模板中的机柜类型：${dictErr?.message || '请求失败'}`
-                  : `Failed to load rack type catalog; cannot validate rack types in import: ${dictErr?.message || 'request failed'}`,
-              );
-              return;
-            }
-          }
-        }
-
-        const validation = validateImportRackTypes(
-          parsedRows.map(({ excelRow, obj }) => ({ excelRow, rackTypeName: obj.rack_type_name })),
-          effectiveRackTypes,
-          zh,
-        );
-        if (!validation.valid) {
-          setError(
-            zh
-              ? `导入已中止，请修正机柜类型后重试：${validation.errors.join('；')}`
-              : `Import aborted due to unknown rack type(s): ${validation.errors.join('; ')}`,
-          );
-          return;
-        }
-
-        const locationErrors: string[] = [];
-        for (const { excelRow, obj } of parsedRows) {
-          // Resolve human site name / site_code -> canonical site_id
-          if (obj.site_id) {
-            const needle = String(obj.site_id).trim().toLowerCase();
-            const matchedSite = siteOptions.find(
-              (s) =>
-                s.id.toLowerCase() === needle ||
-                (s.site_code || '').trim().toLowerCase() === needle ||
-                (s.site_name || '').trim().toLowerCase() === needle,
-            );
-            if (matchedSite) {
-              obj.site_id = matchedSite.id;
-            } else {
-              obj.datacenter = obj.site_id;
-            }
-          }
-
-          // Resolve Site -> Building -> Floor -> Room/Space with strict hierarchy matching
-          const locResolution = resolveImportRackLocation({
-            excelRow,
-            siteId: obj.site_id,
-            buildingName: obj.building,
-            floorName: obj.floor,
-            roomName: obj.room,
-            locations,
-            zh,
-          });
-          if (!locResolution.valid && locResolution.error) {
-            locationErrors.push(locResolution.error);
-            continue;
-          }
-          if (locResolution.locationId) {
-            obj.location_id = locResolution.locationId;
-          }
-          if (locResolution.roomName !== undefined) {
-            obj.room = locResolution.roomName;
-          }
-          if (locResolution.floorName !== undefined) {
-            obj.floor = locResolution.floorName;
-          }
-          if (!obj.site_id && locResolution.siteId) {
-            obj.site_id = locResolution.siteId;
-          }
-          delete obj.building;
-
-          const rackType = validation.matchedByExcelRow.get(excelRow);
-          if (rackType) {
-            obj.rack_type_id = rackType.id;
-            if (!obj.total_u) obj.total_u = rackType.total_u;
-            if (!obj.width_mm) obj.width_mm = rackType.width_mm || 600;
-            if (!obj.depth_mm) obj.depth_mm = rackType.depth_mm || 1000;
-            if (!obj.max_weight_kg) obj.max_weight_kg = rackType.max_weight_kg || 0;
-            if (!obj.power_capacity_watts) obj.power_capacity_watts = rackType.power_capacity_watts || 0;
-            if (obj.allow_front_rear_mount === undefined) {
-              obj.allow_front_rear_mount = rackType.allow_front_rear_mount === false || rackType.allow_front_rear_mount === 0 ? false : true;
-            }
-          }
-          delete obj.rack_type_name;
-          if (!obj.total_u) obj.total_u = 42;
-          if (!obj.power_capacity_watts) obj.power_capacity_watts = 0;
-          if (!obj.width_mm) obj.width_mm = 600;
-          if (!obj.depth_mm) obj.depth_mm = 1000;
-          if (!obj.mount_form) obj.mount_form = 'floor_standing';
-          mapped.push(obj);
-        }
-
-        if (locationErrors.length > 0) {
-          setError(
-            zh
-              ? `导入已中止，请修正空间层级后重试：${locationErrors.join('；')}`
-              : `Import aborted due to invalid spatial hierarchy: ${locationErrors.join('; ')}`,
-          );
-          return;
-        }
-
-        const r = await fetch(`${API}/racks/batch`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders()
-          },
-          body: JSON.stringify(mapped)
-        });
-
-        if (r.ok) {
-          refresh();
-          alert(zh ? `导入完成：成功导入 ${mapped.length} 个机柜` : `Import done: ${mapped.length} racks successfully imported`);
-        } else {
-          const errData = await r.json().catch(() => ({}));
-          const detailMsg =
-            typeof errData?.detail === 'string'
-              ? errData.detail
-              : errData?.detail?.message || JSON.stringify(errData?.detail || '');
-          setError(zh ? `导入失败: ${detailMsg}` : `Import failed: ${detailMsg}`);
-        }
-      } catch (err: any) {
-        setError(zh ? `文件解析失败: ${err.message}` : `Failed to parse file: ${err.message}`);
+  const requestRackImport = async (dryRun: boolean, racks: RackImportPayload[]) => {
+    const response = await fetch(`${API}/racks/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+      },
+      body: JSON.stringify({ dry_run: dryRun, racks }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result?.success !== true) {
+      const detail = result?.error ?? result?.detail;
+      let detailMessage = '';
+      if (typeof detail === 'string') detailMessage = detail;
+      else if (typeof detail?.message === 'string') detailMessage = detail.message;
+      else if (typeof result?.detail === 'string') detailMessage = result.detail;
+      else if (typeof result?.detail?.message === 'string') detailMessage = result.detail.message;
+      else if (typeof result?.message === 'string') detailMessage = result.message;
+      if (!detailMessage && Array.isArray(detail)) {
+        detailMessage = detail.map((item: any) => item?.msg || String(item)).join('; ');
       }
-    };
-    reader.readAsArrayBuffer(file);
+      if (!detailMessage) detailMessage = zh ? `请求失败（HTTP ${response.status}）` : `Request failed (HTTP ${response.status})`;
+      const row = Number(detail?.details?.row ?? result?.detail?.details?.row);
+      if (Number.isInteger(row) && row > 0) {
+        const repeatedPrefix = zh
+          ? new RegExp(`^第\\s*${row}\\s*行[：:]\\s*`)
+          : new RegExp(`^Row\\s+${row}:\\s*`, 'i');
+        detailMessage = `${zh ? `第 ${row} 行：` : `Row ${row}: `}${detailMessage.replace(repeatedPrefix, '')}`;
+      }
+      const prefix = response.status === 403
+        ? (zh ? '当前账号没有导入机柜的权限。' : 'Your account does not have permission to import racks.')
+        : response.status === 401
+          ? (zh ? '登录状态已失效，请重新登录。' : 'Your session has expired. Sign in again to continue.')
+          : '';
+      throw new Error([prefix, detailMessage].filter(Boolean).join(' '));
+    }
+    return result as { success: true; data: unknown; message?: string };
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     e.target.value = '';
+    if (!file || rackImportStage) return;
+    setError('');
+    setRackImportError('');
+    setRackImportNotice('');
+    setRackImportStage('reading');
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+      const firstSheetName = wb.SheetNames[0];
+      if (!firstSheetName || !wb.Sheets[firstSheetName]) {
+        throw new Error(zh ? '工作簿中没有可读取的首个工作表。' : 'The workbook has no readable first sheet.');
+      }
+      const raw = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[firstSheetName], {
+        defval: '',
+        blankrows: false,
+      });
+      const parsedRows: Array<{ excelRow: number; obj: Record<string, any> }> = [];
+      const mountFormErrors: string[] = [];
+      const missingNameErrors: string[] = [];
+      const numericErrors: string[] = [];
+      const numericFieldLabels: Record<string, { zh: string; en: string }> = {
+        total_u: { zh: '总U位', en: 'Total U' },
+        power_capacity_watts: { zh: '最大功率(W)', en: 'Max Power(W)' },
+        width_mm: { zh: '宽度(mm)', en: 'Width(mm)' },
+        depth_mm: { zh: '深度(mm)', en: 'Depth(mm)' },
+        max_weight_kg: { zh: '最大承重(kg)', en: 'Max Weight(kg)' },
+      };
+
+      for (let idx = 0; idx < raw.length; idx += 1) {
+        const row = raw[idx] as Record<string, any> & { __rowNum__?: number };
+        // SheetJS stores the zero-based worksheet row in a non-enumerable __rowNum__ property.
+        const excelRow = Number.isInteger(row.__rowNum__) ? row.__rowNum__! + 1 : idx + 2;
+        const hasData = Object.entries(row).some(([, value]) => String(value ?? '').trim() !== '');
+        if (!hasData) continue;
+
+        const obj: Record<string, any> = {};
+        for (const [col, val] of Object.entries(row)) {
+          const key = COL_MAP[col.trim()];
+          if (!key) continue;
+          let mappedVal: any = String(val ?? '').trim();
+          if (key === 'total_u' || key === 'power_capacity_watts' || key === 'width_mm' || key === 'depth_mm' || key === 'max_weight_kg') {
+            if (!mappedVal) continue;
+            if (!/^[+-]?\d+$/.test(mappedVal) || !Number.isSafeInteger(Number(mappedVal))) {
+              const fieldLabel = numericFieldLabels[key];
+              numericErrors.push(
+                zh
+                  ? `第 ${excelRow} 行「${fieldLabel.zh}」必须是整数（当前值：${mappedVal}）`
+                  : `Row ${excelRow} "${fieldLabel.en}" must be an integer (current value: ${mappedVal})`,
+              );
+              continue;
+            }
+            mappedVal = Number(mappedVal);
+          } else if (key === 'allow_front_rear_mount') {
+            if (!mappedVal) continue;
+            mappedVal = !['false', '0', 'no', '否', '不允许'].includes(mappedVal.toLowerCase());
+          } else if (key === 'mount_form') {
+            const norm = normalizeMountFormImport(mappedVal);
+            if (norm.invalid) {
+              mountFormErrors.push(
+                zh
+                  ? `第 ${excelRow} 行安装方式“${mappedVal}”无效（仅支持 落地 / 壁挂 / 抱杆 / 户外柜）`
+                  : `Row ${excelRow} has invalid mount form "${mappedVal}" (allowed: floor_standing / wall_mount / pillar_mount / outdoor_cabinet)`,
+              );
+              continue;
+            }
+            if (!norm.value) continue;
+            mappedVal = norm.value;
+          } else if (key === 'ip_rating') {
+            mappedVal = mappedVal.toUpperCase();
+          }
+          obj[key] = mappedVal;
+        }
+        obj.name = String(obj.name || '').trim();
+        if (!obj.name) {
+          missingNameErrors.push(zh ? `第 ${excelRow} 行有数据但缺少机柜名称` : `Row ${excelRow} contains data but has no rack name`);
+          continue;
+        }
+        parsedRows.push({ excelRow, obj });
+      }
+
+      if (mountFormErrors.length > 0 || missingNameErrors.length > 0 || numericErrors.length > 0) {
+        const messages = [...missingNameErrors, ...numericErrors, ...mountFormErrors];
+        setError(zh ? `导入已中止：${messages.join('；')}` : `Import aborted: ${messages.join('; ')}`);
+        return;
+      }
+      if (!parsedRows.length) {
+        setError(zh ? '未找到有效的机柜数据' : 'No rack data found in the first sheet');
+        return;
+      }
+
+      // Preserve exact row numbers when checking rack type names from the workbook.
+      const hasAnyRackTypeName = parsedRows.some(({ obj }) => Boolean(String(obj.rack_type_name || '').trim()));
+      let effectiveRackTypes = rackTypes;
+      if (!rackTypesLoadedRef.current || effectiveRackTypes.length === 0) {
+        try {
+          effectiveRackTypes = await loadRackTypes();
+        } catch (dictErr: any) {
+          if (hasAnyRackTypeName) {
+            setError(
+              zh
+                ? `机柜类型字典加载失败，无法校验模板中的机柜类型：${dictErr?.message || '请求失败'}`
+                : `Failed to load rack type catalog; cannot validate rack types in import: ${dictErr?.message || 'request failed'}`,
+            );
+            return;
+          }
+        }
+      }
+      const validation = validateImportRackTypes(
+        parsedRows.map(({ excelRow, obj }) => ({ excelRow, rackTypeName: obj.rack_type_name })),
+        effectiveRackTypes,
+        zh,
+      );
+      if (!validation.valid) {
+        setError(
+          zh
+            ? `导入已中止，请修正机柜类型后重试：${validation.errors.join('；')}`
+            : `Import aborted due to unknown rack type(s): ${validation.errors.join('; ')}`,
+        );
+        return;
+      }
+
+      const siteErrors: string[] = [];
+      const mapped: RackImportPayload[] = [];
+      for (const { excelRow, obj } of parsedRows) {
+        const rawSiteRef = String(obj.site_id || '').trim();
+        const rawDatacenterRef = String(obj.datacenter || '').trim();
+        const hasHierarchy = ['building', 'floor', 'room'].some((key) => Boolean(String(obj[key] || '').trim()));
+        if (hasHierarchy && !rawSiteRef && !rawDatacenterRef) {
+          siteErrors.push(zh ? `第 ${excelRow} 行：填写空间层级时必须指定系统已有站点名称或编码` : `Row ${excelRow}: enter an existing site name or code when specifying a space hierarchy`);
+          continue;
+        }
+        if (rawSiteRef) obj.site_id = rawSiteRef;
+        else delete obj.site_id;
+        if (rawDatacenterRef) obj.datacenter = rawDatacenterRef;
+        else delete obj.datacenter;
+
+        const rackType = validation.matchedByExcelRow.get(excelRow);
+        if (rackType) {
+          obj.rack_type_id = rackType.id;
+          if (obj.total_u === undefined) obj.total_u = rackType.total_u;
+          if (obj.width_mm === undefined) obj.width_mm = rackType.width_mm || 600;
+          if (obj.depth_mm === undefined) obj.depth_mm = rackType.depth_mm || 1000;
+          if (obj.max_weight_kg === undefined && rackType.max_weight_kg !== undefined) obj.max_weight_kg = rackType.max_weight_kg;
+          if (obj.power_capacity_watts === undefined) obj.power_capacity_watts = rackType.power_capacity_watts || 0;
+          if (obj.allow_front_rear_mount === undefined) {
+            obj.allow_front_rear_mount = rackType.allow_front_rear_mount === false || rackType.allow_front_rear_mount === 0 ? false : true;
+          }
+        }
+        delete obj.rack_type_name;
+        if (obj.total_u === undefined) obj.total_u = 42;
+        if (obj.power_capacity_watts === undefined) obj.power_capacity_watts = 0;
+        if (obj.width_mm === undefined) obj.width_mm = 600;
+        if (obj.depth_mm === undefined) obj.depth_mm = 1000;
+        if (!obj.mount_form) obj.mount_form = 'floor_standing';
+        obj.excel_row = excelRow;
+        mapped.push(obj as RackImportPayload);
+      }
+
+      if (siteErrors.length > 0) {
+        setError(zh ? `导入已中止，请修正站点后重试：${siteErrors.join('；')}` : `Import aborted due to invalid site reference(s): ${siteErrors.join('; ')}`);
+        return;
+      }
+
+      setRackImportStage('previewing');
+      const result = await requestRackImport(true, mapped);
+      if (!Array.isArray(result.data) || result.data.length !== mapped.length) {
+        throw new Error(zh ? '服务器预览结果不完整，未提交任何更改。请重试。' : 'The server preview is incomplete. No changes were submitted; try again.');
+      }
+      const expectedNames = new Map(mapped.map((rack) => [rack.excel_row, rack.name]));
+      const previewRows: RackImportPreviewRow[] = result.data.map((item: any) => {
+        const row = Number(item?.row);
+        if (!Number.isInteger(row) || expectedNames.get(row) !== String(item?.name || '') || !Array.isArray(item?.created_spaces)) {
+          throw new Error(zh ? '服务器预览结果与工作簿行不匹配，未提交任何更改。请重试。' : 'The server preview does not match workbook rows. No changes were submitted; try again.');
+        }
+        return {
+          row,
+          name: String(item.name),
+          site_name: String(item.site_name || ''),
+          location_path: String(item.location_path || ''),
+          created_spaces: item.created_spaces.map((path: unknown) => String(path)),
+        };
+      });
+      setRackImportPending({
+        racks: mapped,
+        rows: previewRows,
+      });
+    } catch (err: any) {
+      setError(zh ? `导入预览失败：${err?.message || '请求失败'}` : `Import preview failed: ${err?.message || 'request failed'}`);
+    } finally {
+      setRackImportStage(null);
+    }
+  };
+
+  const confirmRackImport = async () => {
+    if (!rackImportPending || rackImportStage) return;
+    setRackImportError('');
+    setRackImportStage('importing');
+    try {
+      const result = await requestRackImport(false, rackImportPending.racks);
+      const count = Array.isArray(result.data) ? result.data.length : rackImportPending.racks.length;
+      setRackImportPending(null);
+      setRackImportNotice(zh ? `导入完成：成功导入 ${count} 个机柜。` : `Import complete: ${count} racks imported.`);
+      refresh();
+    } catch (err: any) {
+      setRackImportError(err?.message || (zh ? '导入失败，请重试。' : 'Import failed. Try again.'));
+    } finally {
+      setRackImportStage(null);
+    }
   };
 
   /* -- Rack CRUD -- */
@@ -2658,7 +2706,14 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
-      <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImport} />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        className="hidden"
+        disabled={Boolean(rackImportStage || rackImportPending)}
+        onChange={handleImport}
+      />
       <PageHero
         compact
         icon={Building2}
@@ -2674,6 +2729,18 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
         }
         actions={(
           <div className="flex items-center gap-2">
+            {rackImportStage && rackImportStage !== 'importing' && (
+              <span role="status" aria-live="polite" className="text-xs font-medium" style={{ color: 'var(--muted-text)' }}>
+                {rackImportStage === 'reading'
+                  ? (zh ? '正在读取工作簿…' : 'Reading workbook…')
+                  : (zh ? '正在校验并生成预览…' : 'Validating and preparing preview…')}
+              </span>
+            )}
+            {rackImportNotice && (
+              <span role="status" aria-live="polite" className="max-w-60 rounded-lg bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                {rackImportNotice}
+              </span>
+            )}
             {heroStats && (
               <div className="hidden items-center gap-1.5 lg:flex">
                 {[
@@ -2700,7 +2767,14 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
             )}
             <ActionIconGroup label={zh ? '机柜工具' : 'Rack tools'}>
               <ActionIconButton icon={FileText} label={zh ? '下载导入模板' : 'Download import template'} variant="accent" onClick={handleDownloadTemplate} />
-              <ActionIconButton icon={Upload} label={zh ? '导入机柜' : 'Import racks'} variant="accent" onClick={() => fileInputRef.current?.click()} />
+              <ActionIconButton
+                ref={rackImportButtonRef}
+                icon={Upload}
+                label={rackImportStage ? (zh ? '正在处理机柜导入' : 'Rack import in progress') : (zh ? '导入机柜' : 'Import racks')}
+                variant="accent"
+                disabled={Boolean(rackImportStage || rackImportPending)}
+                onClick={() => fileInputRef.current?.click()}
+              />
             </ActionIconGroup>
           </div>
         )}
@@ -4607,12 +4681,28 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
       </div>
 
       {error && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 text-white text-sm shadow-lg">
+        <div role="alert" aria-live="assertive" className="fixed bottom-6 right-6 z-50 flex max-w-[min(40rem,calc(100vw-3rem))] items-start gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm text-white shadow-lg">
           <AlertTriangle size={16} />
-          <span className="max-w-xs truncate">{error}</span>
-          <button onClick={() => setError('')}><X size={14} /></button>
+          <span className="min-w-0 flex-1 whitespace-normal break-words">{error}</span>
+          <button type="button" aria-label={zh ? '关闭错误提示' : 'Dismiss error'} onClick={() => setError('')}><X size={14} /></button>
         </div>
       )}
+
+      <RackImportPreviewDialog
+        isOpen={Boolean(rackImportPending)}
+        rows={rackImportPending?.rows || []}
+        language={zh ? 'zh' : 'en'}
+        saving={rackImportStage === 'importing'}
+        error={rackImportError}
+        returnFocusRef={rackImportButtonRef}
+        onClose={() => {
+          if (rackImportStage !== 'importing') {
+            setRackImportPending(null);
+            setRackImportError('');
+          }
+        }}
+        onConfirm={() => void confirmRackImport()}
+      />
 
       <AnimatePresence>
         {blockedDeleteRack && (

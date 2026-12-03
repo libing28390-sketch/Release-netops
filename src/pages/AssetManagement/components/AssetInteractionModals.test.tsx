@@ -104,6 +104,32 @@ describe('asset page modal interactions', () => {
     await expectEscapeReturn(opener, 'Import Verification: Missing Racks Found');
   });
 
+  it('maps a missing rack by ID within the requested site and offers unplaced import', async () => {
+    const onConfirm = vi.fn();
+    render(
+      <AssetImportValidationModal
+        isOpen
+        onClose={vi.fn()}
+        language="en"
+        missingRacks={[{ datacenter: 'campus-a', rack: 'old-name', rowCount: 1 }]}
+        existingRacks={[
+          { id: 'rack-a', site_code: 'CAMPUS-A', name: 'A01', total_u: 42 },
+          { id: 'rack-b', site_code: 'CAMPUS-B', name: 'A01', total_u: 42 },
+        ]}
+        onConfirm={onConfirm}
+        saving={false}
+      />,
+    );
+    const action = screen.getByRole('combobox', { name: 'Resolution for old-name' });
+    expect(within(action).getByRole('option', { name: 'Import Without Placement' })).toBeTruthy();
+    fireEvent.change(action, { target: { value: 'map' } });
+    const rack = screen.getByRole('combobox', { name: 'Target rack for old-name' });
+    expect(within(rack).getAllByRole('option').map(option => (option as HTMLOptionElement).value)).toEqual(['', 'rack-a']);
+    fireEvent.change(rack, { target: { value: 'rack-a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Proceed' }));
+    expect(onConfirm).toHaveBeenCalledWith({ 'campus-a|old-name': { action: 'map', targetRack: 'rack-a' } });
+  });
+
   it('labels terminal access controls and reports the selected access level', async () => {
     render(
       <DialogHarness>

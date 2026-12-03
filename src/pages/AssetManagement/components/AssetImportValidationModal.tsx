@@ -1,7 +1,7 @@
 import { DataTable } from '../../../components/DataTable';
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertTriangle, Shield, Check, ArrowRight, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, X } from 'lucide-react';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
@@ -11,7 +11,7 @@ export interface MissingRackInfo {
   rowCount: number;
 }
 
-export type ResolutionAction = 'create' | 'skip' | 'map';
+export type ResolutionAction = 'unplaced' | 'skip' | 'map';
 
 export interface RackResolution {
   action: ResolutionAction;
@@ -51,7 +51,7 @@ export const AssetImportValidationModal: React.FC<AssetImportValidationModalProp
       const initial: Record<string, RackResolution> = {};
       missingRacks.forEach(mr => {
         const key = `${mr.datacenter}|${mr.rack}`;
-        initial[key] = { action: 'create' };
+        initial[key] = { action: 'skip' };
       });
       setResolutions(initial);
     }
@@ -122,8 +122,8 @@ export const AssetImportValidationModal: React.FC<AssetImportValidationModalProp
           <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
             <p className="text-xs leading-relaxed text-black/60">
               {zh
-                ? '系统检测到 Excel 文件中有部分设备的机柜属性在 CMDB 中不存在。为了避免直接导入产生错误，请为以下缺失机柜选择处理方式：'
-                : 'The system detected that some devices in the Excel refer to racks that do not exist in the CMDB. Please specify how to resolve each missing rack:'}
+                ? '以下机柜在指定站点中找不到。可先到机房管理导入机柜，再重试，或选择如何处理这些资产。'
+                : 'These racks were not found at the specified sites. Import them in Rooms and try again, or choose how to import the affected assets.'}
             </p>
 
             <div className="border border-black/8 rounded-xl overflow-hidden bg-black/[0.01]">
@@ -139,9 +139,10 @@ export const AssetImportValidationModal: React.FC<AssetImportValidationModalProp
                 <tbody>
                   {missingRacks.map(mr => {
                     const key = `${mr.datacenter}|${mr.rack}`;
-                    const current = resolutions[key] || { action: 'create' };
-                    // Filter existing racks in the same DC
-        const dcRacks = existingRacks.filter(r => r.site_id ? r.site_id === mr.datacenter : r.datacenter === mr.datacenter);
+                    const current = resolutions[key] || { action: 'skip' };
+                    const site = mr.datacenter.trim().toLowerCase();
+                    const dcRacks = existingRacks.filter(rack => [rack.site_id, rack.site_code, rack.site_name, rack.datacenter]
+                      .some(value => value && String(value).trim().toLowerCase() === site));
 
                     return (
                       <tr key={key} className="border-b border-black/5 hover:bg-black/[0.01]">
@@ -156,7 +157,7 @@ export const AssetImportValidationModal: React.FC<AssetImportValidationModalProp
                             onChange={e => handleActionChange(key, e.target.value as ResolutionAction)}
                             className="w-full bg-white border border-black/8 rounded-lg px-2 py-1 text-xs text-black/65 outline-none focus:border-[#00bceb]/25"
                           >
-                            <option value="create">{zh ? '自动新建此机柜 (默认42U)' : 'Auto-Create Rack (42U)'}</option>
+                            <option value="unplaced">{zh ? '导入为未上架资产' : 'Import Without Placement'}</option>
                             <option value="map" disabled={dcRacks.length === 0}>
                               {zh 
                                 ? (dcRacks.length > 0 ? '映射替换为已有机柜' : '映射替换 (当前DC无可用机柜)') 
@@ -175,7 +176,7 @@ export const AssetImportValidationModal: React.FC<AssetImportValidationModalProp
                             >
                               <option value="">{zh ? '请选择目标机柜...' : 'Select target rack...'}</option>
                               {dcRacks.map(r => (
-                                <option key={r.id} value={r.name}>{r.name} ({r.total_u}U)</option>
+                                <option key={r.id} value={r.id}>{r.name} ({r.total_u}U)</option>
                               ))}
                             </select>
                           )}

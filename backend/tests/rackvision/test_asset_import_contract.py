@@ -5,6 +5,7 @@ from fastapi import BackgroundTasks, HTTPException
 
 from api import assets
 from database import get_db_connection
+from services import rack_service
 
 
 def _asset(hostname: str) -> assets.AssetImportCreate:
@@ -14,6 +15,38 @@ def _asset(hostname: str) -> assets.AssetImportCreate:
         asset_tag=f"tag-{hostname}",
         management_ip=f"192.0.2.{81 if hostname == 'bad-row' else 80}",
     )
+
+
+def test_asset_import_binds_same_name_rack_within_site_and_rejects_cross_site_code(isolated_db):
+    with get_db_connection() as conn:
+        for site_id, label in [('site-rack-a', 'RACK-A'), ('site-rack-b', 'RACK-B')]:
+            conn.execute(
+                'INSERT INTO sites (id, site_code, site_name, status, tenant_id) VALUES (?, ?, ?, ?, ?)',
+                (site_id, label, label, 'active', 'tenant-default'),
+            )
+        correct_rack = rack_service.create_rack(conn, name='A01', site_id='site-rack-a', rack_code='A-01', commit=False)
+        rack_service.create_rack(conn, name='A01', site_id='site-rack-b', rack_code='B-01', commit=False)
+        conn.commit()
+
+    def asset(suffix, rack):
+        return assets.AssetImportCreate(
+            asset_type='server', asset_tag=f'SRV-RACK-{suffix}', hostname=f'rack-server-{suffix}',
+            management_ip=f'192.0.2.{suffix}', vendor='Dell', model='R650',
+            site_id='RACK-A', rack=rack, planned_start_u=4,
+        )
+
+    accepted = assets.import_assets([asset(101, 'A01')], detailed=True)
+    assert accepted['created'] == 1, accepted
+    rejected = assets.import_assets([asset(102, 'B-01')], detailed=True)
+    assert rejected['failed'] == 1, rejected
+    with get_db_connection() as conn:
+        placed = conn.execute(
+            '''SELECT a.site_id, a.rack_id, p.rack_id AS placement_rack_id
+                 FROM physical_assets a JOIN rack_devices p ON p.asset_id = a.id
+                WHERE a.asset_tag = ?''', ('SRV-RACK-101',),
+        ).fetchone()
+        assert dict(placed) == {'site_id': 'site-rack-a', 'rack_id': correct_rack['id'], 'placement_rack_id': correct_rack['id']}
+        assert conn.execute('SELECT id FROM physical_assets WHERE asset_tag = ?', ('SRV-RACK-102',)).fetchone() is None
 
 
 def test_asset_import_detailed_row_failure_and_atomic_rollback(isolated_db, monkeypatch):

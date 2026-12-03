@@ -2805,7 +2805,6 @@ def _build_asset_import_template(
     clean_racks = sorted({str(r).strip() for r in (rack_names or []) if str(r or '').strip()}, key=str.casefold)
     clean_access_creds = sorted({str(c).strip() for c in (access_credential_names or []) if str(c or '').strip()}, key=str.casefold)
     sample_site = clean_sites[0] if clean_sites else 'WH-DC-01'
-    sample_rack = clean_racks[0] if clean_racks else 'JG-01'
 
     def init_sheet(
         title: str,
@@ -2858,7 +2857,7 @@ def _build_asset_import_template(
     ]
     network_example = [
         'NET-DC01-001', '192.168.10.11', 'sw-core-01', 'Huawei', 'CE6865', 'Huawei VRPv8',
-        '2102351ABC001', '交换机', '核心层', sample_site, sample_rack, 10, 1,
+        '2102351ABC001', '交换机', '核心层', sample_site, '', '', 1,
         '', '', '', '新设备', '待投产', '', '核心交换机示例（导入前请替换或删除）',
     ]
     network_sheet = init_sheet('网络设备', network_columns, network_example)
@@ -2892,22 +2891,22 @@ def _build_asset_import_template(
     server_example = [
         'SRV-DC01-001', '10.0.1.10', '192.168.1.10', 'web-srv-01', 'Dell', 'PowerEdge R750',
         'Linux (Generic)', 'CZJ2345G0HN', '机架式服务器', '业务服务器', 'VLAN100', 'sw-core-01', 'GE0/0/1',
-        sample_site, sample_rack, 12, 2, '', '', '新设备', '待投产', '', '业务服务器示例（导入前请替换或删除）',
+        sample_site, '', '', 2, '', '', '新设备', '待投产', '', '业务服务器示例（导入前请替换或删除）',
     ]
     server_sheet = init_sheet('服务器', server_columns, server_example)
 
     # 3. 管理入口 (optional: unconfigured assets default to SSH:22 automatically; 1 plain-text example row)
     mgmt_columns: list[tuple[str, int, bool]] = [
         ('资产编号', 18, False),
-        ('主机名', 16, False),
-        ('管理协议', 14, False),
-        ('端口', 10, False),
-        ('登录路径', 18, False),
+        ('主机名', 20, False),
+        ('管理协议（SSH/NETCONF/HTTP/HTTPS/NONE）', 42, False),
+        ('端口（可留空自动默认）', 24, False),
+        ('登录路径（Web填写，如 /login）', 30, False),
         ('是否启用', 12, False),
-        ('凭据模式', 16, False),
-        ('绑定凭据', 18, False),
-        ('绑定特权凭据', 18, False),
-        ('备注', 38, False),
+        ('凭据模式（默认继承资产）', 28, False),
+        ('绑定凭据（推荐）', 22, False),
+        ('绑定特权凭据（推荐）', 26, False),
+        ('备注（填写场景）', 42, False),
     ]
     mgmt_example = [
         'SRV-DC01-001', 'web-srv-01', 'HTTPS', 443, '/login', '是', '继承资产凭据', '', '',
@@ -2986,7 +2985,7 @@ def _build_asset_import_template(
         ('必填字段', '蓝底 * 标识', '网络设备和服务器均必须填写：资产编号、管理IP、录入来源（新设备/存量设备）、投产状态。'),
         ('下拉选择', '点击单元格右侧', '厂商、平台、设备分类、角色、站点、机柜、凭据、录入来源、投产状态等受约束列均已配置直接下拉选择。'),
         ('默认 SSH', '无需填管理入口', '未在“管理入口”中单独配置时，系统自动为资产开通 SSH:22（继承资产凭据）；仅需 HTTP/HTTPS/NETCONF 或 NONE 时才填写“管理入口”。'),
-        ('机柜自动同步', '只需填 3 列', '只需填写“站点 + 机柜 + 起始U位”，机房/空间、列、安装方式与防护等级会自动从机柜管理同步，无需重复填写。'),
+        ('机柜自动同步', '先导入站点和机柜', '上架时填写“站点 + 机柜名称或编码 + 起始U位”，非 1U 设备请填写 U高度。机房/空间、列、安装方式与防护等级从已关联的机柜读取。'),
         ('凭据安全', '不填明文密码', '“绑定普通凭据 / 绑定特权凭据 / SNMP凭据名称”均引用凭据中心名称，表格内不存放明文密码。'),
         ('SNMP 自动发现', '主机名/型号选填', '网络设备绑定有效 SNMP Profile 后，系统会尝试自动补充主机名、型号与整机 SN（不保证所有型号支持）。'),
         ('存量设备投产', '条件必填', '录入来源为“存量设备”且投产状态直接填“已投产”时，“免上收投产原因”至少填写 5 个字符。'),
@@ -5154,6 +5153,25 @@ def import_assets(
                     skipped_item['telemetry_setup'] = duplicate_telemetry_status
                 skipped_items.append(skipped_item)
                 return {'status': 'skipped', **skipped_item}
+
+            rack_reference = body.rack_id or body.rack
+            if rack_reference:
+                from services import rack_service
+
+                if requested_site and requested_site != body.site_id:
+                    rack_site = rack_service.resolve_site_record(conn, requested_site, allow_single_active_fallback=False)
+                    if rack_site['id'] != body.site_id:
+                        raise ValueError('站点名称或编码有歧义，请填写唯一的站点编码。')
+                resolved_rack = rack_service.resolve_rack_reference(conn, rack_reference, site_id=body.site_id)
+                if not resolved_rack:
+                    raise ValueError(f"站点内找不到机柜 {rack_reference}，请先导入机柜或核对柜名、柜编码。")
+                if isinstance(_user, dict):
+                    rack_scope_service.enforce_loaded_rack(_user, resolved_rack, 'update')
+                if not body.site_id:
+                    body.site_id = resolve_canonical_site_id(conn, resolved_rack['site_id'])
+                    _enforce_asset_site_scope(conn, _user, body.site_id, 'create')
+                body.rack_id = resolved_rack['id']
+                body.rack = resolved_rack['name']
 
             asset_columns = (
                 'id', 'asset_type', 'asset_tag', 'serial_number', 'vendor', 'model', 'hostname',
