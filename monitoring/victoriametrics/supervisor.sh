@@ -93,11 +93,11 @@ shutdown() {
 
 vm_health_ready() {
   if command -v wget >/dev/null 2>&1; then
-    wget -q -T 2 -O /dev/null http://127.0.0.1:8428/health >/dev/null 2>&1
+    wget -Y off -q -T 2 -O /dev/null http://127.0.0.1:8428/health
     return $?
   fi
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8428/health >/dev/null 2>&1
+    curl --noproxy '*' -fsS --max-time 2 -o /dev/null http://127.0.0.1:8428/health
     return $?
   fi
   kill -0 "$VM_PID" 2>/dev/null
@@ -112,11 +112,12 @@ launch_vm() {
   VM_PID=$!
   health_attempts=0
   health_ok=0
+  probe_error=""
   while [ "$health_attempts" -lt 10 ]; do
     if ! kill -0 "$VM_PID" 2>/dev/null; then
       break
     fi
-    if vm_health_ready; then
+    if probe_error="$(vm_health_ready 2>&1)"; then
       health_ok=1
       break
     fi
@@ -136,6 +137,7 @@ launch_vm() {
   error_code="PROCESS_START_FAILED"
   if kill -0 "$VM_PID" 2>/dev/null; then
     error_code="HEALTH_CHECK_TIMEOUT"
+    printf 'VictoriaMetrics startup health check failed: %s\n' "${probe_error:-no probe output}" >&2
     stop_vm
   else
     wait "$VM_PID" 2>/dev/null || true

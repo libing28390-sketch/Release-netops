@@ -13,3 +13,4 @@ backend/vendor/librenms/includes/polling/**/*.php -text
 scripts/*.sh text eol=lf
 scripts/**/*.sh text eol=lf
 nginx/**/*.sh text eol=lf
+monitoring/victoriametrics/supervisor.sh text eol=lf
