@@ -23,7 +23,13 @@ def test_external_ai_is_fail_closed_by_default():
 def test_credentials_are_redacted_before_tokenization():
     # Task d1: an English credential value is redacted and the request continues.
     gateway = enabled_gateway()
-    payload = gateway.protect([{"role": "user", "content": "pass" + "word=NeverSendThisValue"}])
+    payload = gateway.protect(
+        [{"role": "user", "content": "pass" + "word=NeverSendThisValue"}],
+        provider_no_training_confirmed=True,
+        provider_retention_days=30,
+        provider_data_processing_agreement_ref="dpa-test-001",
+        provider_agreement_reviewed_at="2025-01-01",
+    )
     body = payload.as_provider_json()
     assert "NeverSendThisValue" not in body
     assert "<REDACTED>" in body

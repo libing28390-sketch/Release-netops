@@ -167,6 +167,10 @@ def test_p0_3_security_gateway_allows_sanitized_config_analysis_but_blocks_chat_
         provider_type="deepseek",
         scene="config_explain",
         provider_allowed_classification="CONFIDENTIAL",
+        provider_no_training_confirmed=True,
+        provider_retention_days=30,
+        provider_data_processing_agreement_ref="dpa-test-001",
+        provider_agreement_reviewed_at="2025-01-01",
     )
     assert "plainSecret999" not in redacted_payload.as_provider_json()
     assert "pass" + "word <REDACTED>" in redacted_payload.messages[0]["content"]

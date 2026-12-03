@@ -560,6 +560,10 @@ def test_synthesis_messages_keep_kb_cli_examples_out_of_user_role_so_security_ga
         provider_type="openai_compatible",
         data_classification="INTERNAL",
         scene="chat",
+        provider_no_training_confirmed=True,
+        provider_retention_days=30,
+        provider_data_processing_agreement_ref="dpa-test-001",
+        provider_agreement_reviewed_at="2025-01-01",
     )
     assert payload is not None
 

@@ -172,7 +172,13 @@ def test_security_gateway_redacts_credentials_community_and_private_key_before_e
         ("-----BEGIN RSA PRIVATE KEY-----" + "NeverSendThisKey" + "-----END RSA PRIVATE KEY-----", "NeverSendThisKey"),
     )
     for sample, secret in samples:
-        payload = gateway.protect([{"role": "user", "content": sample}])
+        payload = gateway.protect(
+            [{"role": "user", "content": sample}],
+            provider_no_training_confirmed=True,
+            provider_retention_days=30,
+            provider_data_processing_agreement_ref="dpa-test-001",
+            provider_agreement_reviewed_at="2025-01-01",
+        )
         body = payload.as_provider_json()
         assert secret not in body
         assert "<REDACTED" in body

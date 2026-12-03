@@ -73,8 +73,21 @@ def gateway() -> AISecurityGateway:
     )
 
 
+_REMOTE_ASSURANCE = {
+    "provider_no_training_confirmed": True,
+    "provider_retention_days": 30,
+    "provider_data_processing_agreement_ref": "dpa-test-001",
+    "provider_agreement_reviewed_at": "2025-01-01",
+}
+
+
 def protect(text: str):
-    return gateway_instance.protect([{"role": "user", "content": text}], tenant_id=TENANT, task_id=TASK)
+    return gateway_instance.protect(
+        [{"role": "user", "content": text}],
+        tenant_id=TENANT,
+        task_id=TASK,
+        **_REMOTE_ASSURANCE,
+    )
 
 
 def categories(text: str) -> set[str]:
@@ -199,7 +212,12 @@ def test_final_dlp_still_refuses_an_unredacted_chinese_credential():
 
 
 def test_chinese_credential_in_embedding_input_is_redacted():
-    payload = gateway_instance.protect_embedding(["缺省密码为Admin@123"], tenant_id=TENANT, task_id=TASK)
+    payload = gateway_instance.protect_embedding(
+        ["缺省密码为Admin@123"],
+        tenant_id=TENANT,
+        task_id=TASK,
+        **_REMOTE_ASSURANCE,
+    )
     assert "Admin@123" not in json.dumps(payload.texts, ensure_ascii=False)
     assert "credential_redacted" in payload.metadata["finding_categories"]
 

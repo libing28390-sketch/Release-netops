@@ -13,18 +13,6 @@ VERSION = 350
 NAME = "ai_provider_proxy_auth"
 
 
-def _column_exists(cursor, *, use_pg: bool) -> bool:
-    if use_pg:
-        row = cursor.execute(
-            "SELECT 1 FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
-            ("ai_provider", "proxy_url_encrypted"),
-        ).fetchone()
-        return row is not None
-    cursor.execute("PRAGMA table_info(ai_provider)")
-    return any(str(row[1]) == "proxy_url_encrypted" for row in cursor.fetchall())
-
-
 def upgrade(cursor, use_pg: bool) -> None:
     """Move every configured URL into provider-bound ciphertext.
 
@@ -32,11 +20,7 @@ def upgrade(cursor, use_pg: bool) -> None:
     existing proxy settings but cannot encrypt them with its provider master
     key, the exception is allowed to abort and roll back the migration.
     """
-    if not _column_exists(cursor, use_pg=use_pg):
-        if use_pg:
-            cursor.execute("ALTER TABLE ai_provider ADD COLUMN IF NOT EXISTS proxy_url_encrypted TEXT")
-        else:
-            cursor.execute("ALTER TABLE ai_provider ADD COLUMN proxy_url_encrypted TEXT")
+    cursor.execute("ALTER TABLE ai_provider ADD COLUMN IF NOT EXISTS proxy_url_encrypted TEXT")
 
     rows = cursor.execute(
         "SELECT id, proxy_url, proxy_url_encrypted FROM ai_provider WHERE proxy_url IS NOT NULL OR proxy_url_encrypted IS NOT NULL"

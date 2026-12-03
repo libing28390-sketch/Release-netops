@@ -708,16 +708,6 @@ class AISecurityGateway:
         ):
             requested_classification = DataClassification.INTERNAL
 
-        self.assert_provider_assurance(
-            provider_type=normalized_provider,
-            base_url=provider_base_url,
-            data_classification=requested_classification,
-            provider_no_training_confirmed=provider_no_training_confirmed,
-            provider_retention_days=provider_retention_days,
-            provider_data_processing_agreement_ref=provider_data_processing_agreement_ref,
-            provider_agreement_reviewed_at=provider_agreement_reviewed_at,
-        )
-
         has_injection = any(item.category == "prompt_injection" for item in findings)
         if tools and any(_tool_is_unsafe(tool) for tool in tools):
             raise SecurityBlocked("raw write-capable or unrestricted tool is not allowed", findings=findings, reason_code="AI_SECURITY_UNSAFE_TOOL")
@@ -771,6 +761,15 @@ class AISecurityGateway:
             )
 
         if passthrough_active:
+            self.assert_provider_assurance(
+                provider_type=normalized_provider,
+                base_url=provider_base_url,
+                data_classification=requested_classification,
+                provider_no_training_confirmed=provider_no_training_confirmed,
+                provider_retention_days=provider_retention_days,
+                provider_data_processing_agreement_ref=provider_data_processing_agreement_ref,
+                provider_agreement_reviewed_at=provider_agreement_reviewed_at,
+            )
             # Temporary testing mode: keep only the blacklist controls above
             # plus the provider, region, tenant, payload-size and kill-switch
             # controls already enforced before classification.  Ordinary
@@ -804,6 +803,16 @@ class AISecurityGateway:
                     raise SecurityBlocked("data classification is not allowed", reason_code="AI_SECURITY_CLASSIFICATION_DENIED", findings=findings)
             if provider_allowed_classification and _classification_rank(requested_classification) > _classification_rank(provider_allowed_classification):
                 raise SecurityBlocked("model classification boundary denied the request", reason_code="AI_SECURITY_CLASSIFICATION_DENIED", findings=findings)
+
+            self.assert_provider_assurance(
+                provider_type=normalized_provider,
+                base_url=provider_base_url,
+                data_classification=requested_classification,
+                provider_no_training_confirmed=provider_no_training_confirmed,
+                provider_retention_days=provider_retention_days,
+                provider_data_processing_agreement_ref=provider_data_processing_agreement_ref,
+                provider_agreement_reviewed_at=provider_agreement_reviewed_at,
+            )
 
             action = action_for(level, has_prompt_injection=has_injection)
             if level == DataLevel.L3_SENSITIVE and not active_policy.allow_sensitive_minimization:
