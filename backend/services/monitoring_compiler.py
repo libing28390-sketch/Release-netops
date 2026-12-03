@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1175,6 +1177,47 @@ def render_vmagent_config(
 
 
 
+_SNMPV3_AUTH_PROTOCOL_MAP: dict[str, str] = {
+    "md5": "MD5",
+    "sha": "SHA",
+    "sha1": "SHA",
+    "sha224": "SHA224",
+    "sha256": "SHA256",
+    "sha384": "SHA384",
+    "sha512": "SHA512",
+}
+
+_SNMPV3_PRIV_PROTOCOL_MAP: dict[str, str] = {
+    "des": "DES",
+    "aes": "AES",
+    "aes128": "AES",
+    "aes192": "AES192",
+    "aes192c": "AES192C",
+    "aes192blumenthal": "AES192C",
+    "aes256": "AES256",
+    "aes256c": "AES256C",
+    "aes256blumenthal": "AES256C",
+}
+
+
+def _normalize_snmpv3_auth_protocol(value: Any, *, alias: str) -> str:
+    raw = str(value or "SHA").strip()
+    compact = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    mapped = _SNMPV3_AUTH_PROTOCOL_MAP.get(compact)
+    if not mapped:
+        raise CompileError(f"AUTH_INVALID: {alias} has unsupported SNMPv3 auth_protocol {raw!r}")
+    return mapped
+
+
+def _normalize_snmpv3_priv_protocol(value: Any, *, alias: str) -> str:
+    raw = str(value or "AES").strip()
+    compact = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    mapped = _SNMPV3_PRIV_PROTOCOL_MAP.get(compact)
+    if not mapped:
+        raise CompileError(f"AUTH_INVALID: {alias} has unsupported SNMPv3 priv_protocol {raw!r}")
+    return mapped
+
+
 def render_auth_aliases(credentials: Iterable[Mapping[str, Any]], aliases: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Render exporter auth config from internal records without exposing secrets in labels."""
     output: dict[str, Any] = {}
@@ -1189,19 +1232,21 @@ def render_auth_aliases(credentials: Iterable[Mapping[str, Any]], aliases: Mappi
             raise CompileError("AUTH_ALIAS_INVALID")
         credential_type = str(credential.get("credential_type") or "snmpv2").lower()
         if credential_type in {"snmpv3", "snmp_v3"}:
-            auth: dict[str, Any] = {"version": 3}
-            auth.update({
-                "username": credential.get("username") or "",
-                "security_level": credential.get("security_level") or "authPriv",
-                "auth_protocol": credential.get("auth_protocol") or "SHA",
+            security_level_raw = str(credential.get("security_level") or "authPriv").strip()
+            security_level = security_level_raw.lower()
+            username = credential.get("username") or ""
+            if not username or security_level not in {"noauthnopriv", "authnopriv", "authpriv"}:
+                raise CompileError(f"AUTH_INVALID: {alias} has an invalid SNMPv3 security level or username")
+            auth: dict[str, Any] = {
+                "version": 3,
+                "username": username,
+                "security_level": security_level_raw,
+                "auth_protocol": _normalize_snmpv3_auth_protocol(credential.get("auth_protocol") or "SHA", alias=alias),
                 "password": credential.get("password") or credential.get("decrypted_password") or "",
-                "priv_protocol": credential.get("priv_protocol") or "AES",
+                "priv_protocol": _normalize_snmpv3_priv_protocol(credential.get("priv_protocol") or "AES", alias=alias),
                 "priv_password": credential.get("priv_password") or "",
                 "context_name": credential.get("context_name") or "",
-            })
-            security_level = str(auth["security_level"]).lower()
-            if not auth["username"] or security_level not in {"noauthnopriv", "authnopriv", "authpriv"}:
-                raise CompileError(f"AUTH_INVALID: {alias} has an invalid SNMPv3 security level or username")
+            }
             if security_level != "noauthnopriv" and not auth["password"]:
                 raise CompileError(f"AUTH_INVALID: {alias} requires an SNMPv3 auth password")
             if security_level == "authpriv" and not auth["priv_password"]:
@@ -1226,6 +1271,7 @@ def compile_artifact(
     servers: Iterable[Mapping[str, Any]] = (),
     interface_profiles: Iterable[Mapping[str, Any]] = (),
     output_root: str | Path | None = None,
+    use_version_subdir: bool = False,
     compiler_version: str = _COMPILER_VERSION,
 ) -> dict[str, Any]:
     """Build a versioned artifact; writes atomically only when ``output_root`` is supplied."""
@@ -1350,31 +1396,31 @@ def compile_artifact(
     files["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     artifact_path = None
     if output_root is not None:
-        root = Path(output_root) / f"artifact-v{int(config_version):08d}"
-        temp = root.with_name(root.name + ".tmp")
-        if temp.exists():
-            for child in sorted(temp.rglob("*"), reverse=True):
-                if child.is_file(): child.unlink()
-                elif child.is_dir(): child.rmdir()
-            temp.rmdir()
-        for name, content in files.items():
-            destination = temp / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(content, encoding="utf-8")
-            if name.endswith("auth.yml") or name.endswith("snmp.yml"):
-                try:
-                    destination.chmod(0o600)
-                except OSError:
-                    # Windows ACLs are managed by the deployment service; do
-                    # not make artifact publication fail on chmod semantics.
-                    pass
+        if use_version_subdir:
+            root = Path(output_root) / "versions" / f"{int(config_version):08d}"
+        else:
+            root = Path(output_root) / f"artifact-v{int(config_version):08d}"
         root.parent.mkdir(parents=True, exist_ok=True)
-        if root.exists():
-            for child in sorted(root.rglob("*"), reverse=True):
-                if child.is_file(): child.unlink()
-                elif child.is_dir(): child.rmdir()
-            root.rmdir()
-        temp.replace(root)
+        temp = root.with_name(f".{root.name}.tmp-{uuid.uuid4().hex[:10]}")
+        try:
+            for name, content in files.items():
+                destination = temp / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(content, encoding="utf-8")
+                if name.endswith("auth.yml") or name.endswith("snmp.yml"):
+                    try:
+                        destination.chmod(0o600)
+                    except OSError:
+                        # Windows ACLs are managed by the deployment service; do
+                        # not make artifact publication fail on chmod semantics.
+                        pass
+            if root.exists():
+                shutil.rmtree(root)
+            temp.replace(root)
+        except Exception:
+            if temp.exists():
+                shutil.rmtree(temp, ignore_errors=True)
+            raise
         artifact_path = str(root)
     return {"manifest": manifest, "files": files, "artifact_path": artifact_path, "snapshot": snapshot}
 

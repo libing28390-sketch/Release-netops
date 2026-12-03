@@ -43,6 +43,50 @@ fi
 PYTHONPATH=/app/backend python -m services.monitoring_runtime_normalizer \
     --root "$MONITORING_RUNTIME"
 
+_is_truthy() {
+    case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+if _is_truthy "${RUN_SCHEDULER:-1}" && _is_truthy "${TELEMETRY_EMBEDDED_RECEIVER:-1}"; then
+    export TELEMETRY_RECEIVER_CONFIG="${TELEMETRY_RECEIVER_CONFIG:-$MONITORING_RUNTIME/telemetry/receiver.json}"
+    export TELEMETRY_REMOTE_WRITE_URL="${TELEMETRY_REMOTE_WRITE_URL:-http://vmagent:8429/api/v1/import/prometheus}"
+    export TELEMETRY_STATUS_TOKEN_FILE="${TELEMETRY_STATUS_TOKEN_FILE:-/app/data/telemetry-control/status.token}"
+    export TELEMETRY_STATUS_URL="${TELEMETRY_STATUS_URL:-http://127.0.0.1:8003/api/monitoring/telemetry/internal/status}"
+    export TELEMETRY_GRPC_BIND="${TELEMETRY_GRPC_BIND:-0.0.0.0:10051}"
+    export TELEMETRY_HEALTH_BIND="${TELEMETRY_HEALTH_BIND:-0.0.0.0:10052}"
+    export TELEMETRY_TLS_ENABLED="${TELEMETRY_TLS_ENABLED:-0}"
+
+    PYTHONPATH=/app/backend python -m collectors.telemetry.server &
+    TELEMETRY_PID=$!
+
+    uvicorn backend.main:app \
+        --host 0.0.0.0 \
+        --port 8003 \
+        --workers "${WORKERS:-1}" \
+        --timeout-graceful-shutdown 20 &
+    UVICORN_PID=$!
+
+    _shutdown_children() {
+        trap - TERM INT
+        kill -TERM "$UVICORN_PID" 2>/dev/null || true
+        kill -TERM "$TELEMETRY_PID" 2>/dev/null || true
+        wait "$UVICORN_PID" 2>/dev/null || true
+        wait "$TELEMETRY_PID" 2>/dev/null || true
+        exit 0
+    }
+    trap _shutdown_children TERM INT
+
+    set +e
+    wait "$UVICORN_PID"
+    UVICORN_RC=$?
+    kill -TERM "$TELEMETRY_PID" 2>/dev/null || true
+    wait "$TELEMETRY_PID" 2>/dev/null || true
+    exit "$UVICORN_RC"
+fi
+
 exec uvicorn backend.main:app \
     --host 0.0.0.0 \
     --port 8003 \

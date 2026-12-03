@@ -59,6 +59,29 @@ def test_web_profile_validation_normalizes_path_and_rejects_bad_port():
         WebAccessProfileInput(profile_name="bad", scheme="https", port=70000, path="/")
 
 
+def test_web_profiles_with_distinct_hosts_keep_their_own_targets(isolated_db, monkeypatch):
+    _seed_asset()
+    asset_id = "asset-bmc-1"
+    with get_db_connection() as conn:
+        replace_asset_web_profiles(conn, asset_id, [
+            WebAccessProfileInput(id="web-a", target_host="192.0.2.21", port=8443, path="/login"),
+            WebAccessProfileInput(id="web-b", target_host="192.0.2.22", port=8443, path="/login"),
+        ])
+        conn.commit()
+    monkeypatch.setattr(pam_web, "_authenticated_requester", lambda _: {
+        "id": "user-1", "username": "alice", "role": "Operator", "tenant_id": "tenant-default",
+    })
+    payload = WebSessionCreateInput(asset_id=asset_id, web_profile_id="web-b", request_id="web-retry")
+    created = pam_web.create_web_session(payload, request=None)
+    repeated = pam_web.create_web_session(payload, request=None)
+    assert repeated["session_id"] == created["session_id"]
+    assert repeated["session_token"] == created["session_token"]
+    exchanged = pam_web.exchange_web_session(
+        WebSessionExchangeInput(session_token=created["session_token"], agent_id="agent-1"),
+    )
+    assert exchanged["target_url"] == "https://192.0.2.22:8443/login"
+
+
 def test_server_asset_web_session_is_credential_free_and_single_use(isolated_db, monkeypatch):
     _seed_asset()
     monkeypatch.setattr(

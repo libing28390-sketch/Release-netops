@@ -43,6 +43,44 @@ export type RoomBusinessView = 'standard' | 'capacity' | 'power' | 'thermal' | '
 export type RoomThemeMode = 'light' | 'dark';
 export type RoomCameraPreset = RoomCameraPresetKey;
 
+export interface SchematicRackFootprint {
+  width: number;
+  height: number;
+  depth: number;
+}
+
+export type RoomSceneRackPlacement = RackFleetPlacement & {
+  schematicFootprint?: SchematicRackFootprint;
+};
+
+const DEFAULT_RACK_FOOTPRINT: SchematicRackFootprint = { width: 0.82, height: 2, depth: 0.96 };
+
+export function resolveRackCabinetRenderTransform(placement: RoomSceneRackPlacement): {
+  rotationY: number;
+  scale: [number, number, number];
+  footprint: SchematicRackFootprint;
+} {
+  const rotationY = typeof placement.rotationY === 'number' && Number.isFinite(placement.rotationY)
+    ? placement.rotationY
+    : (placement.facing === -1 ? Math.PI : 0);
+  const footprint = placement.schematicFootprint ?? DEFAULT_RACK_FOOTPRINT;
+  return {
+    rotationY,
+    scale: [
+      footprint.width / DEFAULT_RACK_FOOTPRINT.width,
+      footprint.height / DEFAULT_RACK_FOOTPRINT.height,
+      footprint.depth / DEFAULT_RACK_FOOTPRINT.depth,
+    ],
+    footprint,
+  };
+}
+
+export function resolveRackLabelTopOffset(placement: RoomSceneRackPlacement): number {
+  return placement.rack.id.startsWith('__preview__:')
+    ? (placement.schematicFootprint?.height ?? DEFAULT_RACK_FOOTPRINT.height) / 2 + 0.12
+    : 1.12;
+}
+
 export interface InterRackLink {
   id: string;
   sourceRackId: string;
@@ -2017,7 +2055,7 @@ const InterRackTrunkCables: React.FC<{
 //    & Collision-Free Smart Billboard Labels (ROOM-008, ROOM-011, ROOM-013, ROOM-017)
 // ---------------------------------------------------------------------------
 export const DataCenterRackFleet: React.FC<{
-  placements: RackFleetPlacement[];
+  placements: RoomSceneRackPlacement[];
   rackDeviceSlots?: Record<string, RackSyncedDeviceSlot[]>;
   selectedRackId: string;
   hoveredRackId?: string | null;
@@ -2179,9 +2217,11 @@ export const DataCenterRackFleet: React.FC<{
     placements.forEach((placement, index) => {
       const [x, y, z] = placement.position;
       const dir = placement.facing ?? 1;
-      const rotY = typeof placement.rotationY === 'number' && Number.isFinite(placement.rotationY)
-        ? placement.rotationY
-        : (dir === -1 ? Math.PI : 0);
+      const rackTransform = resolveRackCabinetRenderTransform(placement);
+      const rotY = rackTransform.rotationY;
+      const footprint = rackTransform.footprint;
+      const isUnboundPlaceholder = placement.rack.id.startsWith('__preview__:');
+      const [rackScaleX, rackScaleY, rackScaleZ] = rackTransform.scale;
       const rearRotY = rotY + Math.PI;
       const fx = Math.sin(rotY);
       const fz = Math.cos(rotY);
@@ -2191,7 +2231,6 @@ export const DataCenterRackFleet: React.FC<{
       const hovered = placement.rack.id === hoveredRackId;
       // Only unbound 2D floorplan placeholders (`__preview__:`) use the blank frosted-shell override;
       // simulation racks (`sim-rack-*`) keep full facades & respond to all 6 business views cleanly.
-      const isUnboundPlaceholder = placement.rack.id.startsWith('__preview__:');
       const hint = rackMetricsById?.[placement.rack.id];
 
       const health = deriveHonestRackHealth(placement.rack, hint);
@@ -2207,7 +2246,8 @@ export const DataCenterRackFleet: React.FC<{
       // 1. Cabinet outer shell
       dummy.position.set(x, y, z);
       dummy.rotation.set(0, rotY, 0);
-      dummy.scale.set(selected ? 1.025 : hovered ? 1.012 : 1, 1, selected ? 1.025 : hovered ? 1.012 : 1);
+      const highlightScale = selected ? 1.025 : hovered ? 1.012 : 1;
+      dummy.scale.set(rackScaleX * highlightScale, rackScaleY, rackScaleZ * highlightScale);
       dummy.updateMatrix();
       shell.setMatrixAt(index, dummy.matrix);
 
@@ -2232,9 +2272,11 @@ export const DataCenterRackFleet: React.FC<{
 
       // 2. Front door facades (rendered at 'high' & 'medium' LOD, supports arbitrary 2D/3D rotationY!)
       if (emptyDoor && stdDoor && coreDoor && srvDoor) {
-        dummy.position.set(x + fx * 0.486, y, z + fz * 0.486);
+        const doorOffset = isUnboundPlaceholder ? footprint.depth / 2 + 0.006 : 0.486;
+        dummy.position.set(x + fx * doorOffset, y, z + fz * doorOffset);
         dummy.rotation.set(0, rotY, 0);
-        dummy.scale.set(selected ? 1.025 : 1, 1, 1);
+        const doorHighlightScale = selected ? 1.025 : 1;
+        dummy.scale.set(rackScaleX * doorHighlightScale, rackScaleY * doorHighlightScale, 1);
         dummy.updateMatrix();
         const useEmptyInterior = isEmptyRack || hasSyncedDevices || isUnboundPlaceholder;
         emptyDoor.setMatrixAt(index, useEmptyInterior ? dummy.matrix : zeroMatrix);
@@ -2245,18 +2287,22 @@ export const DataCenterRackFleet: React.FC<{
 
       // 2b. Distinct rear split double-door (ROOM-008 front vs rear distinguishability, 'high' LOD)
       if (rearDoor) {
-        dummy.position.set(x - fx * 0.486, y, z - fz * 0.486);
+        const rearDoorOffset = isUnboundPlaceholder ? footprint.depth / 2 + 0.006 : 0.486;
+        dummy.position.set(x - fx * rearDoorOffset, y, z - fz * rearDoorOffset);
         dummy.rotation.set(0, rearRotY, 0);
-        dummy.scale.set(selected ? 1.025 : 1, 1, 1);
+        const rearDoorHighlightScale = selected ? 1.025 : 1;
+        dummy.scale.set(rackScaleX * rearDoorHighlightScale, rackScaleY * rearDoorHighlightScale, 1);
         dummy.updateMatrix();
         rearDoor.setMatrixAt(index, dummy.matrix);
       }
 
       // 2c. Crisp front-intake orientation bar at lower front edge (+front, 'high' & 'medium' LOD)
       if (frontCue) {
-        dummy.position.set(x + fx * 0.494, y - 0.945, z + fz * 0.494);
+        const frontCueOffset = isUnboundPlaceholder ? footprint.depth / 2 + 0.012 : 0.494;
+        const frontCueY = isUnboundPlaceholder ? y - footprint.height / 2 + 0.055 : y - 0.945;
+        dummy.position.set(x + fx * frontCueOffset, frontCueY, z + fz * frontCueOffset);
         dummy.rotation.set(0, rotY, 0);
-        dummy.scale.set(1, 1, 1);
+        dummy.scale.set(rackScaleX, 1, 1);
         dummy.updateMatrix();
         frontCue.setMatrixAt(index, dummy.matrix);
         frontCue.setColorAt(index, color.set(isUnboundPlaceholder ? '#94a3b8' : '#38bdf8'));
@@ -2266,7 +2312,11 @@ export const DataCenterRackFleet: React.FC<{
       if (shadow) {
         dummy.position.set(x, 0.006, z);
         dummy.rotation.set(-Math.PI / 2, 0, rotY);
-        dummy.scale.set(1, 1, 1);
+        dummy.scale.set(
+          isUnboundPlaceholder ? (footprint.width + 0.3) / 1.12 : 1,
+          isUnboundPlaceholder ? (footprint.depth + 0.28) / 1.24 : 1,
+          1,
+        );
         dummy.updateMatrix();
         shadow.setMatrixAt(index, dummy.matrix);
       }
@@ -2324,9 +2374,11 @@ export const DataCenterRackFleet: React.FC<{
                     : selected
                       ? palette.selectionRing
                       : healthStateColor(health);
-      dummy.position.set(x + fx * 0.496, y + 0.955, z + fz * 0.496);
+      const crownOffset = isUnboundPlaceholder ? footprint.depth / 2 + 0.016 : 0.496;
+      const crownY = isUnboundPlaceholder ? y + footprint.height / 2 - 0.045 : y + 0.955;
+      dummy.position.set(x + fx * crownOffset, crownY, z + fz * crownOffset);
       dummy.rotation.set(0, rotY, 0);
-      dummy.scale.set(selected ? 1.025 : 1, 1, 1);
+      dummy.scale.set(rackScaleX * (selected ? 1.025 : 1), 1, 1);
       dummy.updateMatrix();
       strip.setMatrixAt(index, dummy.matrix);
       strip.setColorAt(index, color.set(crownColor));
@@ -2600,9 +2652,18 @@ export const DataCenterRackFleet: React.FC<{
 
       {/* Distinct Wireframe Cue for Schematic/2D-Placeholder Unbound Racks (ROOM-008) */}
       {schematicPlacements.map(p => (
-        <mesh key={`wire-${p.rack.id}`} position={p.position} raycast={NOOP_RAYCAST}>
-          <boxGeometry args={[0.85, 2.02, 0.99]} />
-          <meshBasicMaterial color="#64748b" wireframe transparent opacity={0.45} />
+        <mesh
+          key={`wire-${p.rack.id}`}
+          position={p.position}
+          rotation={[0, resolveRackCabinetRenderTransform(p).rotationY, 0]}
+          raycast={NOOP_RAYCAST}
+        >
+          <boxGeometry args={[
+            p.schematicFootprint?.width ?? DEFAULT_RACK_FOOTPRINT.width,
+            (p.schematicFootprint?.height ?? DEFAULT_RACK_FOOTPRINT.height) + 0.02,
+            (p.schematicFootprint?.depth ?? DEFAULT_RACK_FOOTPRINT.depth) + 0.02,
+          ]} />
+          <meshBasicMaterial color="#64748b" wireframe transparent opacity={0.45} depthWrite={false} />
         </mesh>
       ))}
 
@@ -2627,6 +2688,7 @@ export const DataCenterRackFleet: React.FC<{
         const isSelected = p.rack.id === selectedRackId;
         const isHovered = p.rack.id === hoveredRackId;
         const isSchematic = p.rack.id.startsWith('__preview__:');
+        const labelTopOffset = resolveRackLabelTopOffset(p);
         const offsetY = visibleLabels?.get(`rack:${p.rack.id}`) ?? 0;
 
         let badgeMetric: string;
@@ -2696,7 +2758,7 @@ export const DataCenterRackFleet: React.FC<{
         return (
           <Html
             key={`lbl-${p.rack.id}`}
-            position={[p.position[0], p.position[1] + 1.12, p.position[2]]}
+            position={[p.position[0], p.position[1] + labelTopOffset, p.position[2]]}
             center
             zIndexRange={isSelected || isHovered ? [40, 20] : [10, 0]}
           >
@@ -2890,7 +2952,7 @@ const SchematicFacilityCue: React.FC<{ unit: DataCenterEquipmentPlacement }> = (
 // ---------------------------------------------------------------------------
 export const DataCenterRoomContent: React.FC<{
   room: DataCenterRoomModel;
-  placements: RackFleetPlacement[];
+  placements: RoomSceneRackPlacement[];
   rackDeviceSlots?: Record<string, RackSyncedDeviceSlot[]>;
   selectedRackId: string;
   selectedOdfId?: string | null;

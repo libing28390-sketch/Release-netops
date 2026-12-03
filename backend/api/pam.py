@@ -29,7 +29,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from core.rbac import ROLE_HIERARCHY, enforce_resource_scope, require_permission
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write, tenant_scope_for_user
 
@@ -38,6 +38,13 @@ from core.config import settings
 from services.vault_service import resolve_device_credentials
 from services.audit_service import log_audit_event
 from services.connection_profile import resolve_ssh_port
+from services.pam_access_endpoints import (
+    encrypt_request_token,
+    find_idempotent_session,
+    list_access_endpoints,
+    resolve_allowed_target_ip,
+    request_fingerprint,
+)
 from drivers.ssh_compat import (
     build_ssh_error_guidance,
     filter_ssh_algorithm_names,
@@ -137,7 +144,13 @@ def _pam_session_tenant_allowed(user: dict, row_tenant_id: object) -> bool:
     return user_tenant == 'tenant-default' or row_tenant in {user_tenant, 'tenant-default'}
 
 
-def _authorize_pam_session_create(user: dict, asset: dict, device: dict | None = None) -> None:
+def _authorize_pam_session_create(
+    user: dict,
+    asset: dict,
+    device: dict | None = None,
+    *,
+    conn=None,
+) -> None:
     """Require an operator session role plus PAM and target asset scope."""
     role = str(user.get('role') or '')
     if ROLE_HIERARCHY.get(role, 0) < ROLE_HIERARCHY['Operator']:
@@ -151,11 +164,11 @@ def _authorize_pam_session_create(user: dict, asset: dict, device: dict | None =
     asset_tenant = str(asset.get('site_tenant_id') or asset.get('tenant_id') or '').strip() or None
     enforce_resource_scope(
         user, 'pam', 'view', tenant_id=device_tenant or asset_tenant,
-        site_id=site_id, device_group_id=device_group_id,
+        site_id=site_id, device_group_id=device_group_id, conn=conn,
     )
     enforce_resource_scope(
         user, 'asset', 'view', tenant_id=asset_tenant or device_tenant,
-        site_id=site_id, device_group_id=device_group_id,
+        site_id=site_id, device_group_id=device_group_id, conn=conn,
     )
 
 
@@ -287,7 +300,11 @@ def recover_stale_sessions_on_startup():
 # ── Models ───────────────────────────────────────────────────────────
 
 class SessionCreateIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
     asset_id: str
+    ssh_profile_id: str = Field(default='', max_length=200)
+    request_id: str = Field(default='', max_length=160)
     access_level: str = 'normal'  # normal | admin
     connect_method: str = 'web'   # web (only supported method now)
     reason: str = ''
@@ -314,11 +331,21 @@ class AccessReviewIn(BaseModel):
 
 # ── Helper: resolve login credentials (INTERNAL ONLY) ───────────────
 
-def _resolve_session_creds(device: dict, asset: dict, access_level: str) -> dict:
+def _resolve_session_creds(
+    device: dict,
+    asset: dict,
+    access_level: str,
+    *,
+    resolved_device_credentials: dict | None = None,
+) -> dict:
     """Resolve SSH credentials. This NEVER leaves the backend."""
     from core.crypto import decrypt_credential
 
-    creds = resolve_device_credentials(device)
+    creds = (
+        resolved_device_credentials
+        if resolved_device_credentials is not None
+        else resolve_device_credentials(device)
+    )
     platform = (device.get('platform') or '').lower()
     category = str(device.get('device_category') or '').lower()
     is_server = any(p in platform for p in ['linux', 'windows', 'server']) or 'server' in category
@@ -467,6 +494,19 @@ def _verify_mfa_totp(username: str, fixed_pin: str, mfa_code: str) -> tuple[bool
 #  CORE: Unified Session Gateway
 # ══════════════════════════════════════════════════════════════════════
 
+@router.get('/pam/access-endpoints')
+def list_pam_access_endpoints(
+    asset_ids: str = Query(default='', max_length=12000),
+    user=require_permission('asset', 'view'),
+):
+    conn = get_db_connection()
+    try:
+        requested = list(dict.fromkeys(item.strip() for item in asset_ids.split(',') if item.strip()))
+        return {'items': list_access_endpoints(conn, user, requested)}
+    finally:
+        conn.close()
+
+
 @router.post('/pam/sessions')
 def create_session(payload: SessionCreateIn, request: Request):
     """
@@ -489,15 +529,12 @@ def create_session(payload: SessionCreateIn, request: Request):
         asset = dict(asset_row)
 
         device = conn.execute(
-            'SELECT * FROM devices WHERE asset_id = ?', (payload.asset_id,)
+            'SELECT * FROM devices WHERE asset_id = ? ORDER BY id LIMIT 1',
+            (payload.asset_id,),
         ).fetchone()
         if not device:
             raise HTTPException(status_code=404, detail='No linked device found for this asset')
         device = dict(device)
-
-        ip = device.get('ip_address') or asset.get('management_ip') or ''
-        if not ip:
-            raise HTTPException(status_code=422, detail='Asset has no management IP configured')
 
         # 2. Determine requester
         auth_session = None
@@ -512,12 +549,75 @@ def create_session(payload: SessionCreateIn, request: Request):
             auth_session, device.get('tenant_id') or asset.get('site_tenant_id') or asset.get('tenant_id'),
         ):
             raise HTTPException(status_code=404, detail='Asset not found')
-        _authorize_pam_session_create(auth_session, asset, device)
+        _authorize_pam_session_create(auth_session, asset, device, conn=conn)
 
-        # 3. Access control: admin requires MFA
+        ssh_profile_id = str(payload.ssh_profile_id or '').strip()
+        if ssh_profile_id:
+            profile_row = conn.execute(
+                '''SELECT id, asset_id, profile_name, target_host, enabled, port
+                     FROM asset_ssh_access_profiles WHERE id = ? AND asset_id = ?''',
+                (ssh_profile_id, payload.asset_id),
+            ).fetchone()
+            if not profile_row:
+                raise HTTPException(status_code=404, detail='SSH profile not found')
+            ssh_profile = dict(profile_row)
+            if not bool(ssh_profile.get('enabled')):
+                raise HTTPException(status_code=409, detail='SSH profile is disabled')
+            ip = str(ssh_profile.get('target_host') or '').strip() or str(
+                device.get('ip_address') or asset.get('management_ip') or ''
+            ).strip()
+            target_port = int(ssh_profile.get('port') or 22)
+            endpoint_id = ssh_profile_id
+            source_type = 'ssh_profile'
+        else:
+            ssh_profile = None
+            # Preserve the established primary target precedence while custom
+            # profiles may override it with a server-owned target_host.
+            ip = str(device.get('ip_address') or asset.get('management_ip') or '').strip()
+            target_port = int(resolve_ssh_port(device if device else asset))
+            endpoint_id = f'primary-ssh:{payload.asset_id}'
+            source_type = 'legacy_ssh'
+        ip = resolve_allowed_target_ip(ip)
+        if not 1 <= target_port <= 65535:
+            raise HTTPException(status_code=422, detail='Invalid SSH endpoint port')
+
+        # 3. Access control: administrative roles require MFA after the
+        # authoritative endpoint and requester scope checks above.
         level = (payload.access_level or 'normal').strip().lower()
         if level not in ('normal', 'admin'):
             raise HTTPException(status_code=400, detail='Invalid access_level')
+
+        fingerprint = request_fingerprint(
+            asset_id=payload.asset_id,
+            device_id=str(device.get('id') or ''),
+            profile_id=endpoint_id,
+            protocol='ssh',
+            access_level=level,
+            reason=payload.reason,
+        )
+        replay = find_idempotent_session(
+            conn,
+            username=requester,
+            session_kind='ssh_terminal',
+            request_id=payload.request_id,
+            fingerprint=fingerprint,
+        )
+        if replay:
+            return {
+                'session_id': replay['id'],
+                'session_token': replay['replay_token'],
+                'requires_mfa': False,
+                'connect': {
+                    'ws_url': f"/api/pam/ws/{replay['replay_token']}",
+                    'expires_in_seconds': PAM_SESSION_TOKEN_TTL_MINUTES * 60,
+                },
+                'access_level': replay.get('access_level') or level,
+                'asset': {
+                    'id': replay['asset_id'],
+                    'hostname': asset.get('hostname') or '',
+                    'management_ip': replay.get('target_ip') or ip,
+                },
+            }
 
         if level == 'admin':
             if not payload.mfa_code or not payload.fixed_pin:
@@ -534,12 +634,10 @@ def create_session(payload: SessionCreateIn, request: Request):
 
         # 4. Resolve credentials (INTERNAL — never sent to frontend)
         creds = _resolve_session_creds(device, asset, level)
-        logger.info(f"[PAM] Resolved creds for {device['hostname'] if device else asset['name']} (level={level}): user={creds['username']} has_pwd={'Yes' if creds['password'] else 'No'}")
-
-        if not creds['username']:
+        if not creds['username'] or not creds['password']:
             raise HTTPException(
                 status_code=422,
-                detail=f'No {"admin" if level == "admin" else "normal"} credentials configured for this asset'
+                detail=f'No usable {"admin" if level == "admin" else "normal"} credentials configured for this asset'
             )
 
         # 5. Create session record
@@ -547,22 +645,22 @@ def create_session(payload: SessionCreateIn, request: Request):
         session_token = f"pam-sess-{uuid.uuid4().hex}"
         now = _utc_now()
         expires_at = (datetime.now(timezone.utc) + timedelta(minutes=PAM_SESSION_TOKEN_TTL_MINUTES)).strftime('%Y-%m-%dT%H:%M:%S+00:00')
-        target_port = resolve_ssh_port(device if device else asset)
-
         conn.execute('''
             INSERT INTO pam_sessions (
                 id, tenant_id, asset_id, device_id, requester_username, access_level,
-                login_username, connect_method, target_ip, target_port,
-                target_hostname,
-                status, session_token, token_expires_at, token_consumed,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                session_kind, login_username, connect_method, target_ip, target_port,
+                target_hostname, status, session_token, token_expires_at, token_consumed,
+                ssh_profile_id, client_request_id, client_request_fingerprint,
+                client_request_token, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'ssh_terminal', ?, ?, ?, ?, ?, 'connecting', ?, ?, 0, ?, ?, ?, ?, ?, ?)
         ''', (
             session_id, tenant_id_for_write(user=auth_session), payload.asset_id, device['id'], requester,
-            level, creds['username'], payload.connect_method,
-            ip, target_port,
+            level, creds['username'], payload.connect_method, ip, target_port,
             asset.get('hostname') or device.get('hostname') or ip,
-            'connecting', session_token, expires_at, now, now,
+            session_token, expires_at, ssh_profile_id, str(payload.request_id or '').strip(),
+            fingerprint,
+            encrypt_request_token(session_token) if str(payload.request_id or '').strip() else '',
+            now, now,
         ))
         conn.commit()
 
@@ -583,6 +681,9 @@ def create_session(payload: SessionCreateIn, request: Request):
                 'access_level': level,
                 'connect_method': payload.connect_method,
                 'target_port': target_port,
+                'ssh_profile_id': ssh_profile_id,
+                'endpoint_id': endpoint_id,
+                'source_type': source_type,
                 'ssh_algorithm_profile': normalize_ssh_algorithm_profile(
                     device.get('ssh_algorithm_profile') or asset.get('ssh_algorithm_profile')
                 ),

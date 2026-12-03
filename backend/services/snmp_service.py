@@ -578,14 +578,19 @@ def _snmpv3_credentials(profile: Mapping[str, Any]):
         auth = Auth(auth_password.encode('utf-8'), auth_methods[auth_method])
 
     if level == 'authpriv':
+        from services.snmp_v3_aes_ext import (
+            normalize_snmpv3_priv_protocol,
+            register_snmpv3_aes_extensions,
+        )
+
+        register_snmpv3_aes_extensions()
         priv_password = str(profile.get('priv_password') or '')
-        priv_method = str(profile.get('priv_protocol') or 'AES').strip().casefold()
-        priv_methods = {'aes': 'aes', 'aes-128': 'aes', 'des': 'des'}
+        priv_method = normalize_snmpv3_priv_protocol(profile.get('priv_protocol') or 'AES')
         if not priv_password:
             raise ValueError('SNMPv3 privacy password is missing')
-        if priv_method not in priv_methods:
+        if not priv_method:
             raise ValueError('Unsupported SNMPv3 privacy protocol')
-        privacy = Priv(priv_password.encode('utf-8'), priv_methods[priv_method])
+        privacy = Priv(priv_password.encode('utf-8'), priv_method)
 
     context_name = str(profile.get('context_name') or '').encode('utf-8')
     return V3(username, auth=auth, priv=privacy), context_name
@@ -1136,17 +1141,20 @@ async def _snmp_bulk_walk_typed(
             if len(results) >= max_rows:
                 return
 
+    walk_failed = False
     async with get_network_access_limiter().async_snmp():
         try:
             await asyncio.wait_for(_collect(), timeout=timeout)
         except asyncio.TimeoutError:
+            walk_failed = True
             logger.debug("Typed SNMP BULK_WALK %s %s timeout after %ss (%s rows)", ip, oid, timeout, len(results))
         except Exception as exc:
+            walk_failed = True
             if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
                 logger.debug('Typed SNMPv3 BULK_WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
             else:
                 logger.debug("Typed SNMP BULK_WALK %s %s failed: %s", ip, oid, exc)
-    if not results:
+    if not results and walk_failed:
         return await _snmp_walk_typed(
             ip,
             community,
@@ -1191,18 +1199,21 @@ async def _snmp_bulk_walk(
                 return
             results.append((suffix, v))
 
+    walk_failed = False
     async with get_network_access_limiter().async_snmp():
       try:
         await asyncio.wait_for(_collect(), timeout=timeout)
       except asyncio.TimeoutError:
+        walk_failed = True
         logger.debug(f"SNMP BULK_WALK {ip} {oid} timeout after {timeout}s ({len(results)} rows collected)")
       except Exception as e:
+        walk_failed = True
         if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
             logger.debug('SNMPv3 BULK_WALK %s %s failed (%s)', ip, oid, type(e).__name__)
         else:
             logger.debug(f"SNMP BULK_WALK {ip} {oid} failed: {e}")
-    if not results:
-        logger.debug(f"SNMP BULK_WALK returned no results for {ip} {oid}. Falling back to standard WALK.")
+    if not results and walk_failed:
+        logger.debug(f"SNMP BULK_WALK failed for {ip} {oid}. Falling back to standard WALK.")
         results = await _snmp_walk(ip, community, oid, port, timeout=timeout, version=version)
     return results
 

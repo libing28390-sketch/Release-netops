@@ -38,6 +38,11 @@ const DeviceRowExpand: React.FC<DeviceRowExpandProps> = ({
   const check = deviceConnectionChecks[device.id];
   const badge = check ? (CHECK_BADGE[check.status] || CHECK_BADGE.fail) : null;
   const h = HEALTH_CFG[device.health_status || 'unknown'] || HEALTH_CFG.unknown;
+  const healthScore = device.health_score;
+  const hasHealthScore = device.health_score_available === true
+    && healthScore !== null
+    && healthScore !== undefined
+    && Number.isFinite(Number(healthScore));
   const actualSoftwareMajor = extractSoftwareMajorVersion(device.version);
   const adaptation = getDevicePlatformAdaptation(device, zh ? 'zh' : 'en');
   const bindingMismatch = adaptation.explicit
@@ -56,7 +61,7 @@ const DeviceRowExpand: React.FC<DeviceRowExpandProps> = ({
         </span>
         <div className="space-y-0.5">
           <p className="text-black/65 dark:text-white/65">
-            {zh ? '型号' : 'Model'}: <span className="font-medium">{device.model || 'N/A'}</span>
+            {zh ? '型号' : 'Model'}: <span className="font-medium">{device.model || (zh ? '待核验' : 'Unverified')}</span>
           </p>
           <p className="text-black/65 dark:text-white/65">
             SN: <span className="font-mono font-medium">{device.sn || 'N/A'}</span>
@@ -104,7 +109,9 @@ const DeviceRowExpand: React.FC<DeviceRowExpandProps> = ({
           {zh ? '健康详情' : 'Health Detail'}
         </span>
         <p className="text-black/65 dark:text-white/65">
-          {zh ? '评分' : 'Score'}: <span className="font-semibold">{Math.max(0, Math.min(100, Number(device.health_score || 0)))}</span>
+          {zh ? '评分' : 'Score'}: <span className="font-semibold">{hasHealthScore
+            ? Math.max(0, Math.min(100, Number(healthScore)))
+            : (zh ? '暂无数据' : 'Unavailable')}</span>
           <span className={`ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${h.bg} ${h.border} ${h.text}`}>
             {zh ? h.labelZh : h.labelEn}
           </span>

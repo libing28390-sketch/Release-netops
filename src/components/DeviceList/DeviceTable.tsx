@@ -39,6 +39,38 @@ const platformBindingName = (device: Device, zh: boolean): string => {
   return getDevicePlatformAdaptation(device, zh ? 'zh' : 'en').label;
 };
 
+const availabilityOf = (device: Device): 'online' | 'offline' | 'unknown' => {
+  if (device.availability_status === 'online' || device.availability_status === 'offline') {
+    return device.availability_status;
+  }
+  return device.status === 'online' || device.status === 'offline' ? device.status : 'unknown';
+};
+
+const UNKNOWN_AVAILABILITY_CFG = {
+  dot: 'bg-slate-400',
+  text: 'text-slate-500 dark:text-slate-400',
+  labelZh: '未知',
+  labelEn: 'Unknown',
+};
+
+const COLLECTION_CFG: Record<string, { labelZh: string; labelEn: string; cls: string }> = {
+  healthy: { labelZh: '正常', labelEn: 'Healthy', cls: 'text-emerald-700 dark:text-emerald-400' },
+  partial: { labelZh: '部分', labelEn: 'Partial', cls: 'text-sky-700 dark:text-sky-400' },
+  partial_failed: { labelZh: '部分异常', labelEn: 'Partial failure', cls: 'text-amber-700 dark:text-amber-400' },
+  failed: { labelZh: '失败', labelEn: 'Failed', cls: 'text-red-600 dark:text-red-400' },
+  stale: { labelZh: '已过期', labelEn: 'Stale', cls: 'text-amber-700 dark:text-amber-400' },
+  not_configured: { labelZh: '未配置', labelEn: 'Not configured', cls: 'text-slate-500 dark:text-slate-400' },
+  unknown: { labelZh: '未知', labelEn: 'Unknown', cls: 'text-slate-500 dark:text-slate-400' },
+};
+
+const formatCollectionTime = (value: string, language: string): string => {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return date.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+};
+
 /* ─── SortHeader ─── */
 const SortHeader: React.FC<{
   col: string;
@@ -50,7 +82,7 @@ const SortHeader: React.FC<{
   const active = sortConfig?.key === col;
   return (
     <th
-      className={`px-3 py-3 text-[11px] font-bold uppercase tracking-wider cursor-pointer select-none transition-colors
+      className={`px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider cursor-pointer select-none transition-colors
         ${active ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 dark:text-zinc-400 hover:text-gray-600 dark:hover:text-zinc-200'} ${className}`}
       onClick={() => onSort(col)}
     >
@@ -123,10 +155,10 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
 
   return (
     <div className="overflow-x-auto">
-      <DataTable unstyled exportConfig={{ filename: 'devices', language: zh ? 'zh' : 'en', disabled: exportDisabled || loading || !hasExportableColumns, exportData }} className="nx-data-table w-full">
+      <DataTable unstyled exportConfig={{ filename: 'devices', language: zh ? 'zh' : 'en', disabled: exportDisabled || loading || !hasExportableColumns, exportData }} className="nx-data-table w-full min-w-[1260px] text-left">
         <thead>
           <tr className="bg-black/[.02] dark:bg-white/[.02] border-b border-black/5 dark:border-white/6">
-            <th className="px-3 py-3 w-9">
+            <th className="px-3 py-2.5 w-9">
               <input
                 type="checkbox"
                 title={zh ? '选择全部' : 'Select all'}
@@ -136,7 +168,7 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
                 onChange={e => handleSelectAll(e.target.checked)}
               />
             </th>
-            <th className="px-1 py-3 w-6" />
+            <th className="px-1 py-2.5 w-6" />
             {columns.hostname && (
               <SortHeader col="hostname" sortConfig={sortConfig} onSort={onSort}>
                 {zh ? '设备名称' : 'Device name'}
@@ -154,36 +186,36 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
                 {zh ? '设备角色' : 'Device role'}
               </SortHeader>
             )}
-            {columns.connectionMethod && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '连接方式' : 'Connection method'}</th>}
-            {columns.vendor && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '厂商' : 'Vendor'}</th>}
+            {columns.connectionMethod && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '连接方式' : 'Connection method'}</th>}
+            {columns.vendor && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '厂商' : 'Vendor'}</th>}
             {columns.model && (
               <SortHeader col="model" sortConfig={sortConfig} onSort={onSort}>
                 {zh ? '型号' : 'Model'}
               </SortHeader>
             )}
-            {columns.version && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '软件版本' : 'Software version'}</th>}
-            {columns.adaptation && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '命令/解析适配' : 'Command/parser adaptation'}</th>}
+            {columns.version && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '软件版本' : 'Software version'}</th>}
+            {columns.adaptation && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '命令/解析适配' : 'Command/parser adaptation'}</th>}
             {columns.site && (
               <SortHeader col="site" sortConfig={sortConfig} onSort={onSort}>
                 {zh ? '站点' : 'Site'}
               </SortHeader>
             )}
-            {columns.rack && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '机柜' : 'Rack'}</th>}
-            {columns.rackUnit && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? 'U 位' : 'Rack unit'}</th>}
+            {columns.rack && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '机柜' : 'Rack'}</th>}
+            {columns.rackUnit && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? 'U 位' : 'Rack unit'}</th>}
             {columns.tags && (
-              <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">
+              <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">
                 {zh ? '标签' : 'Tags'}
               </th>
             )}
             {columns.status && (
-              <SortHeader col="status" sortConfig={sortConfig} onSort={onSort}>{zh ? '在线状态' : 'Status'}</SortHeader>
+              <SortHeader col="status" sortConfig={sortConfig} onSort={onSort}>{zh ? '设备状态' : 'Device status'}</SortHeader>
             )}
-            {columns.health && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '健康状态' : 'Health'}</th>}
-            {columns.lifecycle && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '生命周期' : 'Lifecycle'}</th>}
-            {columns.checkStatus && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '连通性检查' : 'Connectivity check'}</th>}
-            {columns.checkTime && <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '检查时间' : 'Check time'}</th>}
+            {columns.health && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '健康 / 告警 / 采集' : 'Health / alerts / collection'}</th>}
+            {columns.lifecycle && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '生命周期' : 'Lifecycle'}</th>}
+            {columns.checkStatus && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '连通性检查' : 'Connectivity check'}</th>}
+            {columns.checkTime && <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400">{zh ? '检查时间' : 'Check time'}</th>}
             {columns.actions && (
-              <TableActionHeader className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400 text-right pr-4">
+              <TableActionHeader className="sticky right-0 z-20 min-w-[172px] bg-gray-50 dark:bg-zinc-900 px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-zinc-400 text-right pr-4">
                 {zh ? '操作' : 'Actions'}
               </TableActionHeader>
             )}
@@ -196,9 +228,21 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
             const testing = connectionTestingDeviceId === device.id;
             const assetMetadata = device as Device & { asset_vendor?: string; asset_model?: string };
             const adaptationName = platformBindingName(device, zh) || (zh ? '待自动识别' : 'Awaiting detection');
-            const statusConfig = STATUS_CFG[device.status] || STATUS_CFG.pending;
+            const hardwareModel = String(device.model || assetMetadata.asset_model || '').trim();
+            const availability = availabilityOf(device);
+            const statusConfig = availability === 'unknown' ? UNKNOWN_AVAILABILITY_CFG : STATUS_CFG[availability];
             const healthConfig = HEALTH_CFG[device.health_status || 'unknown'] || HEALTH_CFG.unknown;
             const lifecycleConfig = LIFECYCLE_CFG[device.lifecycle_status || 'staging'] || LIFECYCLE_CFG.staging;
+            const collectionStatus = String(device.collection_status || 'unknown').toLowerCase();
+            const collectionConfig = COLLECTION_CFG[collectionStatus] || COLLECTION_CFG.unknown;
+            const alertCount = device.open_alert_count === undefined || device.open_alert_count === null
+              ? null
+              : Number(device.open_alert_count);
+            const safeAlertCount = alertCount !== null && Number.isFinite(alertCount) ? Math.max(0, alertCount) : null;
+            const collectionTime = device.collection_last_success_at
+              ? formatCollectionTime(device.collection_last_success_at, language)
+              : null;
+            const siteLabel = device.site_name || device.site_code || device.datacenter || device.site || '—';
             const connectionCheck = deviceConnectionChecks[device.id];
             const checkConfig = connectionCheck ? (CHECK_BADGE[connectionCheck.status] || CHECK_BADGE.fail) : null;
 
@@ -208,12 +252,12 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
                   data-selected={selected || expanded || undefined}
                   aria-selected={selected || expanded}
                   onClick={() => onShowDetails(device)}
-                  className={`border-b border-black/[.04] dark:border-white/[.04] transition-colors cursor-pointer
-                  hover:bg-black/[.02] dark:hover:bg-white/[.025] group
+                  className={`border-b border-black/[.04] dark:border-white/[.04] transition-colors cursor-pointer group
+                  hover:bg-black/[.02] dark:hover:bg-white/[.025]
                   ${selected ? 'bg-[#00bceb]/[.04] dark:bg-[#00bceb]/[.06]' : ''}
                   ${expanded ? 'bg-black/[.015] dark:bg-white/[.02]' : ''}`}>
                   {/* Checkbox */}
-                  <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
+                  <td className="px-3 py-1.5" onClick={e => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       title={`Select ${device.hostname || device.ip_address}`}
@@ -226,31 +270,31 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
                     />
                   </td>
                   {/* Expand */}
-                  <td className="px-1 py-2.5" onClick={e => e.stopPropagation()}>
+                  <td className="px-1 py-1.5" onClick={e => e.stopPropagation()}>
                     <button onClick={() => toggleExpand(device.id)}
                       className="p-0.5 rounded text-gray-400 dark:text-zinc-500 hover:text-gray-700 dark:hover:text-zinc-200 transition-colors"
                       title={zh ? '展开详情' : 'Expand details'}>
                       <ChevronRight size={13} className={`transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`} />
                     </button>
                   </td>
-                  {columns.hostname && <td className="px-3 py-2.5 text-xs font-bold text-gray-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">{device.hostname || (zh ? '未知' : 'Unknown')}</td>}
-                  {columns.assetTag && <td className="px-3 py-2.5 text-xs font-mono text-gray-700 dark:text-zinc-300">{device.asset_tag || '—'}</td>}
-                  {columns.managementIp && <td className="px-3 py-2.5 text-xs font-mono text-gray-700 dark:text-zinc-300">{device.ip_address || '—'}</td>}
-                  {columns.category && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300">{deviceCategoryLabel(device.device_category, zh ? 'zh' : 'en')}</td>}
-                  {columns.role && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300">{deviceRoleLabel(device.role, zh ? 'zh' : 'en')}</td>}
-                  {columns.connectionMethod && <td className="px-3 py-2.5 text-xs font-semibold uppercase text-gray-600 dark:text-zinc-300">{device.connection_method || '—'}</td>}
-                  {columns.vendor && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300">{device.vendor || assetMetadata.asset_vendor || vendorOf(device.platform)}</td>}
-                  {columns.model && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300">{device.model || assetMetadata.asset_model || '—'}</td>}
-                  {columns.version && <td className="px-3 py-2.5 text-xs font-mono text-gray-700 dark:text-zinc-300">{device.version || '—'}</td>}
-                  {columns.adaptation && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300" title={adaptationName}>{adaptationName}</td>}
+                  {columns.hostname && <td className="max-w-[210px] px-3 py-1.5 text-xs font-bold text-gray-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400"><span className="block truncate" title={device.hostname || (zh ? '未知' : 'Unknown')}>{device.hostname || (zh ? '未知' : 'Unknown')}</span></td>}
+                  {columns.assetTag && <td className="px-3 py-1.5 text-xs font-mono text-gray-700 dark:text-zinc-300">{device.asset_tag || '—'}</td>}
+                  {columns.managementIp && <td className="whitespace-nowrap px-3 py-1.5 text-xs font-mono text-gray-700 dark:text-zinc-300">{device.ip_address || '—'}</td>}
+                  {columns.category && <td className="px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300">{deviceCategoryLabel(device.device_category, zh ? 'zh' : 'en')}</td>}
+                  {columns.role && <td className="max-w-[140px] px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300"><span className="block truncate" title={deviceRoleLabel(device.role, zh ? 'zh' : 'en')}>{deviceRoleLabel(device.role, zh ? 'zh' : 'en')}</span></td>}
+                  {columns.connectionMethod && <td className="px-3 py-1.5 text-xs font-semibold uppercase text-gray-600 dark:text-zinc-300">{device.connection_method || '—'}</td>}
+                  {columns.vendor && <td className="whitespace-nowrap px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300">{device.vendor || assetMetadata.asset_vendor || vendorOf(device.platform)}</td>}
+                  {columns.model && <td className="max-w-[180px] px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300"><span className="block truncate" title={hardwareModel || (zh ? '硬件型号尚未核验' : 'Hardware model is unverified')}>{hardwareModel || (zh ? '待核验' : 'Unverified')}</span></td>}
+                  {columns.version && <td className="px-3 py-1.5 text-xs font-mono text-gray-700 dark:text-zinc-300">{device.version || '—'}</td>}
+                  {columns.adaptation && <td className="px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300" title={adaptationName}>{adaptationName}</td>}
                   {columns.site && (
-                    <td className="px-3 py-2.5 text-xs font-medium text-gray-800 dark:text-zinc-200">{device.datacenter || device.site || '—'}</td>
+                    <td className="max-w-[160px] px-3 py-1.5 text-xs font-medium text-gray-800 dark:text-zinc-200"><span className="block truncate" title={siteLabel}>{siteLabel}</span></td>
                   )}
-                  {columns.rack && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300">{rackDisplayName(device)}</td>}
-                  {columns.rackUnit && <td className="px-3 py-2.5 text-xs text-gray-700 dark:text-zinc-300">{device.rack_unit || '—'}</td>}
+                  {columns.rack && <td className="px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300">{rackDisplayName(device)}</td>}
+                  {columns.rackUnit && <td className="px-3 py-1.5 text-xs text-gray-700 dark:text-zinc-300">{device.rack_unit || '—'}</td>}
                   {/* Tags */}
                   {columns.tags && (
-                    <td className="px-3 py-2.5">
+                    <td className="px-3 py-1.5">
                       <div className="flex flex-wrap gap-1 max-w-[200px]">
                         {(device.tags || []).slice(0, 3).map(tag => (
                           <span
@@ -272,14 +316,29 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
                       </div>
                     </td>
                   )}
-                  {columns.status && <td className={`px-3 py-2.5 text-xs font-bold ${statusConfig.text}`}>{zh ? statusConfig.labelZh : statusConfig.labelEn}</td>}
-                  {columns.health && <td className={`px-3 py-2.5 text-xs font-semibold ${healthConfig.text}`}>{zh ? healthConfig.labelZh : healthConfig.labelEn}</td>}
-                  {columns.lifecycle && <td className={`px-3 py-2.5 text-xs font-semibold ${lifecycleConfig.text}`}>{zh ? lifecycleConfig.labelZh : lifecycleConfig.labelEn}</td>}
-                  {columns.checkStatus && <td className="px-3 py-2.5 text-xs">{checkConfig ? <span className={`inline-flex rounded border px-1.5 py-0.5 font-bold ${checkConfig.cls}`}>{zh ? checkConfig.zh : checkConfig.en}</span> : <span className="text-gray-400 dark:text-zinc-500">—</span>}</td>}
-                  {columns.checkTime && <td className="px-3 py-2.5 text-xs text-gray-600 dark:text-zinc-400">{connectionCheck?.checked_at ? formatCheckTime(connectionCheck.checked_at, language) : '—'}</td>}
+                  {columns.status && <td className="whitespace-nowrap px-3 py-1.5 text-xs font-semibold"><span className={`inline-flex items-center gap-1.5 ${statusConfig.text}`}><span className={`h-1.5 w-1.5 rounded-full ${statusConfig.dot}`} />{zh ? statusConfig.labelZh : statusConfig.labelEn}</span></td>}
+                  {columns.health && (
+                    <td className="min-w-[190px] px-3 py-1.5 text-xs">
+                      <div className="flex min-h-4 items-center gap-1.5 whitespace-nowrap">
+                        <span className={`font-semibold ${healthConfig.text}`}>{zh ? healthConfig.labelZh : healthConfig.labelEn}</span>
+                        {safeAlertCount !== null && (
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${Number(device.critical_open_alerts || 0) > 0 ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300' : safeAlertCount > 0 ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300' : 'text-gray-400 dark:text-zinc-500'}`} title={Number(device.critical_open_alerts || 0) > 0 ? (zh ? `严重告警 ${device.critical_open_alerts} 条` : `${device.critical_open_alerts} critical alerts`) : undefined}>
+                            {safeAlertCount}{zh ? ' 告警' : ' alerts'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[10px]" title={`${zh ? '最近成功采集' : 'Last successful collection'}: ${device.collection_last_success_at || (zh ? '暂无记录' : 'No record')}`}>
+                        <span className={`font-medium ${collectionConfig.cls}`}>{zh ? `采集 ${collectionConfig.labelZh}` : `Collection ${collectionConfig.labelEn}`}</span>
+                        <span className="text-gray-400 dark:text-zinc-500">{collectionTime || (zh ? '暂无成功时间' : 'No success time')}</span>
+                      </div>
+                    </td>
+                  )}
+                  {columns.lifecycle && <td className={`px-3 py-1.5 text-xs font-semibold ${lifecycleConfig.text}`}>{zh ? lifecycleConfig.labelZh : lifecycleConfig.labelEn}</td>}
+                  {columns.checkStatus && <td className="px-3 py-1.5 text-xs">{checkConfig ? <span className={`inline-flex rounded border px-1.5 py-0.5 font-bold ${checkConfig.cls}`}>{zh ? checkConfig.zh : checkConfig.en}</span> : <span className="text-gray-400 dark:text-zinc-500">—</span>}</td>}
+                  {columns.checkTime && <td className="px-3 py-1.5 text-xs text-gray-600 dark:text-zinc-400">{connectionCheck?.checked_at ? formatCheckTime(connectionCheck.checked_at, language) : '—'}</td>}
                   {/* Actions */}
                   {columns.actions && (
-                    <td className="px-3 py-2.5 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                    <td className="sticky right-0 z-10 min-w-[172px] whitespace-nowrap bg-white px-2 py-1.5 text-right group-hover:bg-gray-50 group-data-[selected=true]:bg-cyan-50 dark:bg-zinc-900 dark:group-hover:bg-zinc-800 dark:group-data-[selected=true]:bg-cyan-950/30" onClick={e => e.stopPropagation()}>
                       <ActionIconGroup label={zh ? '设备操作' : 'Device actions'}>
                         <ActionIconButton
                           icon={Terminal}

@@ -16,9 +16,13 @@ import type {
 
 export const TELEMETRY_API_PREFIX = '/api/monitoring/telemetry';
 
+export type TelemetrySubscriptionStateFilter = 'all' | 'connected' | 'awaiting' | 'disabled' | 'failed';
+
 export interface TelemetrySubscriptionListParams {
   page?: number;
   page_size?: number;
+  q?: string;
+  state?: TelemetrySubscriptionStateFilter;
 }
 
 export function getTelemetryProfiles(signal?: AbortSignal): Promise<TelemetryPage<TelemetryProtocolProfile>> {
@@ -105,6 +109,8 @@ export function getTelemetrySubscriptions(
   const query = new URLSearchParams();
   if (params.page !== undefined) query.set('page', String(params.page));
   if (params.page_size !== undefined) query.set('page_size', String(params.page_size));
+  if (params.q !== undefined && params.q.trim() !== '') query.set('q', params.q.trim());
+  if (params.state !== undefined && params.state !== 'all') query.set('state', params.state);
   const encodedQuery = query.toString();
   const suffix = encodedQuery ? `?${encodedQuery}` : '';
   return apiRequest<TelemetryPage<TelemetrySubscription>>(`${TELEMETRY_API_PREFIX}/subscriptions${suffix}`, { signal });

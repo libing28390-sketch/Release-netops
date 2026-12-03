@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Database, Download, Eye, RefreshCw, Search, X, FileText, Copy, ArrowLeftRight, Trash2, CheckCircle2, AlertTriangle, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, BarChart3, CalendarDays } from 'lucide-react';
 import Pagination from '../components/Pagination';
@@ -222,6 +223,10 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({
   activeRunId,
 }) => {
   const zh = language === 'zh';
+  const [searchParams] = useSearchParams();
+  const requestedRunId = searchParams.get('run_id') || '';
+  const requestedSite = searchParams.get('site') || 'all';
+  const requestedStatus = searchParams.get('status') || 'all';
 
   const [rows, setRows] = useState<LatestBackup[]>([]);
   const [total, setTotal] = useState(0);
@@ -265,6 +270,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({
   const [detailPageSize, setDetailPageSize] = useState(10);
   const [detailExpanded, setDetailExpanded] = useState(false);
   const detailRequestRef = useRef<AbortController | null>(null);
+  const openedRunFromQueryRef = useRef('');
 
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(null);
   const [storageStatusLoading, setStorageStatusLoading] = useState(false);
@@ -500,6 +506,15 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({
     setDetailExpanded(true);
     void loadBackupRunDetails(runId, { site, status, search: '', page: 1, pageSize: detailPageSize });
   };
+
+  useEffect(() => {
+    if (!requestedRunId || runsLoading || openedRunFromQueryRef.current === requestedRunId) return;
+    const requestedRun = [...runs, ...historyRuns].find((run) => run.id === requestedRunId);
+    if (!requestedRun) return;
+    openedRunFromQueryRef.current = requestedRunId;
+    const status = requestedStatus === 'failed' ? 'failed' : 'all';
+    openBackupRunDetails(requestedRunId, requestedSite, status);
+  }, [requestedRunId, requestedSite, requestedStatus, runs, historyRuns, runsLoading]);
 
   const applyDetailFilter = (
     next: { site?: string; status?: DetailStatusFilter; search?: string; page?: number; pageSize?: number },

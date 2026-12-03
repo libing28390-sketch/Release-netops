@@ -56,14 +56,14 @@ describe('network device table export', () => {
 
     expect(result.headers).toEqual([
       '设备名称', '资产编号', '管理 IP', '设备类别', '设备角色', '连接方式', '厂商', '型号', '软件版本',
-      '命令/解析适配', '站点', '机柜', 'U 位', '标签', '在线状态',
-      '健康状态', '生命周期', '连通性检查', '检查时间',
+      '命令/解析适配', '站点', '机柜', 'U 位', '标签', '设备状态',
+      '健康 / 告警 / 采集', '生命周期', '连通性检查', '检查时间',
     ]);
     expect(row.slice(0, 9)).toEqual([
       'core-sw-01', 'NET-WH-001', '192.168.18.201', '交换机', '核心层', 'SSH', 'Cisco', 'C2960', '15.2',
     ]);
     expect(row.slice(10, 14)).toEqual(['WH-DC-02J-01', '—', 'U1', '核心']);
-    expect(row.slice(14)).toEqual(['在线', '健康', '已投产', '—', '—']);
+    expect(row.slice(14)).toEqual(['在线', '健康 · 告警未知 · 采集 正常 · 暂无成功时间', '已投产', '—', '—']);
     expect(result.headers).not.toContain('CPU');
     expect(result.headers).not.toContain('内存');
     expect(result.headers).not.toContain('平台');
@@ -73,6 +73,15 @@ describe('network device table export', () => {
     expect(result.headers).not.toContain('ID');
     expect(row).not.toContain('internal-device-id');
     expect(row).not.toContain('internal-tag-id');
+  });
+
+  it('exports an unconfirmed model as such instead of an empty dash', () => {
+    const result = buildNetworkDeviceExportData(
+      [device({ model: '' })],
+      { columns: DEFAULT_COLUMNS, language: 'zh' },
+    );
+
+    expect(result.rows[0][result.headers.indexOf('型号')]).toBe('待核验');
   });
 
   it('follows column visibility and current quick, lifecycle, and tag filters', () => {
@@ -86,6 +95,7 @@ describe('network device table export', () => {
       device({ id: 'offline', hostname: 'offline', status: 'offline', tag_ids: [] }),
       device({ id: 'no-tag', hostname: 'no-tag', tag_ids: [] }),
       device({ id: 'other-lifecycle', hostname: 'other', lifecycle_status: 'maintenance' }),
+      device({ id: 'unknown-health', hostname: 'unknown-health', health_status: 'unknown', open_alert_count: 0, tag_ids: [] }),
     ];
     expect(filterNetworkDevicesForExport(rows, {
       quickFilter: 'all', lifecycleFilter: 'production', tagFilterIds: ['internal-tag-id'],
@@ -93,6 +103,9 @@ describe('network device table export', () => {
     expect(filterNetworkDevicesForExport(rows, {
       quickFilter: 'offline', lifecycleFilter: 'all', tagFilterIds: [],
     }).map((item) => item.hostname)).toEqual(['offline']);
+    expect(filterNetworkDevicesForExport(rows, {
+      quickFilter: 'healthy', lifecycleFilter: 'all', tagFilterIds: [],
+    }).map((item) => item.hostname)).toEqual(['core-sw-01', 'no-tag', 'other']);
   });
 
   it('exports the rack name instead of a rack code or internal rack id', () => {

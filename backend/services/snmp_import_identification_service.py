@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from core.crypto import decrypt_credential
@@ -13,15 +15,27 @@ from services.config_vendor_platform_service import (
     canonical_vendor,
     validate_vendor_platform,
 )
-from services.librenms_rule_service import ensure_rules_available, resolve_rule
-from services.snmp_discovery_service import normalize_model_name, resolve_snmp_vendor_identity
+from services.librenms_rule_service import (
+    ensure_rules_available,
+    identity_snmp_probe_plan,
+    resolve_rule,
+)
+from services.snmp_discovery_service import (
+    _resolve_live_librenms_rule,
+    normalize_model_name,
+    resolve_snmp_vendor_identity,
+)
 
 logger = logging.getLogger(__name__)
+
+LIVE_RULE_PROBE_BUDGET_SECONDS = 8.0
 
 IDENTITY_OIDS = {
     "sys_object_id": "1.3.6.1.2.1.1.2.0",
     "sys_descr": "1.3.6.1.2.1.1.1.0",
     "sys_name": "1.3.6.1.2.1.1.5.0",
+    "sys_contact": "1.3.6.1.2.1.1.4.0",
+    "sys_location": "1.3.6.1.2.1.1.6.0",
 }
 
 _SNMPV3_AUTH_METHODS = {
@@ -38,7 +52,22 @@ _SNMPV3_AUTH_METHODS = {
     "sha512": "sha512",
     "sha-512": "sha512",
 }
-_SNMPV3_PRIV_METHODS = {"aes": "aes", "aes-128": "aes", "des": "des"}
+_SNMPV3_PRIV_METHODS = {
+    "aes": "aes",
+    "aes128": "aes",
+    "aes-128": "aes",
+    "aes192": "aes192",
+    "aes-192": "aes192",
+    "aes256": "aes256",
+    "aes-256": "aes256",
+    "aes192c": "aes192c",
+    "aes-192c": "aes192c",
+    "aes-192-c": "aes192c",
+    "aes256c": "aes256c",
+    "aes-256c": "aes256c",
+    "aes-256-c": "aes256c",
+    "des": "des",
+}
 _PLATFORM_FAMILY_ALIASES = {
     "huawei": {
         "huawei": "huawei_vrp",
@@ -100,19 +129,96 @@ def _select_import_model(
     observed_sysdescr_model: str = "",
     vendor: str = "",
 ) -> str:
-    """Keep operator-entered models and use a confirmed SNMP chassis model when blank."""
+    """Keep confirmed model values; never promote a sysDescr line to hardware model."""
     declared = normalize_model_name(vendor, declared_model)
     asset_model = normalize_model_name(vendor, current_asset_model)
     device_model = normalize_model_name(vendor, current_device_model)
     chassis = normalize_model_name(vendor, chassis_model)
     legacy_description = normalize_model_name(vendor, observed_sysdescr_model).casefold()
 
-    if declared:
+    if declared and declared.casefold() != legacy_description:
         return declared
     for candidate in (asset_model, device_model):
-        if candidate and (not chassis or candidate.casefold() != legacy_description):
+        if candidate and candidate.casefold() != legacy_description:
             return candidate
-    return chassis
+    return chassis if chassis and chassis.casefold() != legacy_description else ""
+
+
+def _persist_import_identity_discovery(
+    conn: Any,
+    *,
+    device_id: str,
+    vendor: str,
+    platform: str,
+    model: str,
+    software_version: str,
+    sys_object_id: str,
+    sys_descr: str,
+    sys_name: str,
+    identity_source: str,
+    identity_reason: str,
+    model_source: str,
+) -> None:
+    """Keep secret-free identity evidence; observed_at tracks the last non-empty raw identity."""
+    updated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    observed_at = updated_at if any(
+        str(value or "").strip() for value in (sys_object_id, sys_descr, sys_name)
+    ) else None
+    identity_json = json.dumps(
+        {
+            "identity_source": identity_source,
+            "identity_reason": identity_reason,
+            "hardware_model_source": model_source or "unknown",
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    conn.execute(
+        """
+        INSERT INTO snmp_device_discoveries (
+            device_id, vendor, platform, model, software_version, sys_object_id,
+            sys_descr, sys_name, status, reason, identity_json, observed_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'identified', ?, ?, ?, ?)
+        ON CONFLICT (device_id) DO UPDATE SET
+            vendor = EXCLUDED.vendor,
+            platform = EXCLUDED.platform,
+            model = EXCLUDED.model,
+            software_version = CASE WHEN BTRIM(EXCLUDED.software_version) <> ''
+                                    THEN EXCLUDED.software_version
+                                    ELSE snmp_device_discoveries.software_version END,
+            sys_object_id = CASE WHEN BTRIM(EXCLUDED.sys_object_id) <> ''
+                                 THEN EXCLUDED.sys_object_id
+                                 ELSE snmp_device_discoveries.sys_object_id END,
+            sys_descr = CASE WHEN BTRIM(EXCLUDED.sys_descr) <> ''
+                             THEN EXCLUDED.sys_descr
+                             ELSE snmp_device_discoveries.sys_descr END,
+            sys_name = CASE WHEN BTRIM(EXCLUDED.sys_name) <> ''
+                            THEN EXCLUDED.sys_name
+                            ELSE snmp_device_discoveries.sys_name END,
+            status = CASE WHEN EXCLUDED.observed_at IS NOT NULL
+                          THEN EXCLUDED.status ELSE snmp_device_discoveries.status END,
+            reason = CASE WHEN EXCLUDED.observed_at IS NOT NULL
+                          THEN EXCLUDED.reason ELSE snmp_device_discoveries.reason END,
+            identity_json = CASE WHEN EXCLUDED.observed_at IS NOT NULL
+                                 THEN EXCLUDED.identity_json ELSE snmp_device_discoveries.identity_json END,
+            observed_at = COALESCE(EXCLUDED.observed_at, snmp_device_discoveries.observed_at),
+            updated_at = EXCLUDED.updated_at
+        """,
+        (
+            device_id,
+            vendor,
+            platform,
+            model,
+            software_version,
+            sys_object_id,
+            sys_descr,
+            sys_name,
+            identity_reason,
+            identity_json,
+            observed_at,
+            updated_at,
+        ),
+    )
 
 
 def _resolve_probe_settings(
@@ -188,16 +294,60 @@ def _resolve_probe_settings(
     }, ""
 
 
+def _snmp_auth_from_settings(settings: Mapping[str, Any]) -> tuple[str | dict[str, Any], str]:
+    version = str(settings.get("version") or "2c").strip().lower()
+    if version in {"3", "v3", "snmpv3"}:
+        return (
+            {
+                "username": str(settings.get("username") or ""),
+                "auth_password": str(settings.get("auth_password") or ""),
+                "auth_protocol": str(settings.get("auth_method") or settings.get("auth_protocol") or ""),
+                "priv_password": str(settings.get("priv_password") or ""),
+                "priv_protocol": str(settings.get("priv_method") or settings.get("priv_protocol") or ""),
+                "context_name": str(settings.get("context_name") or ""),
+                "security_level": str(settings.get("security_level") or ""),
+            },
+            "3",
+        )
+    return str(settings.get("community") or ""), (version or "2c")
+
+
 async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]:
     from services import snmp_service
     from services.snmp_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 
-    if str(settings.get("version") or "") == "3":
+    fields = tuple(IDENTITY_OIDS.items())
+    port = int(settings.get("port") or 161)
+    is_v3 = str(settings.get("version") or "").strip().lower() in {"3", "v3", "snmpv3"}
+    single_get_patched = (
+        getattr(snmp_service._snmp_get_many_versioned, "__module__", "") == "services.snmp_service"
+        and (
+            (is_v3 and getattr(snmp_service._snmp_get_v3, "__module__", "") != "services.snmp_service")
+            or (not is_v3 and getattr(snmp_service._snmp_get, "__module__", "") != "services.snmp_service")
+        )
+    )
+
+    identity: dict[str, str] = {}
+    if not single_get_patched:
+        snmp_auth, snmp_version = _snmp_auth_from_settings(settings)
+        oids = [oid for _field, oid in fields]
+        try:
+            batch = await snmp_service._snmp_get_many_versioned(ip, snmp_auth, oids, port, snmp_version)
+            for field, oid in fields:
+                value = batch.get(oid) if isinstance(batch, Mapping) else None
+                if value is not None:
+                    identity[field] = str(value).strip()
+            return identity
+        except Exception as exc:
+            identity["_probe_error"] = type(exc).__name__
+            return identity
+
+    if is_v3:
         getter = lambda oid: snmp_service._snmp_get_v3(
             ip,
             str(settings.get("username") or ""),
             oid,
-            int(settings.get("port") or 161),
+            port,
             timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
             auth_password=str(settings.get("auth_password") or ""),
             auth_protocol=str(settings.get("auth_method") or ""),
@@ -211,12 +361,10 @@ async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]
             ip,
             str(settings.get("community") or ""),
             oid,
-            int(settings.get("port") or 161),
+            port,
             timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
         )
-    fields = tuple(IDENTITY_OIDS.items())
     values = await asyncio.gather(*(getter(oid) for _field, oid in fields), return_exceptions=True)
-    identity: dict[str, str] = {}
     probe_errors = [value for value in values if isinstance(value, BaseException)]
     if probe_errors:
         identity["_probe_error"] = type(probe_errors[0]).__name__
@@ -573,8 +721,36 @@ async def _identify_imported_device_core(
             "sys_object_id": observed.get("sys_object_id", ""),
             "sys_descr": observed.get("sys_descr", ""),
             "sys_name": observed.get("sys_name", ""),
+            "sys_contact": observed.get("sys_contact", ""),
+            "sys_location": observed.get("sys_location", ""),
         }
         rule = resolve_rule(conn, identity_probe)
+        best_score = int(((rule or {}).get("identity_match") or {}).get("score") or 0)
+        resolve_rule_patched = (
+            getattr(resolve_rule, "__module__", "") != "services.librenms_rule_service"
+            and getattr(_resolve_live_librenms_rule, "__module__", "") == "services.snmp_discovery_service"
+        )
+        if not resolve_rule_patched and identity_snmp_probe_plan(conn, identity_probe, minimum_score=best_score):
+            snmp_auth, snmp_version = _snmp_auth_from_settings(settings or {})
+            try:
+                async with semaphore:
+                    live_rule = await asyncio.wait_for(
+                        _resolve_live_librenms_rule(
+                            conn,
+                            ip=ip,
+                            community=snmp_auth,
+                            port=int((settings or {}).get("port") or 161),
+                            snmp_version=snmp_version,
+                            identity=identity_probe,
+                        ),
+                        timeout=LIVE_RULE_PROBE_BUDGET_SECONDS,
+                    )
+                if live_rule is not None:
+                    rule = live_rule
+            except asyncio.TimeoutError:
+                logger.debug("Live LibreNMS identity probe timed out after %.1fs for %s", LIVE_RULE_PROBE_BUDGET_SECONDS, ip)
+            except Exception as exc:
+                logger.debug("Live LibreNMS identity probe failed for %s (%s)", ip, type(exc).__name__)
         rule_conflicts = (rule or {}).get("identity_match", {}).get("conflicts") or []
         if rule_conflicts:
             return result(
@@ -603,6 +779,19 @@ async def _identify_imported_device_core(
             asset_platform=declared_platform,
             asset_model=declared_model,
         )
+        if rule and rule.get("vendor"):
+            rule_vendor = canonical_vendor(str(rule.get("vendor") or ""))
+            declared_canonical = canonical_vendor(declared_vendor) if declared_vendor else ""
+            if declared_canonical and rule_vendor and declared_canonical.casefold() != rule_vendor.casefold():
+                identity["status"] = "conflict"
+                identity["vendor"] = rule_vendor
+                identity["source"] = "librenms"
+            elif str(identity.get("status") or "") != "conflict":
+                identity["status"] = "identified"
+                identity["vendor"] = rule_vendor or str(identity.get("vendor") or "")
+                identity["platform"] = str(rule.get("platform") or identity.get("platform") or "")
+                identity["os_key"] = str(rule.get("os_key") or identity.get("os_key") or "")
+                identity["source"] = "librenms"
         identity_status = str(identity.get("status") or "unidentified")
         detected_vendor = str(identity.get("vendor") or "")
         if identity_status == "conflict":
@@ -646,6 +835,13 @@ async def _identify_imported_device_core(
 
     detected_platform = _canonical_detected_platform(detected_vendor, identity.get("platform") or declared_platform)
     declared_model = normalize_model_name(detected_vendor, declared_model)
+    observed_sysdescr_model = str(observed.get("sys_descr") or "").split("\r\n")[0].split("\n")[0].strip()[:256]
+    legacy_description = normalize_model_name(detected_vendor, observed_sysdescr_model).casefold()
+    declared_model_is_sysdescr = bool(
+        declared_model and legacy_description and declared_model.casefold() == legacy_description
+    )
+    if declared_model_is_sysdescr:
+        declared_model = ""
     chassis_model, model_source = "", ""
     if not declared_model:
         try:
@@ -665,6 +861,8 @@ async def _identify_imported_device_core(
     detected_model = normalize_model_name(detected_vendor, chassis_model or declared_model)
     if declared_model:
         model_source = "operator"
+    elif declared_model_is_sysdescr and not chassis_model:
+        model_source = "sysdescr_rejected"
 
     conn = get_db_connection()
     try:
@@ -689,7 +887,6 @@ async def _identify_imported_device_core(
             ).fetchone()
             current_asset_model = str((current_asset_row or {}).get("model") or "").strip()
         current_device_model = str((current_device_row or {}).get("model") or "").strip()
-        observed_sysdescr_model = str(observed.get("sys_descr") or "").split("\r\n")[0].split("\n")[0].strip()[:80]
         next_model = _select_import_model(
             declared_model=declared_model,
             current_asset_model=current_asset_model,
@@ -712,6 +909,37 @@ async def _identify_imported_device_core(
                 (next_vendor, next_platform, next_model, asset_id),
             )
 
+        observed_sysdescr_key = legacy_description
+        stale_model_is_sysdescr = declared_model_is_sysdescr or any(
+            candidate
+            and observed_sysdescr_key
+            and normalize_model_name(detected_vendor, candidate).casefold() == observed_sysdescr_key
+            for candidate in (current_asset_model, current_device_model)
+        )
+        selected_model_source = (
+            model_source if next_model and next_model == detected_model
+            else "existing" if next_model
+            else "sysdescr_rejected" if stale_model_is_sysdescr
+            else "unknown"
+        )
+        identity_reason = str(identity.get("reason") or "")
+        if selected_model_source == "sysdescr_rejected":
+            identity_reason = (identity_reason + "; " if identity_reason else "") + "sysDescr is retained as evidence, not hardware model"
+        _persist_import_identity_discovery(
+            conn,
+            device_id=device_id,
+            vendor=next_vendor,
+            platform=next_platform,
+            model=next_model,
+            software_version=next_version,
+            sys_object_id=str(observed.get("sys_object_id") or "")[:256],
+            sys_descr=str(observed.get("sys_descr") or "")[:2048],
+            sys_name=str(observed.get("sys_name") or "")[:256],
+            identity_source=str(identity.get("source") or ""),
+            identity_reason=identity_reason,
+            model_source=selected_model_source,
+        )
+
         conn.commit()
         platform_binding = {}
         if auto_bind_platform:
@@ -732,7 +960,7 @@ async def _identify_imported_device_core(
             detected_platform=detected_platform,
             detected_model=detected_model,
             synced_model=next_model,
-            model_source=(model_source if next_model == detected_model else "") or ("existing" if next_model else ""),
+            model_source=selected_model_source,
             identity_source=str(identity.get("source") or ""),
             **platform_binding,
         )

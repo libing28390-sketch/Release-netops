@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
+from fastapi import HTTPException
 
 from core.crypto import encrypt_credential
+from services.pam_access_endpoints import normalize_target_host
 
 
 def _as_dict(profile):
@@ -17,7 +19,7 @@ def _as_dict(profile):
 def replace_asset_web_profiles(conn, asset_id: str, profiles: Iterable) -> list[dict]:
     """Replace an asset's Web entries inside the caller's transaction."""
     existing_rows = conn.execute(
-        """SELECT id, profile_name, scheme, port, path, enabled, credential_mode,
+        """SELECT id, profile_name, scheme, target_host, port, path, enabled, credential_mode,
                   normal_username, normal_password, admin_username, admin_password,
                   credential_id, admin_credential_id
            FROM asset_web_access_profiles WHERE asset_id = ?""",
@@ -25,7 +27,7 @@ def replace_asset_web_profiles(conn, asset_id: str, profiles: Iterable) -> list[
     ).fetchall()
     existing_secrets = {str(row["id"]): dict(row) for row in existing_rows}
     normalized: list[dict] = []
-    seen: set[tuple[str, int, str]] = set()
+    seen: set[tuple[str, str, int, str]] = set()
     for profile in profiles or []:
         item = _as_dict(profile)
         scheme = str(item.get("scheme") or "https").lower()
@@ -37,9 +39,13 @@ def replace_asset_web_profiles(conn, asset_id: str, profiles: Iterable) -> list[
         path = str(item.get("path") or "/")
         if not path.startswith("/") or path.startswith("//") or any(ord(char) < 0x20 for char in path):
             raise ValueError("Web path must be a relative path")
-        key = (scheme, port, path)
+        try:
+            target_host = normalize_target_host(item.get("target_host"), allow_empty=True)
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from exc
+        key = (scheme, target_host.rstrip(".").lower(), port, path)
         if key in seen:
-            raise ValueError(f"Duplicate Web profile: {scheme}://:{port}{path}")
+            raise ValueError(f"Duplicate Web profile: {scheme}://{target_host or '(asset host)'}:{port}{path}")
         seen.add(key)
         profile_id = str(item.get("id") or f"web-profile-{uuid.uuid4().hex[:12]}")
         credential_mode = str(item.get("credential_mode") or "inherit_asset").lower()
@@ -55,6 +61,7 @@ def replace_asset_web_profiles(conn, asset_id: str, profiles: Iterable) -> list[
             "asset_id": asset_id,
             "profile_name": str(item.get("profile_name") or "Web management")[:100],
             "scheme": scheme,
+            "target_host": target_host,
             "port": port,
             "path": path,
             "enabled": 1 if item.get("enabled", True) else 0,
@@ -76,7 +83,7 @@ def replace_asset_web_profiles(conn, asset_id: str, profiles: Iterable) -> list[
         })
 
     comparable_fields = (
-        "profile_name", "scheme", "port", "path", "enabled", "credential_mode",
+        "profile_name", "scheme", "target_host", "port", "path", "enabled", "credential_mode",
         "normal_username", "normal_password", "admin_username", "admin_password",
         "credential_id", "admin_credential_id",
     )
@@ -103,15 +110,15 @@ def replace_asset_web_profiles(conn, asset_id: str, profiles: Iterable) -> list[
         conn.execute(
             """
             INSERT INTO asset_web_access_profiles
-                (id, asset_id, profile_name, scheme, port, path, enabled,
+                (id, asset_id, profile_name, scheme, target_host, port, path, enabled,
                  credential_mode, normal_username, normal_password,
                  admin_username, admin_password, credential_id, admin_credential_id,
                  created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 item["id"], item["asset_id"], item["profile_name"], item["scheme"],
-                item["port"], item["path"], item["enabled"], item["credential_mode"],
+                item["target_host"], item["port"], item["path"], item["enabled"], item["credential_mode"],
                 item["normal_username"], item["normal_password"],
                 item["admin_username"], item["admin_password"],
                 item["credential_id"], item["admin_credential_id"], _now(), _now(),

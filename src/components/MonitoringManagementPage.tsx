@@ -67,6 +67,14 @@ type CollectorProbeState =
   | 'UNKNOWN'
   | 'DISABLED';
 
+interface CollectorHardwarePollerSummary {
+  state?: string;
+  last_completed_at?: string | null;
+  last_successful?: number;
+  last_failed?: number;
+  queue?: { pending?: number; running?: number; failed?: number; completed?: number };
+}
+
 interface CollectorProbe {
   state?: CollectorProbeState;
   checked_at?: string | null;
@@ -76,6 +84,19 @@ interface CollectorProbe {
   waiting_count?: number | null;
   last_scrape_at?: string | null;
   error_code?: string | null;
+  hardware_poller?: CollectorHardwarePollerSummary | null;
+}
+
+interface CollectorConfigVersionRow {
+  id: string;
+  collector_id: string;
+  config_version: number;
+  status: string;
+  checksum?: string;
+  created_at?: string | null;
+  applied_at?: string | null;
+  rolled_back_at?: string | null;
+  manifest?: { assignment_count?: number; server_target_count?: number };
 }
 
 interface CollectorRow {
@@ -355,10 +376,8 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
   const [scopeOptions, setScopeOptions] = useState<ScopeOptions>({ sites: [], roles: [], categories: [], platforms: [] });
   const [health, setHealth] = useState<HealthPayload>({});
   const [selectedModule, setSelectedModule] = useState('');
-  const [selectedCollector, setSelectedCollector] = useState('');
   const [moduleForm, setModuleForm] = useState({ module_key: '', display_name: '', vendor: 'generic', cli_platform: 'generic', metric_group: 'interface', walk_fingerprint: '' });
   const [variantForm, setVariantForm] = useState({ variant_key: '', display_name: '', max_repetitions: '25', request_timeout_ms: '45000', scrape_timeout_ms: '45000', oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' });
-  const [collectorForm, setCollectorForm] = useState({ name: '', code: '', site_id: '', collector_type: 'LOCAL' });
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [planEditorOpen, setPlanEditorOpen] = useState(false);
   const [planModuleEntries, setPlanModuleEntries] = useState<PlanModuleEntry[]>([]);
@@ -374,8 +393,9 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       const detail = typeof payload?.detail === 'string' ? payload.detail : JSON.stringify(payload?.detail || payload || response.statusText);
-      const error = new Error(detail) as Error & { status?: number };
+      const error = new Error(detail) as Error & { status?: number; detail?: unknown };
       error.status = response.status;
+      error.detail = payload?.detail;
       throw error;
     }
     return payload;
@@ -467,7 +487,13 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
       await load();
       return { ok: true, payload: payload && typeof payload === 'object' ? payload as Record<string, unknown> : {} };
     } catch (reason) {
-      return { ok: false, error: reason instanceof Error ? reason.message : String(reason) };
+      const err = reason as Error & { status?: number; detail?: unknown };
+      return {
+        ok: false,
+        error: reason instanceof Error ? reason.message : String(reason),
+        status: err?.status,
+        detail: err?.detail,
+      };
     }
   }, [load, request]);
 
@@ -490,11 +516,6 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
       status: 'DRAFT',
       enabled: true,
     })) setVariantForm({ variant_key: '', display_name: '', max_repetitions: '25', request_timeout_ms: '45000', scrape_timeout_ms: '45000', oid_config: '{\n  "walk": [],\n  "get": [],\n  "metrics": []\n}' });
-  };
-
-  const createCollector = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (await runAction('/api/monitoring/collectors', 'POST', collectorForm)) setCollectorForm({ name: '', code: '', site_id: '', collector_type: 'LOCAL' });
   };
 
   const resetPlanForm = () => {
@@ -649,7 +670,6 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
         : (zh ? '区分设备健康与采集链路健康' : 'Separate device health from collection health');
 
   const selectedModuleRow = modules.find(item => item.id === selectedModule) || modules[0];
-  const selectedCollectorRow = collectors.find(item => item.id === selectedCollector) || collectors[0];
   const moduleVariants = useMemo(() => variants.filter(item => !selectedModuleRow || item.module_id === selectedModuleRow.id), [selectedModuleRow, variants]);
   const planVariantOptions = (moduleKey: string) => {
     if (!moduleKey) return [];
@@ -893,7 +913,7 @@ type MonitoringAction = (path: string, method?: string, body?: unknown) => Promi
 
 type CollectorRequestResult =
   | { ok: true; payload: Record<string, unknown> }
-  | { ok: false; error: string };
+  | { ok: false; error: string; status?: number; detail?: unknown };
 
 type CollectorRequest = (path: string, method?: string, body?: unknown) => Promise<CollectorRequestResult>;
 
@@ -913,7 +933,7 @@ interface StorageProtectionSettings {
   request_id?: string | null;
 }
 
-type CollectorOperationKind = 'compile' | 'publish';
+type CollectorOperationKind = 'compile' | 'publish' | 'rollback' | 'validate' | 'test';
 
 type CollectorNotice = { tone: 'loading' | 'success' | 'warning' | 'error'; message: string };
 
@@ -1163,7 +1183,7 @@ const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
 </div>;
 };
 
-const COLLECTOR_FORM_DEFAULT = { name: '', code: '', site_id: '', collector_type: 'LOCAL', management_address: '', remote_write_endpoint: '', max_concurrency: '8', enabled: true };
+const COLLECTOR_FORM_DEFAULT = { name: '', code: '', site_id: '', collector_type: 'LOCAL', management_address: '', remote_write_endpoint: '', enabled: true };
 
 const CollectorNoticeView: React.FC<{ notice: CollectorNotice; zh: boolean; onDismiss?: () => void }> = ({ notice, zh, onDismiss }) => {
   const toneClass = {
@@ -1323,6 +1343,28 @@ const StorageProtectionSettingsCard: React.FC<{ zh: boolean; apiRequest: Monitor
         ? `${zh ? '同步失败' : 'Sync failed'}${settings?.env_sync_error_code ? ` (${settings.env_sync_error_code})` : ''}`
         : (zh ? '同步未就绪' : 'Sync unavailable');
 
+  const collapsedForUnconfiguredHost = !loadingSettings && !loadError && !restartFailed && (!settings?.managed || !settings?.env_sync_ready);
+  if (collapsedForUnconfiguredHost) {
+    const collapsedLabel = !settings?.managed
+      ? (zh ? '当前部署未启用' : 'Not managed here')
+      : (zh ? '主机同步未安装' : 'Host sync not installed');
+    return <details className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 shadow-sm">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-xs text-slate-600 marker:hidden">
+        <span className="flex items-center gap-2">
+          <Database size={15} className="shrink-0 text-slate-500" />
+          <strong className="font-semibold text-slate-800">{zh ? 'VictoriaMetrics 磁盘保护' : 'VictoriaMetrics disk protection'}</strong>
+          <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">{collapsedLabel}</span>
+        </span>
+        <span className="text-[11px] text-slate-500">{zh ? '默认阈值：' : 'Threshold: '}<strong className="font-semibold text-slate-700">{formatGiB(settings?.active_min_free_disk_space_bytes ?? settings?.min_free_disk_space_bytes)}</strong></span>
+      </summary>
+      <p className="mt-2 border-t border-slate-200/80 pt-2 text-[11px] leading-5 text-slate-500">
+        {!settings?.managed
+          ? (zh ? '当前环境未挂载 VictoriaMetrics 运行时配置目录，页面在线调整仅在 Docker 主机部署模式下可用。' : 'VictoriaMetrics runtime configuration directory is not mounted in this environment; in-UI threshold changes are available on Docker hosts.')
+          : (zh ? '当前主机尚未安装 .env 同步服务，请先在 Docker 宿主机运行 install_vm_storage_env_sync.sh 后再通过页面调整磁盘保护阈值。' : 'Host .env synchronization is not installed yet. Run install_vm_storage_env_sync.sh on the Docker host to enable in-UI threshold updates.')}
+      </p>
+    </details>;
+  }
+
   return <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
@@ -1373,16 +1415,19 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [detail, setDetail] = useState<CollectorRow | null>(null);
   const [operationsCollector, setOperationsCollector] = useState<CollectorRow | null>(null);
+  const [configVersions, setConfigVersions] = useState<CollectorConfigVersionRow[]>([]);
+  const [configsLoading, setConfigsLoading] = useState(false);
   const [pageNotice, setPageNotice] = useState<CollectorNotice | null>(null);
   const [editorNotice, setEditorNotice] = useState<CollectorNotice | null>(null);
   const [operationNotice, setOperationNotice] = useState<CollectorNotice | null>(null);
   const [pendingOperation, setPendingOperation] = useState<CollectorOperationKind | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [remoteWriteRedacted, setRemoteWriteRedacted] = useState(false);
   const [form, setForm] = useState({ ...COLLECTOR_FORM_DEFAULT });
   const formIsLocal = form.collector_type.trim().toUpperCase() === 'LOCAL';
-  const showSiteIdField = Boolean(form.site_id.trim());
-  const showManagementAddressField = Boolean(form.management_address.trim());
-  const showRemoteWriteField = Boolean(form.remote_write_endpoint.trim());
+  const showSiteIdField = !formIsLocal || editingId !== 'collector-local';
+  const showManagementAddressField = !formIsLocal;
+  const showRemoteWriteField = !formIsLocal;
   const detailSummary = detail ? summarizeCollector(detail, zh) : null;
   useEscapeClose(editorOpen, () => setEditorOpen(false));
   useEscapeClose(Boolean(detail), () => setDetail(null));
@@ -1391,7 +1436,7 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
   const visibleCollectors = collectors.filter(collector => { const matchesSearch = !query || [collector.name, collector.code, collector.site_id, collector.collector_type, collector.status, collector.collection_probe?.state].some(value => String(value || '').toLowerCase().includes(query)); const matchesStatus = statusFilter === 'all' || (statusFilter === 'enabled' ? enabled(collector.enabled) : !enabled(collector.enabled)); return matchesSearch && matchesStatus; });
   const totalPages = Math.max(1, Math.ceil(visibleCollectors.length / pageSize));
   const pagedCollectors = visibleCollectors.slice((page - 1) * pageSize, page * pageSize);
-  const collectorExportData = buildMonitoringCollectorExportData(visibleCollectors, zh, displayCollectorType, displayStatus);
+  const collectorExportData = buildMonitoringCollectorExportData(visibleCollectors, zh, displayCollectorType, displayStatus, summarizeCollector);
   useEffect(() => { setPage(1); }, [pageSize, search, statusFilter]);
   useEffect(() => { setPage(current => Math.min(current, totalPages)); }, [totalPages]);
   useEffect(() => {
@@ -1404,16 +1449,75 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
     const latest = collectors.find(collector => collector.id === detail.id);
     if (latest) setDetail(latest);
   }, [collectors, detail?.id]);
-  const openCreate = () => { setEditingId(null); setEditorNotice(null); setForm({ ...COLLECTOR_FORM_DEFAULT }); setEditorOpen(true); };
-  const openEdit = (collector: CollectorRow) => { setEditingId(collector.id); setEditorNotice(null); setForm({ ...COLLECTOR_FORM_DEFAULT, name: collector.name || '', code: collector.code || '', site_id: collector.site_id || '', collector_type: collector.collector_type || 'LOCAL', management_address: collector.management_address || '', remote_write_endpoint: collector.remote_write_endpoint === '[REDACTED]' ? '' : collector.remote_write_endpoint || '', max_concurrency: String(collector.max_concurrency ?? 8), enabled: enabled(collector.enabled) }); setEditorOpen(true); };
-  const openOperations = (collector: CollectorRow) => { setOperationNotice(null); setOperationsCollector(collector); };
+  const loadCollectorConfigs = useCallback(async (collectorId: string) => {
+    setConfigsLoading(true);
+    try {
+      const payload = await apiRequest(`/api/monitoring/collectors/${encodeURIComponent(collectorId)}/configs`) as { items?: CollectorConfigVersionRow[] };
+      setConfigVersions(Array.isArray(payload?.items) ? payload.items : []);
+    } catch {
+      setConfigVersions([]);
+    } finally {
+      setConfigsLoading(false);
+    }
+  }, [apiRequest]);
+  useEffect(() => {
+    if (!operationsCollector?.id) {
+      setConfigVersions([]);
+      return;
+    }
+    void loadCollectorConfigs(operationsCollector.id);
+  }, [loadCollectorConfigs, operationsCollector?.id]);
+  const openCreate = () => {
+    setEditingId(null);
+    setRemoteWriteRedacted(false);
+    setEditorNotice(null);
+    setForm({ ...COLLECTOR_FORM_DEFAULT });
+    setEditorOpen(true);
+  };
+  const openEdit = (collector: CollectorRow) => {
+    const isRedacted = collector.remote_write_endpoint === '[REDACTED]';
+    setEditingId(collector.id);
+    setRemoteWriteRedacted(isRedacted);
+    setEditorNotice(null);
+    setForm({
+      ...COLLECTOR_FORM_DEFAULT,
+      name: collector.name || '',
+      code: collector.code || '',
+      site_id: collector.site_id || '',
+      collector_type: collector.collector_type || 'LOCAL',
+      management_address: collector.management_address || '',
+      remote_write_endpoint: isRedacted ? '' : collector.remote_write_endpoint || '',
+      enabled: enabled(collector.enabled),
+    });
+    setEditorOpen(true);
+  };
+  const openOperations = (collector: CollectorRow) => {
+    setOperationNotice(null);
+    setOperationsCollector(collector);
+  };
   const saveCollector = async (event: React.FormEvent) => {
     event.preventDefault();
     const path = editingId ? `/api/monitoring/collectors/${editingId}` : '/api/monitoring/collectors';
-    const body = { ...form, max_concurrency: Number(form.max_concurrency) || 8 };
-    if (editingId) {
-      delete (body as Partial<typeof body>).code;
-      if (!form.remote_write_endpoint.trim()) delete (body as Partial<typeof body>).remote_write_endpoint;
+    const body: Record<string, unknown> = {
+      name: form.name,
+      collector_type: form.collector_type,
+      enabled: form.enabled,
+    };
+    if (!editingId) {
+      body.code = form.code;
+    }
+    if (showSiteIdField) {
+      body.site_id = form.site_id;
+    }
+    if (showManagementAddressField) {
+      body.management_address = form.management_address;
+    }
+    if (showRemoteWriteField) {
+      if (form.remote_write_endpoint.trim()) {
+        body.remote_write_endpoint = form.remote_write_endpoint.trim();
+      } else if (!editingId) {
+        body.remote_write_endpoint = '';
+      }
     }
     const result = await runCollectorRequest(path, editingId ? 'PATCH' : 'POST', body);
     if ('payload' in result) {
@@ -1441,24 +1545,61 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
       setPageNotice({ tone: 'error', message: zh ? `删除失败：${result.error}` : `Delete failed: ${result.error}` });
     }
   };
+  const formatReloadWarning = (reloadStatus: Record<string, unknown>, version: string, writtenOnly: boolean) => {
+    const failedComponents = [
+      reloadStatus.snmp_exporter === false ? 'SNMP Exporter' : null,
+      reloadStatus.vmagent === false ? 'vmagent' : null,
+    ].filter(Boolean);
+    const compText = failedComponents.length ? failedComponents.join(' / ') : (zh ? '本地采集组件' : 'local collector services');
+    if (writtenOnly) {
+      return zh
+        ? `配置制品 ${version || ''} 已写入磁盘，但 ${compText} 热重载待重试（运行状态保持待重载）。`
+        : `Artifact ${version || ''} was written to disk, but ${compText} reload is pending retry.`;
+    }
+    return zh
+      ? `配置 ${version || ''} 已切换，但 ${compText} 重载失败；请检查运行状态。`
+      : `Config ${version || ''} switched, but ${compText} reload failed; check runtime status.`;
+  };
   const runCollectorOperation = async (kind: CollectorOperationKind) => {
     if (!operationsCollector || pendingOperation) return;
-    const prompts: Record<'compile' | 'publish', string> = {
+    const prompts: Partial<Record<CollectorOperationKind, string>> = {
       compile: zh ? '编译会生成新的配置版本并更新采集分配记录。继续吗？' : 'Compile creates a new config version and updates collection assignments. Continue?',
       publish: zh ? '发布会切换当前监控运行配置。确认继续发布？' : 'Publishing switches the active monitoring runtime configuration. Continue?',
+      rollback: zh ? '回滚会恢复上一个已验证的配置版本并触发本地重载。确认继续？' : 'Rollback restores the previous validated config version and reloads local services. Continue?',
     };
-    if (!window.confirm(prompts[kind])) return;
+    const confirmPrompt = prompts[kind];
+    if (confirmPrompt && !window.confirm(confirmPrompt)) return;
     const actionLabels: Record<CollectorOperationKind, string> = {
       compile: zh ? '配置编译' : 'Config compile',
       publish: zh ? '配置发布' : 'Config publish',
+      rollback: zh ? '配置回滚' : 'Config rollback',
+      validate: zh ? '配置校验' : 'Config validation',
+      test: zh ? '连通性探测' : 'Connectivity test',
     };
     const endpoints: Record<CollectorOperationKind, string> = {
-      compile: 'compile', publish: 'publish',
+      compile: 'compile',
+      publish: 'publish',
+      rollback: 'rollback',
+      validate: 'validate',
+      test: 'test',
     };
     setPendingOperation(kind);
     setOperationNotice({ tone: 'loading', message: zh ? `${actionLabels[kind]}中…` : `${actionLabels[kind]} in progress…` });
     const result = await runCollectorRequest(`/api/monitoring/collectors/${operationsCollector.id}/${endpoints[kind]}`);
     if ('error' in result) {
+      const detailObj = result.detail && typeof result.detail === 'object' ? result.detail as Record<string, unknown> : null;
+      const reloadStatus = detailObj?.reload_status && typeof detailObj.reload_status === 'object'
+        ? detailObj.reload_status as Record<string, unknown>
+        : null;
+      if (kind === 'publish' && detailObj?.artifact_written === true && reloadStatus) {
+        const verText = detailObj.config_version ? `v${String(detailObj.config_version)}` : '';
+        const warningMessage = formatReloadWarning(reloadStatus, verText, true);
+        setOperationNotice({ tone: 'warning', message: warningMessage });
+        setPageNotice({ tone: 'warning', message: warningMessage });
+        void loadCollectorConfigs(operationsCollector.id);
+        setPendingOperation(null);
+        return;
+      }
       const message = zh ? `${actionLabels[kind]}失败：${result.error}` : `${actionLabels[kind]} failed: ${result.error}`;
       setOperationNotice({ tone: 'error', message });
       setPageNotice({ tone: 'error', message });
@@ -1469,20 +1610,48 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
     const status = String(payload.status || '').toUpperCase();
     const version = payload.config_version ? `v${String(payload.config_version)}` : '';
     const count = typeof payload.assignment_count === 'number' ? payload.assignment_count : null;
+    const reloadStatus = payload.reload_status && typeof payload.reload_status === 'object'
+      ? payload.reload_status as Record<string, unknown>
+      : { snmp_exporter: payload.snmp_exporter_reload, vmagent: payload.vmagent_reload };
     let tone: CollectorNotice['tone'] = 'success';
     let message = '';
     if (kind === 'compile') {
       message = status === 'UNCHANGED'
         ? (zh ? `配置未变化，继续使用 ${version || '现有版本'}，${count ?? 0} 个采集分配。` : `Config unchanged; keeping ${version || 'the current version'} with ${count ?? 0} assignments.`)
         : (zh ? `配置已编译：${version || '版本号未知'}，${count ?? 0} 个采集分配。` : `Config compiled: ${version || 'version unknown'}, ${count ?? 0} assignments.`);
-    } else {
-      const reload = payload.snmp_exporter_reload;
-      if (reload === false) {
+      void loadCollectorConfigs(operationsCollector.id);
+    } else if (kind === 'publish') {
+      if (reloadStatus.snmp_exporter === false || reloadStatus.vmagent === false) {
         tone = 'warning';
-        message = zh ? `配置 ${version || ''} 已返回“已应用”，但 SNMP Exporter 重载失败；请检查运行配置。` : `Config ${version || ''} was marked applied, but the SNMP Exporter reload failed. Check the runtime config.`;
+        message = formatReloadWarning(reloadStatus, version, false);
       } else {
         message = zh ? `配置发布完成：${version || '版本号未知'}，状态 ${status || '未知'}。` : `Config publish completed: ${version || 'version unknown'}, status ${status || 'unknown'}.`;
       }
+      void loadCollectorConfigs(operationsCollector.id);
+    } else if (kind === 'rollback') {
+      if (reloadStatus.snmp_exporter === false || reloadStatus.vmagent === false) {
+        tone = 'warning';
+        message = formatReloadWarning(reloadStatus, version, false);
+      } else {
+        message = zh ? `已回滚到 ${version || '上一版本'}。` : `Rolled back to ${version || 'previous version'}.`;
+      }
+      void loadCollectorConfigs(operationsCollector.id);
+    } else if (kind === 'validate') {
+      const valid = Boolean(payload.valid);
+      const errs = Array.isArray(payload.errors) ? payload.errors.map(String) : [];
+      tone = valid ? 'success' : 'error';
+      message = valid
+        ? (zh ? `配置 ${version || ''} 校验通过。` : `Config ${version || ''} validation passed.`)
+        : (zh ? `配置 ${version || ''} 校验失败：${errs.join(', ') || '未知错误'}` : `Config ${version || ''} validation failed: ${errs.join(', ') || 'unknown error'}`);
+    } else {
+      const runtimeStatus = String(payload.runtime_status || status || 'UNKNOWN').toUpperCase();
+      const components = payload.runtime_components && typeof payload.runtime_components === 'object'
+        ? Object.entries(payload.runtime_components as Record<string, unknown>).map(([k, v]) => `${k}=${String(v)}`).join(', ')
+        : '';
+      tone = status === 'PASS' ? 'success' : status === 'FAILED' ? 'error' : 'warning';
+      message = zh
+        ? `探测结果：${displayStatus(runtimeStatus, true)}${components ? `（${components}）` : ''}`
+        : `Probe result: ${runtimeStatus}${components ? ` (${components})` : ''}`;
     }
     setOperationNotice({ tone, message });
     setPageNotice({ tone, message });
@@ -1534,7 +1703,7 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
       {!loading && !errorMessage && collectors.length === 0 && <EmptyState zh={zh} label={zh ? '还没有采集器，点击“新建”。' : 'No collectors yet. Create one to get started.'} />}
       {!loading && collectors.length > 0 && visibleCollectors.length === 0 && <EmptyState zh={zh} label={zh ? '没有匹配当前筛选条件的采集器。' : 'No collectors match the current filters.'} />}
       {!loading && pagedCollectors.map(collector => {
-        const row = buildMonitoringCollectorExportData([collector], zh, displayCollectorType, displayStatus).rows[0];
+        const row = buildMonitoringCollectorExportData([collector], zh, displayCollectorType, displayStatus, summarizeCollector).rows[0];
         const summary = summarizeCollector(collector, zh);
         return <div key={collector.id} className="grid min-w-[1100px] grid-cols-[1.2fr_1.1fr_0.7fr_1.6fr_0.55fr_1fr] items-center gap-3 border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-blue-50/50">
           {row.map((value, index) => <div key={index} className={index === 3 ? 'min-w-0 text-xs text-slate-600' : 'truncate text-xs text-slate-600'} title={index === 3 ? [summary.label, summary.detail].filter(Boolean).join(' · ') : String(value)}>{index === 3 ? <div className="flex min-w-0 items-center gap-2"><span className={`inline-flex shrink-0 rounded-full border px-2 py-1 text-[10px] font-semibold ${summary.tone}`}>{summary.label}</span>{summary.detail && <span className="truncate text-[11px] text-slate-500">{summary.detail}</span>}</div> : String(value)}</div>)}
@@ -1550,7 +1719,7 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">{editingId ? (zh ? "编辑采集器" : "Edit collector") : (zh ? "新建采集器" : "New collector")}</h2>
-              <p className="mt-1 text-xs text-slate-500">{formIsLocal ? (zh ? "使用当前控制节点的本地采集服务。" : "Uses the local collector services on this control node.") : (zh ? "远程采集器目前只登记信息，安装与心跳尚未接入。" : "Remote collectors are registry records; installation and heartbeat are not connected.")}</p>
+              <p className="mt-1 text-xs text-slate-500">{formIsLocal ? (zh ? "使用当前控制节点的本地采集服务。" : "Uses the local collector services on this control node.") : (zh ? "远程/边缘采集器目前仅登记信息，安装与心跳尚未接入。" : "Remote/edge collectors are registry records; installation and heartbeat are not connected.")}</p>
             </div>
             <button type="button" onClick={() => setEditorOpen(false)} aria-label={zh ? "关闭" : "Close"} className="rounded-md p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
           </div>
@@ -1566,10 +1735,9 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
                   <option value="EDGE">{zh ? "边缘" : "Edge"}</option>
                 </select>
               </label>
-              <Input label={zh ? "最大并发数" : "Max concurrency"} value={form.max_concurrency} onChange={value => setForm({ ...form, max_concurrency: value })} />
-              {showSiteIdField && <Input label={zh ? "站点 ID" : "Site ID"} value={form.site_id} onChange={value => setForm({ ...form, site_id: value })} />}
-              {showManagementAddressField && <Input label={zh ? "管理地址" : "Management address"} value={form.management_address} onChange={value => setForm({ ...form, management_address: value })} />}
-              {showRemoteWriteField && <Input label={zh ? "远程写入地址" : "Remote write endpoint"} value={form.remote_write_endpoint} onChange={value => setForm({ ...form, remote_write_endpoint: value })} placeholder={editingId ? (zh ? "留空保持已保存地址" : "Leave blank to keep the saved endpoint") : "https://"} />}
+              {showSiteIdField && <Input label={zh ? "站点 ID" : "Site ID"} value={form.site_id} onChange={value => setForm({ ...form, site_id: value })} placeholder={zh ? "可选，留空表示未绑定站点" : "Optional site identifier"} />}
+              {showManagementAddressField && <Input label={zh ? "管理地址" : "Management address"} value={form.management_address} onChange={value => setForm({ ...form, management_address: value })} placeholder={zh ? "例如 10.0.0.10" : "e.g. 10.0.0.10"} />}
+              {showRemoteWriteField && <Input label={zh ? "远程写入地址" : "Remote write endpoint"} value={form.remote_write_endpoint} onChange={value => setForm({ ...form, remote_write_endpoint: value })} placeholder={remoteWriteRedacted ? (zh ? "已配置，留空保持不变" : "Configured; leave blank to keep") : (editingId ? (zh ? "已配置，留空保持不变" : "Leave blank to keep the saved endpoint") : "https://")} />}
             </div>
             <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
               <input type="checkbox" checked={form.enabled} onChange={event => setForm({ ...form, enabled: event.target.checked })} className="h-4 w-4 accent-blue-600" />
@@ -1607,6 +1775,12 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
               {detail.last_config_applied_at && <DetailItem label={zh ? "最近生效" : "Last applied"} value={formatPlanDate(detail.last_config_applied_at, zh)} />}
               {detail.collection_probe?.last_scrape_at && <DetailItem label={zh ? "最近采集" : "Last scrape"} value={formatPlanDate(detail.collection_probe.last_scrape_at, zh)} />}
               {detail.collection_probe?.error_code && <DetailItem label={zh ? "错误代码" : "Error code"} value={safeCollectorErrorCode(detail.collection_probe.error_code)} />}
+              {detail.collection_probe?.hardware_poller && (
+                <DetailItem
+                  label={zh ? "硬件轮询器" : "Hardware poller"}
+                  value={`${displayStatus(detail.collection_probe.hardware_poller.state, zh)} · ${detail.collection_probe.hardware_poller.last_successful ?? 0} OK / ${detail.collection_probe.hardware_poller.last_failed ?? 0} ${zh ? "失败" : "failed"}`}
+                />
+              )}
             </div>
             <p className="text-[11px] leading-5 text-slate-500">{zh ? "采集正常表示 vmagent 已成功抓取目标，不代表时序数据已写入 VictoriaMetrics。" : "Healthy means vmagent scraped its targets; it does not confirm data has been stored in VictoriaMetrics."}</p>
           </div>
@@ -1616,7 +1790,7 @@ const CollectorManagementSection: React.FC<CollectorManagementSectionProps> = ({
         </div>
       </div>
     )}
-    {operationsCollector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4"><button type="button" aria-label={zh ? '关闭运维操作' : 'Close collector operations'} onClick={() => { if (!pendingOperation) setOperationsCollector(null); }} className="absolute inset-0 cursor-default" /><div role="dialog" aria-modal="true" aria-labelledby="collector-operations-title" className="relative z-10 flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl"><div className="flex items-start justify-between border-b border-slate-200 px-6 py-4"><div><h2 id="collector-operations-title" className="text-base font-semibold text-slate-900">{zh ? '采集器运维操作' : 'Collector operations'}</h2><p className="mt-1 text-xs text-slate-500">{operationsCollector.name} · <span className="font-mono">{operationsCollector.code}</span></p></div><button type="button" disabled={Boolean(pendingOperation)} onClick={() => setOperationsCollector(null)} aria-label={zh ? '关闭' : 'Close'} className="rounded-md p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-40"><X size={18} /></button></div><div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6"><p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-5 text-slate-600">{operationsCollector.collector_type?.toUpperCase() === 'LOCAL' ? (zh ? '采集状态由页面自动探测。编译会检查分配并生成配置版本；发布会切换当前运行配置。' : 'Collection state is probed automatically. Compile validates assignments and creates a config version; publish switches the active runtime config.') : (zh ? '远程/边缘采集器目前仅登记平台记录，尚未接入自动安装或心跳；状态可能显示未知。' : 'Remote/edge collectors are currently registry records only; automated installation and heartbeat are not connected, so status may remain unknown.')}</p>{operationNotice && <CollectorNoticeView notice={operationNotice} zh={zh} />}<div className="grid gap-2 sm:grid-cols-2"><button type="button" disabled={Boolean(pendingOperation)} onClick={() => void runCollectorOperation('compile')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-blue-300 hover:bg-blue-50/40 disabled:cursor-wait disabled:opacity-60"><CloudCog size={17} className="shrink-0 text-blue-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '编译配置' : 'Compile config'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '校验分配并生成新版本' : 'Validate assignments and create a version'}</small></span></button><button type="button" disabled={Boolean(pendingOperation)} onClick={() => void runCollectorOperation('publish')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-blue-300 hover:bg-blue-50/40 disabled:cursor-wait disabled:opacity-60"><CheckCircle2 size={17} className="shrink-0 text-blue-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '发布配置' : 'Publish config'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '应用最新版本，执行前再次确认' : 'Apply the latest version after confirmation'}</small></span></button></div></div><div className="flex justify-end border-t border-slate-200 px-6 py-4"><button type="button" disabled={Boolean(pendingOperation)} onClick={() => setOperationsCollector(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40">{zh ? '关闭' : 'Close'}</button></div></div></div>}
+    {operationsCollector && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4"><button type="button" aria-label={zh ? '关闭运维操作' : 'Close collector operations'} onClick={() => { if (!pendingOperation) setOperationsCollector(null); }} className="absolute inset-0 cursor-default" /><div role="dialog" aria-modal="true" aria-labelledby="collector-operations-title" className="relative z-10 flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl"><div className="flex items-start justify-between border-b border-slate-200 px-6 py-4"><div><h2 id="collector-operations-title" className="text-base font-semibold text-slate-900">{zh ? '采集器运维操作' : 'Collector operations'}</h2><p className="mt-1 text-xs text-slate-500">{operationsCollector.name} · <span className="font-mono">{operationsCollector.code}</span></p></div><button type="button" disabled={Boolean(pendingOperation)} onClick={() => setOperationsCollector(null)} aria-label={zh ? '关闭' : 'Close'} className="rounded-md p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-40"><X size={18} /></button></div><div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6"><p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-5 text-slate-600">{operationsCollector.collector_type?.toUpperCase() === 'LOCAL' ? (zh ? '采集状态由页面自动探测。编译会检查分配并生成配置版本；发布会切换当前运行配置并热重载本地组件。' : 'Collection state is probed automatically. Compile validates assignments and creates a config version; publish switches active runtime config and reloads local services.') : (zh ? '远程/边缘采集器配置写入独立隔离目录，不会覆盖本地运行态；安装与心跳接入后可拉取对应版本制品。' : 'Remote/edge collector artifacts are isolated in dedicated directories without touching local runtime; external agents can pull versioned artifacts once connected.')}</p>{operationNotice && <CollectorNoticeView notice={operationNotice} zh={zh} />}<div className="grid gap-2 sm:grid-cols-2"><button type="button" disabled={Boolean(pendingOperation)} onClick={() => void runCollectorOperation('compile')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-blue-300 hover:bg-blue-50/40 disabled:cursor-wait disabled:opacity-60"><CloudCog size={17} className="shrink-0 text-blue-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '编译配置' : 'Compile config'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '校验分配并生成新版本' : 'Validate assignments and create a version'}</small></span></button><button type="button" disabled={Boolean(pendingOperation)} onClick={() => void runCollectorOperation('publish')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-blue-300 hover:bg-blue-50/40 disabled:cursor-wait disabled:opacity-60"><CheckCircle2 size={17} className="shrink-0 text-blue-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '发布配置' : 'Publish config'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '应用最新版本并热重载组件' : 'Apply latest version and reload services'}</small></span></button><button type="button" disabled={Boolean(pendingOperation) || configVersions.length < 2} onClick={() => void runCollectorOperation('rollback')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-amber-300 hover:bg-amber-50/40 disabled:cursor-not-allowed disabled:opacity-50"><RotateCcw size={17} className="shrink-0 text-amber-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '回滚上一版本' : 'Rollback version'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '恢复上一已验证配置版本' : 'Restore previous validated version'}</small></span></button><button type="button" disabled={Boolean(pendingOperation)} onClick={() => void runCollectorOperation('validate')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-cyan-300 hover:bg-cyan-50/40 disabled:cursor-wait disabled:opacity-60"><ShieldCheck size={17} className="shrink-0 text-cyan-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '校验当前配置' : 'Validate config'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '核验制品清单与文件完整性' : 'Verify manifest and artifact integrity'}</small></span></button><button type="button" disabled={Boolean(pendingOperation)} onClick={() => void runCollectorOperation('test')} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-left hover:border-emerald-300 hover:bg-emerald-50/40 disabled:cursor-wait disabled:opacity-60 sm:col-span-2"><TestTube2 size={17} className="shrink-0 text-emerald-600" /><span><strong className="block text-xs font-semibold text-slate-800">{zh ? '连通性探测' : 'Probe runtime'}</strong><small className="mt-1 block text-[11px] text-slate-500">{zh ? '实时检测采集器及组件健康状态' : 'Check collector runtime and component health'}</small></span></button></div><section className="rounded-lg border border-slate-200 bg-slate-50/70 p-3"><div className="mb-2 flex items-center justify-between"><h3 className="text-xs font-semibold text-slate-800">{zh ? '配置版本历史' : 'Config version history'}</h3><button type="button" disabled={configsLoading} onClick={() => void loadCollectorConfigs(operationsCollector.id)} className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50"><RefreshCw size={12} className={configsLoading ? 'animate-spin' : ''} />{zh ? '刷新' : 'Refresh'}</button></div>{configsLoading ? <p className="py-3 text-center text-xs text-slate-400">{zh ? '加载版本历史…' : 'Loading history…'}</p> : configVersions.length === 0 ? <p className="py-3 text-center text-xs text-slate-400">{zh ? '暂无配置编译记录。' : 'No compiled config versions yet.'}</p> : <div className="max-h-48 space-y-1.5 overflow-y-auto">{configVersions.slice(0, 15).map(item => <div key={item.id || String(item.config_version)} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs"><div className="flex items-center gap-2"><span className="font-mono font-bold text-slate-800">v{item.config_version}</span><span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusTone(item.status)}`}>{displayStatus(item.status, zh)}</span>{typeof item.manifest?.assignment_count === 'number' && <span className="text-[11px] text-slate-500">{item.manifest.assignment_count} {zh ? '个分配' : 'assignments'}</span>}</div><span className="text-[11px] text-slate-400">{formatPlanDate((item.applied_at || item.created_at) ?? undefined, zh)}</span></div>)}</div>}</section></div><div className="flex justify-end border-t border-slate-200 px-6 py-4"><button type="button" disabled={Boolean(pendingOperation)} onClick={() => setOperationsCollector(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40">{zh ? '关闭' : 'Close'}</button></div></div></div>}
   </section>;
 };
 

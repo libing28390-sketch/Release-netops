@@ -1341,6 +1341,29 @@
             "overrides": []
           }
         },
+        "32": {
+          "title": "风扇转速百分比走势",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 24,
+                "gradientMode": "opacity",
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": []
+          }
+        },
         "12": {
           "title": "电源功率读数走势",
           "type": "timeseries",
@@ -1622,6 +1645,36 @@
                   {
                     "id": "unit",
                     "value": "rpm"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "33": {
+          "title": "风扇转速百分比当前读数",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "转速百分比"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
                   }
                 ]
               }

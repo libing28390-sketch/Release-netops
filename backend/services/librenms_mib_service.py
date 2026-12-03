@@ -68,11 +68,13 @@ VENDOR_DIR_MAP: dict[str, str] = {
     "maipu": "Maipu",
     "nokia": "Nokia",
     "extreme": "Extreme Networks",
+    "extreme-networks": "Extreme Networks",
     "ruckus": "Ruckus",
     "ubnt": "Ubiquiti",
     "ubiquiti": "Ubiquiti",
     "edgeswitch": "Ubiquiti",
     "allied": "Allied Telesis",
+    "allied-telesis": "Allied Telesis",
     "awplus": "Allied Telesis",
     "fortinet": "Fortinet",
     "a10": "A10 Networks",
@@ -92,20 +94,46 @@ VENDOR_DIR_MAP: dict[str, str] = {
     "hillstone": "Hillstone",
     "sophos": "Sophos",
     "sonicwall": "SonicWall",
+    "barracuda": "Barracuda",
+    "watchguard": "WatchGuard",
+    "sangfor": "Sangfor",
+    "venustech": "Venustech",
+    "nsfocus": "NSFOCUS",
+    "topsec": "Topsec",
+    "qianxin": "Qi An Xin",
+    "qi-an-xin": "Qi An Xin",
     "zte": "ZTE",
     "raisecom": "Raisecom",
     "raisecom-mibs": "Raisecom",
     "dlink": "D-Link",
+    "d-link": "D-Link",
     "dlink_dgs1250": "D-Link",
     "tplink": "TP-Link",
+    "tp-link": "TP-Link",
     "brocade": "Brocade",
     "ciena": "Ciena",
     "alcatel": "Alcatel-Lucent Enterprise",
+    "alcatel-lucent-enterprise": "Alcatel-Lucent Enterprise",
     "zyxel": "Zyxel",
     "netgear": "Netgear",
     "rad": "RAD",
     "synology": "Synology",
     "qnap": "QNAP",
+    "bdcom": "BDCOM",
+    "nvidia": "NVIDIA",
+    "mellanox": "NVIDIA",
+    "cumulus": "NVIDIA",
+    "citrix": "Citrix",
+    "netscaler": "Citrix",
+    "radware": "Radware",
+    "alteonos": "Radware",
+    "apc": "APC",
+    "eaton": "Eaton",
+    "powerware": "Eaton",
+    "vertiv": "Vertiv",
+    "liebert": "Vertiv",
+    "raritan": "Raritan",
+    "standard": "Standard",
     "rfc": "Standard",
     "net-snmp": "Standard",
     "iana": "Standard",
@@ -228,6 +256,13 @@ def read_mib_text(file_path: Path) -> str:
         return file_path.read_text(encoding="latin-1", errors="replace")
 
 
+# Enterprise root OIDs shared across multiple vendor directories in the
+# bundled LibreNMS MIB tree (for example, Ciena optical MIBs import `nortel`
+# from Extreme Networks' NORTEL-MIB).
+LIBRENMS_EXTRA_ROOT_OIDS: dict[str, str] = {
+    "nortel": "1.3.6.1.4.1.562",
+}
+
 _INDEX_OID_DECLARATION_PATTERN = re.compile(
     r"\b([A-Za-z0-9_-]+)\s+"
     r"(MODULE-IDENTITY|OBJECT-IDENTITY|OBJECT\s+IDENTIFIER|OBJECT-TYPE|"
@@ -235,15 +270,50 @@ _INDEX_OID_DECLARATION_PATTERN = re.compile(
     r"[\s\S]*?::=\s*\{\s*([^}]+)\s*\}",
     re.I,
 )
+_MIB_MODULE_HEADER_PATTERN = re.compile(
+    r"\b([A-Za-z0-9_-]+)\s+DEFINITIONS\s*::=\s*BEGIN\b",
+    re.I,
+)
+_MIB_IMPORTS_BLOCK_PATTERN = re.compile(r"\bIMPORTS\b([\s\S]*?);", re.I)
+_MIB_IMPORT_CLAUSE_PATTERN = re.compile(
+    r"([\s\S]*?)\bFROM\s+([A-Za-z0-9_-]+)",
+    re.I,
+)
 
 
-def extract_oid_definitions(raw_text: str) -> dict[str, str]:
-    """Extract only symbol-to-parent declarations for the fast index pass."""
+def _strip_mib_comments(raw_text: str) -> str:
     lines = []
     for line in raw_text.splitlines():
         comment_idx = line.find("--")
         lines.append(line[:comment_idx] if comment_idx >= 0 else line)
-    clean_text = "\n".join(lines)
+    return "\n".join(lines)
+
+
+def extract_mib_module_and_imports(raw_text: str) -> tuple[str, dict[str, set[str]]]:
+    """Extract the MIB module name and explicit `IMPORTS ... FROM <MODULE>` mapping."""
+    clean_text = _strip_mib_comments(raw_text)
+    header = _MIB_MODULE_HEADER_PATTERN.search(clean_text)
+    module_name = header.group(1).strip() if header else ""
+    imports_by_module: dict[str, set[str]] = {}
+    for block in _MIB_IMPORTS_BLOCK_PATTERN.finditer(clean_text):
+        for clause in _MIB_IMPORT_CLAUSE_PATTERN.finditer(block.group(1)):
+            raw_symbols = clause.group(1)
+            source_module = clause.group(2).strip()
+            if not source_module:
+                continue
+            symbols = {
+                token.strip()
+                for token in re.split(r"[,\s]+", raw_symbols)
+                if token.strip() and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", token.strip())
+            }
+            if symbols:
+                imports_by_module.setdefault(source_module, set()).update(symbols)
+    return module_name, imports_by_module
+
+
+def extract_oid_definitions(raw_text: str) -> dict[str, str]:
+    """Extract only symbol-to-parent declarations for the fast index pass."""
+    clean_text = _strip_mib_comments(raw_text)
     body_text = re.sub(r"\b(?:IMPORTS|EXPORTS)\b[\s\S]*?;", "", clean_text, flags=re.I)
     return {
         match.group(1): match.group(3).strip()
@@ -276,51 +346,93 @@ def build_symbol_index(
     mibs_dir: Path,
     max_passes: int = SYMBOL_INDEX_MAX_PASSES,
 ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-    """Build dependency symbols before persisting MIB nodes."""
+    """Build dependency symbols before persisting MIB nodes, including cross-dir IMPORTS."""
     root_definitions: dict[str, str] = {}
     vendor_definitions: dict[str, dict[str, str]] = {}
+    vendor_file_records: dict[str, list[tuple[str, dict[str, str], dict[str, set[str]]]]] = {}
+    root_file_records: list[tuple[str, dict[str, str]]] = []
     for file_path in files:
         try:
             raw_text = read_mib_text(file_path)
             if len(raw_text) < 20:
                 continue
+            module_name, imports_by_module = extract_mib_module_and_imports(raw_text)
             definitions = extract_oid_definitions(raw_text)
         except Exception as exc:
             logger.debug("Could not read MIB for dependency index %s: %s", file_path.name, exc)
             continue
         relative_path = relative_mib_path(file_path, mibs_dir)
         vendor_key = vendor_key_from_relative_path(relative_path)
-        target = root_definitions if "/" not in relative_path else vendor_definitions.setdefault(vendor_key, {})
-        for name, raw_oid in definitions.items():
-            target.setdefault(name, raw_oid)
+        if "/" not in relative_path:
+            root_file_records.append((module_name, definitions))
+            for name, raw_oid in definitions.items():
+                root_definitions.setdefault(name, raw_oid)
+        else:
+            vendor_file_records.setdefault(vendor_key, []).append(
+                (module_name, definitions, imports_by_module)
+            )
+            target = vendor_definitions.setdefault(vendor_key, {})
+            for name, raw_oid in definitions.items():
+                target.setdefault(name, raw_oid)
 
-    global_symbols = dict(STANDARD_ROOT_OIDS)
+    global_symbols = {**STANDARD_ROOT_OIDS, **LIBRENMS_EXTRA_ROOT_OIDS}
     symbols_by_vendor: dict[str, dict[str, str]] = {
         vendor_key: {} for vendor_key in vendor_definitions
     }
+    module_symbols: dict[str, dict[str, str]] = {}
     pass_count = 0
 
     for pass_number in range(max(1, max_passes)):
         added = 0
-        for name, raw_oid in root_definitions.items():
-            if name not in global_symbols:
-                oid = resolve_indexed_oid(raw_oid, global_symbols)
-                if oid:
-                    global_symbols[name] = oid
-                    added += 1
+        for module_name, definitions in root_file_records:
+            for name, raw_oid in definitions.items():
+                if name not in global_symbols:
+                    oid = resolve_indexed_oid(raw_oid, global_symbols)
+                    if oid:
+                        global_symbols[name] = oid
+                        if module_name:
+                            module_symbols.setdefault(module_name, {})[name] = oid
+                        added += 1
+                elif module_name and name not in module_symbols.get(module_name, {}):
+                    module_symbols.setdefault(module_name, {})[name] = global_symbols[name]
 
-        for vendor_key, definitions in vendor_definitions.items():
+        for vendor_key, records in vendor_file_records.items():
             vendor_symbols = symbols_by_vendor[vendor_key]
             scope_symbols = dict(global_symbols)
             scope_symbols.update(vendor_symbols)
-            for name, raw_oid in definitions.items():
-                if name in global_symbols or name in vendor_symbols:
-                    continue
-                oid = resolve_indexed_oid(raw_oid, scope_symbols)
-                if oid:
-                    vendor_symbols[name] = oid
-                    scope_symbols[name] = oid
-                    added += 1
+
+            # Pull explicitly imported symbols from other vendor/standard modules
+            # (e.g., Ciena NORTEL-OPTICAL-GENERIC-MIB importing `nortel` from
+            # Extreme Networks' NORTEL-MIB) before resolving local declarations.
+            for _module_name, _definitions, imports_by_module in records:
+                for source_module, imported_names in imports_by_module.items():
+                    resolved_from_module = module_symbols.get(source_module)
+                    if not resolved_from_module:
+                        continue
+                    for sym_name in imported_names:
+                        imported_oid = resolved_from_module.get(sym_name)
+                        if imported_oid and sym_name not in scope_symbols:
+                            vendor_symbols[sym_name] = imported_oid
+                            scope_symbols[sym_name] = imported_oid
+                            added += 1
+
+            for module_name, definitions, _imports_by_module in records:
+                for name, raw_oid in definitions.items():
+                    if name in vendor_symbols:
+                        if module_name and name not in module_symbols.get(module_name, {}):
+                            module_symbols.setdefault(module_name, {})[name] = vendor_symbols[name]
+                        continue
+                    if name in global_symbols:
+                        if module_name and name not in module_symbols.get(module_name, {}):
+                            module_symbols.setdefault(module_name, {})[name] = global_symbols[name]
+                        continue
+                    oid = resolve_indexed_oid(raw_oid, scope_symbols)
+                    if oid:
+                        vendor_symbols[name] = oid
+                        scope_symbols[name] = oid
+                        if module_name:
+                            module_symbols.setdefault(module_name, {})[name] = oid
+                        added += 1
 
         pass_count = pass_number + 1
         logger.info("MIB dependency index pass %d: %d new symbols", pass_count, added)

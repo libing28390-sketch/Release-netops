@@ -77,6 +77,21 @@ describe('network device inventory pagination', () => {
     });
   });
 
+  it('sends the selected canonical site ID with the offline inventory query', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: [], total: 0, status_counts: {} }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    useInventoryStore.setState({ inventorySiteIdFilter: 'site-a', inventoryStatusFilter: 'offline' });
+
+    await useInventoryStore.getState().fetchInventory();
+
+    const url = new URL(fetchMock.mock.calls[0][0], window.location.origin);
+    expect(url.searchParams.get('site_id')).toBe('site-a');
+    expect(url.searchParams.get('status')).toBe('offline');
+  });
+
   it('clears stale rows and shows an API error when the latest request fails', async () => {
     useInventoryStore.setState({
       inventoryRows: [{ id: 'old', hostname: 'stale-result' } as never],

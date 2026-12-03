@@ -41,7 +41,7 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 271
+    assert panel_count == 273
 
 
 @pytest.mark.parametrize(
@@ -260,6 +260,7 @@ def test_device_hardware_trends_use_compact_legends_and_keep_sensor_query_scope(
         11: "nexora_hw_fan_speed_rpm",
         12: "nexora_hw_power_watts",
         27: "nexora_hw_optical_power_dbm",
+        32: "nexora_hw_fan_speed_percent",
     }
     assert 30 not in device
     assert 31 not in device
@@ -289,6 +290,10 @@ def test_device_hardware_trends_use_compact_legends_and_keep_sensor_query_scope(
             assert "{{window}}" in target["legendFormat"]
         else:
             assert query.startswith("max by (")
+
+    assert device[11]["fieldConfig"]["defaults"]["unit"] == "rpm"
+    assert device[32]["fieldConfig"]["defaults"]["unit"] == "percent"
+    assert "nexora_hw_fan_speed_percent" in device[33]["targets"][0]["expr"]
 
 
 def test_uptime_and_if_last_change_queries_cover_the_900_second_system_scrape(catalog):

@@ -107,6 +107,7 @@ class TelemetryOrchestrator:
         self.b_loop_task = None
         self.snmp_hardware_loop_task = None
         self.snmp_hardware_discovery_loop_task = None
+        self.telemetry_control_loop_task = None
         self._offline_fast_probe_next_at = {}
         self._offline_fast_probe_failures = {}
         self.initialized = True
@@ -310,6 +311,8 @@ class TelemetryOrchestrator:
             self.snmp_hardware_loop_task = asyncio.create_task(self.snmp_hardware_loop())
         if not self.snmp_hardware_discovery_loop_task:
             self.snmp_hardware_discovery_loop_task = asyncio.create_task(self.snmp_hardware_discovery_loop())
+        if not self.telemetry_control_loop_task:
+            self.telemetry_control_loop_task = asyncio.create_task(self.telemetry_control_loop())
 
     def stop_loops(self):
         if self.a_loop_task:
@@ -324,6 +327,45 @@ class TelemetryOrchestrator:
         if self.snmp_hardware_discovery_loop_task:
             self.snmp_hardware_discovery_loop_task.cancel()
             self.snmp_hardware_discovery_loop_task = None
+        if self.telemetry_control_loop_task:
+            self.telemetry_control_loop_task.cancel()
+            self.telemetry_control_loop_task = None
+
+    async def _run_telemetry_control_cycle(self) -> Dict[str, Any]:
+        """Run one Telemetry job-recovery and alert-evaluation pass off the event loop."""
+        import asyncio
+        from services.telemetry_alert_service import evaluate_telemetry_alerts
+        from services.telemetry_config_service import recover_pending_publish_jobs
+
+        recovery_result: Dict[str, Any] = {"checked": 0, "recovered": 0, "failed": 0}
+        alert_result: Dict[str, Any] = {"vm_available": False, "evaluated": 0, "alerts_active": 0, "alerts_resolved": 0}
+        try:
+            recovery_result = await asyncio.to_thread(recover_pending_publish_jobs)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("[Orchestrator Telemetry] Pending publish job recovery failed: %s", type(exc).__name__)
+        try:
+            alert_result = await asyncio.to_thread(evaluate_telemetry_alerts)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("[Orchestrator Telemetry] Alert evaluation failed: %s", type(exc).__name__)
+        return {"recovery": recovery_result, "alerts": alert_result}
+
+    async def telemetry_control_loop(self):
+        """Recover stranded Telemetry publish jobs on boot and evaluate Telemetry alerts periodically."""
+        import asyncio
+
+        logger.info("[Orchestrator] Starting Telemetry control loop (job recovery + alert evaluation)")
+        while True:
+            try:
+                await self._run_telemetry_control_cycle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("[Orchestrator Telemetry] Control cycle failed: %s", type(exc).__name__)
+            await asyncio.sleep(60)
 
 def get_telemetry_orchestrator() -> TelemetryOrchestrator:
     return TelemetryOrchestrator()

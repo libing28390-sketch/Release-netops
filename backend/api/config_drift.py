@@ -8,13 +8,14 @@ import uuid
 import difflib
 import logging
 import threading
-from datetime import datetime
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from database import get_db_connection
-from core.rbac import require_role
+from core.rbac import enforce_resource_scope, require_role
 from services.config_snapshot_storage import read_snapshot_content
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
 
 logger = logging.getLogger(__name__)
 
@@ -137,23 +138,66 @@ def _kick_off_drift_scan() -> bool:
     return True
 
 
-def _read_cached_drift_results() -> list[dict]:
+def _read_cached_drift_results(user: dict | None = None, site_id: str = 'all') -> list[dict]:
     """Read the latest drift results for every device from
     `config_drift_results` in a single query. Falls back to an empty list
     if the table doesn't exist yet."""
     conn = get_db_connection()
     try:
-        rows = conn.execute('''
+        where_clauses = []
+        params: list[Any] = []
+        if isinstance(user, dict):
+            enforce_resource_scope(user, 'asset', 'view', conn=conn)
+            scope = allowed_resource_scope(conn, user, 'asset', 'view')
+            device_filter, device_params = device_scope_predicate(scope, device_alias='d')
+            if device_filter:
+                where_clauses.append(device_filter)
+                params.extend(device_params)
+            if scope.tenant_id:
+                where_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+                params.append(scope.tenant_id)
+            requested_site_id = str(site_id or 'all').strip() or 'all'
+            if requested_site_id.lower() != 'all':
+                site = enforce_device_site_scope(conn, user, requested_site_id, 'view', 'asset')
+                where_clauses.append(
+                    "(COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) = ? "
+                    "OR (COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) IS NULL "
+                    "AND d.site IN (?, ?)))"
+                )
+                params.extend((
+                    requested_site_id,
+                    str(site.get('site_name') or ''),
+                    str(site.get('site_code') or ''),
+                ))
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
+        rows = conn.execute(f'''
+            WITH ranked AS (
+                SELECT r.device_id, r.hostname, r.drift_status, r.added_lines,
+                       r.removed_lines, r.changed_lines, r.checked_at,
+                       r.baseline_snapshot_id, r.current_snapshot_id,
+                       r.baseline_source, r.diff_mode, r.id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY r.device_id ORDER BY r.checked_at DESC, r.id DESC
+                       ) AS row_number
+                  FROM config_drift_results r
+            ), latest AS (
+                SELECT * FROM ranked WHERE row_number = 1
+            )
             SELECT r.device_id, r.hostname, r.drift_status, r.added_lines,
                    r.removed_lines, r.changed_lines, r.checked_at,
                    r.baseline_snapshot_id, r.current_snapshot_id,
                    r.baseline_source, r.diff_mode,
-                   d.ip_address, d.platform, d.status as device_status
-            FROM config_drift_results r
-            LEFT JOIN devices d ON d.id = r.device_id
-            ORDER BY r.checked_at DESC
-        ''').fetchall()
+                   d.ip_address, d.platform, d.status AS device_status,
+                   COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id
+              FROM latest r
+              LEFT JOIN devices d ON d.id = r.device_id
+              LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+              {where_sql}
+             ORDER BY r.checked_at DESC
+        ''', tuple(params)).fetchall()
         return [dict(row) for row in rows]
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.debug("[drift] failed reading cached results: %s", exc)
         return []
@@ -164,6 +208,96 @@ def _read_cached_drift_results() -> list[dict]:
             pass
 
 router = APIRouter()
+
+
+@router.get('/config-drift/summary')
+def read_config_drift_summary(site_id: str = 'all', user=require_role('Viewer')):
+    """Read cached drift state only; this endpoint never starts a scan."""
+    conn = get_db_connection()
+    try:
+        enforce_resource_scope(user, 'asset', 'view', conn=conn)
+        scope = allowed_resource_scope(conn, user, 'asset', 'view')
+        where_clauses = []
+        params: list = []
+        device_filter, device_params = device_scope_predicate(scope, device_alias='d')
+        if device_filter:
+            where_clauses.append(device_filter)
+            params.extend(device_params)
+        if scope.tenant_id:
+            where_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+            params.append(scope.tenant_id)
+
+        requested_site_id = str(site_id or 'all').strip() or 'all'
+        if requested_site_id.lower() != 'all':
+            site = enforce_device_site_scope(conn, user, requested_site_id, 'view', 'asset')
+            where_clauses.append(
+                "(COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) = ? "
+                "OR (COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) IS NULL "
+                "AND d.site IN (?, ?)))"
+            )
+            params.extend((
+                requested_site_id,
+                str(site.get('site_name') or ''),
+                str(site.get('site_code') or ''),
+            ))
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
+        row = conn.execute(
+            f'''WITH ranked AS (
+                    SELECT r.device_id, r.drift_status, r.checked_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY r.device_id
+                               ORDER BY r.checked_at DESC, r.id DESC
+                           ) AS row_number
+                      FROM config_drift_results r
+                ), latest AS (
+                    SELECT device_id, drift_status, checked_at
+                      FROM ranked WHERE row_number = 1
+                )
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN LOWER(r.drift_status) = 'drifted' THEN 1 ELSE 0 END) AS drifted,
+                       SUM(CASE WHEN LOWER(r.drift_status) = 'error' THEN 1 ELSE 0 END) AS errors,
+                       MAX(r.checked_at) AS as_of
+                  FROM latest r
+                  JOIN devices d ON d.id = r.device_id
+                  LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                  {where_sql}''',
+            tuple(params),
+        ).fetchone()
+        total = int(row['total'] or 0)
+        as_of = row['as_of']
+        status = 'unavailable'
+        reason = '尚无已缓存的配置漂移扫描结果'
+        drifted = errors = None
+        if total and as_of:
+            try:
+                checked_at = datetime.fromisoformat(str(as_of).replace('Z', '+00:00'))
+                if checked_at.tzinfo is None:
+                    checked_at = checked_at.replace(tzinfo=timezone.utc)
+                is_stale = datetime.now(timezone.utc) - checked_at.astimezone(timezone.utc) > timedelta(minutes=10)
+            except (TypeError, ValueError):
+                is_stale = True
+            if is_stale:
+                status = 'stale'
+                reason = '配置漂移结果超过 10 分钟未更新'
+            else:
+                status = 'ready'
+                reason = ''
+                drifted = int(row['drifted'] or 0)
+                errors = int(row['errors'] or 0)
+
+        return {
+            'status': status,
+            'reason': reason,
+            'drifted': drifted,
+            'errors': errors,
+            'as_of': str(as_of) if as_of else None,
+            'scope': {
+                'site_id': requested_site_id,
+                'kind': 'site' if requested_site_id.lower() != 'all' else 'all_authorized_sites',
+            },
+        }
+    finally:
+        conn.close()
 
 BACKUP_ROOT = os.path.join(os.getcwd(), 'backup')
 
@@ -229,7 +363,11 @@ def _compute_diff(old_text: str, new_text: str, *, normalize: bool = False):
 # ──────────────────────────────────────────────
 
 @router.get('/config-drift/scan')
-def scan_all_devices(force: bool = False):
+def scan_all_devices(
+    force: bool = False,
+    site_id: str = Query(default='all'),
+    user=require_role('Viewer'),
+):
     """Return drift status for every device.
 
     The heavy work (reading two config files per device, diffing, writing
@@ -242,7 +380,7 @@ def scan_all_devices(force: bool = False):
       automatically.
     * Either way, return the current cached snapshot synchronously.
     """
-    cached = _read_cached_drift_results()
+    cached = _read_cached_drift_results(user, site_id)
 
     # Decide whether to launch a background refresh.
     needs_refresh = bool(force)

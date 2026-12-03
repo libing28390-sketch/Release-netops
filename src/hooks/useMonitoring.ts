@@ -145,7 +145,10 @@ export const useMonitoring = ({ isAuthenticated, activeTab, language, pollOutbou
   const fetchHostResources = useCallback(async (signal?: AbortSignal) => {
     try {
       const resp = await fetch('/api/health/resources', { signal, headers: authHeaders() });
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        if (resp.status === 401 || resp.status === 403) setHostResources(null);
+        return;
+      }
       const payload = await resp.json();
       setHostResources(payload);
     } catch (error) {

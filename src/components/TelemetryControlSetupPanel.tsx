@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
-  ChevronLeft,
+  ChevronDown,
   ChevronRight,
   Copy,
   Loader2,
@@ -72,18 +72,87 @@ function parseList(value: string): string[] {
   return [...new Set(value.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean))];
 }
 
-function telemetryVendorKey(value?: string | null): string {
+export const UNCONFIGURED_TELEMETRY_ENDPOINT_PLACEHOLDER = '<请配置 TELEMETRY_DEVICE_TARGET_ADDRESS>';
+export const LEGACY_CISCO_IOS_BADGE = '传统 IOS 不支持 gRPC MDT，需 IOS-XE 16.12+/NX-OS/IOS-XR';
+
+export type TelemetryCliFlavour =
+  | 'huawei'
+  | 'huawei_v600'
+  | 'h3c_v2'
+  | 'h3c_v3'
+  | 'cisco_iosxe'
+  | 'cisco_nxos'
+  | 'cisco_iosxr';
+
+export type TelemetryCliPreviewMode = 'auto' | TelemetryCliFlavour;
+
+export function telemetryVendorKey(value?: string | null): string {
   const vendor = String(value || '').trim().toLowerCase();
   if (vendor.includes('huawei') || vendor.includes('华为')) return 'huawei';
   if (vendor.includes('h3c') || vendor.includes('华三') || vendor.includes('新华三')) return 'h3c';
+  if (vendor.includes('cisco') || vendor.includes('思科')) return 'cisco';
   return vendor;
+}
+
+export function isLegacyCiscoIosDevice(device: Pick<Device, 'vendor' | 'platform' | 'platform_binding' | 'version' | 'model'>): boolean {
+  if (telemetryVendorKey(device.vendor) !== 'cisco') return false;
+  const platform = String(device.platform || device.platform_binding?.platform_code || '').trim().toLowerCase();
+  const version = String(device.version || '').trim().toLowerCase();
+  const model = String(device.model || '').trim().toLowerCase();
+
+  const hasExplicitModernOs =
+    platform.includes('iosxe') ||
+    platform.includes('ios_xe') ||
+    platform.includes('ios-xe') ||
+    platform.includes('cisco_xe') ||
+    platform.includes('nxos') ||
+    platform.includes('nx_os') ||
+    platform.includes('nx-os') ||
+    platform.includes('iosxr') ||
+    platform.includes('ios_xr') ||
+    platform.includes('ios-xr') ||
+    platform.includes('cisco_xr') ||
+    version.includes('ios-xe') ||
+    version.includes('ios xe') ||
+    version.includes('nx-os') ||
+    version.includes('nxos') ||
+    version.includes('ios-xr') ||
+    version.includes('ios xr');
+
+  if (hasExplicitModernOs) return false;
+
+  const isLegacyVersion = /(?:^|[^\d])(12|15)\.\d/.test(version);
+  const isModernIosXeVersion = /(?:^|[^\d])(16|17|18)\.\d/.test(version);
+  if (isLegacyVersion) return true;
+  if (isModernIosXeVersion) return false;
+
+  const isLegacyModel = /(?:vios|iou|iosv|c?2960|c?3560|c?3750)/i.test(model);
+  if (isLegacyModel) return true;
+
+  const isModernCiscoModel =
+    /(?:catalyst\s*9[2-6]\d{2}|c9[2-6]\d{2}|asr\s*1\d{3}|isr\s*4\d{3}|nexus\s*[39]\d{3}|n[39]k|ncs\s*-?55\d{2}|asr\s*-?9\d{3}|cisco\s*8\d{3})/i.test(
+      model,
+    );
+  if (isModernCiscoModel) return false;
+
+  return platform === 'cisco_ios' || platform === 'ios';
+}
+
+export function getDeviceTelemetrySupport(
+  device: Pick<Device, 'vendor' | 'platform' | 'platform_binding' | 'version' | 'model'>,
+): { supported: boolean; reason?: string } {
+  if (isLegacyCiscoIosDevice(device)) {
+    return { supported: false, reason: LEGACY_CISCO_IOS_BADGE };
+  }
+  return { supported: true };
 }
 
 function normalizeModelScope(value: string): string {
   return value
     .replace(/\[[^\]]+\]/g, '')
     .replace(/\bnetengine\s*(?=\d)/gi, 'ne')
-    .replace(/\b(?:cloudengine|netengine|hisecengine|airengine|secpath|h3c|huawei)\b/gi, '')
+    .replace(/\bcisco\s+(?=[a-z])/gi, '')
+    .replace(/\b(?:cloudengine|netengine|hisecengine|airengine|secpath|h3c|huawei|catalyst|nexus)\b/gi, '')
     .replace(/[^a-z0-9]/gi, '')
     .toLowerCase();
 }
@@ -118,8 +187,12 @@ export function protocolOptionLabel(profile: TelemetryProtocolProfile): string {
   if (key === 'h3c_grpc_dialout_json_v2') return '华三数据中心通用 · 二层 JSON (S6800 / S6805 / S6812 / S6850 / S9850 / S12500G-AF / S12500X-AF)';
   if (key === 'h3c_grpc_dialout_json_v3_s6850_r6717') return '华三数据中心 · 三层 JSON v3 (S6850 / S6825 / S6860 / S9825 / S9855)';
   if (key === 'h3c_grpc_dialout_json_v3') return '华三园区/汇聚 · 三层 JSON v3 (S5135S / S5130S / S5560X / S5570S / S6520X / S7500E / S10500X)';
-  if (key === 'huawei_ce6800_v200r005c10_grpc_json') return '华为数据中心 · gRPC JSON (CE5800 / CE6800 / CE6850 / CE6881 / CE6885 / CE8850 / CE9860 / CE12800 / CE16800)';
-  if (key === 'huawei_grpc_dialout_json') return '华为园区/路由/安全 · gRPC JSON (S5731 / S5732 / S5735 / S5755 / S6730 / S6750 / S8700 / S12700E / S16700 / NE40E / USG6000E)';
+  if (key === 'huawei_ce6800_v200r005c10_grpc_json') return '华为数据中心 VRP8 · gRPC JSON/GPB (CE5800 / CE6800 / CE6850 / CE6881 / CE6885 / CE8850 / CE9860 / CE12800 / CE16800)';
+  if (key === 'huawei_v600_campus_grpc_json') return '华为 V600 园区交换机 · YANG 2.0 gRPC JSON (S5731 / S5732 / S5735-V2 / S5755 / S6730 / S6750 / S8700 / S12700E)';
+  if (key === 'huawei_grpc_dialout_json') return '华为 VRP8 / V800 路由/安全/园区 · gRPC JSON (NE40E / NetEngine 8000 / AR6000 / USG6000E / S12700E)';
+  if (key === 'cisco_iosxe_mdt_grpc') return '思科 IOS-XE · gRPC MDT kvGPB/JSON (Catalyst 9200 / 9300 / 9400 / 9500 / 9600 / ASR1000 / ISR4000)';
+  if (key === 'cisco_nxos_mdt_grpc') return '思科 NX-OS · gRPC MDT kvGPB/JSON (Nexus 9300 / 9500 / 3000)';
+  if (key === 'cisco_iosxr_mdt_grpc') return '思科 IOS-XR · gRPC MDT kvGPB/JSON (NCS5500 / ASR9000 / Cisco 8000)';
   const adapter = profile.adapter_key || profile.profile_key;
   const model = profile.model_scope || '通用机型';
   return `${adapter} · ${model}`;
@@ -128,10 +201,15 @@ export function protocolOptionLabel(profile: TelemetryProtocolProfile): string {
 export function templateFriendlyLabel(template: TelemetrySubscriptionTemplate): string {
   const key = template.template_key.toLowerCase();
   const count = Array.isArray(template.metric_mappings) ? template.metric_mappings.length : 0;
+  if (key.includes('cisco_iosxe')) return `思科 IOS-XE (Catalyst 9K / ASR1K / ISR4K) MDT 官方标准监控包 (${count} 项指标 · v${template.version})`;
+  if (key.includes('cisco_nxos')) return `思科 NX-OS (Nexus 9300 / 9500 / 3000) MDT 官方标准监控包 (${count} 项指标 · v${template.version})`;
+  if (key.includes('cisco_iosxr')) return `思科 IOS-XR (NCS5500 / ASR9000 / Cisco 8000) MDT 官方标准监控包 (${count} 项指标 · v${template.version})`;
+  if (key.includes('cisco')) return `思科 Cisco MDT gRPC 官方标准监控包 (${count} 项指标 · v${template.version})`;
   if (key.includes('campus_s5135s')) return `华三园区交换机 (S5135S/S5130S/S5560X/S6520X/S7500E) 官方标准监控包 (${count} 项指标 · v${template.version})`;
   if (key.includes('sec_wlan')) return `华三防火墙/无线/路由 (F1060/F1090/WX5540H/SR6600) 官方标准监控包 (${count} 项指标 · v${template.version})`;
-  if (key.includes('huawei_ce6800')) return `华为数据中心 (CE5800/CE6800/CE8800/CE12800/CE16800) 官方标准监控包 (${count} 项指标 · v${template.version})`;
-  if (key.includes('huawei')) return `华为园区/路由/安全 (S5731/S5735/S6730/S12700E/NE40E/USG6000E) 官方标准监控包 (${count} 项指标 · v${template.version})`;
+  if (key.includes('huawei_v600')) return `华为 V600 园区交换机 (YANG 2.0) 官方标准监控包 (${count} 项指标 · v${template.version})`;
+  if (key.includes('huawei_ce6800')) return `华为数据中心 VRP8 (CE5800/CE6800/CE8800/CE12800/CE16800) 官方标准监控包 (${count} 项指标 · v${template.version})`;
+  if (key.includes('huawei')) return `华为 VRP8 / V800 路由/安全/园区 (NE40E/USG6000E/S12700E) 官方标准监控包 (${count} 项指标 · v${template.version})`;
   if (key.includes('s6850') && key.includes('v3')) return `华三数据中心 (S6850/S6860/S9825/S9855) 三层 JSON 官方标准包 (${count} 项指标 · v${template.version})`;
   if (key.includes('s6850')) return `华三数据中心 (S6850/S6825/S6860/S9825) 二层 JSON 官方标准包 (${count} 项指标 · v${template.version})`;
   if (key.includes('v3')) return `华三 Comware V7 园区三层 JSON 标准包 (${count} 项指标 · v${template.version})`;
@@ -140,16 +218,74 @@ export function templateFriendlyLabel(template: TelemetrySubscriptionTemplate): 
 }
 
 function canChooseProfile(profile: TelemetryProtocolProfile, device: Device): boolean {
+  if (!getDeviceTelemetrySupport(device).supported) return false;
   return (
     telemetryVendorKey(profile.vendor) === telemetryVendorKey(device.vendor) &&
     !['UNKNOWN', 'UNSUPPORTED'].includes(String(profile.support_status || 'UNKNOWN').toUpperCase())
   );
 }
 
-function findBestProfileForDevice(profiles: TelemetryProtocolProfile[], device: Device): TelemetryProtocolProfile | undefined {
+export function findBestProfileForDevice(profiles: TelemetryProtocolProfile[], device: Device): TelemetryProtocolProfile | undefined {
   const eligible = profiles.filter((p) => canChooseProfile(p, device));
   if (!eligible.length) return undefined;
+  const vendor = telemetryVendorKey(device.vendor);
+  const platform = String(device.platform || device.platform_binding?.platform_code || '').trim().toLowerCase();
+  const version = String(device.version || '').trim().toLowerCase();
   const rawModel = String(device.model || device.hostname || '').trim();
+  const modelLower = rawModel.toLowerCase();
+
+  if (vendor === 'cisco') {
+    const byKey = (key: string) => eligible.find((p) => p.profile_key === key);
+    if (
+      platform.includes('nxos') ||
+      platform.includes('nx_os') ||
+      platform.includes('nx-os') ||
+      version.includes('nx-os') ||
+      version.includes('nxos') ||
+      /(?:nexus\s*[39]\d{3}|n[39]k)/i.test(modelLower)
+    ) {
+      const nxos = byKey('cisco_nxos_mdt_grpc');
+      if (nxos) return nxos;
+    }
+    if (
+      platform.includes('iosxr') ||
+      platform.includes('ios_xr') ||
+      platform.includes('ios-xr') ||
+      platform.includes('cisco_xr') ||
+      version.includes('ios-xr') ||
+      version.includes('ios xr') ||
+      /(?:ncs\s*-?55\d{2}|asr\s*-?9\d{3}|cisco\s*8\d{3})/i.test(modelLower)
+    ) {
+      const iosxr = byKey('cisco_iosxr_mdt_grpc');
+      if (iosxr) return iosxr;
+    }
+    if (
+      platform.includes('iosxe') ||
+      platform.includes('ios_xe') ||
+      platform.includes('ios-xe') ||
+      platform.includes('cisco_xe') ||
+      version.includes('ios-xe') ||
+      version.includes('ios xe') ||
+      /(?:^|[^\d])(16|17|18)\.\d/.test(version) ||
+      /(?:catalyst\s*9[2-6]\d{2}|c9[2-6]\d{2}|asr\s*1\d{3}|isr\s*4\d{3})/i.test(modelLower)
+    ) {
+      const iosxe = byKey('cisco_iosxe_mdt_grpc');
+      if (iosxe) return iosxe;
+    }
+  }
+
+  if (vendor === 'huawei') {
+    const byKey = (key: string) => eligible.find((p) => p.profile_key === key);
+    if (version.includes('v600') || platform.includes('v600') || platform.includes('yunshan')) {
+      const v600 = byKey('huawei_v600_campus_grpc_json');
+      if (v600) return v600;
+    }
+    if (/(?:ce(?:58|68|88|98|128|168)|xh168)/i.test(modelLower)) {
+      const ceDc = byKey('huawei_ce6800_v200r005c10_grpc_json');
+      if (ceDc) return ceDc;
+    }
+  }
+
   if (rawModel) {
     const exactV2 = eligible.find((p) => {
       const scopes = String(p.model_scope || '').split(/[,/;]/).map((s) => s.trim()).filter(Boolean);
@@ -188,12 +324,267 @@ function safeCliName(value: string, fallback: string): string {
   return value.trim().replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28) || fallback;
 }
 
+export interface TelemetryCliOptions {
+  flavour: TelemetryCliFlavour;
+  collectorAddr: string;
+  collectorPort: number;
+  endpointConfigured: boolean;
+  sampleSec: number;
+  srcIp: string;
+  securityMode: 'no_tls' | 'tls';
+  templateKey?: string;
+  subscriptionName?: string;
+  selectedPaths?: string[];
+  huaweiEncoding?: 'json' | 'gpb';
+  h3cVpnInstance?: string;
+}
+
+export function buildTelemetryCliScript(options: TelemetryCliOptions): string {
+  const {
+    flavour,
+    collectorAddr,
+    collectorPort,
+    endpointConfigured,
+    sampleSec: rawSampleSec,
+    srcIp,
+    securityMode,
+    templateKey,
+    subscriptionName,
+    selectedPaths = [],
+    huaweiEncoding = 'json',
+    h3cVpnInstance = '',
+  } = options;
+
+  const sampleSec = Math.max(5, Number(rawSampleSec) || 10);
+  const sampleMs = sampleSec * 1000;
+  const isIpv6 = endpointConfigured && collectorAddr.includes(':');
+  const baseName = safeCliName(templateKey || 'nexora_telemetry', 'nexora');
+  const sensorGroup = `${baseName}_sg`;
+  const destGroup = 'nexora_collector';
+  const subName = safeCliName(subscriptionName || 'sub_nexora', 'sub_nexora');
+  const endpointWarning = endpointConfigured
+    ? ''
+    : `# [注意] 未配置接收器外部 IP，请先设置环境变量 TELEMETRY_DEVICE_TARGET_ADDRESS 后替换 ${UNCONFIGURED_TELEMETRY_ENDPOINT_PLACEHOLDER}`;
+
+  const defaultPathsByFlavour: Record<TelemetryCliFlavour, string[]> = {
+    huawei: [
+      'huawei-devm:devm/cpuInfos/cpuInfo',
+      'huawei-devm:devm/memoryInfos/memoryInfo',
+      'huawei-ifm:ifm/interfaces/interface/ifStatistics',
+    ],
+    huawei_v600: [
+      'huawei-cpu-memory:cpu-memory/board-cpu-infos/board-cpu-info',
+      'huawei-cpu-memory:cpu-memory/board-memory-infos/board-memory-info',
+      'huawei-ifm:ifm/interfaces/interface/common-statistics',
+      'huawei-ifm:ifm/interfaces/interface/mib-statistics',
+    ],
+    h3c_v2: ['ifmgr/statistics', 'ifmgr/devicecapabilities', 'Syslog/LogBuffer'],
+    h3c_v3: ['ifmgr/statistics', 'ifmgr/devicecapabilities', 'Syslog/LogBuffer'],
+    cisco_iosxe: [
+      '/process-cpu-ios-xe-oper:cpu-usage/cpu-utilization',
+      '/memory-ios-xe-oper:memory-statistics/memory-statistic',
+      '/interfaces-ios-xe-oper:interfaces/interface/statistics',
+      '/environment-ios-xe-oper:environment-sensors/environment-sensor',
+    ],
+    cisco_nxos: ['sys/procsys', 'sys/intf', 'sys/ch'],
+    cisco_iosxr: [
+      'Cisco-IOS-XR-wdsysmon-fd-oper:system-monitoring/cpu-utilization',
+      'Cisco-IOS-XR-infra-statsd-oper:infra-statistics/interfaces/interface/latest/generic-counters',
+      'Cisco-IOS-XR-envmon-oper:envmon/nodes/node/sensor-types/sensor-type/sensor-names/sensor-name',
+    ],
+  };
+
+  const activePaths = selectedPaths.length > 0 ? selectedPaths : defaultPathsByFlavour[flavour];
+
+  if (flavour === 'huawei' || flavour === 'huawei_v600') {
+    const isV600 = flavour === 'huawei_v600';
+    const encodingValue = huaweiEncoding === 'gpb' ? 'gpb' : 'json';
+    const addrLine = isIpv6
+      ? `  ipv6-address ${collectorAddr} port ${collectorPort} protocol grpc${securityMode === 'no_tls' ? ' no-tls' : ''}`
+      : `  ipv4-address ${collectorAddr} port ${collectorPort} protocol grpc${securityMode === 'no_tls' ? ' no-tls' : ''}`;
+    const srcLine =
+      srcIp && isIpAddressLiteral(srcIp)
+        ? `  local-source-address ${srcIp.includes(':') ? 'ipv6' : 'ipv4'} ${srcIp}`
+        : '';
+    return [
+      isV600
+        ? '# 华为 V600 (YANG 2.0) 园区交换机 gRPC Dial-out 官方标准配置脚本'
+        : '# 华为 VRP8 / CloudEngine gRPC Dial-out 官方标准配置脚本',
+      `# 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s (${sampleMs} ms)  |  编码: ${encodingValue}`,
+      endpointWarning,
+      '# [版本提示] 老旧园区 VRPv5 (V200R019~R023) 不支持两阶段 commit，且多数接入机型不支持 gRPC YANG Dial-out；请确认设备为 VRP8 / V600 / V800。',
+      ...(encodingValue === 'gpb'
+        ? ['# [GPB 兼容模式] 适用于老版 CE6800 V200R005C10 等不支持 encoding json 的补丁版本，接收器已内置 GPB 解码。']
+        : []),
+      'system-view',
+      ...(isV600 ? [] : ['telemetry enable']),
+      'telemetry',
+      ` destination-group ${destGroup}`,
+      addrLine,
+      ' quit',
+      ` sensor-group ${sensorGroup}`,
+      ...activePaths.map((p) => `  sensor-path ${p}`),
+      ' quit',
+      ` subscription ${subName}`,
+      srcLine,
+      `  encoding ${encodingValue}`,
+      `  sensor-group ${sensorGroup} sample-interval ${sampleMs}`,
+      `  destination-group ${destGroup}`,
+      ' quit',
+      'quit',
+      'commit',
+      '',
+      '# ── 设备侧状态核验命令 ──',
+      '# display telemetry destination',
+      '# display telemetry subscription',
+    ]
+      .filter((line) => line !== '' || false)
+      .join('\n');
+  }
+
+  if (flavour === 'cisco_iosxe') {
+    const centisec = sampleSec * 100;
+    const proto = securityMode === 'tls' ? 'grpc-tls' : 'grpc-tcp';
+    const srcLine = srcIp && isIpAddressLiteral(srcIp) ? ` source-address ${srcIp}` : '';
+    const subBlocks = activePaths.flatMap((path, idx) => {
+      const subId = 101 + idx;
+      return [
+        `telemetry ietf subscription ${subId}`,
+        ' encoding encode-kvgpb',
+        ` filter xpath ${path}`,
+        ...(srcLine ? [srcLine] : []),
+        ' stream yang-push',
+        ` update-policy periodic ${centisec}`,
+        ` receiver ip address ${collectorAddr} ${collectorPort} protocol ${proto}`,
+        'exit',
+      ];
+    });
+    return [
+      '! 思科 IOS-XE (Catalyst 9K / ASR1K / ISR4K) MDT gRPC Dial-out 官方标准配置脚本',
+      `! 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s (${centisec} 厘秒)  |  编码: encode-kvgpb`,
+      ...(endpointWarning ? [endpointWarning.replace(/^#/, '!')] : []),
+      '! 要求 IOS-XE 16.12+ / 17.x（传统 IOS 12.x/15.x 不支持 gRPC MDT）',
+      'configure terminal',
+      'netconf-yang',
+      ...subBlocks,
+      'end',
+      '! ── 设备侧状态核验命令 ──',
+      '! show telemetry ietf subscription all detail',
+      '! show telemetry internal connection',
+    ].join('\n');
+  }
+
+  if (flavour === 'cisco_nxos') {
+    const tlsNote = securityMode === 'tls' ? ' ! 如启用 TLS 请在 destination-profile 绑定 trustpoint' : '';
+    return [
+      '! 思科 NX-OS (Nexus 9300 / 9500 / 3000) MDT gRPC Dial-out 官方标准配置脚本',
+      `! 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s (${sampleMs} ms)  |  编码: GPB (kvGPB)`,
+      ...(endpointWarning ? [endpointWarning.replace(/^#/, '!')] : []),
+      'configure terminal',
+      'feature telemetry',
+      'telemetry',
+      ' destination-profile',
+      `  use-vrf management${tlsNote}`,
+      ' destination-group 100',
+      `  ip address ${collectorAddr} port ${collectorPort} protocol gRPC encoding GPB`,
+      ' sensor-group 100',
+      '  data-source DME',
+      ...activePaths.map((p) => `  path ${p} depth unbounded`),
+      ' subscription 100',
+      '  dst-grp 100',
+      `  snsr-grp 100 sample-interval ${sampleMs}`,
+      'end',
+      '! ── 设备侧状态核验命令 ──',
+      '! show telemetry transport all',
+      '! show telemetry data collector details',
+    ].join('\n');
+  }
+
+  if (flavour === 'cisco_iosxr') {
+    const family = isIpv6 ? 'ipv6' : 'ipv4';
+    const protoLine = securityMode === 'no_tls' ? '   protocol grpc no-tls' : '   protocol grpc';
+    return [
+      '! 思科 IOS-XR (NCS5500 / ASR9000 / Cisco 8000) MDT gRPC Dial-out 官方标准配置脚本',
+      `! 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s (${sampleMs} ms)  |  编码: self-describing-gpb`,
+      ...(endpointWarning ? [endpointWarning.replace(/^#/, '!')] : []),
+      'configure',
+      'telemetry model-driven',
+      ` destination-group ${destGroup}`,
+      `  address-family ${family} ${collectorAddr} port ${collectorPort}`,
+      '   encoding self-describing-gpb',
+      protoLine,
+      '  !',
+      ' !',
+      ` sensor-group ${sensorGroup}`,
+      ...activePaths.map((p) => `  sensor-path ${p}`),
+      ' !',
+      ` subscription ${subName}`,
+      `  sensor-group-id ${sensorGroup} sample-interval ${sampleMs}`,
+      `  destination-id ${destGroup}`,
+      ' !',
+      'commit',
+      'end',
+      '! ── 设备侧状态核验命令 ──',
+      '! show telemetry model-driven subscription',
+      '! show telemetry model-driven destination',
+    ].join('\n');
+  }
+
+  // H3C Comware V7 (v2 / v3)
+  const cleanVpn = h3cVpnInstance.trim().replace(/[^A-Za-z0-9_.-]+/g, '');
+  const vpnPart = cleanVpn ? ` vpn-instance ${cleanVpn}` : '';
+  const addrLine = isIpv6
+    ? `  ipv6-address ${collectorAddr} port ${collectorPort}${vpnPart}${securityMode === 'tls' ? ' tls' : ''}`
+    : `  ipv4-address ${collectorAddr} port ${collectorPort}${vpnPart}${securityMode === 'tls' ? ' tls' : ''}`;
+  const srcLine = srcIp && isIpAddressLiteral(srcIp) ? `  source-address ${srcIp}` : '';
+  const isV3 = flavour === 'h3c_v3';
+  return [
+    `# 华三 Comware V7 gRPC Dial-out (${isV3 ? '三层 JSON v3' : '二层 JSON v2'}) 官方标准配置脚本`,
+    `# 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s${cleanVpn ? `  |  VPN 实例: ${cleanVpn}` : ''}`,
+    endpointWarning,
+    ...(isV3 ? ['# [v3 编码提示] Comware V7 三层模型需显式声明 encoding json，确保推送标准 JSON 负载。'] : []),
+    'system-view',
+    ...(securityMode === 'tls' ? ['grpc pki domain nexora_telemetry_pki'] : []),
+    'grpc enable',
+    ...(isV3 ? ['grpc data-model 3-layer'] : []),
+    'telemetry',
+    ` sensor-group ${sensorGroup}`,
+    ...activePaths.map((p) => `  sensor path ${p}`),
+    ' quit',
+    ` destination-group ${destGroup}`,
+    addrLine,
+    ' quit',
+    ` subscription ${subName}`,
+    srcLine,
+    ...(isV3 ? ['  encoding json'] : []),
+    `  sensor-group ${sensorGroup} sample-interval ${sampleSec}`,
+    `  destination-group ${destGroup}`,
+    ' quit',
+    'quit',
+    '# ── 设备侧状态核验命令 ──',
+    '# display telemetry subscription',
+    '# display grpc',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 function sensorPathCategory(path: string): { label: string; isCore: boolean; tone: string } {
   const p = path.toLowerCase();
-  if (p.includes('cpu') || p.includes('memor')) {
+  if (p.includes('cpu') || p.includes('memor') || p.includes('procsys') || p.includes('wdsysmon')) {
     return { label: '系统性能', isCore: true, tone: 'bg-sky-500/10 text-sky-700 dark:text-sky-300' };
   }
-  if (p.includes('ifstatistics') || p.includes('ifmgr/statistics') || p.includes('ifmgr/interfaces') || p.endsWith('/interface')) {
+  if (
+    p.includes('ifstatistics') ||
+    p.includes('common-statistics') ||
+    p.includes('mib-statistics') ||
+    p.includes('ifmgr/statistics') ||
+    p.includes('ifmgr/interfaces') ||
+    p.includes('interfaces-ios-xe-oper') ||
+    p.includes('infra-statsd-oper') ||
+    p.includes('sys/intf') ||
+    p.endsWith('/interface')
+  ) {
     return { label: '接口状态与流量', isCore: true, tone: 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300' };
   }
   if (p.includes('optical') || p.includes('transceiver')) {
@@ -202,7 +593,14 @@ function sensorPathCategory(path: string): { label: string; isCore: boolean; ton
   if (p.includes('buffer') || p.includes('qos') || p.includes('pfc')) {
     return { label: 'QoS 缓存 / PFC', isCore: false, tone: 'bg-amber-500/10 text-amber-800 dark:text-amber-300' };
   }
-  if (p.includes('temperature') || p.includes('fan') || p.includes('physicalentit')) {
+  if (
+    p.includes('temperature') ||
+    p.includes('fan') ||
+    p.includes('physicalentit') ||
+    p.includes('environment-ios-xe-oper') ||
+    p.includes('envmon-oper') ||
+    p === 'sys/ch'
+  ) {
     return { label: '硬件环境', isCore: false, tone: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' };
   }
   if (p.includes('session') || p.includes('wlan')) {
@@ -250,7 +648,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
   const [notice, setNotice] = useState<Notice | null>(null);
 
   const [deviceId, setDeviceId] = useState('');
-  const [vendorFilter, setVendorFilter] = useState<'all' | 'h3c' | 'huawei'>('all');
+  const [vendorFilter, setVendorFilter] = useState<'all' | 'h3c' | 'huawei' | 'cisco'>('all');
   const [deviceQuery, setDeviceQuery] = useState('');
   const [devicePage, setDevicePage] = useState(1);
   const [profileId, setProfileId] = useState('');
@@ -264,8 +662,10 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
   const [intervalSeconds, setIntervalSeconds] = useState('10');
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [autoEnable, setAutoEnable] = useState(true);
-  const [autoSimulate, setAutoSimulate] = useState(true);
-  const [cliPreviewMode, setCliPreviewMode] = useState<'auto' | 'huawei' | 'h3c_v2' | 'h3c_v3'>('auto');
+  const [autoSimulate, setAutoSimulate] = useState(false);
+  const [cliPreviewMode, setCliPreviewMode] = useState<TelemetryCliPreviewMode>('auto');
+  const [huaweiEncoding, setHuaweiEncoding] = useState<'json' | 'gpb'>('json');
+  const [h3cVpnInstance, setH3cVpnInstance] = useState('');
 
   const [templateProfileId, setTemplateProfileId] = useState('');
   const [templateKey, setTemplateKey] = useState('');
@@ -279,6 +679,8 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
   const [tlsClientCertRef, setTlsClientCertRef] = useState('');
   const [tlsPrivateKeyRef, setTlsPrivateKeyRef] = useState('');
   const [tlsFingerprint, setTlsFingerprint] = useState('');
+  const [showAdvancedPanel, setShowAdvancedPanel] = useState(false);
+  const [advancedTab, setAdvancedTab] = useState<'tls' | 'template'>('tls');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -310,9 +712,14 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
     () =>
       devices.filter((device) => {
         const vendor = telemetryVendorKey(device.vendor);
-        return Boolean(device.asset_id) && !device.is_unmanaged && (vendor === 'huawei' || vendor === 'h3c');
+        return Boolean(device.asset_id) && !device.is_unmanaged && (vendor === 'huawei' || vendor === 'h3c' || vendor === 'cisco');
       }),
     [devices],
+  );
+
+  const selectableDevices = useMemo(
+    () => supportedDevices.filter((device) => getDeviceTelemetrySupport(device).supported),
+    [supportedDevices],
   );
 
   const visibleDevices = useMemo(() => {
@@ -351,13 +758,13 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
   const selectedCollector = collectors.find((item) => item.id === collectorId) || collectors[0];
   const pathSummaries = useMemo(() => templatePathSummaries(selectedTemplate), [selectedTemplate]);
 
-  // Auto-select the first supported device once loaded so the operator immediately sees a working configuration & CLI preview.
+  // Auto-select the first selectable device once loaded so the operator immediately sees a working configuration & CLI preview.
   useEffect(() => {
-    if (!deviceId && supportedDevices.length > 0 && profiles.length > 0) {
-      handleSelectDevice(supportedDevices[0].id);
+    if (!deviceId && selectableDevices.length > 0 && profiles.length > 0) {
+      handleSelectDevice(selectableDevices[0].id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supportedDevices, profiles, publishedTemplates, collectors]);
+  }, [selectableDevices, profiles, publishedTemplates, collectors]);
 
   const handleSelectProfile = (nextProfileId: string) => {
     setProfileId(nextProfileId);
@@ -373,9 +780,9 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
   };
 
   const handleSelectDevice = (nextDeviceId: string) => {
-    setDeviceId(nextDeviceId);
     const dev = supportedDevices.find((d) => d.id === nextDeviceId);
-    if (!dev) return;
+    if (!dev || !getDeviceTelemetrySupport(dev).supported) return;
+    setDeviceId(nextDeviceId);
     const defaultCollector = collectors[0]?.id || 'telemetry-collector-local';
     setCollectorId((cur) => cur || defaultCollector);
     const ip = String(dev.ip_address || '').trim();
@@ -427,112 +834,51 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
     );
   };
 
+  const profileKeyLower = String(selectedProfile?.profile_key || '').toLowerCase();
   const profileAdapterKey = String(selectedProfile?.adapter_key || selectedProfile?.profile_key || '').toLowerCase();
-  const effectiveCliFlavour: 'huawei' | 'h3c_v2' | 'h3c_v3' = useMemo(() => {
+  const effectiveCliFlavour: TelemetryCliFlavour = useMemo(() => {
     if (cliPreviewMode !== 'auto') return cliPreviewMode;
+    if (profileKeyLower === 'cisco_iosxe_mdt_grpc' || profileKeyLower.includes('iosxe')) return 'cisco_iosxe';
+    if (profileKeyLower === 'cisco_nxos_mdt_grpc' || profileKeyLower.includes('nxos')) return 'cisco_nxos';
+    if (profileKeyLower === 'cisco_iosxr_mdt_grpc' || profileKeyLower.includes('iosxr')) return 'cisco_iosxr';
+    if (profileAdapterKey.includes('cisco')) return 'cisco_iosxe';
+    if (profileKeyLower === 'huawei_v600_campus_grpc_json' || profileKeyLower.includes('v600')) return 'huawei_v600';
     if (profileAdapterKey.includes('huawei')) return 'huawei';
     if (profileAdapterKey.includes('v3')) return 'h3c_v3';
     return 'h3c_v2';
-  }, [cliPreviewMode, profileAdapterKey]);
+  }, [cliPreviewMode, profileAdapterKey, profileKeyLower]);
+
+  const isEndpointReady = collectorEndpointConfigured(selectedCollector) && isIpAddressLiteral(selectedCollector!.target_address);
+  const collectorDisplayAddr = isEndpointReady
+    ? selectedCollector!.target_address.trim()
+    : UNCONFIGURED_TELEMETRY_ENDPOINT_PLACEHOLDER;
+  const collectorDisplayPort = isEndpointReady ? Number(selectedCollector!.grpc_port) : selectedCollector?.grpc_port || 10051;
 
   const cliPreview = useMemo(() => {
-    const collectorAddr =
-      collectorEndpointConfigured(selectedCollector) && isIpAddressLiteral(selectedCollector!.target_address)
-        ? selectedCollector!.target_address.trim()
-        : '192.168.56.1';
-    const collectorPort = collectorEndpointConfigured(selectedCollector) ? selectedCollector!.grpc_port : 10051;
-    const isIpv6 = collectorAddr.includes(':');
-    const sampleSec = Math.max(5, Number(intervalSeconds) || 10);
-    const srcIp = deviceSourceAddress.trim() || selectedDevice?.ip_address || '10.254.0.6';
-    const baseName = safeCliName(selectedTemplate?.template_key || 'nexora_telemetry', 'nexora');
-    const sensorGroup = `${baseName}_sg`;
-    const destGroup = 'nexora_collector';
-    const subName = safeCliName(subscriptionName || 'sub_nexora', 'sub_nexora');
-
-    const activePaths =
-      selectedPaths.length > 0
-        ? selectedPaths
-        : effectiveCliFlavour === 'huawei'
-          ? [
-              'huawei-devm:devm/cpuInfos/cpuInfo',
-              'huawei-devm:devm/memoryInfos/memoryInfo',
-              'huawei-ifm:ifm/interfaces/interface/ifStatistics',
-            ]
-          : ['ifmgr/statistics', 'ifmgr/devicecapabilities', 'Syslog/LogBuffer'];
-
-    if (effectiveCliFlavour === 'huawei') {
-      const sampleMs = sampleSec * 1000;
-      const addrLine = isIpv6
-        ? `  ipv6-address ${collectorAddr} port ${collectorPort} protocol grpc${securityMode === 'no_tls' ? ' no-tls' : ''}`
-        : `  ipv4-address ${collectorAddr} port ${collectorPort} protocol grpc${securityMode === 'no_tls' ? ' no-tls' : ''}`;
-      const srcLine =
-        srcIp && isIpAddressLiteral(srcIp)
-          ? `  local-source-address ${srcIp.includes(':') ? 'ipv6' : 'ipv4'} ${srcIp}`
-          : '';
-      return [
-        '# 华为 VRP / CloudEngine gRPC Dial-out 官方标准配置脚本',
-        `# 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s (${sampleMs} ms)`,
-        'system-view',
-        'telemetry',
-        ` destination-group ${destGroup}`,
-        addrLine,
-        ' quit',
-        ` sensor-group ${sensorGroup}`,
-        ...activePaths.map((p) => `  sensor-path ${p}`),
-        ' quit',
-        ` subscription ${subName}`,
-        srcLine,
-        `  sensor-group ${sensorGroup} sample-interval ${sampleMs}`,
-        `  destination-group ${destGroup}`,
-        ' quit',
-        'quit',
-        'commit',
-        '',
-        '# ── 设备侧状态核验命令 ──',
-        '# display telemetry destination',
-        '# display telemetry subscription',
-      ]
-        .filter((line) => line !== undefined)
-        .join('\n');
-    }
-
-    const addrLine = isIpv6
-      ? `  ipv6-address ${collectorAddr} port ${collectorPort}${securityMode === 'tls' ? ' tls' : ''}`
-      : `  ipv4-address ${collectorAddr} port ${collectorPort}${securityMode === 'tls' ? ' tls' : ''}`;
-    const srcLine = srcIp && isIpAddressLiteral(srcIp) ? `  source-address ${srcIp}` : '';
-    return [
-      `# 华三 Comware V7 gRPC Dial-out (${effectiveCliFlavour === 'h3c_v3' ? '三层 JSON v3' : '二层 JSON v2'}) 官方标准配置脚本`,
-      `# 目标接收器: ${collectorAddr}:${collectorPort}  |  采样周期: ${sampleSec}s`,
-      'system-view',
-      ...(securityMode === 'tls' ? ['grpc pki domain nexora_telemetry_pki'] : []),
-      'grpc enable',
-      ...(effectiveCliFlavour === 'h3c_v3' ? ['grpc data-model 3-layer'] : []),
-      'telemetry',
-      ` sensor-group ${sensorGroup}`,
-      ...activePaths.map((p) => `  sensor path ${p}`),
-      ' quit',
-      ` destination-group ${destGroup}`,
-      addrLine,
-      ' quit',
-      ` subscription ${subName}`,
-      srcLine,
-      `  sensor-group ${sensorGroup} sample-interval ${sampleSec}`,
-      `  destination-group ${destGroup}`,
-      ' quit',
-      'quit',
-      '',
-      '# ── 设备侧状态核验命令 ──',
-      '# display telemetry subscription',
-      '# display grpc',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    return buildTelemetryCliScript({
+      flavour: effectiveCliFlavour,
+      collectorAddr: collectorDisplayAddr,
+      collectorPort: collectorDisplayPort,
+      endpointConfigured: isEndpointReady,
+      sampleSec: Math.max(5, Number(intervalSeconds) || 10),
+      srcIp: deviceSourceAddress.trim() || selectedDevice?.ip_address || '',
+      securityMode,
+      templateKey: selectedTemplate?.template_key,
+      subscriptionName,
+      selectedPaths,
+      huaweiEncoding,
+      h3cVpnInstance,
+    });
   }, [
+    collectorDisplayAddr,
+    collectorDisplayPort,
     deviceSourceAddress,
     effectiveCliFlavour,
+    h3cVpnInstance,
+    huaweiEncoding,
     intervalSeconds,
+    isEndpointReady,
     securityMode,
-    selectedCollector,
     selectedDevice?.ip_address,
     selectedPaths,
     selectedTemplate?.template_key,
@@ -614,7 +960,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
         onSimulated?.(simResult);
         setNotice({
           kind: 'success',
-          message: `已完成「${selectedDevice.hostname || selectedDevice.ip_address}」订阅创建、启用及官方 ${simResult.wire_format} 推流仿真测试！共生成 ${simResult.active_series} 条有效 Prometheus 指标序列。`,
+          message: `已完成「${selectedDevice.hostname || selectedDevice.ip_address}」订阅创建、启用及官方 ${simResult.wire_format} 模拟演练！共生成 ${simResult.active_series} 条隔离演练样本（已打标 simulated="true"，不污染生产运行态）。`,
         });
       } else if (autoEnable) {
         await runTelemetrySubscriptionAction(createdSub.id, 'enable');
@@ -686,6 +1032,27 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
     }
   };
 
+  const startEditTemplate = (tpl: TelemetrySubscriptionTemplate) => {
+    setEditingTemplateId(tpl.id);
+    setTemplateProfileId(tpl.profile_id);
+    setTemplateKey(tpl.template_key);
+    setTemplateVersion(String(tpl.version || 1));
+    setTemplateSeries(String(tpl.estimated_series || 100));
+    setTemplateInterval(String(tpl.default_interval_seconds || 10));
+    setTemplateMappings(JSON.stringify(tpl.metric_mappings || [], null, 2));
+    setAdvancedTab('template');
+    setShowAdvancedPanel(true);
+  };
+
+  const resetTemplateForm = () => {
+    setEditingTemplateId('');
+    setTemplateKey('');
+    setTemplateVersion('1');
+    setTemplateSeries('100');
+    setTemplateInterval('10');
+    setTemplateMappings('[]');
+  };
+
   const saveTlsProfile = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
@@ -699,8 +1066,15 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
         fingerprint: tlsFingerprint.trim(),
       });
       setTlsProfiles((current) => [...current, created]);
+      if (securityMode === 'tls') {
+        setTlsProfileId(created.id);
+      }
       setTlsName('');
-      setNotice({ kind: 'success', message: 'TLS 凭据引用已登记。' });
+      setTlsCaRef('');
+      setTlsClientCertRef('');
+      setTlsPrivateKeyRef('');
+      setTlsFingerprint('');
+      setNotice({ kind: 'success', message: 'TLS 凭据引用已登记，可直接用于 TLS 双向证书模式。' });
     } catch (reason) {
       setNotice({ kind: 'error', message: errorText(reason, 'TLS 凭据引用登记失败。') });
     } finally {
@@ -714,7 +1088,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
         <div>
           <h2 className="flex items-center gap-2 text-sm font-extrabold text-[var(--app-text)]">
             <Radio size={16} className="text-cyan-700" />
-            快速开通设备 Telemetry 订阅（华为 VRP / 华三 Comware V7）
+            快速开通设备 Telemetry 订阅（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR）
           </h2>
           <p className="mt-1 text-xs text-[var(--muted-text)]">
             通过关键词检索或厂商筛选点选设备，自动匹配官方协议档、已发布监控模板与源 IP 白名单，右侧同步生成官方 CLI 脚本。
@@ -728,7 +1102,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-600/30 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-bold text-cyan-800 transition hover:bg-cyan-500/20 dark:text-cyan-300"
             >
               <ShieldCheck size={13} />
-              查看内置协议与 112+ 支持型号库
+              查看内置协议与三厂商支持型号库
             </button>
             <button
               type="button"
@@ -786,7 +1160,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                     setDeviceQuery(e.target.value);
                     setDevicePage(1);
                   }}
-                  placeholder="搜索主机名、管理 IP、型号 (如 S6850 / S5135S / F1090 / 10.254.0.6)..."
+                  placeholder="搜索主机名、管理 IP、型号 (如 S6850 / CE6885 / Catalyst 9300 / Nexus 9300)..."
                   aria-label="搜索 Telemetry 设备"
                   className="h-9 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] pl-8 pr-8 text-xs text-[var(--app-text)] outline-none transition focus:border-cyan-600 focus:ring-2 focus:ring-cyan-500/15"
                 />
@@ -805,12 +1179,13 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
                     { key: 'all', label: `全部 (${supportedDevices.length})` },
                     { key: 'h3c', label: `华三 H3C (${supportedDevices.filter((d) => telemetryVendorKey(d.vendor) === 'h3c').length})` },
                     { key: 'huawei', label: `华为 Huawei (${supportedDevices.filter((d) => telemetryVendorKey(d.vendor) === 'huawei').length})` },
+                    { key: 'cisco', label: `思科 Cisco (${supportedDevices.filter((d) => telemetryVendorKey(d.vendor) === 'cisco').length})` },
                   ] as const
                 ).map((item) => (
                   <button
@@ -849,17 +1224,21 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                   <tbody className="divide-y divide-[var(--card-border)]">
                     {pagedDevices.map((d) => {
                       const isSelected = d.id === deviceId;
-                      const isHuawei = telemetryVendorKey(d.vendor) === 'huawei';
+                      const vendorKey = telemetryVendorKey(d.vendor);
+                      const support = getDeviceTelemetrySupport(d);
+                      const isRowDisabled = !canManage || !support.supported;
                       return (
                         <tr
                           key={d.id}
                           onClick={() => {
-                            if (canManage) handleSelectDevice(d.id);
+                            if (!isRowDisabled) handleSelectDevice(d.id);
                           }}
-                          className={`cursor-pointer transition ${
-                            isSelected
-                              ? 'bg-cyan-50/80 dark:bg-cyan-950/35'
-                              : 'hover:bg-black/[0.02] dark:hover:bg-white/[0.03]'
+                          className={`transition ${
+                            !support.supported
+                              ? 'cursor-not-allowed bg-slate-50/70 opacity-70 dark:bg-slate-900/40'
+                              : isSelected
+                                ? 'cursor-pointer bg-cyan-50/80 dark:bg-cyan-950/35'
+                                : 'cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03]'
                           }`}
                         >
                           <td className="px-3 py-2 text-center">
@@ -867,10 +1246,10 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                               type="radio"
                               name="telemetry-target-device"
                               checked={isSelected}
-                              disabled={!canManage}
+                              disabled={isRowDisabled}
                               onChange={() => handleSelectDevice(d.id)}
                               aria-label={`选择设备 ${d.hostname || d.ip_address}`}
-                              className="h-3.5 w-3.5 accent-cyan-700"
+                              className="h-3.5 w-3.5 accent-cyan-700 disabled:cursor-not-allowed"
                             />
                           </td>
                           <td className="px-3 py-2 font-bold text-[var(--app-text)]">
@@ -882,6 +1261,11 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                               />
                               {d.hostname || d.asset_tag || d.id}
                             </span>
+                            {!support.supported && support.reason && (
+                              <span className="mt-1 inline-flex rounded-md border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300">
+                                {support.reason}
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-2 font-mono text-[11px] text-[var(--app-text)]">
                             {d.ip_address || '—'}
@@ -889,12 +1273,14 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                           <td className="px-3 py-2">
                             <span
                               className={`inline-flex rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                isHuawei
+                                vendorKey === 'huawei'
                                   ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-                                  : 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
+                                  : vendorKey === 'cisco'
+                                    ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                    : 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
                               }`}
                             >
-                              {isHuawei ? '华为 Huawei' : '华三 H3C'}
+                              {vendorKey === 'huawei' ? '华为 Huawei' : vendorKey === 'cisco' ? '思科 Cisco' : '华三 H3C'}
                             </span>
                           </td>
                           <td className="px-3 py-2 font-mono text-[11px] font-semibold text-[var(--app-text)]">
@@ -920,14 +1306,16 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
             ) : (
               <div className="mt-2.5 flex items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--card-border)] bg-[var(--card-bg)] py-6 text-xs text-[var(--muted-text)]">
                 <Server size={15} />
-                <span>没有匹配「{deviceQuery || (vendorFilter === 'huawei' ? '华为' : '华三')}」的纳管设备</span>
+                <span>
+                  没有匹配「{deviceQuery || (vendorFilter === 'huawei' ? '华为' : vendorFilter === 'cisco' ? '思科' : '华三')}」的纳管设备
+                </span>
               </div>
             )}
 
             {/* Matched Protocol Profile Selector */}
             <div className="mt-3 border-t border-[var(--card-border)] pt-3">
               <label className={labelClass}>
-                <span>已自动匹配的 Telemetry 协议档（可按需切换二层 / 三层 JSON）</span>
+                <span>已自动匹配的 Telemetry 协议档（支持华为 VRP8/V600、华三 v2/v3、思科 IOS-XE/NX-OS/IOS-XR）</span>
                 <select
                   className={fieldClass}
                   value={profileId}
@@ -1167,10 +1555,23 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
             </div>
 
             {securityMode === 'tls' && (
-              <div className="mt-3">
-                <label className={labelClass}>
-                  <span>TLS 客户端证书配置</span>
+              <div className="mt-3 space-y-2">
+                <div className={labelClass}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="telemetry-tls-profile-select">TLS 客户端证书配置</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdvancedTab('tls');
+                        setShowAdvancedPanel(true);
+                      }}
+                      className="text-[11px] font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                    >
+                      + 登记新 TLS 证书引用
+                    </button>
+                  </div>
                   <select
+                    id="telemetry-tls-profile-select"
                     className={fieldClass}
                     value={tlsProfileId}
                     onChange={(e) => setTlsProfileId(e.target.value)}
@@ -1184,7 +1585,12 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                       </option>
                     ))}
                   </select>
-                </label>
+                </div>
+                {activeTlsProfiles.length === 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    当前暂无已登记的 TLS 客户端证书，请点击上方「+ 登记新 TLS 证书引用」在下方高级配置区完成登记。
+                  </p>
+                )}
               </div>
             )}
 
@@ -1208,7 +1614,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
                       className="rounded border-slate-300 text-cyan-700"
                     />
                     <Sparkles size={13} />
-                    启用后立即执行官方报文模拟推流（无真机验证）
+                    启用后立即执行官方报文模拟推流（模拟演练 · simulated=&quot;true&quot;，不污染生产运行态）
                   </label>
                 )}
               </div>
@@ -1235,7 +1641,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
           </div>
         </form>
 
-        {/* Right 5 columns: Live Official Huawei VRP & H3C Comware V7 CLI Script Preview */}
+        {/* Right 5 columns: Live Official Huawei / H3C / Cisco CLI Script Preview */}
         <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-950 p-4 text-slate-100 xl:col-span-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <div className="flex items-center gap-2">
@@ -1243,7 +1649,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
               <div>
                 <p className="text-xs font-extrabold text-white">设备侧官方 CLI 配置脚本生成</p>
                 <p className="text-[10px] text-slate-400">
-                  支持华为 VRP (毫秒周期) 与华三 Comware V7 (秒级周期) 官方规范对比
+                  支持华为 VRP8/V600、华三 Comware V7 (v2/v3) 与思科 IOS-XE / NX-OS / IOS-XR
                 </p>
               </div>
             </div>
@@ -1260,10 +1666,14 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             {(
               [
-                { key: 'auto', label: '跟随所选协议档' },
-                { key: 'huawei', label: '华为 CloudEngine (VRP)' },
-                { key: 'h3c_v2', label: '华三 Comware V7 (二层 JSON)' },
-                { key: 'h3c_v3', label: '华三 Comware V7 (三层 JSON)' },
+                { key: 'auto', label: '跟随协议档' },
+                { key: 'huawei', label: '华为 VRP8' },
+                { key: 'huawei_v600', label: '华为 V600' },
+                { key: 'h3c_v2', label: '华三 v2' },
+                { key: 'h3c_v3', label: '华三 v3' },
+                { key: 'cisco_iosxe', label: '思科 IOS-XE' },
+                { key: 'cisco_nxos', label: '思科 NX-OS' },
+                { key: 'cisco_iosxr', label: '思科 IOS-XR' },
               ] as const
             ).map((tab) => (
               <button
@@ -1281,6 +1691,53 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
             ))}
           </div>
 
+          {(effectiveCliFlavour === 'huawei' || effectiveCliFlavour === 'huawei_v600') && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[10px]">
+              <span className="font-semibold text-slate-300">华为编码模式：</span>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setHuaweiEncoding('json')}
+                  className={`rounded px-2 py-0.5 font-semibold transition ${
+                    huaweiEncoding === 'json'
+                      ? 'bg-cyan-600 text-white'
+                      : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  encoding json（推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHuaweiEncoding('gpb')}
+                  className={`rounded px-2 py-0.5 font-semibold transition ${
+                    huaweiEncoding === 'gpb'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  encoding gpb（老版 CE6800 兼容）
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(effectiveCliFlavour === 'h3c_v2' || effectiveCliFlavour === 'h3c_v3') && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[10px]">
+              <label htmlFor="h3c-vpn-instance-input" className="font-semibold text-slate-300">
+                华三 VPN 实例（可选）：
+              </label>
+              <input
+                id="h3c-vpn-instance-input"
+                type="text"
+                value={h3cVpnInstance}
+                onChange={(e) => setH3cVpnInstance(e.target.value)}
+                placeholder="例如 mgmt（留空走默认路由表）"
+                aria-label="华三 VPN 实例"
+                className="h-6 w-48 rounded border border-slate-700 bg-slate-950 px-2 font-mono text-[10px] text-cyan-100 outline-none focus:border-cyan-500"
+              />
+            </div>
+          )}
+
           <pre className="mt-3 flex-1 overflow-auto rounded-lg border border-slate-800/90 bg-slate-900/80 p-3 font-mono text-[11px] leading-relaxed text-cyan-100">
             {cliPreview}
           </pre>
@@ -1288,17 +1745,351 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
             <span>
               接收器端点：
-              <code className="ml-1 text-cyan-300">
-                {selectedCollector?.target_address || '192.168.56.1'}:{selectedCollector?.grpc_port || 10051}
+              <code className={`ml-1 ${isEndpointReady ? 'text-cyan-300' : 'text-amber-300'}`}>
+                {collectorDisplayAddr}:{collectorDisplayPort}
               </code>
             </span>
             <span>
-              {effectiveCliFlavour === 'huawei'
-                ? '华为 sample-interval 单位为毫秒 (ms)'
-                : '华三 sample-interval 单位为秒 (s)'}
+              {effectiveCliFlavour === 'cisco_iosxe'
+                ? '思科 IOS-XE periodic 单位为厘秒 (cs = 10ms)'
+                : effectiveCliFlavour === 'h3c_v2' || effectiveCliFlavour === 'h3c_v3'
+                  ? '华三 sample-interval 单位为秒 (s)'
+                  : 'sample-interval 单位为毫秒 (ms)'}
             </span>
           </div>
         </div>
+      </div>
+
+      {/* Collapsible Advanced Configuration: TLS Client Certificates & Custom Templates */}
+      <div className="rounded-xl border border-[var(--card-border)] bg-black/[0.015] dark:bg-white/[0.02]">
+        <button
+          type="button"
+          aria-expanded={showAdvancedPanel}
+          onClick={() => setShowAdvancedPanel((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
+        >
+          <span className="flex items-center gap-2 text-xs font-extrabold text-[var(--app-text)]">
+            {showAdvancedPanel ? <ChevronDown size={15} className="text-cyan-700" /> : <ChevronRight size={15} className="text-cyan-700" />}
+            高级配置：TLS 客户端证书与自定义模板管理
+          </span>
+          <span className="text-[11px] font-medium text-[var(--muted-text)]">
+            已登记 TLS 证书 {tlsProfiles.length} 项 · 模板总数 {templates.length} 项
+          </span>
+        </button>
+
+        {showAdvancedPanel && (
+          <div className="space-y-4 border-t border-[var(--card-border)] p-4">
+            <div className="inline-flex rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-1">
+              <button
+                type="button"
+                onClick={() => setAdvancedTab('tls')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  advancedTab === 'tls'
+                    ? 'bg-cyan-700 text-white'
+                    : 'text-[var(--muted-text)] hover:text-[var(--app-text)]'
+                }`}
+              >
+                TLS 客户端证书登记 ({tlsProfiles.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdvancedTab('template')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  advancedTab === 'template'
+                    ? 'bg-cyan-700 text-white'
+                    : 'text-[var(--muted-text)] hover:text-[var(--app-text)]'
+                }`}
+              >
+                自定义模板草稿与发布 ({templates.length})
+              </button>
+            </div>
+
+            {advancedTab === 'tls' && (
+              <div className="grid gap-4 lg:grid-cols-12">
+                <form onSubmit={saveTlsProfile} className="space-y-3 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 lg:col-span-6">
+                  <p className="text-xs font-extrabold text-[var(--app-text)]">登记 mTLS 客户端证书引用</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className={labelClass}>
+                      <span>证书配置名称</span>
+                      <input
+                        className={fieldClass}
+                        value={tlsName}
+                        onChange={(e) => setTlsName(e.target.value)}
+                        placeholder="例如 dc-core-mtls"
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>客户端证书 SHA-256 指纹</span>
+                      <input
+                        className={fieldClass}
+                        value={tlsFingerprint}
+                        onChange={(e) => setTlsFingerprint(e.target.value)}
+                        placeholder="SHA256 十六进制指纹"
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>CA 证书引用路径</span>
+                      <input
+                        className={fieldClass}
+                        value={tlsCaRef}
+                        onChange={(e) => setTlsCaRef(e.target.value)}
+                        placeholder="/etc/nexora/certs/ca.crt"
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>客户端证书引用路径</span>
+                      <input
+                        className={fieldClass}
+                        value={tlsClientCertRef}
+                        onChange={(e) => setTlsClientCertRef(e.target.value)}
+                        placeholder="/etc/nexora/certs/client.crt"
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                    <label className={`${labelClass} sm:col-span-2`}>
+                      <span>加密私钥引用路径</span>
+                      <input
+                        className={fieldClass}
+                        value={tlsPrivateKeyRef}
+                        onChange={(e) => setTlsPrivateKeyRef(e.target.value)}
+                        placeholder="/etc/nexora/certs/client.key"
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={!canManage || saving}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-700 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-cyan-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {saving ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}
+                      登记 TLS 证书配置
+                    </button>
+                  </div>
+                </form>
+
+                <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 lg:col-span-6">
+                  <p className="text-xs font-extrabold text-[var(--app-text)]">已登记 TLS 凭据引用列表</p>
+                  {tlsProfiles.length > 0 ? (
+                    <div className="mt-2.5 overflow-x-auto rounded-lg border border-[var(--card-border)]">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-black/[0.025] text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.035]">
+                          <tr>
+                            <th className="px-3 py-2">名称</th>
+                            <th className="px-3 py-2">指纹</th>
+                            <th className="px-3 py-2">状态</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--card-border)]">
+                          {tlsProfiles.map((item) => (
+                            <tr key={item.id}>
+                              <td className="px-3 py-2 font-semibold text-[var(--app-text)]">{item.name}</td>
+                              <td className="px-3 py-2 font-mono text-[10px] text-[var(--muted-text)]">{item.fingerprint}</td>
+                              <td className="px-3 py-2">
+                                <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  {item.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-xs text-[var(--muted-text)]">尚未登记任何 TLS 凭据引用。</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {advancedTab === 'template' && (
+              <div className="grid gap-4 lg:grid-cols-12">
+                <form onSubmit={saveTemplate} className="space-y-3 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 lg:col-span-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-[var(--app-text)]">
+                      {editingTemplateId ? '编辑模板草稿' : '新建自定义订阅模板草稿'}
+                    </p>
+                    {editingTemplateId && (
+                      <button
+                        type="button"
+                        onClick={resetTemplateForm}
+                        className="text-[11px] font-semibold text-[var(--muted-text)] hover:text-[var(--app-text)]"
+                      >
+                        取消编辑
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className={`${labelClass} sm:col-span-2`}>
+                      <span>所属协议档</span>
+                      <select
+                        className={fieldClass}
+                        value={templateProfileId}
+                        onChange={(e) => setTemplateProfileId(e.target.value)}
+                        disabled={!canManage || Boolean(editingTemplateId)}
+                        required
+                      >
+                        <option value="">选择协议档…</option>
+                        {profiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {protocolOptionLabel(p)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={labelClass}>
+                      <span>模板标识 (template_key)</span>
+                      <input
+                        className={fieldClass}
+                        value={templateKey}
+                        onChange={(e) => setTemplateKey(e.target.value)}
+                        placeholder="custom_cisco_core"
+                        disabled={!canManage || Boolean(editingTemplateId)}
+                        required
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>版本号</span>
+                      <input
+                        className={fieldClass}
+                        type="number"
+                        min={1}
+                        value={templateVersion}
+                        onChange={(e) => setTemplateVersion(e.target.value)}
+                        disabled={!canManage || Boolean(editingTemplateId)}
+                        required
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>预估序列数</span>
+                      <input
+                        className={fieldClass}
+                        type="number"
+                        min={1}
+                        value={templateSeries}
+                        onChange={(e) => setTemplateSeries(e.target.value)}
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>默认采样周期（秒）</span>
+                      <input
+                        className={fieldClass}
+                        type="number"
+                        min={5}
+                        value={templateInterval}
+                        onChange={(e) => setTemplateInterval(e.target.value)}
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                    <label className={`${labelClass} sm:col-span-2`}>
+                      <span>指标映射定义 (metric_mappings JSON 数组)</span>
+                      <textarea
+                        rows={4}
+                        className={`${textareaClass} font-mono text-[11px]`}
+                        value={templateMappings}
+                        onChange={(e) => setTemplateMappings(e.target.value)}
+                        disabled={!canManage}
+                        required
+                      />
+                    </label>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={!canManage || saving}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-700 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-cyan-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {saving ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                      {editingTemplateId ? '更新模板草稿' : '保存模板草稿'}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 lg:col-span-6">
+                  <p className="text-xs font-extrabold text-[var(--app-text)]">模板清单与草稿发布</p>
+                  <div className="mt-2.5 max-h-72 overflow-auto rounded-lg border border-[var(--card-border)]">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="sticky top-0 bg-slate-50 text-[10px] font-bold text-[var(--muted-text)] dark:bg-slate-900">
+                        <tr>
+                          <th className="px-3 py-2">模板标识</th>
+                          <th className="px-3 py-2">状态</th>
+                          <th className="px-3 py-2 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--card-border)]">
+                        {templates.map((tpl) => {
+                          const isDraft = tpl.status === 'DRAFT';
+                          return (
+                            <tr key={tpl.id}>
+                              <td className="px-3 py-2">
+                                <p className="font-mono font-semibold text-[var(--app-text)]">{tpl.template_key}</p>
+                                <p className="text-[10px] text-[var(--muted-text)]">
+                                  v{tpl.version} · {Array.isArray(tpl.metric_mappings) ? tpl.metric_mappings.length : 0} 项指标 · {tpl.default_interval_seconds}s
+                                </p>
+                              </td>
+                              <td className="px-3 py-2">
+                                <span
+                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                    isDraft
+                                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                  }`}
+                                >
+                                  {isDraft ? '草稿' : tpl.status}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                {isDraft ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={!canManage}
+                                      onClick={() => startEditTemplate(tpl)}
+                                      className="rounded-md border border-[var(--card-border)] px-2 py-1 text-[10px] font-semibold text-[var(--app-text)] hover:bg-black/[0.04] disabled:opacity-50"
+                                    >
+                                      编辑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!canManage || publishingId === tpl.id}
+                                      onClick={() => void publishTemplate(tpl.id)}
+                                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      {publishingId === tpl.id ? (
+                                        <Loader2 size={11} className="animate-spin" />
+                                      ) : (
+                                        <UploadCloud size={11} />
+                                      )}
+                                      发布
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-[10px] text-[var(--muted-text)]">已发布</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

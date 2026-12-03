@@ -1274,6 +1274,7 @@ def build_device_dashboard():
     memory_total = hardware_metric("nexora_hw_memory_total_bytes")
     temperature = hardware_metric("nexora_hw_temperature_celsius")
     fan_speed = hardware_metric("nexora_hw_fan_speed_rpm")
+    fan_speed_percent = hardware_metric("nexora_hw_fan_speed_percent")
     component_state = hardware_metric("nexora_hw_component_state")
     component_present = hardware_metric("nexora_hw_component_present")
     power = hardware_metric("nexora_hw_power_watts")
@@ -1681,7 +1682,7 @@ def build_device_dashboard():
                 "legendFormat": "{{sensor_name}} · {{group}}",
                 "refId": "A",
             }],
-            0, 14, 12, 8, unit="celsius",
+            0, 14, 8, 8, unit="celsius",
             legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
             description=None,
         ),
@@ -1691,7 +1692,17 @@ def build_device_dashboard():
                 "legendFormat": "{{sensor_name}} · {{group}}",
                 "refId": "A",
             }],
-            12, 14, 12, 8, unit="rpm",
+            8, 14, 8, 8, unit="rpm",
+            legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
+            description=None,
+        ),
+        timeseries_panel(
+            32, "风扇转速百分比走势", [{
+                "expr": f"max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ({fan_speed_percent})",
+                "legendFormat": "{{sensor_name}} · {{group}}",
+                "refId": "A",
+            }],
+            16, 14, 8, 8, unit="percent",
             legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
             description=None,
         ),
@@ -1723,12 +1734,17 @@ def build_device_dashboard():
         memory_detail_table,
         current_table(
             15, "温度传感器明细", temperature, 0, 38,
-            unit="celsius", value_name="温度",
+            8, unit="celsius", value_name="温度",
             description=None,
         ),
         current_table(
-            16, "风扇转速当前读数", fan_speed, 12, 38,
+            16, "风扇转速当前读数", fan_speed, 8, 38, 8,
             unit="rpm", value_name="转速",
+            description=None,
+        ),
+        current_table(
+            33, "风扇转速百分比当前读数", fan_speed_percent, 16, 38, 8,
+            unit="percent", value_name="转速百分比",
             description=None,
         ),
         component_state_table,

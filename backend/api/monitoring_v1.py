@@ -12,16 +12,18 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request as UrlRequest, ProxyHandler, build_opener
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from core.rbac import require_role
 from core.tenant_policy import tenant_scope_for_user
@@ -57,7 +59,13 @@ from services.monitoring_compiler import (
 )
 from services.monitoring_health_service import classify_collection_health, summarize_collection_health
 from services.collector_artifact_service import (
-    ArtifactStoreError, CollectorArtifactStore, collector_artifact_is_current,
+    ArtifactStoreError,
+    CollectorArtifactStore,
+    DEFAULT_ARTIFACT_RETENTION_COUNT,
+    PRIMARY_LOCAL_COLLECTOR_ID,
+    collector_artifact_is_current,
+    collector_artifact_root,
+    store_root_for_artifact,
 )
 from services.rack_scope_service import RackScope, allowed_resource_scope, device_scope_predicate
 from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_MS, SNMP_COLLECTION_TIMEOUT_SECONDS
@@ -71,7 +79,119 @@ CANONICAL_PLAN_NAME = "SNMP 基线采集计划"
 CANONICAL_PLAN_NAME_ALIASES = {CANONICAL_PLAN_NAME, "Generic IF-MIB baseline"}
 DEFAULT_SCRAPE_INTERVAL_SECONDS = 60
 SCRAPE_STALE_INTERVAL_MULTIPLIER = 3
+DEFAULT_VMAGENT_URL = "http://vmagent:8429"
+DEFAULT_SNMP_EXPORTER_URL = "http://snmp-exporter:9116"
+_RETIRED_COLLECTION_ERROR_CODES = frozenset({
+    "librenms_interface_rule_unsupported",
+    "hardware_sampling_scheduled",
+    "snmp_collection_disabled",
+})
 _SCRAPE_INTERVAL_PART_RE = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
+
+
+@dataclass
+class CompileInputs:
+    """Named inputs loaded for collector assignment & artifact compilation."""
+
+    snmp_devices: list[dict[str, Any]]
+    plans: list[dict[str, Any]]
+    modules: list[dict[str, Any]]
+    variants: list[dict[str, Any]]
+    collectors: list[dict[str, Any]]
+    credentials: list[dict[str, Any]]
+    credential_aliases: dict[str, str]
+    servers: list[dict[str, Any]]
+    interface_profiles: list[dict[str, Any]]
+
+    def as_tuple(self) -> tuple[Any, ...]:
+        return (
+            self.snmp_devices,
+            self.plans,
+            self.modules,
+            self.variants,
+            self.collectors,
+            self.credentials,
+            self.credential_aliases,
+            self.servers,
+            self.interface_profiles,
+        )
+
+    def __getitem__(self, index: int | slice) -> Any:
+        return self.as_tuple()[index]
+
+    def __iter__(self):
+        return iter(self.as_tuple())
+
+    def __len__(self) -> int:
+        return 9
+
+
+def _coerce_compile_inputs(value: CompileInputs | tuple[Any, ...]) -> CompileInputs:
+    if isinstance(value, CompileInputs):
+        return value
+    return CompileInputs(*value)
+
+
+def _vmagent_base_url() -> str:
+    raw = str(os.environ.get("MONITORING_VMAGENT_URL") or "").strip().rstrip("/")
+    return raw or DEFAULT_VMAGENT_URL
+
+
+def _snmp_exporter_base_url() -> str:
+    raw = str(os.environ.get("MONITORING_SNMP_EXPORTER_URL") or "").strip().rstrip("/")
+    return raw or DEFAULT_SNMP_EXPORTER_URL
+
+
+def _artifact_retention_count() -> int:
+    raw = str(os.environ.get("MONITORING_ARTIFACT_RETENTION_COUNT") or "").strip()
+    if not raw:
+        return DEFAULT_ARTIFACT_RETENTION_COUNT
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_ARTIFACT_RETENTION_COUNT
+
+
+def _artifact_base_root() -> str:
+    return os.environ.get("MONITORING_ARTIFACT_ROOT") or os.path.join(os.getcwd(), "artifacts", "monitoring")
+
+
+def _is_global_collector(collector: Mapping[str, Any]) -> bool:
+    collector_id = str(collector.get("id") or "").strip()
+    site_id = str(collector.get("site_id") or "").strip()
+    return collector_id == PRIMARY_LOCAL_COLLECTOR_ID or not site_id
+
+
+def _is_primary_local_collector(collector: Mapping[str, Any]) -> bool:
+    return (
+        str(collector.get("id") or "").strip() == PRIMARY_LOCAL_COLLECTOR_ID
+        and str(collector.get("collector_type") or "LOCAL").strip().upper() == "LOCAL"
+    )
+
+
+def _scope_is_unrestricted(scope: RackScope) -> bool:
+    return scope.site_ids is None and scope.device_group_ids is None and not scope.tenant_id
+
+
+def _assert_collector_mutation_scope(conn, collector: Mapping[str, Any], user: Any) -> RackScope:
+    """Block site/group-restricted callers from mutating global or out-of-scope collectors."""
+    scope = _asset_scope(conn, user, "update")
+    if _is_global_collector(collector):
+        if not _scope_is_unrestricted(scope):
+            raise HTTPException(
+                status_code=403,
+                detail="GLOBAL_COLLECTOR_REQUIRES_UNRESTRICTED_SCOPE",
+            )
+        return scope
+    collector_site_id = str(collector.get("site_id") or "").strip()
+    if not _scope_is_unrestricted(scope):
+        allowed_sites = set(scope.site_ids or ())
+        if not collector_site_id or collector_site_id not in allowed_sites:
+            raise HTTPException(
+                status_code=403,
+                detail="COLLECTOR_SCOPE_FORBIDDEN",
+            )
+    return scope
 
 
 def _now() -> str:
@@ -200,18 +320,20 @@ def _report_scope_filters(user: Any) -> dict[str, Any]:
     }
 
 
-def _assert_asset_visible(asset_id: str, user: Any) -> None:
+def _assert_asset_visible(asset_id: str, user: Any) -> dict[str, Any]:
     conn = get_db_connection()
     try:
         scope = _asset_scope(conn, user, "view")
         scope_sql, scope_params = _device_scope_filter(scope, "d")
         scope_clause = f" AND {scope_sql}" if scope_sql else ""
         row = conn.execute(
-            "SELECT d.id FROM devices d WHERE d.id = ?" + scope_clause,
-            (asset_id, *scope_params),
+            "SELECT d.id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS resolved_asset_id "
+            "FROM devices d WHERE (d.id = ? OR NULLIF(d.asset_id, '') = ?)" + scope_clause,
+            (asset_id, asset_id, *scope_params),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Device not found")
+        return _dict(row)
     finally:
         conn.close()
 
@@ -248,10 +370,16 @@ def _safe_collector_view(
             item["collection_probe"] = collection_probe
         return item
 
-    if str(item.get("collector_type") or "LOCAL").strip().upper() == "LOCAL":
+    if _is_primary_local_collector(item):
         runtime = local_runtime or _probe_local_collector_runtime()
         item.update(runtime)
         item["status"] = runtime["runtime_status"]
+    elif str(item.get("collector_type") or "LOCAL").strip().upper() == "LOCAL":
+        # Non-primary LOCAL collectors do not share the primary Compose vmagent/snmp-exporter probe.
+        item["status"] = "UNKNOWN"
+        item["runtime_status"] = "UNKNOWN"
+        item["runtime_probe"] = "SECONDARY_LOCAL_PROBE_NOT_CONFIGURED"
+        item["runtime_checked_at"] = None
     else:
         # The stored status was previously set to ONLINE by config publishing.
         # No remote/edge heartbeat receiver exists yet, so that value is not a
@@ -320,10 +448,12 @@ def _target_scrape_interval_seconds(target: Mapping[str, Any]) -> int:
 
 def _probe_local_collector_runtime(*, include_collection_probe_data: bool = False) -> dict[str, Any]:
     """Check local service health; optionally fetch vmagent targets once for the list view."""
+    vmagent_url = _vmagent_base_url()
+    snmp_exporter_url = _snmp_exporter_base_url()
     endpoints = {
-        "vmagent_health": "http://vmagent:8429/health",
-        "vmagent_targets": "http://vmagent:8429/api/v1/targets",
-        "snmp_exporter": "http://snmp-exporter:9116/metrics",
+        "vmagent_health": f"{vmagent_url}/health",
+        "vmagent_targets": f"{vmagent_url}/api/v1/targets",
+        "snmp_exporter": f"{snmp_exporter_url}/metrics",
     }
     opener = build_opener(ProxyHandler({}))
     component_status: dict[str, str] = {}
@@ -474,10 +604,86 @@ def _latest_applied_collector_configs(conn) -> dict[str, dict[str, Any]]:
     return applied_configs
 
 
+def _load_hardware_poller_summary(conn) -> dict[str, Any]:
+    """Summarize Python SNMP hardware poller sweeps and task queue health."""
+    summary: dict[str, Any] = {
+        "state": "IDLE",
+        "sweeps": [],
+        "queue": {"pending": 0, "running": 0, "failed": 0, "completed": 0},
+        "last_completed_at": None,
+        "last_successful": 0,
+        "last_failed": 0,
+    }
+    try:
+        sweep_rows = conn.execute(
+            """SELECT collector, last_started_at, last_completed_at,
+                      last_eligible, last_selected, last_successful, last_failed, last_collected
+                 FROM collector_sweep_state
+                WHERE LOWER(collector) LIKE 'snmp%' OR LOWER(collector) LIKE '%hardware%'
+                ORDER BY collector"""
+        ).fetchall()
+        completed_timestamps: list[str] = []
+        total_ok = 0
+        total_failed = 0
+        for row in sweep_rows:
+            item = _dict(row)
+            ok_count = int(item.get("last_successful") or 0)
+            fail_count = int(item.get("last_failed") or 0)
+            total_ok += ok_count
+            total_failed += fail_count
+            completed = _valid_scrape_timestamp(item.get("last_completed_at"))
+            if completed:
+                completed_timestamps.append(completed)
+            summary["sweeps"].append({
+                "collector": str(item.get("collector") or ""),
+                "last_started_at": _valid_scrape_timestamp(item.get("last_started_at")),
+                "last_completed_at": completed,
+                "last_eligible": int(item.get("last_eligible") or 0),
+                "last_successful": ok_count,
+                "last_failed": fail_count,
+                "last_collected": int(item.get("last_collected") or 0),
+            })
+        summary["last_successful"] = total_ok
+        summary["last_failed"] = total_failed
+        if completed_timestamps:
+            summary["last_completed_at"] = max(completed_timestamps)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+    try:
+        queue_rows = conn.execute(
+            """SELECT LOWER(COALESCE(status, '')) AS status, COUNT(*) AS count
+                 FROM collector_task_queue
+                WHERE LOWER(collector) LIKE 'snmp%' OR LOWER(collector) LIKE '%hardware%'
+                GROUP BY LOWER(COALESCE(status, ''))"""
+        ).fetchall()
+        for row in queue_rows:
+            item = _dict(row)
+            status_key = str(item.get("status") or "")
+            if status_key in summary["queue"]:
+                summary["queue"][status_key] = int(item.get("count") or 0)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+    if summary["last_failed"] > 0 or summary["queue"]["failed"] > 0:
+        summary["state"] = "DEGRADED"
+    elif summary["last_successful"] > 0 or summary["last_completed_at"] or summary["queue"]["running"] > 0:
+        summary["state"] = "HEALTHY"
+    return summary
+
+
 def _collection_probe_for_collector(
     collector: Mapping[str, Any],
     target_probe: Mapping[str, Any] | None,
     applied_config: Mapping[str, Any] | None,
+    *,
+    hardware_poller: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a secret-free collection state from persisted config and active targets."""
     probe: dict[str, Any] = {
@@ -490,18 +696,23 @@ def _collection_probe_for_collector(
         "last_scrape_at": None,
         "error_code": None,
     }
+    if hardware_poller is not None and _is_primary_local_collector(collector):
+        probe["hardware_poller"] = dict(hardware_poller)
 
     if not _collector_is_enabled(collector.get("enabled")):
         probe["state"] = "DISABLED"
         return probe
 
     collector_type = str(collector.get("collector_type") or "LOCAL").strip().upper()
-    if collector_type != "LOCAL":
-        probe["error_code"] = (
-            "HEARTBEAT_NOT_RECEIVED"
-            if not str(collector.get("last_heartbeat_at") or "").strip()
-            else "REMOTE_STATUS_UNAVAILABLE"
-        )
+    if not _is_primary_local_collector(collector):
+        if collector_type == "LOCAL":
+            probe["error_code"] = "SECONDARY_LOCAL_PROBE_NOT_CONFIGURED"
+        else:
+            probe["error_code"] = (
+                "HEARTBEAT_NOT_RECEIVED"
+                if not str(collector.get("last_heartbeat_at") or "").strip()
+                else "REMOTE_STATUS_UNAVAILABLE"
+            )
         return probe
 
     config_version = collector.get("last_config_version")
@@ -598,13 +809,42 @@ def _is_canonical_plan(value: Mapping[str, Any]) -> bool:
 
 def _reload_snmp_exporter_config() -> bool:
     """Ask the local Compose exporter to reload its published config."""
-    request = UrlRequest("http://snmp-exporter:9116/-/reload", method="POST")
+    request = UrlRequest(f"{_snmp_exporter_base_url()}/-/reload", method="POST")
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=3) as response:
             return 200 <= int(response.status) < 300
     except Exception:
         logger.warning("SNMP exporter configuration reload is pending", exc_info=True)
         return False
+
+
+def _reload_vmagent_config() -> bool:
+    """Ask the local Compose vmagent to hot-reload its scrape/target config."""
+    request = UrlRequest(f"{_vmagent_base_url()}/-/reload", method="POST")
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=3) as response:
+            return 200 <= int(response.status) < 300
+    except Exception:
+        logger.warning("vmagent configuration reload is pending", exc_info=True)
+        return False
+
+
+def _fetch_vmagent_active_targets() -> tuple[bool, list[dict[str, Any]]]:
+    """Fetch active scrape targets from local vmagent without throwing on outage."""
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(UrlRequest(f"{_vmagent_base_url()}/api/v1/targets", method="GET"), timeout=2.0) as response:
+            if not 200 <= int(response.status) < 300:
+                return False, []
+            payload = json.loads(response.read().decode("utf-8"))
+        data = payload.get("data") if isinstance(payload, dict) and payload.get("status") == "success" else None
+        active_targets = data.get("activeTargets") if isinstance(data, dict) else None
+        if not isinstance(active_targets, list):
+            return False, []
+        return True, [item for item in active_targets if isinstance(item, dict)]
+    except Exception as exc:
+        logger.warning("vmagent activeTargets lookup failed (%s)", type(exc).__name__)
+        return False, []
 
 
 class ModuleRequest(BaseModel):
@@ -635,6 +875,19 @@ class VariantRequest(BaseModel):
     enabled: bool = True
 
 
+ALLOWED_COLLECTOR_TYPES = frozenset({"LOCAL", "REMOTE", "EDGE"})
+
+
+def _validate_collector_type(value: Any) -> str:
+    normalized = str(value or "").strip().upper()
+    if normalized not in ALLOWED_COLLECTOR_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"collector_type must be one of {sorted(ALLOWED_COLLECTOR_TYPES)}",
+        )
+    return normalized
+
+
 class CollectorRequest(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     code: str = Field(min_length=1, max_length=160)
@@ -645,6 +898,17 @@ class CollectorRequest(BaseModel):
     max_concurrency: int = Field(default=8, ge=1, le=1024)
     queue_disk_limit_mb: int = Field(default=2048, ge=128, le=1048576)
     enabled: bool = True
+
+
+class CollectorUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    site_id: str | None = Field(default=None, max_length=160)
+    collector_type: str | None = None
+    management_address: str | None = Field(default=None, max_length=255)
+    remote_write_endpoint: str | None = Field(default=None, max_length=500)
+    max_concurrency: int | None = Field(default=None, ge=1, le=1024)
+    queue_disk_limit_mb: int | None = Field(default=None, ge=128, le=1048576)
+    enabled: Any = None
 
 
 class PlanRequest(BaseModel):
@@ -985,26 +1249,29 @@ def list_collectors(_user=require_role("Viewer")):
         rows = conn.execute("SELECT * FROM monitoring_collectors ORDER BY code").fetchall()
         records = [_dict(row) for row in rows]
         applied_configs = _latest_applied_collector_configs(conn)
-        has_enabled_local_collector = any(
-            _collector_is_enabled(item.get("enabled"))
-            and str(item.get("collector_type") or "LOCAL").strip().upper() == "LOCAL"
+        has_enabled_primary_local = any(
+            _collector_is_enabled(item.get("enabled")) and _is_primary_local_collector(item)
             for item in records
         )
         local_runtime = (
             _probe_local_collector_runtime(include_collection_probe_data=True)
-            if has_enabled_local_collector
+            if has_enabled_primary_local
             else None
         )
+        hardware_poller = _load_hardware_poller_summary(conn) if has_enabled_primary_local else None
+        if local_runtime is not None and hardware_poller is not None:
+            local_runtime["hardware_poller"] = hardware_poller
         collection_data = (local_runtime or {}).pop("_collection_probe_data", None)
         return {
             "items": [
                 _safe_collector_view(
                     item,
-                    local_runtime=local_runtime,
+                    local_runtime=local_runtime if _is_primary_local_collector(item) else None,
                     collection_probe=_collection_probe_for_collector(
                         item,
-                        collection_data,
+                        collection_data if _is_primary_local_collector(item) else None,
                         applied_configs.get(str(item.get("id") or "")),
+                        hardware_poller=hardware_poller if _is_primary_local_collector(item) else None,
                     ),
                 )
                 for item in records
@@ -1027,19 +1294,49 @@ def get_collector(collector_id: str, _user=require_role("Viewer")):
 
 
 @router.patch("/collectors/{collector_id}")
-def update_collector(collector_id: str, body: dict[str, Any], _user=require_role("Operator")):
+def update_collector(collector_id: str, body: CollectorUpdateRequest | dict[str, Any], _user=require_role("Operator")):
     allowed = {"name", "site_id", "collector_type", "management_address", "remote_write_endpoint", "max_concurrency", "queue_disk_limit_mb", "enabled"}
-    updates = {key: value for key, value in body.items() if key in allowed}
+    if isinstance(body, CollectorUpdateRequest):
+        provided_fields = set(body.model_fields_set) & allowed
+        raw_updates = {key: getattr(body, key) for key in provided_fields}
+    elif isinstance(body, Mapping):
+        filtered = {key: value for key, value in body.items() if key in allowed}
+        if not filtered:
+            raise HTTPException(status_code=422, detail="No collector fields to update")
+        try:
+            validated = CollectorUpdateRequest.model_validate(filtered)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        raw_updates = {key: getattr(validated, key) for key in filtered}
+    else:
+        raise HTTPException(status_code=422, detail="Invalid collector update payload")
+
+    if not raw_updates:
+        raise HTTPException(status_code=422, detail="No collector fields to update")
+
+    updates: dict[str, Any] = {}
+    for key, value in raw_updates.items():
+        if value is None:
+            continue
+        if key == "name":
+            cleaned_name = str(value).strip()
+            if not cleaned_name:
+                raise HTTPException(status_code=422, detail="name must not be empty")
+            updates["name"] = cleaned_name
+        elif key == "enabled":
+            updates["enabled"] = _normalize_collector_enabled(value)
+        elif key == "collector_type":
+            updates["collector_type"] = _validate_collector_type(value)
+        elif key == "remote_write_endpoint":
+            if str(value) == "[REDACTED]":
+                continue
+            updates["remote_write_endpoint"] = _validate_remote_write_endpoint(str(value))
+        else:
+            updates[key] = value
+
     if not updates:
         raise HTTPException(status_code=422, detail="No collector fields to update")
-    if "enabled" in updates:
-        updates["enabled"] = _normalize_collector_enabled(updates["enabled"])
-    if "collector_type" in updates:
-        updates["collector_type"] = str(updates["collector_type"]).upper()
-    if str(updates.get("remote_write_endpoint") or "") == "[REDACTED]":
-        updates.pop("remote_write_endpoint", None)
-    if "remote_write_endpoint" in updates:
-        updates["remote_write_endpoint"] = _validate_remote_write_endpoint(str(updates["remote_write_endpoint"]))
+
     updates["updated_at"] = _now()
     conn = get_db_connection()
     enabled_changed = False
@@ -1052,7 +1349,10 @@ def update_collector(collector_id: str, body: dict[str, Any], _user=require_role
         assignments = ", ".join(f"{key} = ?" for key in updates)
         conn.execute(f"UPDATE monitoring_collectors SET {assignments} WHERE id = ?", tuple(updates.values()) + (collector_id,))
         conn.commit()
-        result = get_collector(collector_id, _user=_user)
+        updated_row = conn.execute("SELECT * FROM monitoring_collectors WHERE id = ?", (collector_id,)).fetchone()
+        if not updated_row:
+            raise HTTPException(status_code=404, detail="Collector not found")
+        result = _safe_collector_view(updated_row)
         _audit(_user, "MONITORING_COLLECTOR_UPDATED", f"Updated monitoring collector {collector_id}", target_type="monitoring_collector", target_id=collector_id, details={"fields": sorted(updates)})
         if enabled_changed:
             try:
@@ -1070,15 +1370,45 @@ def update_collector(collector_id: str, body: dict[str, Any], _user=require_role
 
 @router.delete("/collectors/{collector_id}")
 def delete_collector(collector_id: str, _user=require_role("Operator")):
+    if str(collector_id or "").strip() == PRIMARY_LOCAL_COLLECTOR_ID:
+        raise HTTPException(status_code=409, detail="Primary local collector cannot be deleted")
     conn = get_db_connection()
+    removed_configs = 0
     try:
-        row = conn.execute("SELECT id, code FROM monitoring_collectors WHERE id = ?", (collector_id,)).fetchone()
+        row = conn.execute("SELECT id, code, enabled FROM monitoring_collectors WHERE id = ?", (collector_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Collector not found")
-        assignment_count = int(_dict(conn.execute("SELECT COUNT(*) AS count FROM monitoring_collection_assignments WHERE collector_id = ?", (collector_id,)).fetchone()).get("count") or 0)
-        config_count = int(_dict(conn.execute("SELECT COUNT(*) AS count FROM monitoring_config_versions WHERE collector_id = ?", (collector_id,)).fetchone()).get("count") or 0)
-        if assignment_count or config_count:
-            raise HTTPException(status_code=409, detail="Collector has assignments or configuration history and cannot be deleted")
+        collector = _dict(row)
+        active_assignments = int(
+            _dict(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM monitoring_collection_assignments WHERE collector_id = ? AND enabled = 1",
+                    (collector_id,),
+                ).fetchone()
+            ).get("count")
+            or 0
+        )
+        config_count = int(
+            _dict(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM monitoring_config_versions WHERE collector_id = ?",
+                    (collector_id,),
+                ).fetchone()
+            ).get("count")
+            or 0
+        )
+        if active_assignments > 0:
+            raise HTTPException(status_code=409, detail="Collector has active assignments and cannot be deleted")
+        if config_count > 0 and _collector_is_enabled(collector.get("enabled")):
+            raise HTTPException(
+                status_code=409,
+                detail="Disable the collector before deleting a collector with configuration history",
+            )
+        removed_configs = config_count
+        if config_count > 0:
+            conn.execute("DELETE FROM monitoring_collection_assignments WHERE collector_id = ? AND enabled = 0", (collector_id,))
+            conn.execute("DELETE FROM monitoring_target_snapshots WHERE collector_id = ?", (collector_id,))
+            conn.execute("DELETE FROM monitoring_config_versions WHERE collector_id = ?", (collector_id,))
         conn.execute("DELETE FROM monitoring_collectors WHERE id = ?", (collector_id,))
         conn.commit()
     except HTTPException:
@@ -1089,13 +1419,37 @@ def delete_collector(collector_id: str, _user=require_role("Operator")):
         raise HTTPException(status_code=409, detail=f"Collector deletion failed: {exc}") from exc
     finally:
         conn.close()
-    collector = _dict(row)
-    _audit(_user, "MONITORING_COLLECTOR_DELETED", f"Deleted monitoring collector {collector_id}", target_type="monitoring_collector", target_id=collector_id, details={"code": collector.get("code", "")})
+
+    artifact_dir_cleaned = False
+    try:
+        isolated_dir = collector_artifact_root(_artifact_base_root(), collector_id)
+        if isolated_dir.is_dir() and isolated_dir != Path(_artifact_base_root()).resolve():
+            shutil.rmtree(isolated_dir, ignore_errors=True)
+            artifact_dir_cleaned = True
+    except Exception:
+        logger.warning("Failed to clean artifact directory for deleted collector %s", collector_id, exc_info=True)
+
+    _audit(
+        _user,
+        "MONITORING_COLLECTOR_DELETED",
+        f"Deleted monitoring collector {collector_id}",
+        target_type="monitoring_collector",
+        target_id=collector_id,
+        details={
+            "code": collector.get("code", ""),
+            "removed_config_versions": removed_configs,
+            "artifact_dir_cleaned": artifact_dir_cleaned,
+        },
+    )
     return {"id": collector_id, "deleted": True}
 
 
 @router.post("/collectors")
 def create_collector(body: CollectorRequest, _user=require_role("Operator")):
+    cleaned_name = str(body.name or "").strip()
+    if not cleaned_name:
+        raise HTTPException(status_code=422, detail="name must not be empty")
+    collector_type = _validate_collector_type(body.collector_type)
     remote_write_endpoint = _validate_remote_write_endpoint(body.remote_write_endpoint)
     collector_id = f"collector-{uuid.uuid4().hex[:16]}"
     now = _now()
@@ -1106,7 +1460,7 @@ def create_collector(body: CollectorRequest, _user=require_role("Operator")):
                (id, name, code, site_id, collector_type, enabled, management_address,
                 remote_write_endpoint, max_concurrency, queue_disk_limit_mb, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (collector_id, body.name, body.code, body.site_id, body.collector_type.upper(), int(body.enabled),
+            (collector_id, cleaned_name, body.code, body.site_id, collector_type, int(body.enabled),
              body.management_address, remote_write_endpoint, body.max_concurrency,
              body.queue_disk_limit_mb, now, now),
         )
@@ -1117,7 +1471,17 @@ def create_collector(body: CollectorRequest, _user=require_role("Operator")):
     finally:
         conn.close()
     _audit(_user, "MONITORING_COLLECTOR_CREATED", f"Created monitoring collector {collector_id}", target_type="monitoring_collector", target_id=collector_id, details={"code": body.code})
-    return {"id": collector_id, **body.model_dump(), "collector_type": body.collector_type.upper(), "status": "UNKNOWN", "created_at": now, "updated_at": now}
+    record = {
+        "id": collector_id,
+        **body.model_dump(),
+        "name": cleaned_name,
+        "collector_type": collector_type,
+        "remote_write_endpoint": remote_write_endpoint,
+        "status": "UNKNOWN",
+        "created_at": now,
+        "updated_at": now,
+    }
+    return _safe_collector_view(record)
 
 
 @router.post("/collectors/{collector_id}/test")
@@ -1139,12 +1503,23 @@ def test_collector(collector_id: str, _user=require_role("Operator")):
                 "last_heartbeat_at": item.get("last_heartbeat_at"),
             }
 
-        if str(item.get("collector_type") or "LOCAL").strip().upper() == "LOCAL":
+        if _is_primary_local_collector(item):
             runtime = _probe_local_collector_runtime()
             return {
                 "collector_id": collector_id,
                 "status": "PASS" if runtime["runtime_status"] == "ONLINE" else "FAILED",
                 **runtime,
+                "last_heartbeat_at": item.get("last_heartbeat_at"),
+            }
+
+        if str(item.get("collector_type") or "LOCAL").strip().upper() == "LOCAL":
+            return {
+                "collector_id": collector_id,
+                "status": "UNKNOWN",
+                "runtime_status": "UNKNOWN",
+                "runtime_probe": "SECONDARY_LOCAL_PROBE_NOT_CONFIGURED",
+                "runtime_checked_at": None,
+                "runtime_components": {},
                 "last_heartbeat_at": item.get("last_heartbeat_at"),
             }
 
@@ -1462,11 +1837,11 @@ def apply_monitoring_plan(plan_id: str, _user=require_role("Operator")):
             raise HTTPException(status_code=404, detail="Collection plan not found")
         if not bool(row["enabled"] if hasattr(row, "keys") else row[2]):
             raise HTTPException(status_code=409, detail="Disabled collection plan cannot be applied")
-        monitoring_scope = _asset_scope(conn, _user)
+        monitoring_scope = _asset_scope(conn, _user, "update")
         scope_sql, scope_params = _device_scope_filter(monitoring_scope, "d")
         device_visibility = f" AND ({scope_sql})" if scope_sql else ""
         collector_rows = conn.execute(
-            f"""SELECT c.id FROM monitoring_collectors c
+            f"""SELECT c.id, c.site_id, c.collector_type FROM monitoring_collectors c
                 WHERE c.enabled = 1 AND EXISTS (
                     SELECT 1 FROM devices d
                      WHERE 1 = 1{device_visibility}
@@ -1475,7 +1850,10 @@ def apply_monitoring_plan(plan_id: str, _user=require_role("Operator")):
                 ) ORDER BY c.id""",
             scope_params,
         ).fetchall()
-        collectors = [str(item["id"] if hasattr(item, "keys") else item[0]) for item in collector_rows]
+        collector_records = [_dict(item) for item in collector_rows]
+        for collector_record in collector_records:
+            _assert_collector_mutation_scope(conn, collector_record, _user)
+        collectors = [str(item.get("id") or "") for item in collector_records if item.get("id")]
     finally:
         conn.close()
 
@@ -1543,14 +1921,15 @@ def list_assignments(collector_id: str | None = Query(default=None), asset_id: s
         clauses, params = ["1=1"], []
         monitoring_scope = _asset_scope(conn, _user)
         scope_sql, scope_params = _device_scope_filter(monitoring_scope, "d")
-        join = " JOIN devices d ON d.id = a.asset_id"
+        join = " JOIN devices d ON COALESCE(NULLIF(d.asset_id, ''), d.id) = a.asset_id"
         if scope_sql:
             clauses.append(scope_sql)
             params.extend(scope_params)
         if collector_id:
             clauses.append("a.collector_id = ?"); params.append(collector_id)
         if asset_id:
-            clauses.append("a.asset_id = ?"); params.append(asset_id)
+            clauses.append("(a.asset_id = ? OR d.id = ?)")
+            params.extend([asset_id, asset_id])
         rows = conn.execute(f"SELECT a.* FROM monitoring_collection_assignments a{join} WHERE {' AND '.join(clauses)} ORDER BY a.asset_id, a.module_variant_id", tuple(params)).fetchall()
         return {"items": [_dict(row) for row in rows]}
     finally:
@@ -1559,30 +1938,115 @@ def list_assignments(collector_id: str | None = Query(default=None), asset_id: s
 
 @router.get("/devices/{device_id}/assignments")
 def device_assignments(device_id: str, _user=require_role("Viewer")):
-    _assert_asset_visible(device_id, _user)
-    return list_assignments(collector_id=None, asset_id=device_id, _user=_user)
+    resolved = _assert_asset_visible(device_id, _user)
+    target_asset_id = str((resolved or {}).get("resolved_asset_id") or device_id)
+    return list_assignments(collector_id=None, asset_id=target_asset_id, _user=_user)
 
 
 @router.get("/devices/{device_id}/snmp-discovery")
 def device_snmp_discovery(device_id: str, _user=require_role("Viewer")):
-    """Return device identity and indicate that hardware discovery is native."""
+    """Return device identity and native Python SNMP hardware discovery status."""
     _assert_asset_visible(device_id, _user)
     conn = get_db_connection()
     try:
         row = conn.execute(
-            "SELECT id, vendor, platform, model, version FROM devices WHERE id = ?",
-            (device_id,),
+            "SELECT id, asset_id, vendor, platform, model, version FROM devices "
+            "WHERE id = ? OR NULLIF(asset_id, '') = ?",
+            (device_id, device_id),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Device not found")
-        device = dict(row)
+        device = _dict(row)
+        resolved_device_id = str(device.get("id") or device_id)
+        runs: list[dict[str, Any]] = []
+        active_sensor_count = 0
+        component_classes: list[str] = []
+        try:
+            run_rows = conn.execute(
+                """SELECT component_class, source_type, status, coverage_complete,
+                          discovered_count, reason_code, started_at, finished_at
+                     FROM snmp_hardware_discovery_runs
+                    WHERE device_id = ?
+                    ORDER BY finished_at DESC NULLS LAST, started_at DESC
+                    LIMIT 20""",
+                (resolved_device_id,),
+            ).fetchall()
+            for run_row in run_rows:
+                item = _dict(run_row)
+                runs.append({
+                    "component_class": str(item.get("component_class") or ""),
+                    "source_type": str(item.get("source_type") or ""),
+                    "status": str(item.get("status") or ""),
+                    "coverage_complete": bool(item.get("coverage_complete")),
+                    "discovered_count": int(item.get("discovered_count") or 0),
+                    "reason_code": str(item.get("reason_code") or ""),
+                    "started_at": _valid_scrape_timestamp(item.get("started_at")),
+                    "finished_at": _valid_scrape_timestamp(item.get("finished_at")),
+                })
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
+        try:
+            sensor_rows = conn.execute(
+                """SELECT component_class, COUNT(*) AS count
+                     FROM snmp_hardware_sensors
+                    WHERE device_id = ?
+                      AND COALESCE(lifecycle_status, 'active') = 'active'
+                    GROUP BY component_class
+                    ORDER BY component_class""",
+                (resolved_device_id,),
+            ).fetchall()
+            for sensor_row in sensor_rows:
+                item = _dict(sensor_row)
+                cnt = int(item.get("count") or 0)
+                active_sensor_count += cnt
+                cls_name = str(item.get("component_class") or "")
+                if cls_name:
+                    component_classes.append(cls_name)
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
+        if runs:
+            run_statuses = {item["status"].lower() for item in runs}
+            if "success" in run_statuses:
+                discovery_status = "discovered"
+                reason = "Hardware discovery is managed by the local Python SNMP poller"
+            elif "partial" in run_statuses:
+                discovery_status = "partial"
+                reason = "Hardware discovery partially succeeded on the local Python SNMP poller"
+            elif "failed" in run_statuses:
+                discovery_status = "failed"
+                reason = "Latest local Python SNMP hardware discovery run failed"
+            else:
+                discovery_status = "not_supported"
+                reason = "No matching hardware sensors were discovered for this device"
+        elif active_sensor_count > 0:
+            discovery_status = "discovered"
+            reason = "Active hardware sensors are polled by the local Python SNMP poller"
+        else:
+            discovery_status = "not_run"
+            reason = "Hardware discovery has not run yet on the local Python SNMP poller"
+
         return {
-            "device_id": device_id,
-            "status": "delegated_to_librenms",
-            "reason": "Hardware discovery and polling are owned by the bound LibreNMS runtime",
+            "device_id": resolved_device_id,
+            "status": discovery_status,
+            "engine": "nexora_python_snmp_poller",
+            "reason": reason,
             "identity": {
                 key: device.get(key) or ""
                 for key in ("vendor", "platform", "model", "version")
+            },
+            "hardware_discovery": {
+                "last_run_at": runs[0]["finished_at"] if runs else None,
+                "active_sensor_count": active_sensor_count,
+                "component_classes": component_classes,
+                "runs": runs,
             },
             "metrics": {},
             "interface": {},
@@ -1596,18 +2060,33 @@ def device_snmp_discovery(device_id: str, _user=require_role("Viewer")):
 def preview_device_assignments(device_id: str, _user=require_role("Viewer")):
     conn = get_db_connection()
     try:
-        device = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+        device = conn.execute(
+            "SELECT * FROM devices WHERE id = ? OR NULLIF(asset_id, '') = ?",
+            (device_id, device_id),
+        ).fetchone()
         if not device:
             raise HTTPException(status_code=404, detail="Device not found")
         _assert_asset_visible(device_id, _user)
-        inputs = _load_compile_inputs(conn, str(_dict(device).get("collector_id") or "collector-local"), _user)
+        device_item = _dict(device)
+        resolved_device_id = str(device_item.get("id") or "")
+        resolved_asset_id = str(device_item.get("asset_id") or resolved_device_id)
+        target_collector_id = str(device_item.get("collector_id") or PRIMARY_LOCAL_COLLECTOR_ID)
+        inputs = _coerce_compile_inputs(_load_compile_inputs(conn, target_collector_id, _user))
         device_rows = [
             dict(item)
-            for item in inputs[0]
-            if str(item.get("id") or "") == device_id
-        ] or [_dict(device)]
-        device_rows[0].setdefault("collector_id", "collector-local")
-        assignments = build_assignments(device_rows, *inputs[1:5], credential_aliases=inputs[-1])
+            for item in inputs.snmp_devices
+            if str(item.get("id") or "") == resolved_device_id
+            or str(item.get("asset_id") or "") == resolved_asset_id
+        ] or [device_item]
+        device_rows[0].setdefault("collector_id", target_collector_id)
+        assignments = build_assignments(
+            device_rows,
+            inputs.plans,
+            inputs.modules,
+            inputs.variants,
+            inputs.collectors,
+            credential_aliases=inputs.credential_aliases,
+        )
         return {"device_id": device_id, "items": assignments}
     except CompileError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1615,8 +2094,16 @@ def preview_device_assignments(device_id: str, _user=require_role("Viewer")):
         conn.close()
 
 
-def _load_compile_inputs(conn, collector_id: str, user: Any = None):
-    monitoring_scope = _asset_scope(conn, user)
+def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileInputs:
+    del user  # Collector inputs are bounded by collector scope, never a single caller's RackScope.
+    collector_row = conn.execute(
+        "SELECT id, site_id, collector_type, enabled FROM monitoring_collectors WHERE id = ?",
+        (collector_id,),
+    ).fetchone()
+    collector_record = _dict(collector_row) if collector_row else {"id": collector_id, "site_id": ""}
+    is_primary_collector = str(collector_id or "").strip() == PRIMARY_LOCAL_COLLECTOR_ID
+    collector_site_id = str(collector_record.get("site_id") or "").strip()
+
     device_sql = """
         SELECT d.*,
                COALESCE(profile.verification_status, '') AS snmp_profile_verification_status,
@@ -1626,45 +2113,52 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None):
         LEFT JOIN sites s ON (s.id = d.site_id OR s.id = d.site OR s.site_code = d.site OR s.site_name = d.site)
         WHERE d.status IS NULL OR LOWER(d.status) = 'online'
     """
-    device_scope_sql, device_params = _device_scope_filter(monitoring_scope, "d")
-    if device_scope_sql:
-        device_sql += f" AND ({device_scope_sql})"
-    devices = [_dict(row) for row in conn.execute(device_sql, device_params).fetchall()]
-    physical_scope_sql, physical_scope_params = _physical_asset_scope_filter(monitoring_scope, "pa")
-    physical_scope_clause = f" AND ({physical_scope_sql})" if physical_scope_sql else ""
-    device_scope_clause = f" AND ({device_scope_sql})" if device_scope_sql else ""
-    server_sql = """
-        SELECT pa.id, 'server' AS asset_type, pa.management_ip, pa.hostname, pa.platform, pa.status,
-               COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), '') AS site_name,
-               pa.site_id, 'tenant-default' AS tenant_id
-        FROM physical_assets pa
-        LEFT JOIN sites s ON s.id = pa.site_id
-        WHERE pa.asset_type = 'server'
-          AND (pa.status IS NULL OR pa.status = 'active' OR pa.status = 'in_production' OR pa.status = 'online')
-          {physical_scope_clause}
-        UNION
-        SELECT COALESCE(d.asset_id, d.id) AS id, 'server' AS asset_type, d.ip_address AS management_ip, d.hostname, d.platform, d.status,
-               COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), CASE WHEN SUBSTR(COALESCE(d.site, ''), 1, 5) = 'site-' THEN '' ELSE COALESCE(d.site, '') END, '') AS site_name,
-               d.site_id, COALESCE(d.tenant_id, 'tenant-default') AS tenant_id
-        FROM devices d
-        LEFT JOIN sites s ON (s.id = d.site_id OR s.id = d.site OR s.site_code = d.site OR s.site_name = d.site)
-        WHERE (d.role = 'server' OR LOWER(COALESCE(d.device_category, '')) LIKE ? OR LOWER(COALESCE(d.platform, '')) IN ('linux', 'ubuntu', 'centos', 'debian', 'redhat', 'windows', 'windows_server'))
-          AND (d.status IS NULL OR LOWER(d.status) = 'online' OR LOWER(d.status) = 'active')
-          {device_scope_clause}
-    """
-    server_sql = server_sql.format(
-        physical_scope_clause=physical_scope_clause,
-        device_scope_clause=device_scope_clause,
-    )
-    server_params: tuple[Any, ...] = (*physical_scope_params, '%server%', *device_params)
-    try:
-        servers = [_dict(row) for row in conn.execute(server_sql, server_params).fetchall()]
-    except Exception as exc:
-        conn.rollback()
-        logger.warning("[CollectorCompile] Failed to query server targets: %s", exc, exc_info=True)
-        servers = []
+    devices = [_dict(row) for row in conn.execute(device_sql).fetchall()]
+
+    servers: list[dict[str, Any]] = []
+    if is_primary_collector or collector_site_id:
+        physical_scope_clause = " AND pa.site_id = ?" if not is_primary_collector else ""
+        device_scope_clause = (
+            " AND (NULLIF(d.site_id, '') = ? OR NULLIF(d.site, '') = ?)"
+            if not is_primary_collector
+            else ""
+        )
+        server_sql = """
+            SELECT pa.id, 'server' AS asset_type, pa.management_ip, pa.hostname, pa.platform, pa.status,
+                   COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), '') AS site_name,
+                   pa.site_id, 'tenant-default' AS tenant_id
+            FROM physical_assets pa
+            LEFT JOIN sites s ON s.id = pa.site_id
+            WHERE pa.asset_type = 'server'
+              AND (pa.status IS NULL OR pa.status = 'active' OR pa.status = 'in_production' OR pa.status = 'online')
+              {physical_scope_clause}
+            UNION
+            SELECT COALESCE(NULLIF(d.asset_id, ''), d.id) AS id, 'server' AS asset_type, d.ip_address AS management_ip, d.hostname, d.platform, d.status,
+                   COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), CASE WHEN SUBSTR(COALESCE(d.site, ''), 1, 5) = 'site-' THEN '' ELSE COALESCE(d.site, '') END, '') AS site_name,
+                   d.site_id, COALESCE(d.tenant_id, 'tenant-default') AS tenant_id
+            FROM devices d
+            LEFT JOIN sites s ON (s.id = d.site_id OR s.id = d.site OR s.site_code = d.site OR s.site_name = d.site)
+            WHERE (d.role = 'server' OR LOWER(COALESCE(d.device_category, '')) LIKE ? OR LOWER(COALESCE(d.platform, '')) IN ('linux', 'ubuntu', 'centos', 'debian', 'redhat', 'windows', 'windows_server'))
+              AND (d.status IS NULL OR LOWER(d.status) = 'online' OR LOWER(d.status) = 'active')
+              {device_scope_clause}
+        """.format(
+            physical_scope_clause=physical_scope_clause,
+            device_scope_clause=device_scope_clause,
+        )
+        server_params: tuple[Any, ...] = (
+            ('%server%',)
+            if is_primary_collector
+            else (collector_site_id, '%server%', collector_site_id, collector_site_id)
+        )
+        try:
+            servers = [_dict(row) for row in conn.execute(server_sql, server_params).fetchall()]
+        except Exception as exc:
+            conn.rollback()
+            logger.warning("[CollectorCompile] Failed to query server targets: %s", exc, exc_info=True)
+            servers = []
+
     interface_sql = """
-        SELECT COALESCE(d.asset_id, d.id) AS asset_id,
+        SELECT COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id,
                i.interface_name, i.interface_role,
                i.utilization_warn_pct, i.utilization_high_pct,
                i.utilization_critical_pct
@@ -1673,9 +2167,9 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None):
         WHERE (d.status IS NULL OR LOWER(d.status) = 'online')
     """
     interface_params: tuple[Any, ...] = ()
-    if device_scope_sql:
-        interface_sql += f" AND ({device_scope_sql})"
-        interface_params = device_params
+    if not is_primary_collector and collector_site_id:
+        interface_sql += " AND (NULLIF(d.site_id, '') = ? OR NULLIF(d.site, '') = ?)"
+        interface_params = (collector_site_id, collector_site_id)
     try:
         interface_profiles = [
             _dict(row) for row in conn.execute(interface_sql, interface_params).fetchall()
@@ -1698,7 +2192,8 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None):
                                          snmp_auth_protocol, snmp_auth_password,
                                          snmp_priv_protocol, snmp_priv_password,
                                          snmp_context_name
-                                    FROM credentials""").fetchall():
+                                    FROM credentials
+                                   WHERE LOWER(COALESCE(credential_type, '')) LIKE 'snmp%'""").fetchall():
             item = _dict(row)
             # Secrets are decrypted only inside the compiler boundary so they
             # can be written to the protected collector artifact.  They are
@@ -1718,7 +2213,9 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None):
         conn.rollback()
         try:
             # Fallback for environments where snmpv3 columns are not present yet
-            for row in conn.execute("SELECT id, credential_type, username, snmp_community, encrypted_password FROM credentials").fetchall():
+            for row in conn.execute("""SELECT id, credential_type, username, snmp_community, encrypted_password
+                                         FROM credentials
+                                        WHERE LOWER(COALESCE(credential_type, '')) LIKE 'snmp%'""").fetchall():
                 item = _dict(row)
                 item["community"] = decrypt_credential(item.pop("snmp_community", "") or "") or ""
                 item["password"] = decrypt_credential(item.pop("encrypted_password", "") or "") or ""
@@ -1738,7 +2235,22 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None):
     for device in devices:
         if str(device.get("role") or "").lower() == "server" or "server" in str(device.get("device_category") or "").lower():
             continue
-        device.setdefault("collector_id", collector_id)
+        explicit_collector = str(device.get("collector_id") or "").strip()
+        if not explicit_collector:
+            device_sites = {
+                str(device.get("site_id") or "").strip(),
+                str(device.get("site") or "").strip(),
+            } - {""}
+            if is_primary_collector:
+                device["collector_id"] = PRIMARY_LOCAL_COLLECTOR_ID
+            elif collector_site_id and collector_site_id in device_sites:
+                device["collector_id"] = collector_id
+            else:
+                # Non-primary collectors must never grab unbound CMDB devices
+                # that do not match their site_id.
+                continue
+        elif explicit_collector != collector_id:
+            continue
         # The vault is the sole credential resolution boundary.  Do not read
         # device-local communities directly when a credential binding exists.
         try:
@@ -1796,7 +2308,124 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None):
         conn.rollback()
         for device in snmp_devices:
             device.setdefault("tag_ids", [])
-    return snmp_devices, plans, modules, variants, collectors, credentials, aliases, servers, interface_profiles
+    return CompileInputs(
+        snmp_devices=snmp_devices,
+        plans=plans,
+        modules=modules,
+        variants=variants,
+        collectors=collectors,
+        credentials=credentials,
+        credential_aliases=aliases,
+        servers=servers,
+        interface_profiles=interface_profiles,
+    )
+
+
+def _prune_collector_retention(
+    conn,
+    collector_id: str,
+    store_root: Path,
+    *,
+    is_primary_local: bool,
+    latest_version: int | None = None,
+) -> dict[str, int]:
+    """Prune old artifact version dirs, temp leftovers, and stale DB target snapshots."""
+    keep_count = _artifact_retention_count()
+    protected_versions: set[int] = set()
+    if latest_version is not None and int(latest_version) > 0:
+        protected_versions.add(int(latest_version))
+    try:
+        applied_row = conn.execute(
+            """SELECT MAX(config_version) AS v
+                 FROM monitoring_config_versions
+                WHERE collector_id = ? AND status = 'APPLIED'""",
+            (collector_id,),
+        ).fetchone()
+        if applied_row and _dict(applied_row).get("v"):
+            protected_versions.add(int(_dict(applied_row)["v"]))
+
+        latest_row = conn.execute(
+            "SELECT MAX(config_version) AS v FROM monitoring_config_versions WHERE collector_id = ?",
+            (collector_id,),
+        ).fetchone()
+        if latest_row and _dict(latest_row).get("v"):
+            protected_versions.add(int(_dict(latest_row)["v"]))
+
+        lkg_rows = conn.execute(
+            """SELECT DISTINCT config_version
+                 FROM monitoring_target_snapshots
+                WHERE collector_id = ? AND is_last_known_good = 1""",
+            (collector_id,),
+        ).fetchall()
+        for row in lkg_rows:
+            ver = _dict(row).get("config_version")
+            if ver:
+                protected_versions.add(int(ver))
+
+        store = CollectorArtifactStore(store_root, create_runtime_dir=is_primary_local)
+        for reader in (store.current_version, store.previous_version):
+            try:
+                ver = reader()
+                if ver is not None and ver > 0:
+                    protected_versions.add(ver)
+            except ArtifactStoreError:
+                pass
+
+        fs_stats = store.prune(
+            keep_count=keep_count,
+            protected_versions=protected_versions,
+        )
+
+        snapshot_rows = conn.execute(
+            """SELECT DISTINCT config_version
+                 FROM monitoring_target_snapshots
+                WHERE collector_id = ?
+                ORDER BY config_version DESC""",
+            (collector_id,),
+        ).fetchall()
+        snapshot_versions = [
+            int(_dict(row)["config_version"])
+            for row in snapshot_rows
+            if _dict(row).get("config_version") is not None
+        ]
+        keep_db_versions = sorted(set(snapshot_versions[:keep_count]) | protected_versions)
+        pruned_snapshots = 0
+        if snapshot_versions:
+            if keep_db_versions:
+                placeholders = ",".join("?" for _ in keep_db_versions)
+                cursor = conn.execute(
+                    f"""DELETE FROM monitoring_target_snapshots
+                         WHERE collector_id = ?
+                           AND is_last_known_good = 0
+                           AND config_version NOT IN ({placeholders})""",
+                    (collector_id, *keep_db_versions),
+                )
+            else:
+                cursor = conn.execute(
+                    """DELETE FROM monitoring_target_snapshots
+                        WHERE collector_id = ?
+                          AND is_last_known_good = 0""",
+                    (collector_id,),
+                )
+            pruned_snapshots = max(0, int(getattr(cursor, "rowcount", 0) or 0))
+            conn.commit()
+        return {**fs_stats, "pruned_snapshots": pruned_snapshots}
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.warning(
+            "[CollectorGC] Retention pruning failed for collector %s",
+            collector_id,
+            exc_info=True,
+        )
+        return {
+            "pruned_versions": 0,
+            "pruned_temps": 0,
+            "pruned_legacy": 0,
+            "pruned_snapshots": 0,
+        }
 
 
 @router.post("/collectors/{collector_id}/compile")
@@ -1810,17 +2439,25 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
         if not collector:
             raise HTTPException(status_code=404, detail="Collector not found")
         collector_item = _dict(collector)
+        _assert_collector_mutation_scope(conn, collector_item, _user)
         collector_enabled = _collector_is_enabled(collector_item.get("enabled"))
-        collector_type = str(collector_item.get("collector_type") or "LOCAL").strip().upper()
-        inputs = _load_compile_inputs(conn, collector_id, _user)
+        is_primary_local = _is_primary_local_collector(collector_item)
+        inputs = _coerce_compile_inputs(_load_compile_inputs(conn, collector_id, _user))
         if collector_enabled:
-            assignments = build_assignments(*inputs[:5], credential_aliases=inputs[6])
-        elif collector_type == "LOCAL":
-            # A disabled local collector compiles to an empty target set. Publishing
-            # this artifact removes the old scrape targets from the shared runtime.
+            assignments = build_assignments(
+                inputs.snmp_devices,
+                inputs.plans,
+                inputs.modules,
+                inputs.variants,
+                inputs.collectors,
+                credential_aliases=inputs.credential_aliases,
+            )
+        elif is_primary_local:
+            # A disabled primary local collector compiles to an empty target set.
+            # Publishing this artifact removes old scrape targets from shared runtime.
             assignments = []
         else:
-            raise HTTPException(status_code=409, detail="Disabled remote collectors cannot be compiled")
+            raise HTTPException(status_code=409, detail="Disabled non-primary collectors cannot be compiled")
         assignment_count = len(assignments)
         validation_errors = validate_assignments(assignments)
         if validation_errors:
@@ -1829,17 +2466,17 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
         requested = body.config_version if body else None
         version = int(requested or ((version_row["version"] if version_row else 0) or 0) + 1)
         used_credentials = {str(item.get("credential_id") or "") for item in assignments}
-        artifact_credentials = [item for item in inputs[5] if str(item.get("id") or "") in used_credentials]
-        artifact_root = os.environ.get("MONITORING_ARTIFACT_ROOT") or os.path.join(os.getcwd(), "artifacts", "monitoring")
+        artifact_credentials = [item for item in inputs.credentials if str(item.get("id") or "") in used_credentials]
+        collector_root = collector_artifact_root(_artifact_base_root(), collector_id)
         artifact = compile_artifact(
             assignments,
             collector_id=collector_id,
             config_version=version,
             credentials=artifact_credentials,
-            modules=inputs[2],
-            variants=inputs[3],
-            servers=inputs[7] if collector_enabled else [],
-            interface_profiles=inputs[8],
+            modules=inputs.modules,
+            variants=inputs.variants,
+            servers=inputs.servers if collector_enabled else [],
+            interface_profiles=inputs.interface_profiles,
             output_root=None,
         )
         validate_artifact(artifact)
@@ -1876,6 +2513,7 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
                     str(latest_same["artifact_path"]),
                     config_version=int(latest_same["config_version"]),
                     checksum=str(latest_same["checksum"]),
+                    require_runtime=is_primary_local,
                 )
             )
             return {
@@ -1892,11 +2530,12 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
             collector_id=collector_id,
             config_version=version,
             credentials=artifact_credentials,
-            modules=inputs[2],
-            variants=inputs[3],
-            servers=inputs[7] if collector_enabled else [],
-            interface_profiles=inputs[8],
-            output_root=artifact_root,
+            modules=inputs.modules,
+            variants=inputs.variants,
+            servers=inputs.servers if collector_enabled else [],
+            interface_profiles=inputs.interface_profiles,
+            output_root=collector_root,
+            use_version_subdir=True,
         )
         validate_artifact(artifact)
         manifest = artifact["manifest"]
@@ -1922,6 +2561,13 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
         conn.execute("INSERT INTO monitoring_config_versions (id, collector_id, config_version, status, artifact_path, manifest_json, checksum, created_at) VALUES (?, ?, ?, 'COMPILED', ?, ?, ?, ?)", (config_id, collector_id, version, artifact.get("artifact_path") or "", json.dumps(manifest, ensure_ascii=False), manifest["checksum"], now))
         conn.execute("UPDATE monitoring_collectors SET last_config_version = ?, last_config_status = 'COMPILED', updated_at = ? WHERE id = ?", (version, now, collector_id))
         conn.commit()
+        _prune_collector_retention(
+            conn,
+            collector_id,
+            collector_root,
+            is_primary_local=is_primary_local,
+            latest_version=version,
+        )
         compile_succeeded = True
         _audit(_user, "MONITORING_CONFIG_COMPILED", f"Compiled monitoring config {collector_id} v{version}", target_type="monitoring_config", target_id=f"{collector_id}:{version}", details={"collector_id": collector_id, "config_version": version, "assignment_count": len(assignments), "duration_ms": round((time.perf_counter() - compile_started) * 1000, 2), "status": "COMPILED"})
         return {"status": "COMPILED", "collector_id": collector_id, "config_version": version, "assignment_count": len(assignments), "manifest": manifest, "artifact_path": artifact.get("artifact_path")}
@@ -1942,6 +2588,16 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
 def rollback_collector(collector_id: str, _user=require_role("Operator")):
     conn = get_db_connection()
     try:
+        collector = conn.execute(
+            "SELECT id, site_id, enabled, collector_type FROM monitoring_collectors WHERE id = ?",
+            (collector_id,),
+        ).fetchone()
+        if not collector:
+            raise HTTPException(status_code=404, detail="Collector not found")
+        collector_item = _dict(collector)
+        _assert_collector_mutation_scope(conn, collector_item, _user)
+        is_primary_local = _is_primary_local_collector(collector_item)
+
         rows = conn.execute("SELECT config_version FROM monitoring_config_versions WHERE collector_id = ? AND status IN ('APPLIED', 'COMPILED') ORDER BY config_version DESC LIMIT 2", (collector_id,)).fetchall()
         if len(rows) < 2:
             raise HTTPException(status_code=409, detail="No previous collector configuration is available")
@@ -1952,20 +2608,40 @@ def rollback_collector(collector_id: str, _user=require_role("Operator")):
         target_artifact_path = str((target_path or {}).get("artifact_path") if hasattr(target_path, "get") else (target_path[0] if target_path else "") or "")
         if artifact_path and target_artifact_path:
             try:
-                CollectorArtifactStore(str(Path(artifact_path).parent)).rollback()
+                store = CollectorArtifactStore(
+                    store_root_for_artifact(artifact_path),
+                    create_runtime_dir=is_primary_local,
+                )
+                store.rollback(sync_runtime=is_primary_local)
             except ArtifactStoreError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
-            exporter_reload = _reload_snmp_exporter_config()
+            if is_primary_local:
+                exporter_reload = _reload_snmp_exporter_config()
+                vmagent_reload = _reload_vmagent_config()
+            else:
+                exporter_reload = None
+                vmagent_reload = None
         else:
             exporter_reload = None
+            vmagent_reload = None
         now = _now()
         conn.execute("UPDATE monitoring_config_versions SET status = 'ROLLED_BACK', rolled_back_at = ? WHERE collector_id = ? AND config_version > ?", (now, collector_id, target))
         conn.execute("UPDATE monitoring_config_versions SET status = 'APPLIED', applied_at = ? WHERE collector_id = ? AND config_version = ?", (now, collector_id, target))
         conn.execute("UPDATE monitoring_target_snapshots SET is_last_known_good = CASE WHEN config_version = ? THEN 1 ELSE 0 END WHERE collector_id = ?", (target, collector_id))
         conn.execute("UPDATE monitoring_collectors SET last_config_version = ?, last_config_status = 'ROLLED_BACK', updated_at = ? WHERE id = ?", (target, now, collector_id))
         conn.commit()
-        _audit(_user, "MONITORING_CONFIG_ROLLED_BACK", f"Rolled back monitoring config {collector_id} to v{target}", target_type="monitoring_config", target_id=f"{collector_id}:{target}", details={"collector_id": collector_id, "config_version": target, "status": "ROLLED_BACK"})
-        return {"status": "ROLLED_BACK", "collector_id": collector_id, "config_version": target, "snmp_exporter_reload": exporter_reload}
+        _audit(_user, "MONITORING_CONFIG_ROLLED_BACK", f"Rolled back monitoring config {collector_id} to v{target}", target_type="monitoring_config", target_id=f"{collector_id}:{target}", details={"collector_id": collector_id, "config_version": target, "status": "ROLLED_BACK", "snmp_exporter_reload": exporter_reload, "vmagent_reload": vmagent_reload})
+        return {
+            "status": "ROLLED_BACK",
+            "collector_id": collector_id,
+            "config_version": target,
+            "snmp_exporter_reload": exporter_reload,
+            "vmagent_reload": vmagent_reload,
+            "reload_status": {
+                "snmp_exporter": exporter_reload,
+                "vmagent": vmagent_reload,
+            },
+        }
     finally:
         conn.close()
 
@@ -2010,19 +2686,21 @@ def publish_collector(collector_id: str, _user=require_role("Operator")):
     check_conn = get_db_connection()
     try:
         collector = check_conn.execute(
-            "SELECT enabled, collector_type FROM monitoring_collectors WHERE id = ?",
+            "SELECT id, site_id, enabled, collector_type FROM monitoring_collectors WHERE id = ?",
             (collector_id,),
         ).fetchone()
         if not collector:
             raise HTTPException(status_code=404, detail="Collector not found")
         collector_item = _dict(collector)
+        _assert_collector_mutation_scope(check_conn, collector_item, _user)
     finally:
         check_conn.close()
+    is_primary_local = _is_primary_local_collector(collector_item)
     if not _collector_is_enabled(collector_item.get("enabled")):
-        if str(collector_item.get("collector_type") or "LOCAL").strip().upper() != "LOCAL":
-            raise HTTPException(status_code=409, detail="Disabled remote collectors cannot be published")
+        if not is_primary_local:
+            raise HTTPException(status_code=409, detail="Disabled non-primary collectors cannot be published")
         # Ensure a stale, previously active artifact cannot be republished after
-        # the collector has been disabled.
+        # the primary local collector has been disabled.
         compile_collector(collector_id, _user=_user)
 
     conn = get_db_connection()
@@ -2032,27 +2710,68 @@ def publish_collector(collector_id: str, _user=require_role("Operator")):
             raise HTTPException(status_code=409, detail="Compile a collector configuration before publishing")
         version = int(latest["config_version"])
         artifact_path = str(latest.get("artifact_path") or "") if hasattr(latest, "get") else str(latest[1] or "")
-        if artifact_path:
-            try:
-                store = CollectorArtifactStore(str(Path(artifact_path).parent))
-                store.publish(artifact_path, config_version=version, runtime_status="RELOAD_PENDING")
-            except ArtifactStoreError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not artifact_path:
+            raise HTTPException(status_code=409, detail="COLLECTOR_ARTIFACT_MISSING_RECOMPILE_REQUIRED")
+        store_root = store_root_for_artifact(artifact_path)
+        try:
+            store = CollectorArtifactStore(store_root, create_runtime_dir=is_primary_local)
+            store.publish(
+                artifact_path,
+                config_version=version,
+                runtime_status="RELOAD_PENDING" if is_primary_local else "APPLIED",
+                sync_runtime=is_primary_local,
+            )
+        except ArtifactStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if is_primary_local:
             exporter_reload = _reload_snmp_exporter_config()
-            if not exporter_reload:
+            vmagent_reload = _reload_vmagent_config()
+            reload_status: dict[str, bool | None] = {
+                "snmp_exporter": bool(exporter_reload),
+                "vmagent": bool(vmagent_reload),
+            }
+            if not exporter_reload or not vmagent_reload:
                 # Keep the runtime marker pending so a prior APPLIED database
                 # row cannot make the next automatic sync skip this retry.
-                raise HTTPException(status_code=503, detail="SNMP_EXPORTER_RELOAD_PENDING")
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "code": (
+                            "SNMP_EXPORTER_RELOAD_PENDING"
+                            if not exporter_reload
+                            else "VMAGENT_RELOAD_PENDING"
+                        ),
+                        "artifact_written": True,
+                        "config_version": version,
+                        "reload_status": reload_status,
+                    },
+                )
             store.mark_runtime_applied(config_version=version)
         else:
-            raise HTTPException(status_code=409, detail="COLLECTOR_ARTIFACT_MISSING_RECOMPILE_REQUIRED")
+            exporter_reload = None
+            vmagent_reload = None
+            reload_status = {"snmp_exporter": None, "vmagent": None}
         now = _now()
         conn.execute("UPDATE monitoring_config_versions SET status = 'APPLIED', applied_at = ? WHERE collector_id = ? AND config_version = ?", (now, collector_id, version))
         conn.execute("UPDATE monitoring_target_snapshots SET is_last_known_good = CASE WHEN config_version = ? THEN 1 ELSE 0 END WHERE collector_id = ?", (version, collector_id))
         conn.execute("UPDATE monitoring_collectors SET last_config_status = 'APPLIED', last_config_version = ?, last_config_applied_at = ?, updated_at = ? WHERE id = ?", (version, now, now, collector_id))
         conn.commit()
-        _audit(_user, "MONITORING_CONFIG_PUBLISHED", f"Published monitoring config {collector_id} v{version}", target_type="monitoring_config", target_id=f"{collector_id}:{version}", details={"collector_id": collector_id, "config_version": version, "status": "APPLIED"})
-        return {"status": "APPLIED", "collector_id": collector_id, "config_version": version, "snmp_exporter_reload": exporter_reload}
+        _prune_collector_retention(
+            conn,
+            collector_id,
+            store_root,
+            is_primary_local=is_primary_local,
+            latest_version=version,
+        )
+        _audit(_user, "MONITORING_CONFIG_PUBLISHED", f"Published monitoring config {collector_id} v{version}", target_type="monitoring_config", target_id=f"{collector_id}:{version}", details={"collector_id": collector_id, "config_version": version, "status": "APPLIED", "snmp_exporter_reload": exporter_reload, "vmagent_reload": vmagent_reload, "reload_status": reload_status})
+        return {
+            "status": "APPLIED",
+            "collector_id": collector_id,
+            "config_version": version,
+            "snmp_exporter_reload": exporter_reload,
+            "vmagent_reload": vmagent_reload,
+            "reload_status": reload_status,
+        }
     finally:
         conn.close()
 
@@ -2106,6 +2825,116 @@ def metrics_availability(asset_id: str, metric_key: str, provider: str | None = 
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _classify_vmagent_scrape_error(last_error: Any) -> str:
+    text = str(last_error or "").strip().lower()
+    if not text:
+        return "EXPORTER_ERROR"
+    if "timeout" in text or "deadline exceeded" in text:
+        return "SCRAPE_TIMEOUT"
+    if any(token in text for token in ("auth", "community", "wrong digest", "usm", "unauthorized")):
+        return "AUTH_FAILED"
+    if any(token in text for token in ("connection refused", "no route", "unreachable", "lookup ", "i/o timeout")):
+        return "NETWORK_UNREACHABLE"
+    return "EXPORTER_ERROR"
+
+
+def _vmagent_target_module(target: Mapping[str, Any]) -> str:
+    discovered = target.get("discoveredLabels")
+    if isinstance(discovered, Mapping):
+        module = str(discovered.get("nexora_module") or discovered.get("__param_module") or "").strip()
+        if module:
+            return module
+    labels = target.get("labels")
+    if isinstance(labels, Mapping):
+        module = str(labels.get("__param_module") or labels.get("nexora_module") or "").strip()
+        if module:
+            return module
+    scrape_url = str(target.get("scrapeUrl") or "").strip()
+    if scrape_url:
+        try:
+            values = parse_qs(urlparse(scrape_url).query).get("module")
+            if values and values[0]:
+                return str(values[0]).strip()
+        except ValueError:
+            pass
+    return ""
+
+
+def _valid_scrape_timestamp(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        if value.year <= 1:
+            return None
+        return value.isoformat()
+    text = str(value or "").strip()
+    if not text or text.startswith("0001-01-01"):
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.year <= 1:
+            return None
+        return text
+    except ValueError:
+        return None
+
+
+def _load_hardware_collection_status(conn, device_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Summarize latest Python hardware poller/discovery status per device_id."""
+    unique_ids = sorted({str(item or "").strip() for item in device_ids if str(item or "").strip()})
+    if not unique_ids:
+        return {}
+    placeholders = ",".join("?" for _ in unique_ids)
+    status_by_device: dict[str, dict[str, Any]] = {}
+    try:
+        sensor_rows = conn.execute(
+            f"""SELECT device_id,
+                       MAX(last_sample_at) AS last_sample_at,
+                       COUNT(*) AS sensor_count
+                  FROM snmp_hardware_sensors
+                 WHERE device_id IN ({placeholders})
+                   AND COALESCE(lifecycle_status, 'active') = 'active'
+                   AND COALESCE(last_quality, '') = 'good'
+                 GROUP BY device_id""",
+            tuple(unique_ids),
+        ).fetchall()
+        for row in sensor_rows:
+            item = _dict(row)
+            dev_id = str(item.get("device_id") or "")
+            if dev_id:
+                status_by_device[dev_id] = {
+                    "last_sample_at": item.get("last_sample_at"),
+                    "sensor_count": int(item.get("sensor_count") or 0),
+                }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+    try:
+        run_rows = conn.execute(
+            f"""SELECT DISTINCT ON (device_id)
+                       device_id, status, reason_code, finished_at
+                  FROM snmp_hardware_discovery_runs
+                 WHERE device_id IN ({placeholders})
+                 ORDER BY device_id, finished_at DESC NULLS LAST, started_at DESC""",
+            tuple(unique_ids),
+        ).fetchall()
+        for row in run_rows:
+            item = _dict(row)
+            dev_id = str(item.get("device_id") or "")
+            if dev_id:
+                entry = status_by_device.setdefault(dev_id, {})
+                entry["discovery_status"] = str(item.get("status") or "").lower()
+                entry["discovery_reason_code"] = str(item.get("reason_code") or "")
+                entry["discovery_finished_at"] = item.get("finished_at")
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    return status_by_device
+
+
 @router.get("/collection-health")
 def collection_health(collector_id: str | None = Query(default=None), _user=require_role("Viewer")):
     conn = get_db_connection()
@@ -2121,25 +2950,120 @@ def collection_health(collector_id: str | None = Query(default=None), _user=requ
             params.append(collector_id)
         rows = conn.execute(
             f"""SELECT a.id, a.asset_id, a.collector_id, a.module_variant_id, a.interval_seconds, a.enabled,
-                       a.last_compiled_at, d.status AS device_health,
-                       cs.status AS collection_status, cs.last_success_at, cs.error_code
+                       a.last_compiled_at, d.id AS device_id, d.status AS device_health,
+                       COALESCE(v.variant_key, '') AS variant_key,
+                       cs.status AS collection_status, cs.last_attempt_at, cs.last_success_at,
+                       cs.duration_ms, cs.consecutive_failures, cs.error_code
                 FROM monitoring_collection_assignments a
-                JOIN devices d ON d.id = a.asset_id
+                JOIN devices d ON COALESCE(NULLIF(d.asset_id, ''), d.id) = a.asset_id
+                LEFT JOIN snmp_module_variants v ON v.id = a.module_variant_id
                 LEFT JOIN LATERAL (
                     SELECT status, last_attempt_at, last_success_at, duration_ms, consecutive_failures, error_code
                       FROM device_collection_status
-                     WHERE device_id = a.asset_id AND collector LIKE 'snmp_%'
+                     WHERE device_id = d.id
+                       AND collector LIKE 'snmp_%'
+                       AND LOWER(COALESCE(status, '')) NOT IN ('skipped', 'unsupported')
+                       AND LOWER(COALESCE(error_code, '')) NOT IN (
+                           'librenms_interface_rule_unsupported',
+                           'hardware_sampling_scheduled',
+                           'snmp_collection_disabled'
+                       )
                      ORDER BY updated_at DESC LIMIT 1
                 ) cs ON TRUE
                WHERE {' AND '.join(clauses)}
                ORDER BY a.collector_id, a.asset_id, a.module_variant_id""",
             tuple(params),
         ).fetchall()
+        records = [_dict(row) for row in rows]
+        has_primary_local = any(
+            str(item.get("collector_id") or "") == PRIMARY_LOCAL_COLLECTOR_ID
+            for item in records
+        )
+        vmagent_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+        vmagent_by_asset_untyped: dict[str, dict[str, Any]] = {}
+        if has_primary_local:
+            vmagent_ok, active_targets = _fetch_vmagent_active_targets()
+            if vmagent_ok:
+                for target in active_targets:
+                    labels = target.get("labels") if isinstance(target.get("labels"), Mapping) else {}
+                    discovered = target.get("discoveredLabels") if isinstance(target.get("discoveredLabels"), Mapping) else {}
+                    target_asset_id = str(
+                        labels.get("asset_id") or discovered.get("nexora_asset_id") or ""
+                    ).strip()
+                    if not target_asset_id:
+                        continue
+                    module_key = _vmagent_target_module(target)
+                    if module_key:
+                        vmagent_by_pair[(target_asset_id, module_key)] = target
+                    else:
+                        vmagent_by_asset_untyped.setdefault(target_asset_id, target)
+
+        hardware_status_map = _load_hardware_collection_status(
+            conn,
+            [str(item.get("device_id") or "") for item in records],
+        )
+
         items = []
-        for row in rows:
-            item = _dict(row)
-            item["error_code"] = item.pop("error_code", "") or ("COLLECTION_FAILED" if str(item.pop("collection_status", "")).lower() == "failed" else "")
-            items.append(classify_collection_health(item))
+        for item in records:
+            device_id = str(item.pop("device_id", "") or "")
+            variant_key = str(item.pop("variant_key", "") or "")
+            raw_status = str(item.pop("collection_status", "") or "").strip().lower()
+            raw_error = str(item.pop("error_code", "") or "").strip()
+            if raw_status in {"skipped", "unsupported"} or raw_error.lower() in _RETIRED_COLLECTION_ERROR_CODES:
+                raw_error = ""
+                raw_status = ""
+            item["error_code"] = raw_error or ("COLLECTION_FAILED" if raw_status == "failed" else "")
+
+            matched_target = None
+            if str(item.get("collector_id") or "") == PRIMARY_LOCAL_COLLECTOR_ID:
+                asset_key = str(item.get("asset_id") or "")
+                matched_target = (
+                    vmagent_by_pair.get((asset_key, variant_key))
+                    if variant_key
+                    else None
+                ) or vmagent_by_asset_untyped.get(asset_key)
+
+            if matched_target is not None:
+                target_health = str(matched_target.get("health") or "").strip().lower()
+                scrape_ts = _valid_scrape_timestamp(matched_target.get("lastScrape"))
+                raw_duration = matched_target.get("lastScrapeDuration")
+                if raw_duration is not None:
+                    try:
+                        item["duration_ms"] = round(float(raw_duration) * 1000.0, 2)
+                    except (TypeError, ValueError):
+                        pass
+                if target_health == "up" and scrape_ts:
+                    item["last_success_at"] = scrape_ts
+                    item["last_attempt_at"] = scrape_ts
+                    item["error_code"] = ""
+                    item["consecutive_failures"] = 0
+                elif target_health == "down":
+                    if scrape_ts:
+                        item["last_attempt_at"] = scrape_ts
+                    item["error_code"] = _classify_vmagent_scrape_error(matched_target.get("lastError"))
+                    item["consecutive_failures"] = max(1, int(item.get("consecutive_failures") or 0))
+            else:
+                hw = hardware_status_map.get(device_id)
+                if hw:
+                    hw_sample_ts = _valid_scrape_timestamp(hw.get("last_sample_at"))
+                    hw_discovery_ts = _valid_scrape_timestamp(hw.get("discovery_finished_at"))
+                    hw_discovery_status = str(hw.get("discovery_status") or "").lower()
+                    if hw_sample_ts and not item.get("last_success_at"):
+                        item["last_success_at"] = hw_sample_ts
+                        item["last_attempt_at"] = item.get("last_attempt_at") or hw_sample_ts
+                        item["error_code"] = ""
+                    elif hw_discovery_status in {"discovered", "ok", "success", "partial"} and hw_discovery_ts and not item.get("last_success_at"):
+                        item["last_success_at"] = hw_discovery_ts
+                        item["last_attempt_at"] = item.get("last_attempt_at") or hw_discovery_ts
+                    elif hw_discovery_status == "failed" and not item.get("error_code"):
+                        reason_code = str(hw.get("discovery_reason_code") or "").strip().upper()
+                        item["error_code"] = reason_code or "TIMEOUT"
+                        item["last_attempt_at"] = item.get("last_attempt_at") or hw_discovery_ts
+
+            classified = classify_collection_health(item)
+            if device_id in hardware_status_map:
+                classified["hardware_status"] = hardware_status_map[device_id]
+            items.append(classified)
         return {"items": items, "summary": summarize_collection_health(items), "provider": str(os.environ.get("MONITORING_METRIC_BACKEND", "native")).lower()}
     finally:
         conn.close()
@@ -2271,8 +3195,8 @@ def shadow_comparisons(asset_id: str | None = Query(default=None), metric_key: s
             clauses.append(scope_sql)
             params.extend(scope_params)
         if asset_id:
-            clauses.append("s.asset_id = ?")
-            params.append(asset_id)
+            clauses.append("(s.asset_id = ? OR d.id = ?)")
+            params.extend([asset_id, asset_id])
         if metric_key:
             clauses.append("s.metric_key = ?")
             params.append(metric_key)
@@ -2281,7 +3205,7 @@ def shadow_comparisons(asset_id: str | None = Query(default=None), metric_key: s
             f"""SELECT s.id, s.asset_id, s.metric_key, s.native_value, s.vm_value, s.delta,
                        s.tolerance, s.status, s.sampled_at
                   FROM monitoring_shadow_comparisons s
-                  LEFT JOIN devices d ON d.id = s.asset_id
+                  LEFT JOIN devices d ON COALESCE(NULLIF(d.asset_id, ''), d.id) = s.asset_id
                  WHERE {' AND '.join(clauses)}
                  ORDER BY s.sampled_at DESC LIMIT ?""",
             tuple(params),

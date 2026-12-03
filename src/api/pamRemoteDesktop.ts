@@ -1,4 +1,4 @@
-import { apiRequest } from './http';
+import { apiRequest, createClientRequestId } from './http';
 import type {
   RemoteDesktopProfile,
   RemoteDesktopProtocol,
@@ -6,7 +6,7 @@ import type {
 
 export type RemoteDesktopAccessLevel = 'normal' | 'admin';
 
-export type RemoteDesktopProfileInput = Omit<RemoteDesktopProfile, 'id' | 'asset_id' | 'protocol' | 'rdp_domain'> & {
+export type RemoteDesktopProfileInput = Omit<RemoteDesktopProfile, 'id' | 'asset_id' | 'rdp_domain'> & {
   rdp_domain?: string;
 };
 
@@ -63,6 +63,36 @@ export async function saveRemoteDesktopProfile(
   return unwrapData(payload);
 }
 
+export async function createRemoteDesktopProfile(
+  assetId: string,
+  profile: RemoteDesktopProfileInput,
+): Promise<RemoteDesktopProfile> {
+  const payload = await apiRequest<ApiEnvelope<RemoteDesktopProfile> | RemoteDesktopProfile>(
+    `/api/assets/${encodeURIComponent(assetId)}/remote-desktop-profiles`,
+    { method: 'POST', body: JSON.stringify(profile) },
+  );
+  return unwrapData(payload);
+}
+
+export async function updateRemoteDesktopProfile(
+  assetId: string,
+  profileId: string,
+  profile: RemoteDesktopProfileInput,
+): Promise<RemoteDesktopProfile> {
+  const payload = await apiRequest<ApiEnvelope<RemoteDesktopProfile> | RemoteDesktopProfile>(
+    `/api/assets/${encodeURIComponent(assetId)}/remote-desktop-profiles/${encodeURIComponent(profileId)}`,
+    { method: 'PUT', body: JSON.stringify(profile) },
+  );
+  return unwrapData(payload);
+}
+
+export async function deleteRemoteDesktopProfile(assetId: string, profileId: string): Promise<void> {
+  await apiRequest<unknown>(
+    `/api/assets/${encodeURIComponent(assetId)}/remote-desktop-profiles/${encodeURIComponent(profileId)}`,
+    { method: 'DELETE' },
+  );
+}
+
 /** Fetch profiles in batches of at most 200 asset IDs, as required by the API. */
 export async function listRemoteDesktopProfilesBatch(
   assetIds: string[],
@@ -91,8 +121,10 @@ export async function listRemoteDesktopProfilesBatch(
 export interface CreatePamRemoteDesktopSessionInput {
   assetId: string;
   protocol: RemoteDesktopProtocol;
+  profileId: string;
   accessLevel: RemoteDesktopAccessLevel;
   reason: string;
+  requestId?: string;
   fixedPin?: string;
   mfaCode?: string;
 }
@@ -106,7 +138,9 @@ export async function createPamRemoteDesktopSession(
       method: 'POST',
       body: JSON.stringify({
         asset_id: input.assetId,
+        profile_id: input.profileId,
         protocol: input.protocol,
+        request_id: input.requestId || createClientRequestId('pam-rdp'),
         access_level: input.accessLevel,
         reason: input.reason.trim(),
         ...(input.accessLevel === 'admin' ? {

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 import database as database_module
 from database import get_db_connection
-from core.rbac import authorize_resource, is_global_administrator, require_permission, require_role
+from core.rbac import authorize_resource, enforce_resource_scope, is_global_administrator, require_permission, require_role
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write, tenant_scope_for_user
 from services.audit_service import log_audit_event
 from core.crypto import decrypt_credential
@@ -61,6 +61,7 @@ from services.change_order_service import (
     get_change_order,
     update_change_order,
 )
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
 
 router = APIRouter()
 logger = logging.getLogger("api.playbooks.routes")
@@ -700,6 +701,102 @@ async def create_custom_scenario(request: Request, payload: dict = Body(...), us
     )
 
     return scenario_doc
+
+
+@router.get("/playbooks/summary")
+def playbook_summary(site_id: str = Query(default='all'), user=require_permission("playbook", "view")):
+    """Count recent failed executions without loading execution rows one by one."""
+    conn = get_db_connection()
+    try:
+        enforce_resource_scope(user, 'asset', 'view', conn=conn)
+        scope = allowed_resource_scope(conn, user, 'asset', 'view')
+        tenant_scope = None if is_global_administrator(user) else tenant_scope_for_user(user)
+        if TENANT_ISOLATION_ENABLED and not tenant_scope and not is_global_administrator(user):
+            raise HTTPException(status_code=403, detail='A tenant assignment is required')
+
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        where_clauses = [
+            "LOWER(COALESCE(e.status, '')) = 'failed'",
+            "NOT (COALESCE(e.scenario_id, '') = 'instant' AND COALESCE(e.scenario_name, '') LIKE 'Config Backup · %')",
+            "CAST(NULLIF(e.created_at, '') AS TIMESTAMPTZ) >= ?::timestamptz",
+        ]
+        params: list = [(now - timedelta(hours=24)).isoformat()]
+        if tenant_scope:
+            where_clauses.append('e.tenant_id = ?')
+            params.append(tenant_scope)
+
+        device_scope_sql, device_scope_params = device_scope_predicate(
+            scope, device_alias='summary_target_device',
+        )
+        invalid_target_clauses = ['summary_target_device.id IS NULL']
+        if device_scope_sql:
+            invalid_target_clauses.append(f'NOT ({device_scope_sql})')
+        if scope.tenant_id:
+            invalid_target_clauses.append("COALESCE(summary_target_device.tenant_id, 'tenant-default') <> ?")
+
+        target_ids_json = "COALESCE(NULLIF(e.device_ids, ''), '[]')::jsonb"
+        where_clauses.append(
+            f'''NOT EXISTS (
+                SELECT 1
+                  FROM jsonb_array_elements_text(
+                       CASE WHEN jsonb_typeof({target_ids_json}) = 'array'
+                            THEN {target_ids_json} ELSE '[]'::jsonb END
+                  ) AS summary_target(device_id)
+                  LEFT JOIN devices summary_target_device
+                    ON summary_target_device.id = summary_target.device_id
+                 WHERE {' OR '.join(invalid_target_clauses)}
+            )'''
+        )
+        params.extend(device_scope_params)
+        if scope.tenant_id:
+            params.append(scope.tenant_id)
+
+        requested_site_id = str(site_id or 'all').strip() or 'all'
+        if requested_site_id.lower() != 'all':
+            site = enforce_device_site_scope(conn, user, requested_site_id, 'view', 'asset')
+            where_clauses.append(
+                f'''EXISTS (
+                    SELECT 1
+                      FROM jsonb_array_elements_text(
+                           CASE WHEN jsonb_typeof({target_ids_json}) = 'array'
+                                THEN {target_ids_json} ELSE '[]'::jsonb END
+                      ) AS summary_site_target(device_id)
+                      JOIN devices summary_site_device
+                        ON summary_site_device.id = summary_site_target.device_id
+                      LEFT JOIN physical_assets summary_site_asset
+                        ON summary_site_asset.id = summary_site_device.asset_id
+                     WHERE COALESCE(NULLIF(summary_site_asset.site_id, ''),
+                                    NULLIF(summary_site_device.site_id, '')) = ?
+                        OR (COALESCE(NULLIF(summary_site_asset.site_id, ''),
+                                     NULLIF(summary_site_device.site_id, '')) IS NULL
+                            AND summary_site_device.site IN (?, ?))
+                )'''
+            )
+            params.extend((
+                requested_site_id,
+                str(site.get('site_name') or ''),
+                str(site.get('site_code') or ''),
+            ))
+
+        row = conn.execute(
+            f'''SELECT COUNT(*) AS failed_count, MAX(e.created_at) AS latest_failure_at
+                  FROM playbook_executions e
+                 WHERE {' AND '.join(where_clauses)}''',
+            tuple(params),
+        ).fetchone()
+        return {
+            'status': 'ready',
+            'failed_count': int(row['failed_count'] or 0),
+            'latest_failure_at': str(row['latest_failure_at']) if row['latest_failure_at'] else None,
+            'window_hours': 24,
+            'as_of': now.isoformat(),
+            'scope': {
+                'site_id': requested_site_id,
+                'kind': 'site' if requested_site_id.lower() != 'all' else 'all_authorized_sites',
+            },
+        }
+    finally:
+        conn.close()
 
 
 @router.get("/playbooks")

@@ -119,6 +119,7 @@ interface InventoryState {
   inventoryPage: number;
   inventoryPageSize: number;
   inventorySearch: string;
+  inventorySiteIdFilter: string;
   inventoryPlatformFilter: string;
   inventoryRoleFilter: string;
   inventoryStatusFilter: string;
@@ -153,6 +154,7 @@ interface InventoryState {
   setInventoryPage: (page: number) => void;
   setInventoryPageSize: (size: number) => void;
   setInventorySearch: (search: string) => void;
+  setInventorySiteIdFilter: (siteId: string) => void;
   setInventoryPlatformFilter: (filter: string) => void;
   setInventoryRoleFilter: (filter: string) => void;
   setInventoryStatusFilter: (filter: string) => void;
@@ -177,6 +179,7 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
   inventoryPage: 1,
   inventoryPageSize: 10,
   inventorySearch: '',
+  inventorySiteIdFilter: 'all',
   inventoryPlatformFilter: 'all',
   inventoryRoleFilter: 'all',
   inventoryStatusFilter: 'all',
@@ -203,6 +206,7 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
   setInventoryPage: (page) => set({ inventoryPage: page }),
   setInventoryPageSize: (size) => set({ inventoryPageSize: size, inventoryPage: 1 }),
   setInventorySearch: (search) => set({ inventorySearch: search, inventoryPage: 1 }),
+  setInventorySiteIdFilter: (siteId) => set({ inventorySiteIdFilter: siteId || 'all', inventoryPage: 1 }),
   setInventoryPlatformFilter: (filter) =>
     set({ inventoryPlatformFilter: filter, inventoryPage: 1 }),
   setInventoryRoleFilter: (filter) =>
@@ -254,6 +258,7 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
       const params = new URLSearchParams({
         mode: 'light',
         search: state.inventorySearch,
+        site_id: state.inventorySiteIdFilter,
         platform: state.inventoryPlatformFilter,
         role: state.inventoryRoleFilter,
         status: state.inventoryStatusFilter,

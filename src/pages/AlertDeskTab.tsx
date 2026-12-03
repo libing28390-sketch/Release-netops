@@ -56,7 +56,7 @@ interface AlertActivityItem {
 
 type AlertRequestError = 'permission' | 'load';
 
-const ALERT_DESK_STATUS_FILTERS = new Set(['open', 'acknowledged', 'investigating', 'suppressed', 'all_active']);
+const ALERT_DESK_STATUS_FILTERS = new Set(['open', 'unresolved', 'acknowledged', 'investigating', 'suppressed', 'all_active']);
 const ALERT_DESK_SEVERITY_FILTERS = new Set(['all', 'critical', 'major', 'warning']);
 
 const alertDeskColumnMinWidths = [
@@ -76,9 +76,10 @@ const alertDeskColumnMinWidths = [
 ] as const;
 
 const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, showToast, onOpenMaintenanceForAlert, onNavigateToDevice, onNavigateToTopology }) => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedStatus = searchParams.get('status') || '';
   const requestedSeverity = searchParams.get('severity') || '';
+  const requestedSiteId = searchParams.get('site_id') || '';
   const [rows, setRows] = useState<AlertRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -88,6 +89,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
   const [statusFilter, setStatusFilter] = useState(
     () => ALERT_DESK_STATUS_FILTERS.has(requestedStatus) ? requestedStatus : 'open',
   );
+  const [siteIdFilter, setSiteIdFilter] = useState(() => requestedSiteId || 'all');
   const [severityFilter, setSeverityFilter] = useState(
     () => ALERT_DESK_SEVERITY_FILTERS.has(requestedSeverity) ? requestedSeverity : 'all',
   );
@@ -120,6 +122,12 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
   useEffect(() => saveAlertDeskColumnVisibility(alertColumns), [alertColumns]);
 
   useEffect(() => {
+    setSiteIdFilter(requestedSiteId || 'all');
+    if (ALERT_DESK_STATUS_FILTERS.has(requestedStatus)) setStatusFilter(requestedStatus);
+    setPage(1);
+  }, [requestedSiteId, requestedStatus]);
+
+  useEffect(() => {
     const timer = window.setTimeout(() => setAppliedSearch(search), 250);
     return () => window.clearTimeout(timer);
   }, [search]);
@@ -134,6 +142,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
       status: statusFilter,
       severity: severityFilter,
       site: 'all',
+      site_id: siteIdFilter,
       assignee: 'all',
       search: appliedSearch,
     });
@@ -180,6 +189,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
         status: statusFilter,
         severity: severityFilter,
         site: 'all',
+        site_id: siteIdFilter,
         assignee: 'all',
         search: appliedSearch,
       });
@@ -244,7 +254,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
 
   useEffect(() => {
     void loadAlerts();
-  }, [page, pageSize, appliedSearch, severityFilter, statusFilter]);
+  }, [page, pageSize, appliedSearch, severityFilter, statusFilter, siteIdFilter]);
 
   useEffect(() => {
     if (!selectedAlertId) return;
@@ -261,7 +271,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
     if (!autoRefresh) return;
     const timer = setInterval(() => { void loadAlerts(); }, 30000);
     return () => clearInterval(timer);
-  }, [autoRefresh, page, pageSize, appliedSearch, severityFilter, statusFilter]);
+  }, [autoRefresh, page, pageSize, appliedSearch, severityFilter, statusFilter, siteIdFilter]);
 
   const closeDetail = () => {
     detailRequestSequence.current += 1;
@@ -436,6 +446,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
 
   const STATUS_TABS: Array<{ value: string; zh: string; en: string }> = [
     { value: 'open', zh: '待处理', en: 'Open' },
+    { value: 'unresolved', zh: '未恢复', en: 'Unresolved' },
     { value: 'acknowledged', zh: '已确认', en: 'Acknowledged' },
     { value: 'investigating', zh: '处理中', en: 'Investigating' },
     { value: 'suppressed', zh: '维护抑制', en: 'Suppressed' },
@@ -523,6 +534,21 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({ language, currentUsername, 
               </button>
             ))}
           </div>
+          {siteIdFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => {
+                setSiteIdFilter('all');
+                setPage(1);
+                const next = new URLSearchParams(searchParams);
+                next.delete('site_id');
+                setSearchParams(next, { replace: true });
+              }}
+              className="h-8 rounded-md border border-[var(--ui-border)] px-2 text-[10px] font-semibold text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]"
+            >
+              {language === 'zh' ? '站点已筛选 · 清除' : 'Site filtered · Clear'}
+            </button>
+          )}
           <ActionIconButton
             icon={RefreshCw}
             label={language === 'zh' ? '刷新告警列表' : 'Refresh alert list'}

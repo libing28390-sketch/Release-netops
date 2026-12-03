@@ -139,13 +139,19 @@ def list_execution_history(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
     trigger_type: str = Query('all', pattern='^(all|manual|plan|job)$'),
+    source: str = Query('all', pattern='^(all|inspection|playbook|config_backup)$'),
+    status: str = Query('all', pattern='^(all|failed|partial_failure|success|running|pending|awaiting_approval)$'),
+    window_hours: int = Query(0, ge=0, le=168),
     query: str = Query('', max_length=200),
     user=require_role('Viewer'),
 ):
     # Inspections retain the existing Viewer access. Playbook rows must pass
     # their resource authorization; sensitive backup-batch metadata is only
     # included for Administrators.
-    include_playbooks = authorize_resource(user, 'playbook', 'view')
+    include_playbooks = (
+        authorize_resource(user, 'playbook', 'view')
+        and authorize_resource(user, 'asset', 'view')
+    )
     data = get_execution_history(
         page=page,
         page_size=page_size,
@@ -154,6 +160,9 @@ def list_execution_history(
         user=user,
         include_playbooks=include_playbooks,
         include_backup_runs=user.get('role') == 'Administrator',
+        source=source,
+        status=status,
+        window_hours=window_hours,
     )
     return {'success': True, 'data': data, 'message': ''}
 

@@ -62,8 +62,7 @@ export function filterNetworkDevicesForExport(
           || device.status === 'pending';
       case 'healthy':
         return device.status === 'online'
-          && device.health_status !== 'warning'
-          && device.health_status !== 'critical'
+          && device.health_status === 'healthy'
           && Number(device.open_alert_count || 0) === 0;
       default:
         return true;
@@ -109,6 +108,42 @@ function healthLabel(device: Device, zh: boolean): string {
   return labels[device.health_status || 'unknown'] || (device.health_status || 'unknown');
 }
 
+function availabilityLabel(device: Device, zh: boolean): string {
+  const status = device.availability_status === 'online' || device.availability_status === 'offline'
+    ? device.availability_status
+    : device.status === 'online' || device.status === 'offline' ? device.status : 'unknown';
+  const labels = zh
+    ? { online: '在线', offline: '离线', unknown: '未知' }
+    : { online: 'Online', offline: 'Offline', unknown: 'Unknown' };
+  return labels[status];
+}
+
+function collectionLabel(status: string | undefined, zh: boolean): string {
+  const labels: Record<string, { zh: string; en: string }> = {
+    healthy: { zh: '正常', en: 'Healthy' },
+    partial: { zh: '部分', en: 'Partial' },
+    partial_failed: { zh: '部分异常', en: 'Partial failure' },
+    failed: { zh: '失败', en: 'Failed' },
+    stale: { zh: '已过期', en: 'Stale' },
+    not_configured: { zh: '未配置', en: 'Not configured' },
+    unknown: { zh: '未知', en: 'Unknown' },
+  };
+  const key = String(status || 'unknown').toLowerCase();
+  const label = labels[key] || labels.unknown;
+  return zh ? label.zh : label.en;
+}
+
+function healthAndCollectionLabel(device: Device, zh: boolean): string {
+  const rawAlertCount = device.open_alert_count;
+  const alerts = rawAlertCount === undefined || rawAlertCount === null || !Number.isFinite(Number(rawAlertCount))
+    ? (zh ? '告警未知' : 'Alerts unknown')
+    : `${Number(rawAlertCount)}${zh ? ' 条告警' : ' alerts'}`;
+  const collectedAt = device.collection_last_success_at
+    ? formatCheckTime(device.collection_last_success_at, zh ? 'zh' : 'en')
+    : (zh ? '暂无成功时间' : 'No success time');
+  return `${healthLabel(device, zh)} · ${alerts} · ${zh ? '采集' : 'Collection'} ${collectionLabel(device.collection_status, zh)} · ${collectedAt}`;
+}
+
 function lifecycleLabel(device: Device, zh: boolean): string {
   const labels: Record<string, string> = zh
     ? { staging: '待投产', production: '已投产', maintenance: '维护中', decommissioned: '已退役' }
@@ -127,15 +162,15 @@ export function buildNetworkDeviceExportData(devices: Device[], view: NetworkDev
     { key: 'role', header: zh ? '设备角色' : 'Device role', value: (device) => deviceRoleLabel(device.role, zh ? 'zh' : 'en') },
     { key: 'connectionMethod', header: zh ? '连接方式' : 'Connection method', value: (device) => trim(device.connection_method).toUpperCase() || '—' },
     { key: 'vendor', header: zh ? '厂商' : 'Vendor', value: vendorLabel },
-    { key: 'model', header: zh ? '型号' : 'Model', value: (device) => trim(device.model || (device as Device & { asset_model?: string }).asset_model) || '—' },
+    { key: 'model', header: zh ? '型号' : 'Model', value: (device) => trim(device.model || (device as Device & { asset_model?: string }).asset_model) || (zh ? '待核验' : 'Unverified') },
     { key: 'version', header: zh ? '软件版本' : 'Software version', value: (device) => trim(device.version) || '—' },
     { key: 'adaptation', header: zh ? '命令/解析适配' : 'Command/parser adaptation', value: (device) => platformAdaptation(device, view.language) },
-    { key: 'site', header: zh ? '站点' : 'Site', value: (device) => trim(device.datacenter || device.site) || '—' },
+    { key: 'site', header: zh ? '站点' : 'Site', value: (device) => trim(device.site_name || device.site_code || device.datacenter || device.site) || '—' },
     { key: 'rack', header: zh ? '机柜' : 'Rack', value: rackDisplayName },
     { key: 'rackUnit', header: zh ? 'U 位' : 'Rack unit', value: (device) => trim(device.rack_unit) || '—' },
     { key: 'tags', header: zh ? '标签' : 'Tags', value: (device) => tagValue(device, zh) || '—' },
-    { key: 'status', header: zh ? '在线状态' : 'Status', value: (device) => device.status === 'online' ? (zh ? '在线' : 'Online') : device.status === 'offline' ? (zh ? '离线' : 'Offline') : device.status === 'pending' ? (zh ? '等待中' : 'Pending') : trim(device.status) || '—' },
-    { key: 'health', header: zh ? '健康状态' : 'Health', value: (device) => healthLabel(device, zh) },
+    { key: 'status', header: zh ? '设备状态' : 'Device status', value: (device) => availabilityLabel(device, zh) },
+    { key: 'health', header: zh ? '健康 / 告警 / 采集' : 'Health / alerts / collection', value: (device) => healthAndCollectionLabel(device, zh) },
     { key: 'lifecycle', header: zh ? '生命周期' : 'Lifecycle', value: (device) => lifecycleLabel(device, zh) },
     { key: 'checkStatus', header: zh ? '连通性检查' : 'Connectivity check', value: (device) => {
       const check = view.connectionChecks?.[device.id];

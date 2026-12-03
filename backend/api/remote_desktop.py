@@ -47,6 +47,13 @@ from services.pam_remote_desktop import (
     utc_now,
     valid_ticket_format,
 )
+from services.pam_access_endpoints import (
+    encrypt_request_token,
+    find_idempotent_session,
+    normalize_target_host,
+    request_fingerprint,
+    resolve_allowed_target_ip,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -74,6 +81,7 @@ class RemoteDesktopProfileInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     profile_name: str = Field(default="", max_length=120)
+    target_host: str = Field(default="", max_length=253)
     enabled: bool = True
     port: int | None = Field(default=None, ge=1, le=65535)
     normal_credential_id: str | None = Field(default=None, max_length=200)
@@ -84,13 +92,21 @@ class RemoteDesktopProfileInput(BaseModel):
     clipboard_enabled: bool = False
 
 
+class RemoteDesktopProfileCreateInput(RemoteDesktopProfileInput):
+    protocol: Literal["rdp", "vnc"]
+
+
 class RemoteDesktopSessionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     asset_id: str = Field(min_length=1, max_length=200)
-    protocol: Literal["rdp", "vnc"]
+    # profile_id is the authoritative endpoint key. protocol remains optional
+    # solely for old clients which used one profile per protocol.
+    profile_id: str = Field(default="", max_length=200)
+    protocol: Literal["rdp", "vnc"] | None = None
     access_level: Literal["normal", "admin"] = "normal"
     reason: str = Field(min_length=3, max_length=1000)
+    request_id: str = Field(default="", max_length=160)
     fixed_pin: str | None = Field(default=None, max_length=16)
     mfa_code: str | None = Field(default=None, max_length=16)
 
@@ -109,10 +125,10 @@ def get_remote_desktop_profiles(
         conn.close()
 
 
-@router.put("/assets/{asset_id}/remote-desktop-profiles/{protocol}")
+@router.put("/assets/{asset_id}/remote-desktop-profiles/{profile_key}")
 def put_remote_desktop_profile(
     asset_id: str,
-    protocol: Literal["rdp", "vnc"],
+    profile_key: str,
     payload: RemoteDesktopProfileInput,
     user=require_permission("asset", "update"),
 ):
@@ -120,7 +136,24 @@ def put_remote_desktop_profile(
     try:
         asset = load_asset(conn, asset_id)
         enforce_asset_scope(user, asset, "update")
-        profile = save_asset_profile(conn, asset_id, protocol, payload.model_dump(), str(user.get("username") or ""))
+        if profile_key in {"rdp", "vnc"}:
+            # Legacy protocol route updates the oldest matching profile. New
+            # clients pass the persistent profile ID in the same path slot.
+            protocol = profile_key
+            profile_id = ""
+        else:
+            existing = conn.execute(
+                "SELECT protocol FROM asset_remote_desktop_profiles WHERE id = ? AND asset_id = ?",
+                (profile_key, asset_id),
+            ).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="Remote desktop profile not found")
+            protocol = str(existing["protocol"])
+            profile_id = profile_key
+        profile = save_asset_profile(
+            conn, asset_id, protocol, payload.model_dump(),
+            str(user.get("username") or ""), profile_id=profile_id,
+        )
         log_audit_event(
             event_type="asset.remote_desktop_profile.updated",
             category="access",
@@ -154,6 +187,60 @@ def put_remote_desktop_profile(
         conn.close()
 
 
+@router.post("/assets/{asset_id}/remote-desktop-profiles", status_code=201)
+def create_remote_desktop_profile(
+    asset_id: str,
+    payload: RemoteDesktopProfileCreateInput,
+    user=require_permission("asset", "update"),
+):
+    conn = get_db_connection()
+    try:
+        asset = load_asset(conn, asset_id)
+        enforce_asset_scope(user, asset, "update")
+        profile = save_asset_profile(
+            conn, asset_id, payload.protocol, payload.model_dump(),
+            str(user.get("username") or ""), create_new=True,
+        )
+        conn.commit()
+        return {"success": True, "data": profile}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@router.delete("/assets/{asset_id}/remote-desktop-profiles/{profile_id}")
+def delete_remote_desktop_profile(
+    asset_id: str,
+    profile_id: str,
+    user=require_permission("asset", "update"),
+):
+    conn = get_db_connection()
+    try:
+        asset = load_asset(conn, asset_id)
+        enforce_asset_scope(user, asset, "update")
+        deleted = conn.execute(
+            "DELETE FROM asset_remote_desktop_profiles WHERE id = ? AND asset_id = ?",
+            (profile_id, asset_id),
+        )
+        if getattr(deleted, "rowcount", 0) != 1:
+            raise HTTPException(status_code=404, detail="Remote desktop profile not found")
+        conn.commit()
+        return {"success": True, "data": {"ok": True}}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 @router.get("/pam/remote-desktop-profiles")
 def get_batch_remote_desktop_profiles(
     asset_ids: str = Query(default="", max_length=12000),
@@ -169,12 +256,27 @@ def get_batch_remote_desktop_profiles(
         conn.close()
 
 
-def _profile_for_session(conn, asset_id: str, protocol: str) -> dict:
-    row = conn.execute(
-        """SELECT * FROM asset_remote_desktop_profiles
-             WHERE asset_id = ? AND protocol = ?""",
-        (asset_id, protocol),
-    ).fetchone()
+def _profile_for_session(conn, asset_id: str, profile_id: str = "", protocol: str = "") -> dict:
+    if profile_id:
+        row = conn.execute(
+            """SELECT * FROM asset_remote_desktop_profiles
+                 WHERE id = ? AND asset_id = ?""",
+            (profile_id, asset_id),
+        ).fetchone()
+    elif protocol:
+        rows = conn.execute(
+            """SELECT * FROM asset_remote_desktop_profiles
+                 WHERE asset_id = ? AND protocol = ? ORDER BY created_at, id""",
+            (asset_id, protocol),
+        ).fetchall()
+        if len(rows) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Multiple remote desktop profiles match; profile_id is required",
+            )
+        row = rows[0] if rows else None
+    else:
+        raise HTTPException(status_code=422, detail="profile_id is required")
     if not row:
         raise HTTPException(status_code=404, detail="Remote desktop profile not found")
     profile = dict(row)
@@ -183,28 +285,13 @@ def _profile_for_session(conn, asset_id: str, protocol: str) -> dict:
     return profile
 
 
-def _resolve_asset_host(asset: dict) -> str:
-    host = str(asset.get("management_ip") or "").strip()
-    if not host:
-        raise HTTPException(status_code=422, detail="Asset has no management address configured")
-    # Guacamole receives only a host and port from the database, never an URL
-    # or any client-provided connection target.
-    if any(char in host for char in "/?#@\r\n\t"):
-        raise HTTPException(status_code=422, detail="Asset management address is invalid")
-    if len(host) > 253:
-        raise HTTPException(status_code=422, detail="Asset management address is invalid")
+def _resolve_asset_host(asset: dict, profile: dict | None = None) -> str:
+    configured_host = str((profile or {}).get("target_host") or "").strip()
+    host = configured_host or str(asset.get("management_ip") or "").strip()
     try:
-        import ipaddress
-
-        ipaddress.ip_address(host)
-    except ValueError:
-        labels = host.rstrip(".").split(".")
-        if not labels or any(
-            not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
-            for label in labels
-        ):
-            raise HTTPException(status_code=422, detail="Asset management address is invalid")
-    return host
+        return resolve_allowed_target_ip(host)
+    except HTTPException as exc:
+        raise HTTPException(status_code=422, detail="Asset or endpoint target host is invalid") from exc
 
 
 def _new_remote_recording_location(session_id: str) -> tuple[str, str]:
@@ -239,35 +326,74 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
     reason = payload.reason.strip()
     if not reason:
         raise HTTPException(status_code=422, detail="A session reason is required")
-    if payload.access_level == "admin":
-        if not payload.fixed_pin or not payload.mfa_code:
-            raise HTTPException(status_code=403, detail="Privileged remote desktop access requires MFA")
-        # Reuse the PAM PIN + TOTP verifier; do not trust role labels or UI state.
-        from api.pam import _verify_mfa_totp
-
-        verified, message = _verify_mfa_totp(username, payload.fixed_pin, payload.mfa_code)
-        if not verified:
-            raise HTTPException(status_code=403, detail=message)
-
     conn = get_db_connection()
     try:
         asset = load_asset(conn, payload.asset_id)
         enforce_asset_scope(user, asset, "view")
-        profile = _profile_for_session(conn, payload.asset_id, payload.protocol)
+        device_row = conn.execute(
+            "SELECT * FROM devices WHERE asset_id = ? ORDER BY id LIMIT 1",
+            (payload.asset_id,),
+        ).fetchone()
+        device = dict(device_row) if device_row else None
+        from api.pam import _authorize_pam_session_create
+
+        _authorize_pam_session_create(user, asset, device, conn=conn)
+        profile = _profile_for_session(
+            conn,
+            payload.asset_id,
+            str(payload.profile_id or "").strip(),
+            str(payload.protocol or "").strip().lower(),
+        )
+        protocol = str(profile.get("protocol") or "").lower()
+        if payload.protocol and str(payload.protocol).lower() != protocol:
+            raise HTTPException(status_code=404, detail="Remote desktop profile not found")
+        if protocol not in {"rdp", "vnc"}:
+            raise HTTPException(status_code=404, detail="Remote desktop profile not found")
+        fingerprint = request_fingerprint(
+            asset_id=payload.asset_id,
+            device_id=str((device or {}).get("id") or ""),
+            profile_id=str(profile.get("id") or ""),
+            protocol=protocol,
+            access_level=payload.access_level,
+            reason=reason,
+        )
+        replay = find_idempotent_session(
+            conn,
+            username=username,
+            session_kind="remote_desktop",
+            request_id=payload.request_id,
+            fingerprint=fingerprint,
+        )
+        if replay:
+            return {
+                "session_id": replay["id"],
+                "session_token": replay["replay_token"],
+                "expires_at": replay["token_expires_at"],
+                "protocol": replay.get("remote_desktop_protocol") or protocol,
+                "connect": {"ws_url": f"/api/pam/remote-desktop-ws/{replay['replay_token']}"},
+            }
+
+        if payload.access_level == "admin":
+            if not payload.fixed_pin or not payload.mfa_code:
+                raise HTTPException(status_code=403, detail="Privileged remote desktop access requires MFA")
+            # PAM role/resource authorization above is required in addition to
+            # the same fixed-PIN + TOTP step-up used by SSH sessions.
+            from api.pam import _verify_mfa_totp
+
+            verified, message = _verify_mfa_totp(username, payload.fixed_pin, payload.mfa_code)
+            if not verified:
+                raise HTTPException(status_code=403, detail=message)
+
         login_username, _resolved_password = resolve_remote_desktop_credentials(
-            conn, asset, profile, payload.protocol, payload.access_level
+            conn, asset, profile, protocol, payload.access_level
         )  # Validate the selected role before issuing a ticket; never retain the password.
         _resolved_password = ""
 
-        session_id = build_session_id(payload.protocol)
+        session_id = build_session_id(protocol)
         ticket, ticket_hash, expires = build_session_ticket()
-        target_host = _resolve_asset_host(asset)
+        target_host = _resolve_asset_host(asset, profile)
         now = utc_iso()
-        device_row = conn.execute(
-            "SELECT id FROM devices WHERE asset_id = ? ORDER BY id LIMIT 1",
-            (payload.asset_id,),
-        ).fetchone()
-        device_id = str(device_row["id"] or "") if device_row else ""
+        device_id = str((device or {}).get("id") or "")
         tenant_id = tenant_id_for_write(user=user)
         target_name = str(asset.get("hostname") or target_host)
         conn.execute(
@@ -277,11 +403,12 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
                     target_hostname, status, session_token, token_expires_at, token_consumed,
                     remote_desktop_protocol, remote_desktop_profile_id,
                     remote_desktop_ticket_hash, remote_desktop_requester_id,
+                    client_request_id, client_request_fingerprint, client_request_token,
                     remote_desktop_recording_closed, recording_status, storage_status,
                     created_at, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, 'remote_desktop', ?, 'web', ?, ?, ?,
-                    'pending', NULL, ?, 0, ?, ?, ?, ?, FALSE, 'not_started', 'LEGACY', ?, ?
+                    'pending', NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, FALSE, 'not_started', 'LEGACY', ?, ?
                 )""",
             (
                 session_id,
@@ -295,10 +422,13 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
                 int(profile["port"]),
                 target_name,
                 expires.isoformat(),
-                payload.protocol,
+                protocol,
                 str(profile["id"]),
                 ticket_hash,
                 requester_id,
+                str(payload.request_id or "").strip(),
+                fingerprint,
+                encrypt_request_token(ticket) if str(payload.request_id or "").strip() else "",
                 now,
                 now,
             ),
@@ -308,7 +438,7 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
             category="access",
             severity="warning" if payload.access_level == "admin" else "info",
             status="open",
-            summary=f"PAM {payload.protocol.upper()} session requested for {target_name}",
+            summary=f"PAM {protocol.upper()} session requested for {target_name}",
             actor_id=requester_id,
             actor_username=username,
             actor_role=str(user.get("role") or ""),
@@ -318,7 +448,7 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
             device_id=device_id or None,
             details={
                 "session_id": session_id,
-                "protocol": payload.protocol,
+                "protocol": protocol,
                 "profile_id": str(profile["id"]),
                 "access_level": payload.access_level,
                 "reason": reason,
@@ -330,7 +460,7 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
             "session_id": session_id,
             "session_token": ticket,
             "expires_at": expires.isoformat(),
-            "protocol": payload.protocol,
+            "protocol": protocol,
             "connect": {"ws_url": f"/api/pam/remote-desktop-ws/{ticket}"},
         }
     except HTTPException:
@@ -476,7 +606,10 @@ def _claim_ticket(ticket: str, lease_owner: str) -> dict:
             "password": password,
             "protocol": protocol,
             "access_level": access_level,
-            "target_host": _resolve_asset_host(asset),
+            # Connection destination is the snapshot written at session
+            # creation. The selected profile ID above is still revalidated,
+            # but later edits cannot redirect an already-issued ticket.
+            "target_host": normalize_target_host(session.get("target_ip") or ""),
             "lease_owner": lease_owner,
         }
     except HTTPException:
@@ -766,7 +899,9 @@ async def _proxy_tunnel(websocket: WebSocket, claimed: dict, lease_owner: str) -
     username = str(claimed["username"] or "")
     password = str(claimed["password"] or "")
     target_host = str(claimed["target_host"])
-    target_port = int(profile["port"])
+    target_port = int(session.get("target_port") or 0)
+    if not 1 <= target_port <= 65535:
+        raise HTTPException(status_code=409, detail="Remote desktop session target snapshot is invalid")
     spool_path = ""
     connection: GuacamoleConnection | None = None
     upstream = None

@@ -98,6 +98,7 @@ describe('AssetModal lookup states', () => {
 
     const childDialog = await screen.findByRole('dialog', { name: 'Configure Web management entries' });
     const profileName = within(childDialog).getByRole('textbox', { name: 'Name' });
+    expect(within(childDialog).getByRole('textbox', { name: 'Target host (optional)' })).toBeTruthy();
     expect(parentDialog.getAttribute('aria-hidden')).toBe('true');
     await waitFor(() => expect(document.activeElement).toBe(profileName));
 

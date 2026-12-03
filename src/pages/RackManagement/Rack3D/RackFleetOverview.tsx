@@ -55,7 +55,6 @@ import {
   DataCenterEquipmentPlacement,
   extractRoomSpatialCheckItems,
   OdfFrameRoomInput,
-  RackFleetPlacement,
   SceneEntitySource,
   validateRoomSpatialIntegrity,
 } from './fleetLayout';
@@ -95,6 +94,7 @@ import {
   RoomCameraPreset,
   RoomLayerVisibility,
   RoomLightingRig,
+  RoomSceneRackPlacement,
   RoomThemeMode,
 } from './DataCenterRoomScene';
 import {
@@ -408,7 +408,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
   );
 
   // --- Build Placements with Explicit Entity Source Tagging (ROOM-002 / ROOM-006) ---
-  const placements: RackFleetPlacement[] = useMemo(() => {
+  const placements: RoomSceneRackPlacement[] = useMemo(() => {
     if (!spatialOverrides) {
       return buildRackFleetLayout(effectiveRacks, { facingMode: autoFacingMode }).map(p => ({
         ...p,
@@ -434,7 +434,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
       };
     });
 
-    const previewPlacements: RackFleetPlacement[] = spatialOverrides.unboundRackItems.map((item, idx) => {
+    const previewPlacements: RoomSceneRackPlacement[] = spatialOverrides.unboundRackItems.map((item, idx) => {
       const syntheticRack: RackSummary = {
         id: `__preview__:${item.id}`,
         name: item.label,
@@ -483,9 +483,14 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
         podSide: 'center',
         inferred: true,
         entitySource: 'plan_item' as SceneEntitySource,
+        schematicFootprint: {
+          width: item.width,
+          height: item.height,
+          depth: item.depth,
+        },
         position: [
           item.position[0],
-          Number((item.position[1] + 1.0).toFixed(3)),
+          Number((item.position[1] + item.height / 2).toFixed(3)),
           item.position[2],
         ],
       };

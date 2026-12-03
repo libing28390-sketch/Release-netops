@@ -224,10 +224,16 @@ def test_end_to_end_control_plane_provisioning_and_simulation(isolated_db, monke
     )
     try:
         sim_result = svc.simulate_subscription_push(created_sub["id"], admin_user)
+        assert sim_result["simulated_only"] is True
         assert sim_result["active_series"] >= 1
         assert sim_result["runtime"]["connection_state"] == "CONNECTED"
         assert sim_result["runtime"]["data_state"] == "FRESH"
         assert len(sim_result["normalized_samples"]) == sim_result["active_series"]
+        assert all('simulated="true"' in s for s in sim_result["normalized_samples"])
+        # Real production DB runtime must NOT be overwritten to CONNECTED/FRESH by simulation.
+        db_runtime = svc.subscription_status(created_sub["id"], admin_user)
+        assert db_runtime["connection_state"] != "CONNECTED"
+        assert db_runtime["data_state"] != "FRESH"
     finally:
         svc.delete_subscription(created_sub["id"], admin_user)
 

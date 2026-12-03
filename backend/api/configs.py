@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from core.rbac import require_role
+from core.rbac import enforce_resource_scope, require_role
 from database import get_db_connection
 from services.audit_service import log_audit_event
 from core.config import settings
@@ -37,6 +37,7 @@ from services.config_snapshot_storage import (
     write_config_spool,
 )
 from services.storage_service import StorageError, StorageNotFound, build_storage_service
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
 
 logger = logging.getLogger(__name__)
 
@@ -1355,6 +1356,66 @@ def delete_snapshot(snap_id: str):
 # ──────────────────────────────────────────────
 # Backup stats & history (for schedule dashboard)
 # ──────────────────────────────────────────────
+
+@router.get('/configs/backup-failures-summary')
+def get_backup_failures_summary(site_id: str = Query(default='all'), user=require_role('Viewer')):
+    """Count failed backup targets in the latest failed batch in the last day."""
+    conn = get_db_connection()
+    try:
+        enforce_resource_scope(user, 'asset', 'view', conn=conn)
+        scope = allowed_resource_scope(conn, user, 'asset', 'view')
+        where = ["rd.status = 'failed'", "r.started_at >= ?", _BACKUP_NON_SERVER_ASSET_SQL]
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        params: list = [(now - timedelta(hours=24)).isoformat()]
+        device_filter, device_params = device_scope_predicate(scope, device_alias='d')
+        if device_filter:
+            where.append(device_filter)
+            params.extend(device_params)
+        if scope.tenant_id:
+            where.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+            params.append(scope.tenant_id)
+
+        requested_site_id = str(site_id or 'all').strip() or 'all'
+        if requested_site_id.lower() != 'all':
+            site = enforce_device_site_scope(conn, user, requested_site_id, 'view', 'asset')
+            where.append(
+                "(COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) = ? "
+                "OR (COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) IS NULL "
+                "AND d.site IN (?, ?)))"
+            )
+            params.extend((
+                requested_site_id,
+                str(site.get('site_name') or ''),
+                str(site.get('site_code') or ''),
+            ))
+
+        row = conn.execute(
+            f'''SELECT r.id AS run_id, r.started_at,
+                       COUNT(DISTINCT rd.device_id) AS failed_devices
+                  FROM config_backup_run_devices rd
+                  JOIN config_backup_runs r ON r.id = rd.run_id
+                  JOIN devices d ON d.id = rd.device_id
+                  LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                 WHERE {' AND '.join(where)}
+                 GROUP BY r.id, r.started_at
+                 ORDER BY r.started_at DESC
+                 LIMIT 1''',
+            tuple(params),
+        ).fetchone()
+        return {
+            'status': 'ready',
+            'failed_devices': int(row['failed_devices'] or 0) if row else 0,
+            'run_id': str(row['run_id']) if row else None,
+            'run_started_at': str(row['started_at']) if row else None,
+            'window_hours': 24,
+            'as_of': now.isoformat(),
+            'scope': {
+                'site_id': requested_site_id,
+                'kind': 'site' if requested_site_id.lower() != 'all' else 'all_authorized_sites',
+            },
+        }
+    finally:
+        conn.close()
 
 @router.get('/configs/backup-stats')
 def get_backup_stats():

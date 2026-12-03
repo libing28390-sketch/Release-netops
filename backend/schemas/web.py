@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class WebAccessProfileInput(BaseModel):
@@ -14,6 +15,7 @@ class WebAccessProfileInput(BaseModel):
     id: Optional[str] = None
     profile_name: str = "Web management"
     scheme: Literal["http", "https"] = "https"
+    target_host: str = ""
     port: int = 443
     path: str = "/"
     enabled: bool = True
@@ -30,6 +32,17 @@ class WebAccessProfileInput(BaseModel):
     def normalize_name(cls, value):
         value = str(value or "Web management").strip()
         return value[:100] or "Web management"
+
+    @field_validator("target_host", mode="before")
+    @classmethod
+    def normalize_target_host(cls, value):
+        from services.pam_access_endpoints import normalize_target_host
+
+        try:
+            return normalize_target_host(value, allow_empty=True)
+        except HTTPException as exc:
+            detail = getattr(exc, "detail", str(exc))
+            raise ValueError(str(detail)) from exc
 
     @field_validator("port", mode="before")
     @classmethod
@@ -64,10 +77,13 @@ class WebAccessProfileInput(BaseModel):
 
 
 class WebSessionCreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     asset_id: str
     web_profile_id: str
     access_level: Literal["normal", "admin"] = "normal"
     reason: str = ""
+    request_id: str = Field(default="", max_length=160)
     requester_username: str = "unknown"
 
 

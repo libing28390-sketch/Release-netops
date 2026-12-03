@@ -127,13 +127,19 @@ def api_change_order_summary(user=require_role("Viewer")):
             if user.get('role_profile') == 'Change Requester'
             else ''
         )
-        return {'success': True, 'data': get_summary(
+        summary = get_summary(
             conn,
             user_id=str(user.get('user_id') or ''),
             username=user.get('username', ''),
             tenant_id=tenant_scope,
             requester_id=requester_scope,
-        )}
+        )
+        return {
+            'success': True,
+            'data': summary,
+            'scope': {'kind': 'authorized_change_orders'},
+            'as_of': datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        }
     finally:
         conn.close()
 

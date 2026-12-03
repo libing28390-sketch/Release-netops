@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, KeyRound, Loader2, Monitor, ShieldCheck, Smartphone, X } from 'lucide-react';
-import { ApiError } from '../../api/http';
+import { ApiError, createClientRequestId } from '../../api/http';
 import { createPamRemoteDesktopSession, type PamRemoteDesktopSession } from '../../api/pamRemoteDesktop';
 import type { RemoteDesktopAccessLevel } from '../../api/pamRemoteDesktop';
 import type { RemoteDesktopProfile, RemoteDesktopProtocol } from '../../pages/AssetManagement/types';
@@ -12,6 +12,8 @@ interface RemoteDesktopAccessModalProps {
   ipAddress: string;
   protocol: RemoteDesktopProtocol;
   profile: RemoteDesktopProfile;
+  allowNormal?: boolean;
+  allowPrivileged: boolean;
   language: string;
   initialAccessLevel?: RemoteDesktopAccessLevel;
   onClose: () => void;
@@ -29,11 +31,14 @@ export default function RemoteDesktopAccessModal({
   ipAddress,
   protocol,
   profile,
+  allowNormal = true,
+  allowPrivileged,
   language,
   initialAccessLevel = 'normal',
   onClose,
 }: RemoteDesktopAccessModalProps) {
   const isZh = language === 'zh';
+  const targetHost = profile.target_host || ipAddress;
   const [accessLevel, setAccessLevel] = useState<RemoteDesktopAccessLevel>(initialAccessLevel);
   const [reason, setReason] = useState('');
   const [fixedPin, setFixedPin] = useState('');
@@ -41,10 +46,17 @@ export default function RemoteDesktopAccessModal({
   const [requesting, setRequesting] = useState(false);
   const [requestError, setRequestError] = useState('');
   const [session, setSession] = useState<PamRemoteDesktopSession | null>(null);
+  const requestIdRef = useRef(createClientRequestId('pam-rdp'));
+
+  useEffect(() => {
+    if (!allowPrivileged && accessLevel === 'admin') setAccessLevel('normal');
+    requestIdRef.current = createClientRequestId('pam-rdp');
+  }, [accessLevel, allowPrivileged, profile.id, reason]);
 
   const canSubmit = !requesting
-    && reason.trim().length > 0
-    && (accessLevel === 'normal' || (fixedPin.length === 6 && mfaCode.length === 6));
+    && Boolean(profile.id)
+    && reason.trim().length >= 3
+    && (accessLevel === 'normal' ? allowNormal : (allowPrivileged && fixedPin.length === 6 && mfaCode.length === 6));
 
   const startSession = async () => {
     if (!canSubmit) return;
@@ -54,8 +66,10 @@ export default function RemoteDesktopAccessModal({
       const result = await createPamRemoteDesktopSession({
         assetId,
         protocol,
+        profileId: String(profile.id || ''),
         accessLevel,
         reason,
+        requestId: requestIdRef.current,
         ...(accessLevel === 'admin' ? { fixedPin, mfaCode } : {}),
       });
       setSession(result);
@@ -80,7 +94,7 @@ export default function RemoteDesktopAccessModal({
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-700"><Monitor size={19} /></span>
             <div className="min-w-0">
               <h2 id="remote-desktop-request-title" className="text-sm font-black text-slate-800">{isZh ? '申请远程桌面会话' : 'Request remote desktop session'}</h2>
-              <p className="mt-1 truncate text-xs text-slate-500">{hostname} · {ipAddress}:{profile.port} · {protocol.toUpperCase()}</p>
+          <p className="mt-1 truncate text-xs text-slate-500">{profile.profile_name} · {targetHost}:{profile.port} · {protocol.toUpperCase()}</p>
             </div>
           </div>
           <button type="button" onClick={onClose} disabled={requesting} aria-label={isZh ? '关闭' : 'Close'} className="rounded-lg p-2 text-slate-400 transition hover:bg-white hover:text-slate-700 disabled:opacity-50"><X size={17} /></button>
@@ -89,8 +103,9 @@ export default function RemoteDesktopAccessModal({
         <div className="space-y-4 px-5 py-5 sm:px-6">
           <fieldset>
             <legend className="mb-2 text-[10px] font-black uppercase tracking-wider text-slate-500">{isZh ? '访问级别' : 'Access level'}</legend>
-            <div className="grid grid-cols-2 gap-2">
+            <div className={`grid ${allowNormal && allowPrivileged ? 'grid-cols-2' : 'grid-cols-1'} gap-2`}>
               {(['normal', 'admin'] as const).map(level => (
+                (level === 'normal' ? allowNormal : allowPrivileged) &&
                 <button
                   key={level}
                   type="button"
@@ -100,7 +115,7 @@ export default function RemoteDesktopAccessModal({
                     setMfaCode('');
                     setRequestError('');
                   }}
-                  disabled={requesting}
+                  disabled={requesting || (level === 'admin' && !allowPrivileged)}
                   aria-pressed={accessLevel === level}
                   className={`rounded-xl border px-3 py-3 text-left transition ${accessLevel === level ? (level === 'admin' ? 'border-rose-300 bg-rose-50 text-rose-700 ring-2 ring-rose-100' : 'border-cyan-300 bg-cyan-50 text-cyan-800 ring-2 ring-cyan-100') : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300'}`}
                 >

@@ -145,6 +145,7 @@ describe('asset page modal interactions', () => {
         profiles={[{ id: 'web-1', profile_name: 'Management', scheme: 'https', port: '443', path: '/' } as any]}
         accessLevel="normal"
         profileId="web-1"
+        allowPrivileged={false}
         reason=""
         requesting
         language="en"
@@ -162,5 +163,29 @@ describe('asset page modal interactions', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: 'Web Management Access' })).toBe(dialog);
+    expect(within(dialog).queryByRole('button', { name: 'Privileged' })).toBeNull();
+  });
+
+  it('shows the privileged option only when the endpoint summary allows it', () => {
+    render(
+      <WebAccessRequestModal
+        isOpen
+        asset={{ hostname: 'edge-01' }}
+        profiles={[{ id: 'web-1', profile_name: 'Management', scheme: 'https', port: 443, path: '/', enabled: true } as any]}
+        accessLevel="normal"
+        profileId="web-1"
+        allowPrivileged
+        reason=""
+        requesting={false}
+        language="en"
+        onAccessLevelChange={vi.fn()}
+        onProfileChange={vi.fn()}
+        onReasonChange={vi.fn()}
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Privileged' })).toBeTruthy();
   });
 });

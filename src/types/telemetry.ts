@@ -1,10 +1,22 @@
+export interface TelemetrySubscriptionSummary {
+  total: number;
+  enabled: number;
+  connected: number;
+  awaiting: number;
+  disabled: number;
+  failed: number;
+}
+
 /** A page returned by the Telemetry management API. */
 export interface TelemetryPage<T> {
   items: T[];
   total: number;
   page: number;
   page_size: number;
+  summary?: TelemetrySubscriptionSummary;
 }
+
+export type TelemetryVendor = 'huawei' | 'h3c' | 'cisco';
 
 export type TelemetrySupportStatus =
   | 'DOCUMENTED'
@@ -57,6 +69,15 @@ export interface TelemetryTlsProfile {
   status: string;
 }
 
+export interface TelemetryCollectorRuntimeHealth {
+  listener_online: boolean;
+  checked_at?: string | null;
+  accepted_messages?: number | null;
+  rejected_messages?: number | null;
+  forwarded_samples?: number | null;
+  uptime_seconds?: number | null;
+}
+
 export interface TelemetryCollectorOption {
   id: string;
   name: string;
@@ -65,6 +86,7 @@ export interface TelemetryCollectorOption {
   endpoint_configured: boolean;
   collector_type?: string;
   enabled?: boolean | number;
+  runtime_health?: TelemetryCollectorRuntimeHealth | null;
 }
 
 export interface TelemetryDeviceConfig {
@@ -195,4 +217,5 @@ export interface TelemetrySimulationResult {
   sample_rate: number;
   normalized_samples: string[];
   runtime: TelemetrySubscriptionStatus;
+  simulated_only?: boolean;
 }

@@ -1,4 +1,4 @@
-"""Independent gRPC Dial-out receiver for Huawei and H3C network devices.
+"""Independent gRPC Dial-out receiver for Huawei, H3C, and Cisco network devices.
 
 The receiver loads asset-to-peer authorization from the shared monitoring
 artifact volume. Device names in telemetry payloads are informational only;
@@ -28,14 +28,17 @@ import httpx
 from collectors.telemetry.normalizer import TelemetryPayloadError, normalize_message
 from collectors.telemetry.wire import (
     ProtobufWireError,
+    decode_cisco_mdt_dialout_args,
+    decode_cisco_telemetry_gpbkv,
     decode_h3c_v2_dialout,
     decode_h3c_v3_data,
     decode_h3c_v3_envelope,
-    decode_huawei_service_args,
+    decode_huawei_gpb_payload,
+    decode_huawei_service_args_with_req_id,
+    encode_cisco_mdt_response,
     encode_h3c_v2_response,
     encode_h3c_v3_response,
     encode_huawei_service_args,
-    fields,
 )
 
 logger = logging.getLogger("telemetry.receiver")
@@ -47,6 +50,247 @@ _MAX_GRPC_MESSAGE_BYTES = 4 * 1024 * 1024
 _MAX_GLOBAL_FRAGMENT_BYTES = 32 * 1024 * 1024
 _MAX_GLOBAL_SERIES = 25_000
 _MAX_GLOBAL_SAMPLE_RATE = 5_000.0
+
+# Relaxed HTTP/2 Keepalive options prevent network devices that send frequent
+# keepalive PING frames from being disconnected with GOAWAY ENHANCE_YOUR_CALM.
+GRPC_SERVER_OPTIONS: tuple[tuple[str, int], ...] = (
+    ("grpc.max_receive_message_length", _MAX_GRPC_MESSAGE_BYTES),
+    ("grpc.max_send_message_length", 64 * 1024),
+    ("grpc.max_concurrent_streams", 64),
+    ("grpc.http2.min_recv_ping_interval_without_data_ms", 5000),
+    ("grpc.http2.max_pings_without_data", 0),
+    ("grpc.keepalive_permit_without_calls", 1),
+)
+
+_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _env_truthy(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    """Return a shared pooled AsyncClient reused across remote-write batches."""
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+        _HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(5.0, connect=2.0),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+            trust_env=False,
+        )
+    return _HTTP_CLIENT
+
+
+async def _close_http_client() -> None:
+    global _HTTP_CLIENT
+    client = _HTTP_CLIENT
+    _HTTP_CLIENT = None
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+def _safe_key_paths(payload: bytes, *, max_keys: int = 24, max_depth: int = 5) -> list[str]:
+    """Extract only structural JSON key paths (never values) for diagnostic logs."""
+    try:
+        doc = json.loads(payload.decode("utf-8"))
+    except Exception:
+        return []
+    paths: list[str] = []
+
+    def _walk(node: Any, prefix: str, depth: int) -> None:
+        if len(paths) >= max_keys or depth > max_depth:
+            return
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if len(paths) >= max_keys:
+                    break
+                seg = str(key)[:48]
+                next_prefix = f"{prefix}.{seg}" if prefix else seg
+                if isinstance(val, (dict, list)):
+                    _walk(val, next_prefix, depth + 1)
+                else:
+                    paths.append(next_prefix)
+        elif isinstance(node, list) and node:
+            _walk(node[0], f"{prefix}[*]" if prefix else "[*]", depth + 1)
+
+    _walk(doc, "", 0)
+    return paths
+
+
+def _unwrap_yang_namespaces(document: dict[str, Any]) -> dict[str, Any]:
+    """Lift YANG module-prefixed root containers (e.g. ``huawei-devm:devm``)."""
+    merged: dict[str, Any] = dict(document)
+    for key, val in list(document.items()):
+        if isinstance(key, str) and ":" in key and isinstance(val, dict):
+            for inner_key, inner_val in val.items():
+                merged.setdefault(inner_key, inner_val)
+                if isinstance(inner_key, str) and ":" in inner_key and isinstance(inner_val, dict):
+                    for deep_key, deep_val in inner_val.items():
+                        merged.setdefault(deep_key, deep_val)
+    return merged
+
+
+def _unwrap_huawei_json_records(document: dict[str, Any]) -> list[tuple[str, Any, dict[str, Any]]]:
+    """Unwrap Huawei real JSON envelopes (``data_str``, ``data_gpb.row[*].content``, YANG wrappers)."""
+    sensor_path = str(
+        document.get("sensor_path")
+        or document.get("path")
+        or document.get("proto_path")
+        or ""
+    ).strip()
+    msg_ts = document.get("msg_timestamp") or document.get("timestamp")
+    records: list[tuple[str, Any, dict[str, Any]]] = []
+
+    # 1. data_str JSON string (or pre-parsed dict)
+    raw_data_str = document.get("data_str")
+    if isinstance(raw_data_str, str) and raw_data_str.strip():
+        parsed = json.loads(raw_data_str)
+        if isinstance(parsed, dict):
+            body = _unwrap_yang_namespaces(parsed)
+            body.setdefault("sensor_path", sensor_path)
+            if msg_ts is not None:
+                body.setdefault("msg_timestamp", msg_ts)
+            records.append((sensor_path, body.get("msg_timestamp") or msg_ts, body))
+            return records
+    elif isinstance(raw_data_str, dict):
+        body = _unwrap_yang_namespaces(raw_data_str)
+        body.setdefault("sensor_path", sensor_path)
+        if msg_ts is not None:
+            body.setdefault("msg_timestamp", msg_ts)
+        records.append((sensor_path, body.get("msg_timestamp") or msg_ts, body))
+        return records
+
+    # 2. data_gpb.row[*].content (stringified JSON or dict)
+    data_gpb = document.get("data_gpb")
+    if isinstance(data_gpb, dict) and isinstance(data_gpb.get("row"), list):
+        for row in data_gpb["row"]:
+            if not isinstance(row, dict):
+                continue
+            row_ts = row.get("timestamp") or msg_ts
+            content = row.get("content")
+            if isinstance(content, str) and content.strip():
+                try:
+                    content = json.loads(content)
+                except json.JSONDecodeError:
+                    continue
+            if isinstance(content, dict):
+                body = _unwrap_yang_namespaces(content)
+                body.setdefault("sensor_path", sensor_path)
+                if row_ts is not None:
+                    body.setdefault("msg_timestamp", row_ts)
+                records.append((sensor_path, row_ts, body))
+        if records:
+            return records
+
+    # 3. Direct object (with optional YANG module namespace wrapper)
+    body = _unwrap_yang_namespaces(document)
+    records.append((sensor_path, msg_ts, body))
+    return records
+
+
+def _unwrap_h3c_document(document: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """Normalize Comware V7 multi-shape JSON (``notification.data.*`` + inner Timestamp)."""
+    doc = dict(document)
+    source_time = doc.get("Timestamp") or doc.get("timestamp")
+    notif_key = next((k for k in doc if isinstance(k, str) and k.casefold() == "notification"), None)
+    if notif_key and isinstance(doc.get(notif_key), dict):
+        notif = dict(doc[notif_key])
+        if source_time is None:
+            source_time = (
+                notif.get("Timestamp")
+                or notif.get("timestamp")
+                or notif.get("EventTime")
+                or notif.get("eventTime")
+            )
+        data_key = next((k for k in notif if isinstance(k, str) and k.casefold() == "data"), None)
+        if data_key and isinstance(notif.get(data_key), dict):
+            inner_data = notif[data_key]
+            if source_time is None:
+                source_time = inner_data.get("Timestamp") or inner_data.get("timestamp")
+            for k, v in inner_data.items():
+                notif.setdefault(k, v)
+        doc[notif_key] = notif
+        if notif_key != "notification":
+            doc.setdefault("notification", notif)
+    return doc, source_time
+
+
+def _safe_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _enrich_cisco_row_content(content: dict[str, Any]) -> None:
+    """Derive memory used-percent when Cisco platforms emit raw total/used bytes."""
+    if not isinstance(content, dict):
+        return
+    if "used-percent" not in content and "used-memory-percent" not in content:
+        used_mem = _safe_float(content.get("used-memory"))
+        total_mem = _safe_float(content.get("total-memory"))
+        if used_mem is not None and total_mem is not None and total_mem > 0:
+            content["used-percent"] = round((used_mem / total_mem) * 100.0, 2)
+        else:
+            ram_mem = _safe_float(content.get("ram-memory"))
+            free_mem = _safe_float(
+                content.get("free-physical-memory")
+                if content.get("free-physical-memory") is not None
+                else content.get("free-application-memory")
+            )
+            if ram_mem is not None and free_mem is not None and ram_mem > 0:
+                content["used-percent"] = round(((ram_mem - free_mem) / ram_mem) * 100.0, 2)
+    if "memUsedPct" not in content:
+        nx_used = _safe_float(content.get("memUsed"))
+        nx_total = _safe_float(content.get("memTotal"))
+        if nx_used is not None and nx_total is not None and nx_total > 0:
+            content["memUsedPct"] = round((nx_used / nx_total) * 100.0, 2)
+
+
+def _unwrap_cisco_json_document(document: dict[str, Any]) -> tuple[str, Any, dict[str, Any]]:
+    """Normalize Cisco MDT ``encode-json`` payloads into the canonical ``rows`` shape."""
+    encoding_path = str(document.get("encoding_path") or document.get("sensor_path") or "").strip()
+    msg_ts = document.get("msg_timestamp") or document.get("timestamp")
+    raw_rows = document.get("rows")
+    if not isinstance(raw_rows, list):
+        raw_rows = document.get("data_json")
+    if not isinstance(raw_rows, list):
+        raw_rows = document.get("data_gpbkv")
+
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for entry in raw_rows:
+            if not isinstance(entry, dict):
+                continue
+            entry_ts = entry.get("timestamp") or msg_ts
+            if "keys" in entry or "content" in entry:
+                keys_obj = dict(entry.get("keys") or {}) if isinstance(entry.get("keys"), dict) else {}
+                content_obj = dict(entry.get("content") or {}) if isinstance(entry.get("content"), dict) else {}
+            else:
+                keys_obj = {}
+                content_obj = dict(entry)
+            _enrich_cisco_row_content(content_obj)
+            rows.append({"timestamp": entry_ts, "keys": keys_obj, "content": content_obj})
+    else:
+        meta = {"node_id_str", "subscription_id_str", "encoding_path", "sensor_path", "collection_id", "collection_start_time", "collection_end_time", "msg_timestamp", "timestamp"}
+        content_obj = {k: v for k, v in document.items() if k not in meta}
+        if content_obj:
+            _enrich_cisco_row_content(content_obj)
+            rows.append({"timestamp": msg_ts, "keys": {}, "content": content_obj})
+
+    canonical = {
+        "node_id_str": str(document.get("node_id_str") or ""),
+        "subscription_id_str": str(document.get("subscription_id_str") or ""),
+        "encoding_path": encoding_path,
+        "msg_timestamp": msg_ts,
+        "rows": rows,
+    }
+    return encoding_path, msg_ts, canonical
 
 
 class ReceiverState:
@@ -202,7 +446,9 @@ class ReceiverState:
             fingerprint = hashlib.sha256(identity.encode("utf-8")).hexdigest()
             is_new = fingerprint not in fingerprints
             previous_timestamp = self.latest_timestamp_by_series.get(fingerprint)
-            if previous_timestamp is not None and timestamp_ms <= previous_timestamp:
+            # Allow equal-timestamp updates (e.g. second-precision or packed frames);
+            # drop only strictly older samples.
+            if previous_timestamp is not None and timestamp_ms < previous_timestamp:
                 out_of_order_samples += 1
                 continue
             is_rate_limited = self.global_sample_tokens < 1 or (
@@ -380,40 +626,65 @@ async def _forward(samples: list[str]) -> None:
     if not samples:
         return
     url = os.environ.get("TELEMETRY_REMOTE_WRITE_URL", "http://vmagent:8429/api/v1/import/prometheus")
-    timeout = httpx.Timeout(5.0, connect=2.0)
-    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        for offset in range(0, len(samples), _MAX_BATCH_SAMPLES):
-            batch: list[str] = []
-            size = 0
-            for line in samples[offset:offset + _MAX_BATCH_SAMPLES]:
-                encoded_size = len(line.encode("utf-8")) + 1
-                if batch and size + encoded_size > _MAX_BATCH_BYTES:
-                    response = await client.post(url, content=("\n".join(batch) + "\n").encode("utf-8"),
-                                                 headers={"Content-Type": "text/plain; version=0.0.4"})
-                    response.raise_for_status()
-                    STATE.forwarded_samples += len(batch)
-                    batch, size = [], 0
-                if encoded_size > _MAX_BATCH_BYTES:
-                    raise ValueError("single telemetry sample exceeds the write batch limit")
-                batch.append(line)
-                size += encoded_size
-            if batch:
-                response = await client.post(url, content=("\n".join(batch) + "\n").encode("utf-8"),
-                                             headers={"Content-Type": "text/plain; version=0.0.4"})
+    client = _get_http_client()
+    for offset in range(0, len(samples), _MAX_BATCH_SAMPLES):
+        batch: list[str] = []
+        size = 0
+        for line in samples[offset:offset + _MAX_BATCH_SAMPLES]:
+            encoded_size = len(line.encode("utf-8")) + 1
+            if batch and size + encoded_size > _MAX_BATCH_BYTES:
+                response = await client.post(
+                    url,
+                    content=("\n".join(batch) + "\n").encode("utf-8"),
+                    headers={"Content-Type": "text/plain; version=0.0.4"},
+                )
                 response.raise_for_status()
                 STATE.forwarded_samples += len(batch)
+                batch, size = [], 0
+            if encoded_size > _MAX_BATCH_BYTES:
+                raise ValueError("single telemetry sample exceeds the write batch limit")
+            batch.append(line)
+            size += encoded_size
+        if batch:
+            response = await client.post(
+                url,
+                content=("\n".join(batch) + "\n").encode("utf-8"),
+                headers={"Content-Type": "text/plain; version=0.0.4"},
+            )
+            response.raise_for_status()
+            STATE.forwarded_samples += len(batch)
 
 
 def _source_subscriptions(source: dict[str, Any], path: str) -> list[dict[str, Any]]:
     matched: list[dict[str, Any]] = []
+    norm_path = str(path or "").strip().strip("/").casefold()
     for subscription in source.get("subscriptions", []):
         if not isinstance(subscription, dict) or not subscription.get("enabled", False):
             continue
         path_filters = subscription.get("path_filters") or []
-        if path_filters and not any(str(item).casefold() == path.casefold() for item in path_filters):
+        if path_filters and not any(str(item).strip().strip("/").casefold() == norm_path for item in path_filters):
             continue
         matched.append(subscription)
     return matched
+
+
+def _record_subscription_error(subscription: dict[str, Any], error_code: str) -> None:
+    subscription_id = str(subscription.get("id") or "")
+    if not subscription_id:
+        return
+    now_mono = time.monotonic()
+    stats = STATE.subscription_stats.setdefault(subscription_id, {
+        "last_received_at": None, "last_received_mono": None,
+        "last_valid_at": None, "last_valid_mono": None,
+        "sample_rate": 0.0, "samples_since_status": 0,
+        "dropped_samples": 0, "error_code": "",
+        "clock_skew_ms": None, "last_status_at": now_mono,
+        "state": "AWAITING_DEVICE",
+    })
+    stats["last_received_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    stats["last_received_mono"] = now_mono
+    stats["interval_seconds"] = int(subscription.get("interval_seconds") or 5)
+    stats["error_code"] = error_code
 
 
 async def _accept_message(context, *, vendor: str, protocol: str, source_path: str,
@@ -422,12 +693,16 @@ async def _accept_message(context, *, vendor: str, protocol: str, source_path: s
     if source is None:
         STATE.rejected_messages += 1
         STATE.last_error_code = "SOURCE_UNAUTHORIZED"
-        await context.abort(grpc.StatusCode.PERMISSION_DENIED, "source is not authorized")
+        status_code = grpc.StatusCode.PERMISSION_DENIED if grpc is not None else "PERMISSION_DENIED"
+        await context.abort(status_code, "source is not authorized")
+        return
     subscriptions = _source_subscriptions(source, source_path)
     if not subscriptions:
         STATE.rejected_messages += 1
         STATE.last_error_code = "SUBSCRIPTION_UNMAPPED"
         return
+    produced_any = False
+    last_err = ""
     for subscription in subscriptions:
         try:
             samples = normalize_message(
@@ -440,21 +715,22 @@ async def _accept_message(context, *, vendor: str, protocol: str, source_path: s
         except TelemetryPayloadError as exc:
             STATE.rejected_messages += 1
             STATE.last_error_code = exc.code
-            subscription_id = str(subscription.get("id") or "")
-            now_mono = time.monotonic()
-            stats = STATE.subscription_stats.setdefault(subscription_id, {
-                "last_received_at": None, "last_received_mono": None,
-                "last_valid_at": None, "last_valid_mono": None,
-                "sample_rate": 0.0, "samples_since_status": 0,
-                "dropped_samples": 0, "error_code": "",
-                "clock_skew_ms": None, "last_status_at": now_mono,
-                "state": "AWAITING_DEVICE",
-            })
-            stats["last_received_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-            stats["last_received_mono"] = now_mono
-            stats["interval_seconds"] = int(subscription.get("interval_seconds") or 5)
-            stats["error_code"] = exc.code
+            last_err = exc.code
+            _record_subscription_error(subscription, exc.code)
             continue
+        if not samples:
+            last_err = "NO_MATCHING_FIELDS"
+            STATE.last_error_code = "NO_MATCHING_FIELDS"
+            _record_subscription_error(subscription, "NO_MATCHING_FIELDS")
+            logger.warning(
+                "Telemetry frame yielded 0 normalized samples vendor=%s protocol=%s path=%s key_paths=%s",
+                vendor,
+                protocol,
+                str(source_path or "")[:160],
+                _safe_key_paths(payload),
+            )
+            continue
+        produced_any = True
         samples = STATE.accept_samples(subscription, samples)
         if samples:
             try:
@@ -464,8 +740,11 @@ async def _accept_message(context, *, vendor: str, protocol: str, source_path: s
                 stats = STATE.subscription_stats.get(str(subscription.get("id") or ""), {})
                 stats["error_code"] = "REMOTE_WRITE_FAILED"
                 raise
-    STATE.accepted_messages += 1
-    STATE.last_error_code = ""
+    if produced_any:
+        STATE.accepted_messages += 1
+        STATE.last_error_code = ""
+    elif last_err:
+        STATE.last_error_code = last_err
 
 
 async def _push_runtime_status() -> None:
@@ -486,11 +765,11 @@ async def _push_runtime_status() -> None:
         if not items:
             continue
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0), trust_env=False) as client:
-                for offset in range(0, len(items), 500):
-                    body = {"collector_id": collector_id, "items": items[offset:offset + 500]}
-                    response = await client.post(endpoint, json=body, headers={"X-Telemetry-Token": token})
-                    response.raise_for_status()
+            client = _get_http_client()
+            for offset in range(0, len(items), 500):
+                body = {"collector_id": collector_id, "items": items[offset:offset + 500]}
+                response = await client.post(endpoint, json=body, headers={"X-Telemetry-Token": token})
+                response.raise_for_status()
         except httpx.HTTPError:
             logger.warning("Telemetry receiver runtime status update failed")
 
@@ -498,8 +777,9 @@ async def _push_runtime_status() -> None:
 async def _huawei_data_publish(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
     try:
         async for request in request_iterator:
+            req_id = 0
             try:
-                encoding, payload = decode_huawei_service_args(request)
+                req_id, encoding, payload = decode_huawei_service_args_with_req_id(request)
                 if encoding == "packed_data_json":
                     document = json.loads(payload.decode("utf-8"))
                     records = document.get("telemetry", []) if isinstance(document, dict) else []
@@ -508,28 +788,55 @@ async def _huawei_data_publish(request_iterator: AsyncIterator[bytes], context: 
                     for record in records:
                         if not isinstance(record, dict):
                             continue
-                        path = str(record.get("sensor_path") or "")
-                        body = json.dumps(record, separators=(",", ":")).encode("utf-8")
-                        await _accept_message(context, vendor="Huawei", protocol="huawei_grpc_dialout_json",
-                                              source_path=path, payload=body,
-                                              source_time=record.get("msg_timestamp"))
-                else:
+                        for path, msg_ts, unwrapped in _unwrap_huawei_json_records(record):
+                            body = json.dumps(unwrapped, separators=(",", ":")).encode("utf-8")
+                            await _accept_message(
+                                context,
+                                vendor="Huawei",
+                                protocol="huawei_grpc_dialout_json",
+                                source_path=path,
+                                payload=body,
+                                source_time=msg_ts,
+                            )
+                elif encoding == "data_json":
                     document = json.loads(payload.decode("utf-8"))
                     if not isinstance(document, dict):
                         raise ProtobufWireError("Huawei data_json must contain an object")
-                    path = str(document.get("sensor_path") or document.get("path") or "")
-                    await _accept_message(context, vendor="Huawei", protocol="huawei_grpc_dialout_json",
-                                          source_path=path, payload=payload,
-                                          source_time=document.get("msg_timestamp") or document.get("timestamp"))
+                    for path, msg_ts, unwrapped in _unwrap_huawei_json_records(document):
+                        body = json.dumps(unwrapped, separators=(",", ":")).encode("utf-8")
+                        await _accept_message(
+                            context,
+                            vendor="Huawei",
+                            protocol="huawei_grpc_dialout_json",
+                            source_path=path,
+                            payload=body,
+                            source_time=msg_ts,
+                        )
+                else:
+                    # GPB binary (serviceArgs.data field 2 or packed_data field 5)
+                    gpb_docs = decode_huawei_gpb_payload(payload, packed=(encoding == "packed_data"))
+                    for gpb_doc in gpb_docs:
+                        for path, msg_ts, unwrapped in _unwrap_huawei_json_records(gpb_doc):
+                            body = json.dumps(unwrapped, separators=(",", ":")).encode("utf-8")
+                            await _accept_message(
+                                context,
+                                vendor="Huawei",
+                                protocol="huawei_grpc_dialout_json",
+                                source_path=path,
+                                payload=body,
+                                source_time=msg_ts,
+                            )
             except (ProtobufWireError, ValueError, UnicodeDecodeError):
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
-                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "invalid telemetry payload")
+                status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
+                await context.abort(status_code, "invalid telemetry payload")
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"
-                await context.abort(grpc.StatusCode.UNAVAILABLE, "telemetry write unavailable")
-            yield encode_huawei_service_args()
+                status_code = grpc.StatusCode.UNAVAILABLE if grpc is not None else "UNAVAILABLE"
+                await context.abort(status_code, "telemetry write unavailable")
+            yield encode_huawei_service_args(req_id)
     except asyncio.CancelledError:
         raise
 
@@ -538,21 +845,30 @@ async def _h3c_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio
     try:
         async for request in request_iterator:
             try:
-                producer, device_name, path, payload = decode_h3c_v2_dialout(request)
+                _producer, _device_name, path, payload = decode_h3c_v2_dialout(request)
                 document = json.loads(payload.decode("utf-8"))
                 if not isinstance(document, dict):
                     raise ProtobufWireError("H3C jsonData must contain an object")
-                source_time = document.get("Timestamp") or document.get("timestamp")
-                await _accept_message(context, vendor="H3C", protocol="h3c_grpc_dialout_json_v2",
-                                      source_path=path, payload=payload, source_time=source_time)
+                normalized_doc, source_time = _unwrap_h3c_document(document)
+                body = json.dumps(normalized_doc, separators=(",", ":")).encode("utf-8")
+                await _accept_message(
+                    context,
+                    vendor="H3C",
+                    protocol="h3c_grpc_dialout_json_v2",
+                    source_path=path,
+                    payload=body,
+                    source_time=source_time,
+                )
             except (ProtobufWireError, ValueError, UnicodeDecodeError):
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
-                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "invalid H3C telemetry payload")
+                status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
+                await context.abort(status_code, "invalid H3C telemetry payload")
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"
-                await context.abort(grpc.StatusCode.UNAVAILABLE, "telemetry write unavailable")
+                status_code = grpc.StatusCode.UNAVAILABLE if grpc is not None else "UNAVAILABLE"
+                await context.abort(status_code, "telemetry write unavailable")
         return encode_h3c_v2_response()
     except asyncio.CancelledError:
         raise
@@ -601,20 +917,81 @@ async def _h3c_v3_dialout(request_iterator: AsyncIterator[bytes], context: grpc.
                     STATE.fragment_buffered_bytes = max(0, STATE.fragment_buffered_bytes - len(existing[2]))
                 records = decode_h3c_v3_data(payload)
                 for path, timestamp, record_payload in records:
-                    await _accept_message(context, vendor="H3C", protocol="h3c_grpc_dialout_json_v3",
-                                          source_path=path, payload=record_payload, source_time=timestamp)
+                    document = json.loads(record_payload.decode("utf-8"))
+                    if not isinstance(document, dict):
+                        raise ProtobufWireError("H3C v3 data_str must contain a JSON object")
+                    normalized_doc, inner_ts = _unwrap_h3c_document(document)
+                    body = json.dumps(normalized_doc, separators=(",", ":")).encode("utf-8")
+                    await _accept_message(
+                        context,
+                        vendor="H3C",
+                        protocol="h3c_grpc_dialout_json_v3",
+                        source_path=path,
+                        payload=body,
+                        source_time=timestamp or inner_ts,
+                    )
                 yield encode_h3c_v3_response(request_id)
             except (ProtobufWireError, ValueError, UnicodeDecodeError):
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
-                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "invalid H3C three-layer JSON payload")
+                status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
+                await context.abort(status_code, "invalid H3C three-layer JSON payload")
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"
-                await context.abort(grpc.StatusCode.UNAVAILABLE, "telemetry write unavailable")
+                status_code = grpc.StatusCode.UNAVAILABLE if grpc is not None else "UNAVAILABLE"
+                await context.abort(status_code, "telemetry write unavailable")
     finally:
         for value in fragments.values():
             STATE.fragment_buffered_bytes = max(0, STATE.fragment_buffered_bytes - len(value[2]))
+
+
+async def _cisco_mdt_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
+    try:
+        async for request in request_iterator:
+            req_id = 0
+            try:
+                req_id, payload, errors = decode_cisco_mdt_dialout_args(request)
+                if errors and not payload:
+                    logger.warning("Cisco MDT dial-out device reported error frame req_id=%s", req_id)
+                    yield encode_cisco_mdt_response(req_id)
+                    continue
+                if payload.lstrip().startswith(b"{"):
+                    document = json.loads(payload.decode("utf-8"))
+                    if not isinstance(document, dict):
+                        raise ProtobufWireError("Cisco MDT JSON payload must be an object")
+                    encoding_path, msg_ts, canonical = _unwrap_cisco_json_document(document)
+                else:
+                    canonical = decode_cisco_telemetry_gpbkv(payload)
+                    for row in canonical.get("rows", []):
+                        if isinstance(row, dict) and isinstance(row.get("content"), dict):
+                            _enrich_cisco_row_content(row["content"])
+                    encoding_path = str(canonical.get("encoding_path") or "")
+                    msg_ts = canonical.get("msg_timestamp")
+                if not encoding_path:
+                    raise ProtobufWireError("Cisco MDT payload is missing encoding_path")
+                body = json.dumps(canonical, separators=(",", ":")).encode("utf-8")
+                await _accept_message(
+                    context,
+                    vendor="Cisco",
+                    protocol="cisco_mdt_grpc_dialout",
+                    source_path=encoding_path,
+                    payload=body,
+                    source_time=msg_ts,
+                )
+            except (ProtobufWireError, ValueError, UnicodeDecodeError):
+                STATE.rejected_messages += 1
+                STATE.last_error_code = "PAYLOAD_INVALID"
+                status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
+                await context.abort(status_code, "invalid Cisco MDT telemetry payload")
+            except httpx.HTTPError:
+                STATE.write_failures += 1
+                STATE.last_error_code = "REMOTE_WRITE_FAILED"
+                status_code = grpc.StatusCode.UNAVAILABLE if grpc is not None else "UNAVAILABLE"
+                await context.abort(status_code, "telemetry write unavailable")
+            yield encode_cisco_mdt_response(req_id)
+    except asyncio.CancelledError:
+        raise
 
 
 async def _http_health(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -661,14 +1038,18 @@ async def _http_health(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
 
 def _load_server_credentials() -> grpc.ServerCredentials | None:
-    cert_path = os.environ.get("TELEMETRY_SERVER_CERT_FILE", "")
-    key_path = os.environ.get("TELEMETRY_SERVER_KEY_FILE", "")
-    ca_path = os.environ.get("TELEMETRY_CLIENT_CA_FILE", "")
-    provided = [bool(cert_path), bool(key_path), bool(ca_path)]
-    if not any(provided):
+    """Load mTLS credentials only when TELEMETRY_TLS_ENABLED is truthy and all 3 files exist."""
+    if not _env_truthy("TELEMETRY_TLS_ENABLED", default=False):
         return None
-    if not all(provided):
-        raise RuntimeError("TLS receiver requires server cert, server key and client CA together")
+    cert_path = os.environ.get("TELEMETRY_SERVER_CERT_FILE", "").strip() or "/run/telemetry-certs/server.crt"
+    key_path = os.environ.get("TELEMETRY_SERVER_KEY_FILE", "").strip() or "/run/telemetry-certs/server.key"
+    ca_path = os.environ.get("TELEMETRY_CLIENT_CA_FILE", "").strip() or "/run/telemetry-certs/client-ca.crt"
+    missing = [path for path in (cert_path, key_path, ca_path) if not Path(path).is_file()]
+    if missing:
+        raise RuntimeError(
+            "TELEMETRY_TLS_ENABLED is enabled, but required TLS files are missing: "
+            + ", ".join(missing)
+        )
     root = Path(ca_path).read_bytes()
     key = Path(key_path).read_bytes()
     cert = Path(cert_path).read_bytes()
@@ -683,33 +1064,34 @@ async def serve() -> None:
     STATE.reload_config()
     grpc_host = os.environ.get("TELEMETRY_GRPC_BIND", "0.0.0.0:10051")
     metrics_host = os.environ.get("TELEMETRY_HEALTH_BIND", "0.0.0.0:10052")
-    options = [
-        ("grpc.max_receive_message_length", _MAX_GRPC_MESSAGE_BYTES),
-        ("grpc.max_send_message_length", 64 * 1024),
-        ("grpc.max_concurrent_streams", 64),
-    ]
-    server = grpc.aio.server(options=options)
+    server = grpc.aio.server(options=list(GRPC_SERVER_OPTIONS))
     raw = dict(
         request_deserializer=lambda value: value,
         response_serializer=lambda value: value,
     )
-    method_handlers = {
-        "dataPublish": grpc.stream_stream_rpc_method_handler(_huawei_data_publish, **raw),
-    }
-    server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("huawei_dialout.gRPCDataservice", method_handlers),))
+    server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(
+        "huawei_dialout.gRPCDataservice",
+        {"dataPublish": grpc.stream_stream_rpc_method_handler(_huawei_data_publish, **raw)},
+    ),))
     server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(
         "grpc_dialout.GRPCDialout",
-        {"Dialout": grpc.stream_unary_rpc_method_handler(_h3c_dialout,
-                                                         request_deserializer=lambda value: value,
-                                                         response_serializer=lambda value: value)},
+        {"Dialout": grpc.stream_unary_rpc_method_handler(
+            _h3c_dialout,
+            request_deserializer=lambda value: value,
+            response_serializer=lambda value: value,
+        )},
     ),))
     server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(
         "grpc_dialout_v3.gRPCDialoutV3",
         {"DialoutV3": grpc.stream_stream_rpc_method_handler(_h3c_v3_dialout, **raw)},
     ),))
+    server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(
+        "mdt_grpc_dialout.gRPCMdtDialout",
+        {"MdtDialout": grpc.stream_stream_rpc_method_handler(_cisco_mdt_dialout, **raw)},
+    ),))
     credentials = _load_server_credentials()
     if credentials is None and not bool(STATE.config.get("accept_insecure")):
-        logger.warning("No TLS configured; receiver rejects unauthenticated sources unless an explicit IP allowlist is present")
+        logger.warning("No TLS configured; receiver runs in IP-allowlist mode and rejects unauthorized sources")
     bound_port = server.add_insecure_port(grpc_host) if credentials is None else server.add_secure_port(grpc_host, credentials)
     if not bound_port:
         raise RuntimeError("Telemetry gRPC bind failed")
@@ -724,6 +1106,7 @@ async def serve() -> None:
         finally:
             status_task.cancel()
             await server.stop(grace=10)
+            await _close_http_client()
 
 
 def main() -> None:

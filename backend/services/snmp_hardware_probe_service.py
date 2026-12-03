@@ -136,6 +136,8 @@ def _resolve_mib_symbol(
         return ""
 
     resolved_oids: set[str] = set()
+    vendor_scoped_oids: set[str] = set()
+    vendor_folded = str(vendor or "").strip().casefold()
     for row in rows or []:
         try:
             oid_value, relative_path, file_hash = row[0], row[1], row[2]
@@ -151,17 +153,39 @@ def _resolve_mib_symbol(
         resolved = _numeric_oid(oid_value)
         if resolved:
             resolved_oids.add(resolved)
+            scope = (
+                str(verified_entries[0].get("platform_vendor_scope") or "").strip().casefold()
+                if isinstance(verified_entries[0], Mapping)
+                else ""
+            )
+            if vendor_folded and scope == vendor_folded:
+                vendor_scoped_oids.add(resolved)
 
-    # If an unqualified symbol is shared by multiple pinned MIBs, accept it
-    # only when every verified source resolves to the same numeric OID.
-    if len(resolved_oids) != 1:
+    # If a symbol is shared by multiple pinned MIBs with different numeric OIDs
+    # (for example BDCOM vs FiberStore/Ruijie forks of NMS-CHASSIS), prefer the
+    # unique OID from the matching vendor's pinned MIB scope; otherwise fail closed.
+    if len(resolved_oids) == 1:
+        resolved = next(iter(resolved_oids))
+    elif len(vendor_scoped_oids) == 1:
+        resolved = next(iter(vendor_scoped_oids))
+    else:
         if cache is not None:
             cache[cache_key] = ""
         return ""
-    resolved = next(iter(resolved_oids))
     if cache is not None:
         cache[cache_key] = resolved
     return resolved
+
+
+def _canonical_num_oid(value: Any) -> str:
+    """Return a canonical dotted-numeric OID from LibreNMS `num_oid` after stripping `{{ $index }}`."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    stripped = re.sub(r"\.?\{\{\s*\$index\s*\}\}", "", raw, flags=re.IGNORECASE).strip().strip(".")
+    if not stripped or not re.fullmatch(r"1(?:\.[0-9]+)+", stripped):
+        return ""
+    return stripped
 
 
 def _resolve_definition_oid(
@@ -171,11 +195,25 @@ def _resolve_definition_oid(
     vendor: str,
     cache: dict[tuple[str, str], str] | None = None,
 ) -> str:
-    # LibreNMS' explicit `value` is the sampled object. `num_oid` is a
-    # fallback only when no value object was defined; `oid` is a table hint,
-    # never a substitute for an unresolved explicit value source.
+    # LibreNMS' explicit `value` is the sampled object. When symbolic lookup
+    # misses on a manifest-verified YAML definition, allow a safe fallback to
+    # its canonical dotted-numeric `num_oid` (stripping `{{ $index }}`). Never
+    # fall back to `table_oid` when an explicit value source failed to resolve.
+    value_candidate = definition.get("value_oid")
+    if value_candidate not in (None, ""):
+        numeric = _numeric_oid(value_candidate)
+        if numeric:
+            return numeric
+        resolved = _resolve_mib_symbol(conn, value_candidate, vendor=vendor, cache=cache)
+        if resolved:
+            return resolved
+        for fallback_field in ("num_oid", "numeric_oid_prefix"):
+            canonical = _canonical_num_oid(definition.get(fallback_field))
+            if canonical:
+                return canonical
+        return ""
+
     candidates = (
-        ("value_oid", definition.get("value_oid")),
         ("num_oid", definition.get("num_oid")),
         ("numeric_oid_prefix", definition.get("numeric_oid_prefix")),
         ("table_oid", definition.get("table_oid")),
@@ -599,20 +637,46 @@ def _librenms_source_manifest() -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+_CISCO_OS_RULE_KEYS = frozenset({
+    "ios", "iosxe", "iosxr", "nxos", "asa", "ftd", "ciscowlc",
+})
+FOCUSED_OS_ADAPTER_KEYS = frozenset({
+    *_CISCO_OS_RULE_KEYS,
+    "comware",
+    "vrp",
+    "yunshan",
+    "f5",
+    "exos",
+})
+
+
 def _librenms_os_rule_lineage(os_key: str) -> dict[str, Any] | None:
     manifest = _librenms_source_manifest()
     source_commit = str(manifest.get("upstream_commit") or "")
+    cisco_mibs = [
+        "mibs/cisco/CISCO-ENHANCED-MEMPOOL-MIB",
+        "mibs/cisco/CISCO-ENTITY-QFP-MIB",
+        "mibs/cisco/CISCO-MEMORY-POOL-MIB",
+        "mibs/cisco/CISCO-PROCESS-MIB",
+        "mibs/cisco/OLD-CISCO-CPU-MIB",
+        "mibs/ENTITY-MIB",
+    ]
     if os_key == "ios":
         primary = "LibreNMS/OS/Ios.php"
         adapters = [primary, "LibreNMS/OS/Shared/Cisco.php"]
-        mib_sources = [
-            "mibs/cisco/CISCO-ENHANCED-MEMPOOL-MIB",
-            "mibs/cisco/CISCO-ENTITY-QFP-MIB",
-            "mibs/cisco/CISCO-MEMORY-POOL-MIB",
-            "mibs/cisco/CISCO-PROCESS-MIB",
-            "mibs/cisco/OLD-CISCO-CPU-MIB",
-            "mibs/ENTITY-MIB",
-        ]
+        mib_sources = cisco_mibs
+    elif os_key == "iosxe":
+        primary = "LibreNMS/OS/Iosxe.php"
+        adapters = [primary, "LibreNMS/OS/Shared/Cisco.php"]
+        mib_sources = cisco_mibs
+    elif os_key == "ciscowlc":
+        primary = "LibreNMS/OS/Ciscowlc.php"
+        adapters = [primary, "LibreNMS/OS/Shared/Cisco.php"]
+        mib_sources = cisco_mibs
+    elif os_key in {"iosxr", "nxos", "asa", "ftd"}:
+        primary = "LibreNMS/OS/Shared/Cisco.php"
+        adapters = [primary]
+        mib_sources = cisco_mibs
     elif os_key == "comware":
         primary = "LibreNMS/OS/Comware.php"
         adapters = [
@@ -628,13 +692,21 @@ def _librenms_os_rule_lineage(os_key: str) -> dict[str, Any] | None:
             "mibs/ENTITY-MIB",
             "mibs/IF-MIB",
         ]
-    elif os_key == "vrp":
+    elif os_key in {"vrp", "yunshan"}:
         primary = "LibreNMS/OS/Vrp.php"
         adapters = [primary]
         mib_sources = [
             "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB",
             "mibs/ENTITY-MIB",
         ]
+    elif os_key == "f5":
+        primary = "mibs/f5/F5-BIGIP-SYSTEM-MIB"
+        adapters = []
+        mib_sources = ["mibs/f5/F5-BIGIP-SYSTEM-MIB"]
+    elif os_key == "exos":
+        primary = "mibs/extreme/EXTREME-SOFTWARE-MONITOR-MIB"
+        adapters = []
+        mib_sources = ["mibs/extreme/EXTREME-SOFTWARE-MONITOR-MIB"]
     else:
         return None
     return {
@@ -703,11 +775,18 @@ def _snmp_numeric(value: Any) -> float | None:
     if number is not None:
         return number
     match = re.fullmatch(
-        r"(?:INTEGER(?:32)?|Gauge32|Unsigned32|Counter(?:32|64)?|CounterBasedGauge64):\\s*([-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))",
+        r"(?:INTEGER(?:32)?|Gauge32|Unsigned32|Counter(?:32|64)?|CounterBasedGauge64):\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))",
         text,
         flags=re.IGNORECASE,
     )
-    return _number(match.group(1)) if match else None
+    if match:
+        return _number(match.group(1))
+    unit_match = re.fullmatch(
+        r"([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:%|C|F|dBm|V|mV|A|mA|W|mW|RPM|Hz|MHz|kHz|bytes|KB|MB|GB)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return _number(unit_match.group(1)) if unit_match else None
 
 
 def _snmp_true(value: Any) -> bool:
@@ -740,6 +819,7 @@ async def probe_librenms_os_hardware(
     rule: Mapping[str, Any],
     identity: Mapping[str, Any],
     version: str = "2c",
+    vrp_cpu_fallback: bool = False,
     walk_func: Callable[..., Awaitable[list[tuple[str, str]]]] | None = None,
 ) -> dict[str, Any]:
     """Collect pinned LibreNMS OS-class and sensor-discovery hardware rules."""
@@ -772,7 +852,7 @@ async def probe_librenms_os_hardware(
         db_conn = None
     try:
         requests: dict[str, tuple[str, str]] = {}
-        if os_key == "ios":
+        if os_key in _CISCO_OS_RULE_KEYS:
             requests = {
                 "cpu_rev": (mib_paths["CISCO-PROCESS-MIB"], "cpmCPUTotal5minRev"),
                 "cpu_5min": (mib_paths["CISCO-PROCESS-MIB"], "cpmCPUTotal5min"),
@@ -834,13 +914,35 @@ async def probe_librenms_os_hardware(
                 "xcvr_current_hi_warn": (mib_paths["HH3C-TRANSCEIVER-INFO-MIB"], "hh3cTransceiverBiasHiWarn"),
                 "xcvr_current_lo_warn": (mib_paths["HH3C-TRANSCEIVER-INFO-MIB"], "hh3cTransceiverBiasLoWarn"),
             }
-        else:
+        elif os_key in {"vrp", "yunshan"}:
             requests = {
                 "vrp_mem_usage": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityMemUsage"),
                 "vrp_mem_size": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityMemSize"),
                 "vrp_mem_size_mega": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityMemSizeMega"),
                 "vrp_bom_desc": (mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityBomEnDesc"),
                 "entity_name": (mib_paths["ENTITY-MIB"], "entPhysicalName"),
+            }
+            if vrp_cpu_fallback and os_key == "vrp":
+                requests["vrp_cpu_usage"] = (
+                    mib_paths["HUAWEI-ENTITY-EXTENT-MIB"], "hwEntityCpuUsage",
+                )
+        elif os_key == "f5":
+            requests = {
+                "f5_cpu_5m": (mib_paths["F5-BIGIP-SYSTEM-MIB"], "sysMultiHostCpuUsageRatio5m"),
+                "f5_cpu_1m": (mib_paths["F5-BIGIP-SYSTEM-MIB"], "sysMultiHostCpuUsageRatio1m"),
+                "f5_cpu_ratio": (mib_paths["F5-BIGIP-SYSTEM-MIB"], "sysMultiHostCpuUsageRatio"),
+                "f5_cpu_host": (mib_paths["F5-BIGIP-SYSTEM-MIB"], "sysMultiHostCpuHostId"),
+                "f5_cpu_idx": (mib_paths["F5-BIGIP-SYSTEM-MIB"], "sysMultiHostCpuIndex"),
+            }
+        elif os_key == "exos":
+            requests = {
+                "exos_cpu_5m": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeCpuMonitorSystemUtilization5mins"),
+                "exos_cpu_1m": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeCpuMonitorSystemUtilization1min"),
+                "exos_cpu_5s": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeCpuMonitorSystemUtilization5secs"),
+                "exos_cpu_total": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeCpuMonitorTotalUtilization"),
+                "exos_mem_total": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeMemoryMonitorSystemTotal"),
+                "exos_mem_free": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeMemoryMonitorSystemFree"),
+                "exos_mem_usage": (mib_paths["EXTREME-SOFTWARE-MONITOR-MIB"], "extremeMemoryMonitorSystemUsage"),
             }
         mib_cache: dict[tuple[str, str], str] = {}
         for key, (mib_path, symbol) in requests.items():
@@ -871,7 +973,7 @@ async def probe_librenms_os_hardware(
                         groups = {"hardware"}
                     for group in groups:
                         missing_comware_symbols.setdefault(group, []).append(missing_item)
-                else:
+                elif key != "vrp_cpu_usage":
                     missing_symbols.append(missing_item)
     finally:
         if db_conn is not None:
@@ -939,7 +1041,7 @@ async def probe_librenms_os_hardware(
                 source_id=f"comware:processor:{suffix}", oid=symbols["h3c_cpu"],
                 suffix=suffix, raw_value=raw, value=value, name=name,
                 entity_name=name, group_name="processor",
-                metadata={"librenms_mempool_type": "comware", "window": "unknown"},
+                metadata={"librenms_processor_type": "comware", "window": "unknown"},
                 poll_plan={"kind": "direct", "oid": symbols["h3c_cpu"], "index": suffix},
             )
         cpu_ok = bool(walk_complete.get("h3c_cpu"))
@@ -1205,7 +1307,46 @@ async def probe_librenms_os_hardware(
                 category_result["reason_code"] = "pinned_mib_symbols_incomplete"
                 category_result["reason"] = f"Pinned MIB symbol resolution is incomplete ({len(missing_comware_symbols[category])} symbol(s))."
             category_results.append(category_result)
-    elif os_key == "vrp":
+    elif os_key in {"vrp", "yunshan"}:
+        # LibreNMS runs Vrp::discoverProcessors only when YAML finds no CPU.
+        if os_key == "vrp":
+            cpu_count = 0
+            if vrp_cpu_fallback:
+                for suffix, raw in sorted(rows.get("vrp_cpu_usage", {}).items()):
+                    capacity = _snmp_numeric(rows.get("vrp_mem_size", {}).get(suffix))
+                    name = str(rows.get("vrp_bom_desc", {}).get(suffix) or "").strip()
+                    value = normalize_percentage(_snmp_numeric(raw))
+                    if not _index_parts(suffix) or capacity is None or capacity == 0:
+                        continue
+                    if not name or "No" in name or value is None:
+                        continue
+                    add_sensor(
+                        component_class="processor", measurement_type="cpu_usage_percent",
+                        source_id=f"vrp:processor:{suffix}", oid=symbols["vrp_cpu_usage"],
+                        suffix=suffix, raw_value=raw, value=value, name=name[:64],
+                        entity_name=name, group_name="processor", metadata={"window": "unknown"},
+                        poll_plan={"kind": "direct", "oid": symbols["vrp_cpu_usage"], "index": suffix},
+                    )
+                    cpu_count += 1
+            cpu_complete = not vrp_cpu_fallback or all(
+                walk_complete.get(key, False) for key in ("vrp_cpu_usage", "vrp_mem_size", "vrp_bom_desc")
+            )
+            if not vrp_cpu_fallback:
+                cpu_status, cpu_reason = "not_found", "yaml_processor_available"
+                cpu_detail = "The YAML rule found a processor, so the VRP fallback was not used."
+            elif cpu_complete:
+                cpu_status = "success" if cpu_count else "not_found"
+                cpu_reason = "librenms_vrp_cpu" if cpu_count else "no_vrp_processors"
+                cpu_detail = "VRP processor fallback requires CPU usage, nonzero memory size, and a board description."
+            else:
+                cpu_status = "partial" if cpu_count else "failed"
+                cpu_reason = "librenms_vrp_cpu_walk_incomplete"
+                cpu_detail = "One or more VRP processor fallback walks did not complete."
+            category_results.append(_category_result(
+                "librenms_os_rule", "processor", status=cpu_status, complete=cpu_complete,
+                reason_code=cpu_reason, reason=cpu_detail,
+            ))
+
         memory_count = 0
         for suffix, usage_raw in sorted(rows.get("vrp_mem_usage", {}).items()):
             if not _index_parts(suffix):
@@ -1244,11 +1385,11 @@ async def probe_librenms_os_hardware(
             display_name = f"{name} Memory"[:64]
             add_sensor(
                 component_class="memory_pool", measurement_type="memory_usage_percent",
-                source_id=f"vrp:mempool:{suffix}", oid=symbols["vrp_mem_usage"],
+                source_id=f"{os_key}:mempool:{suffix}", oid=symbols["vrp_mem_usage"],
                 suffix=suffix, raw_value=usage_raw, value=value,
                 name=display_name, entity_name=name, group_name="system",
                 metadata={
-                    "librenms_mempool_type": "vrp",
+                    "librenms_mempool_type": os_key,
                     "librenms_memory_mib": "HUAWEI-ENTITY-EXTENT-MIB",
                     "librenms_mem_size": str(capacity),
                     "librenms_mem_size_bytes": capacity * precision,
@@ -1266,7 +1407,7 @@ async def probe_librenms_os_hardware(
         memory_complete = all(walk_complete.get(key, False) for key in memory_walks)
         if memory_complete:
             memory_status = "success" if memory_count else "not_found"
-            memory_reason_code = "librenms_vrp_mempool" if memory_count else "no_vrp_memory_pools"
+            memory_reason_code = f"librenms_{os_key}_mempool" if memory_count else f"no_{os_key}_memory_pools"
             memory_reason = (
                 "LibreNMS VRP memory excludes zero-capacity, unnamed, and 'No' entity rows."
                 if memory_count else
@@ -1274,7 +1415,7 @@ async def probe_librenms_os_hardware(
             )
         else:
             memory_status = "partial" if memory_count else "failed"
-            memory_reason_code = "librenms_vrp_mempool_walk_incomplete"
+            memory_reason_code = f"librenms_{os_key}_mempool_walk_incomplete"
             memory_reason = "One or more VRP memory-pool walks did not complete."
         category_results.append(_category_result(
             "librenms_os_rule", "memory_pool",
@@ -1283,7 +1424,201 @@ async def probe_librenms_os_hardware(
             reason_code=memory_reason_code,
             reason=memory_reason,
         ))
+    elif os_key == "f5":
+        f5_suffixes = sorted(
+            set(rows.get("f5_cpu_5m", {}))
+            | set(rows.get("f5_cpu_1m", {}))
+            | set(rows.get("f5_cpu_ratio", {}))
+        )
+        f5_cpu_count = 0
+        for suffix in f5_suffixes:
+            if not _index_parts(suffix):
+                continue
+            selected_key = ""
+            selected_raw: Any = None
+            selected_window = "unknown"
+            for candidate_key, window_label in (
+                ("f5_cpu_5m", "5m"),
+                ("f5_cpu_1m", "1m"),
+                ("f5_cpu_ratio", "5s"),
+            ):
+                candidate_raw = rows.get(candidate_key, {}).get(suffix)
+                if _snmp_numeric(candidate_raw) is not None and candidate_key in symbols:
+                    selected_key = candidate_key
+                    selected_raw = candidate_raw
+                    selected_window = window_label
+                    break
+            if not selected_key:
+                continue
+            value = normalize_percentage(_snmp_numeric(selected_raw))
+            if value is None:
+                continue
+            host_id = str(rows.get("f5_cpu_host", {}).get(suffix) or "").strip()
+            cpu_idx = str(rows.get("f5_cpu_idx", {}).get(suffix) or "").strip()
+            if host_id and cpu_idx:
+                label = f"Host {host_id} CPU {cpu_idx}"
+            elif cpu_idx:
+                label = f"F5 CPU {cpu_idx}"
+            else:
+                label = f"F5 CPU {suffix}"
+            add_sensor(
+                component_class="processor", measurement_type="cpu_usage_percent",
+                source_id=f"f5:processor:{suffix}", oid=symbols[selected_key],
+                suffix=suffix, raw_value=selected_raw, value=value,
+                name=label[:64], entity_name=label, group_name="processor",
+                metadata={
+                    "librenms_processor_type": "f5",
+                    "librenms_cpu_mib": "F5-BIGIP-SYSTEM-MIB",
+                    "window": selected_window,
+                },
+                poll_plan={"kind": "direct", "oid": symbols[selected_key], "index": suffix},
+            )
+            f5_cpu_count += 1
+        f5_cpu_complete = all(
+            walk_complete.get(key, False)
+            for key in ("f5_cpu_5m", "f5_cpu_1m", "f5_cpu_ratio")
+            if key in symbols
+        )
+        category_results.append(_category_result(
+            "librenms_os_rule", "processor",
+            status="success" if f5_cpu_count and f5_cpu_complete else "partial" if f5_cpu_count else "not_found" if f5_cpu_complete else "failed",
+            complete=f5_cpu_complete,
+            reason_code="librenms_f5_cpu" if f5_cpu_count else "no_f5_processors" if f5_cpu_complete else "librenms_f5_cpu_walk_incomplete",
+            reason=f"F5 BIG-IP multi-host CPU discovery returned {f5_cpu_count} processor(s)." if f5_cpu_count else "No F5 BIG-IP multi-host CPU rows were returned." if f5_cpu_complete else "F5 BIG-IP CPU walk did not complete.",
+        ))
+    elif os_key == "exos":
+        exos_cpu_count = 0
+        cpu_candidates = (
+            ("exos_cpu_5m", "5m"),
+            ("exos_cpu_1m", "1m"),
+            ("exos_cpu_5s", "5s"),
+            ("exos_cpu_total", "unknown"),
+        )
+        exos_cpu_suffixes = sorted({
+            suffix
+            for key, _w in cpu_candidates
+            for suffix in rows.get(key, {})
+        })
+        for suffix in exos_cpu_suffixes:
+            if not _index_parts(suffix):
+                continue
+            selected_key = ""
+            selected_raw: Any = None
+            selected_window = "unknown"
+            for key, window_label in cpu_candidates:
+                candidate_raw = rows.get(key, {}).get(suffix)
+                if _snmp_numeric(candidate_raw) is not None and key in symbols:
+                    selected_key = key
+                    selected_raw = candidate_raw
+                    selected_window = window_label
+                    break
+            if not selected_key:
+                continue
+            value = normalize_percentage(_snmp_numeric(selected_raw))
+            if value is None:
+                continue
+            label = "System CPU" if suffix == "0" else f"EXOS CPU {suffix}"
+            add_sensor(
+                component_class="processor", measurement_type="cpu_usage_percent",
+                source_id=f"exos:processor:{suffix}", oid=symbols[selected_key],
+                suffix=suffix, raw_value=selected_raw, value=value,
+                name=label[:64], entity_name=label, group_name="processor",
+                metadata={
+                    "librenms_processor_type": "exos",
+                    "librenms_cpu_mib": "EXTREME-SOFTWARE-MONITOR-MIB",
+                    "window": selected_window,
+                },
+                poll_plan={"kind": "direct", "oid": symbols[selected_key], "index": suffix},
+            )
+            exos_cpu_count += 1
+        exos_cpu_complete = all(
+            walk_complete.get(key, False)
+            for key, _w in cpu_candidates
+            if key in symbols
+        )
+        category_results.append(_category_result(
+            "librenms_os_rule", "processor",
+            status="success" if exos_cpu_count and exos_cpu_complete else "partial" if exos_cpu_count else "not_found" if exos_cpu_complete else "failed",
+            complete=exos_cpu_complete,
+            reason_code="librenms_exos_cpu" if exos_cpu_count else "no_exos_processors" if exos_cpu_complete else "librenms_exos_cpu_walk_incomplete",
+            reason=f"ExtremeXOS CPU discovery returned {exos_cpu_count} processor(s)." if exos_cpu_count else "No ExtremeXOS CPU rows were returned." if exos_cpu_complete else "ExtremeXOS CPU walk did not complete.",
+        ))
+
+        exos_mem_count = 0
+        mem_suffixes = sorted(
+            set(rows.get("exos_mem_total", {}))
+            | set(rows.get("exos_mem_usage", {}))
+        )
+        for suffix in mem_suffixes:
+            if not _index_parts(suffix):
+                continue
+            total_raw = rows.get("exos_mem_total", {}).get(suffix)
+            free_raw = rows.get("exos_mem_free", {}).get(suffix)
+            usage_raw = rows.get("exos_mem_usage", {}).get(suffix)
+            total_val = _snmp_numeric(total_raw)
+            free_val = _snmp_numeric(free_raw)
+            usage_val = _snmp_numeric(usage_raw)
+            if total_val is None or total_val <= 0:
+                continue
+            if usage_val is not None and usage_val >= 0 and "exos_mem_usage" in symbols:
+                ratio = normalize_percentage(100.0 * usage_val / total_val)
+                primary_oid = symbols["exos_mem_usage"]
+                primary_raw = usage_raw
+                mem_poll_plan: dict[str, Any] = {
+                    "kind": "memory_ratio",
+                    "used": {"oid": symbols["exos_mem_usage"], "index": suffix, "factor": 1.0, "offset": 0.0},
+                    "total": {"oid": symbols["exos_mem_total"], "index": suffix, "factor": 1.0, "offset": 0.0},
+                }
+            elif free_val is not None and free_val >= 0 and "exos_mem_free" in symbols:
+                ratio = normalize_percentage(100.0 * max(0.0, total_val - free_val) / total_val)
+                primary_oid = symbols["exos_mem_total"]
+                primary_raw = free_raw
+                mem_poll_plan = {
+                    "kind": "memory_pool",
+                    "index": suffix,
+                    "target": "memory_usage_percent",
+                    "relations": {
+                        "total": {"kind": "oid", "oid": symbols["exos_mem_total"], "index": suffix},
+                        "free": {"kind": "oid", "oid": symbols["exos_mem_free"], "index": suffix},
+                    },
+                    "factor": 1.0,
+                    "offset": 0.0,
+                    "precision": 1.0,
+                    "precision_supported": True,
+                    "unit_factor": 1024.0,
+                    "unit_supported": True,
+                }
+            else:
+                continue
+            if ratio is None:
+                continue
+            label = "System Memory" if suffix == "0" else f"EXOS Memory {suffix}"
+            add_sensor(
+                component_class="memory_pool", measurement_type="memory_usage_percent",
+                source_id=f"exos:mempool:{suffix}", oid=primary_oid,
+                suffix=suffix, raw_value=primary_raw, value=ratio,
+                name=label[:64], entity_name=label, group_name="system",
+                metadata={
+                    "librenms_mempool_type": "exos",
+                    "librenms_memory_mib": "EXTREME-SOFTWARE-MONITOR-MIB",
+                },
+                poll_plan=mem_poll_plan,
+            )
+            exos_mem_count += 1
+        exos_mem_complete = all(
+            walk_complete.get(key, False)
+            for key in ("exos_mem_total", "exos_mem_free", "exos_mem_usage")
+            if key in symbols
+        )
+        category_results.append(_category_result(
+            "librenms_os_rule", "memory_pool",
+            status="success" if exos_mem_count and exos_mem_complete else "partial" if exos_mem_count else "not_found" if exos_mem_complete else "failed",
+            complete=exos_mem_complete,
+            reason_code="librenms_exos_mempool" if exos_mem_count else "no_exos_memory_pools" if exos_mem_complete else "librenms_exos_mempool_walk_incomplete",
+            reason=f"ExtremeXOS memory discovery returned {exos_mem_count} memory pool(s)." if exos_mem_count else "No ExtremeXOS memory-pool rows were returned." if exos_mem_complete else "ExtremeXOS memory walk did not complete.",
+        ))
     else:
+        cisco_prefix = os_key if os_key in _CISCO_OS_RULE_KEYS else "ios"
         cpu_indices = set(rows.get("cpu_rev", {})) | set(rows.get("cpu_5min", {}))
         cpu_indices |= set(rows.get("cpu_physical", {}))
         cpu_indices |= set(rows.get("cpu_mem_free", {}))
@@ -1308,7 +1643,7 @@ async def probe_librenms_os_hardware(
                     core_value = _snmp_numeric(core_raw)
                     add_sensor(
                         component_class="processor", measurement_type="cpu_usage_percent",
-                        source_id=f"ios:processor:core:{core_suffix}", oid=symbols["cpu_core"],
+                        source_id=f"{cisco_prefix}:processor:core:{core_suffix}", oid=symbols["cpu_core"],
                         suffix=core_suffix, raw_value=core_raw, value=core_value,
                         name=f"{name}: Core {core_index}", entity_name=name, group_name="processor",
                         metadata={"librenms_processor_index": suffix, "librenms_core_index": core_index, "window": "5m"},
@@ -1318,7 +1653,7 @@ async def probe_librenms_os_hardware(
                 cpu_oid = symbols["cpu_rev"] if _snmp_numeric(rev) is not None else symbols["cpu_5min"]
                 add_sensor(
                     component_class="processor", measurement_type="cpu_usage_percent",
-                    source_id=f"ios:processor:{suffix}", oid=cpu_oid,
+                    source_id=f"{cisco_prefix}:processor:{suffix}", oid=cpu_oid,
                     suffix=suffix, raw_value=raw, value=value, name=name,
                     entity_name=name, group_name="processor",
                     metadata={"librenms_processor_index": suffix, "librenms_physical_index": physical_index, "window": "5m"},
@@ -1334,7 +1669,7 @@ async def probe_librenms_os_hardware(
             if value is not None:
                 add_sensor(
                     component_class="processor", measurement_type="cpu_usage_percent",
-                    source_id="ios:processor:avgBusy5", oid=scalar_oid, suffix="0",
+                    source_id=f"{cisco_prefix}:processor:avgBusy5", oid=scalar_oid, suffix="0",
                     raw_value=raw, value=value, name="Processor", entity_name="Processor",
                     group_name="processor", metadata={"librenms_fallback": "OLD-CISCO-CPU-MIB::avgBusy5", "window": "5m"},
                     poll_plan={"kind": "get", "oid": scalar_oid},
@@ -1349,7 +1684,7 @@ async def probe_librenms_os_hardware(
             name = entity_names.get(entity_index) or f"QFP {entity_index}"
             add_sensor(
                 component_class="processor", measurement_type="cpu_usage_percent",
-                source_id=f"ios:processor:qfp:{suffix}", oid=symbols["qfp_cpu"],
+                source_id=f"{cisco_prefix}:processor:qfp:{suffix}", oid=symbols["qfp_cpu"],
                 suffix=suffix, raw_value=raw, value=value, name=f"{name}: QFP",
                 entity_name=name, group_name="processor",
                 metadata={"librenms_qfp_interval": "fiveMinutes", "librenms_physical_index": entity_index, "window": "5m"},
@@ -1379,7 +1714,7 @@ async def probe_librenms_os_hardware(
             sensor_start = len(sensors)
             add_sensor(
                 component_class="memory_pool", measurement_type="memory_usage_percent",
-                source_id=f"ios:mempool:{pool_type}:{suffix}", oid=used_oid,
+                source_id=f"{cisco_prefix}:mempool:{pool_type}:{suffix}", oid=used_oid,
                 suffix=suffix, raw_value=used_raw, value=ratio, name=name,
                 entity_name=name, group_name="system",
                 metadata={"librenms_mempool_type": pool_type, "librenms_memory_mib": mib},
@@ -2115,6 +2450,16 @@ def _measurement_for_entry(entry: Mapping[str, Any]) -> tuple[str, str, str] | N
         return "memory_pool", "memory_pool", ""
     if component_class in {"fan_state", "power_supply_state", "component_state"} or source_class == "state":
         return component_class, "component_state", "state"
+    # Huawei VRP and Yunshan pin hwEntityFanSpeed as LibreNMS class "percent".
+    # Keep that upstream component class so complete percent-category discovery
+    # runs continue to reconcile legacy rows; the exact OID gives it a distinct
+    # fan-specific measurement contract without reclassifying other percentages.
+    fan_speed_oid = "1.3.6.1.4.1.2011.5.25.31.1.1.10.1.5"
+    numeric_oid_prefix = _numeric_oid(
+        entry.get("numeric_oid_prefix") or entry.get("num_oid")
+    )
+    if module == "sensors" and source_class == "percent" and numeric_oid_prefix == fan_speed_oid:
+        return component_class, "fan_speed_percent", "percent"
     mapping = {
         "temp": ("temperature", "temperature_celsius", "celsius"),
         "temperature": ("temperature", "temperature_celsius", "celsius"),
@@ -2152,6 +2497,7 @@ def _canonical_unit_transform(measurement_type: str, unit: Any, factor: float, o
         "current_amperes": {"": 1.0, "a": 1.0, "amp": 1.0, "ampere": 1.0, "amperes": 1.0, "ma": 0.001, "milliampere": 0.001, "milliamperes": 0.001},
         "power_watts": {"": 1.0, "w": 1.0, "watt": 1.0, "watts": 1.0, "mw": 0.001, "milliwatt": 0.001, "milliwatts": 0.001, "kw": 1000.0, "kilowatt": 1000.0, "kilowatts": 1000.0},
         "fan_speed_rpm": {"": 1.0, "rpm": 1.0, "revolutionsperminute": 1.0},
+        "fan_speed_percent": {"": 1.0, "%": 1.0, "percent": 1.0, "percentage": 1.0},
     }
     allowed = unit_factors.get(measurement_type)
     if allowed is None or token not in allowed:
@@ -2159,6 +2505,7 @@ def _canonical_unit_transform(measurement_type: str, unit: Any, factor: float, o
     return factor * allowed[token], offset * allowed[token], {
         "voltage_volts": "volts", "current_amperes": "amperes",
         "power_watts": "watts", "fan_speed_rpm": "rpm",
+        "fan_speed_percent": "percent",
     }[measurement_type]
 
 
@@ -2198,6 +2545,147 @@ def _canonical_unit_transform(measurement_type: str, unit: Any, factor: float, o
 
 
 
+
+
+_LIMIT_TO_THRESHOLD_KEY: dict[str, str] = {
+    "high_limit": "critical_upper",
+    "high_limit_alarm": "critical_upper",
+    "high_limit_oid": "critical_upper",
+    "high_threshold": "critical_upper",
+    "critical_threshold": "critical_upper",
+    "warn_limit": "warning_upper",
+    "high_warn_limit": "warning_upper",
+    "high_limit_warn": "warning_upper",
+    "high_warn": "warning_upper",
+    "warn_limit_oid": "warning_upper",
+    "high_warn_limit_oid": "warning_upper",
+    "warn_threshold": "warning_upper",
+    "major_threshold": "warning_upper",
+    "low_limit": "critical_lower",
+    "low_limit_alarm": "critical_lower",
+    "low_limit_oid": "critical_lower",
+    "low_threshold": "critical_lower",
+    "low_warn_limit": "warning_lower",
+    "low_limit_warn": "warning_lower",
+    "low_warn": "warning_lower",
+    "low_warn_limit_oid": "warning_lower",
+    "minor_threshold": "warning_lower",
+}
+
+
+def _strip_index_placeholder(token: str) -> str:
+    cleaned = re.sub(r"\.?\s*\{\{\s*\$index\s*\}\}\s*$", "", str(token or "").strip())
+    wrapped = re.fullmatch(r"\{\{\s*([^}\s]+?)(?::\d+)?\s*\}\}", cleaned)
+    if wrapped:
+        cleaned = wrapped.group(1)
+    return cleaned.strip()
+
+
+def _resolve_definition_limits(
+    db_conn: Any,
+    raw_limits: Any,
+    *,
+    vendor: str,
+    cache: dict[tuple[str, str], str],
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Compile YAML static numeric limits and dynamic OID-based threshold references."""
+    if not isinstance(raw_limits, Mapping):
+        return {}, set()
+    compiled: dict[str, dict[str, Any]] = {}
+    limit_oids: set[str] = set()
+    for raw_key, raw_value in raw_limits.items():
+        if raw_value in (None, ""):
+            continue
+        key_norm = str(raw_key or "").strip().casefold()
+        target_key = _LIMIT_TO_THRESHOLD_KEY.get(key_norm, str(raw_key).strip())
+        if not target_key:
+            continue
+        candidates = raw_value if isinstance(raw_value, (list, tuple)) else [raw_value]
+        static_num: float | None = None
+        resolved_oids: list[str] = []
+        for candidate in candidates:
+            if candidate in (None, ""):
+                continue
+            num = _number(candidate)
+            if num is not None and math.isfinite(num):
+                if static_num is None:
+                    static_num = num
+                continue
+            token = _strip_index_placeholder(str(candidate))
+            if not token:
+                continue
+            oid = _numeric_oid(token)
+            if not oid and db_conn is not None and "::" in token:
+                oid = _resolve_mib_symbol(db_conn, token, vendor=vendor, cache=cache)
+            elif not oid and db_conn is not None and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", token):
+                oid = _resolve_mib_symbol(db_conn, token, vendor=vendor, cache=cache)
+            if oid:
+                resolved_oids.append(oid)
+                limit_oids.add(oid)
+        if resolved_oids:
+            compiled[target_key] = {"kind": "oids", "oids": resolved_oids, "fallback": static_num}
+        elif static_num is not None:
+            compiled[target_key] = {"kind": "static", "value": static_num}
+    return compiled, limit_oids
+
+
+def _evaluate_definition_thresholds(
+    compiled_limits: Mapping[str, Any] | None,
+    *,
+    suffix: str,
+    rows_by_oid: Mapping[str, Mapping[str, str]],
+    poll_factor: float,
+    poll_offset: float,
+    user_func: Any = None,
+    native_transform_supported: bool = True,
+    raw_definition: Mapping[str, Any] | None = None,
+) -> dict[str, float]:
+    """Resolve static and dynamic OID thresholds for one sensor instance using the sensor's scaling."""
+    if not isinstance(compiled_limits, Mapping):
+        return {}
+    thresholds: dict[str, float] = {}
+    for key, spec in compiled_limits.items():
+        if not isinstance(spec, Mapping):
+            continue
+        if spec.get("kind") == "static":
+            num = _number(spec.get("value"))
+            if num is not None and math.isfinite(num):
+                thresholds[key] = round(num, 6)
+            continue
+        if spec.get("kind") == "oids":
+            resolved_val: float | None = None
+            for limit_oid in spec.get("oids") or ():
+                table = rows_by_oid.get(limit_oid) or {}
+                raw_limit = table.get(suffix)
+                if raw_limit is None and len(table) == 1 and "0" in table:
+                    raw_limit = table.get("0")
+                num = _snmp_numeric(raw_limit)
+                if num is None:
+                    continue
+                scaled = normalize_scaled_value(num, poll_factor, poll_offset)
+                if scaled is None:
+                    continue
+                if user_func:
+                    if not native_transform_supported:
+                        scaled = None
+                    else:
+                        scaled = apply_librenms_user_func(
+                            user_func,
+                            scaled,
+                            raw_value=raw_limit,
+                            index_suffix=suffix,
+                            definition=raw_definition or {},
+                        )
+                if scaled is not None and math.isfinite(scaled):
+                    resolved_val = round(float(scaled), 6)
+                    break
+            if resolved_val is None and spec.get("fallback") is not None:
+                fallback_num = _number(spec.get("fallback"))
+                if fallback_num is not None and math.isfinite(fallback_num):
+                    resolved_val = round(fallback_num, 6)
+            if resolved_val is not None:
+                thresholds[key] = resolved_val
+    return thresholds
 
 
 async def probe_librenms_hardware(
@@ -2274,6 +2762,14 @@ async def probe_librenms_hardware(
                         template_oids[token] = template_oid
                         needed_oids.add(template_oid)
             item["_template_oids"] = template_oids
+            compiled_limits, limit_oids = _resolve_definition_limits(
+                db_conn,
+                item.get("limits"),
+                vendor=vendor,
+                cache=mib_cache,
+            )
+            item["_compiled_limits"] = compiled_limits
+            needed_oids.update(limit_oids)
             skip_conditions, skip_oids, skip_supported = _compile_skip_conditions(
                 item.get("skip_values"), db_conn=db_conn, vendor=vendor,
                 identity=identity,
@@ -2371,7 +2867,7 @@ async def probe_librenms_hardware(
     }
     entity_names: dict[str, str] = {}
     # ENTITY-MIB naming data is shared by every vendor's hardware definition.
-    if resolved or not h3c_comware:
+    if resolved:
         try:
             entity_reads = await _walk_many(
                 ip, community, {_ENTITY_NAME_OID}, port, version, walk_func=walk_func,
@@ -2388,7 +2884,10 @@ async def probe_librenms_hardware(
     for definition_index, definition in enumerate(resolved):
         component_info = _measurement_for_entry(definition)
         component_scope = str(definition.get("component_class") or "sensor").casefold()
-        scope = by_class.setdefault(component_scope, {"rows": 0, "complete": True, "supported": True, "definitions": 0})
+        scope = by_class.setdefault(
+            component_scope,
+            {"rows": 0, "filtered": 0, "complete": True, "supported": True, "definitions": 0},
+        )
         scope["definitions"] += 1
         oid = str(definition.get("_probe_oid") or "")
         measurement_info = component_info
@@ -2623,7 +3122,17 @@ async def probe_librenms_hardware(
                         sensor_name=display or entity_name, entity_name=entity_name,
                         group_name=str(definition.get("group") or definition.get("memory", {}).get("pool_class") or "memory"),
                         quality=sample_quality,
-                        states={}, thresholds=definition.get("limits"),
+                        states={},
+                        thresholds=_evaluate_definition_thresholds(
+                            definition.get("_compiled_limits"),
+                            suffix=suffix,
+                            rows_by_oid=rows_by_oid,
+                            poll_factor=poll_factor,
+                            poll_offset=poll_offset,
+                            user_func=None,
+                            native_transform_supported=native_transform_supported,
+                            raw_definition=raw_definition,
+                        ),
                         metadata=sensor_metadata,
                         poll_plan={**common_poll_plan, "target": target},
                     )
@@ -2677,6 +3186,7 @@ async def probe_librenms_hardware(
                 raw_value, skip_conditions, condition_values=condition_values,
             )
             if skipped is True:
+                scope["filtered"] += 1
                 continue
             if not condition_complete:
                 scope["complete"] = False
@@ -2741,6 +3251,14 @@ async def probe_librenms_hardware(
                             unit = "celsius"
             if quality != "good":
                 value = None
+            else:
+                if measurement_type in {"cpu_usage_percent", "memory_usage_percent", "fan_speed_percent"}:
+                    value = normalize_percentage(value)
+                elif measurement_type == "temperature_celsius":
+                    value = normalize_temperature_celsius(value)
+                if value is None or not math.isfinite(value):
+                    quality = "invalid"
+                    value = None
             index = _index_parts(suffix)
             if index is None:
                 scope["supported"] = False
@@ -2773,6 +3291,16 @@ async def probe_librenms_hardware(
             if unresolved_templates:
                 sensor_metadata["unresolved_templates"] = unresolved_templates
                 scope["supported"] = False
+            resolved_thresholds = _evaluate_definition_thresholds(
+                definition.get("_compiled_limits"),
+                suffix=suffix,
+                rows_by_oid=rows_by_oid,
+                poll_factor=poll_factor,
+                poll_offset=poll_offset,
+                user_func=user_func,
+                native_transform_supported=native_transform_supported,
+                raw_definition=raw_definition,
+            )
             sensor = _sensor(
                 source_type="librenms_rule", source_id=source_id,
                 component_class=component_class, measurement_type=measurement_type,
@@ -2780,7 +3308,7 @@ async def probe_librenms_hardware(
                 unit=unit, sensor_name=sensor_name,
                 entity_name=entity_name, group_name=str(definition.get("group") or component_class),
                 quality=quality, states=state_definitions or states_map,
-                thresholds=definition.get("limits"),
+                thresholds=resolved_thresholds,
                 presence_status=presence_status,
                 metadata=sensor_metadata,
                 poll_plan={**_direct_plan(oid, suffix, factor=poll_factor, offset=poll_offset), "invert_processor_idle": bool(measurement_type == "cpu_usage_percent" and str(definition.get("source_module") or "").casefold() == "processors" and (_number(definition.get("precision")) or 0) < 0), "skip_values": skip_conditions, "skip_conditions_supported": skip_supported, "transform_supported": native_transform_supported, "user_func": user_func, "raw_definition": raw_definition, "index_suffix": suffix},
@@ -2801,7 +3329,11 @@ async def probe_librenms_hardware(
             reason_code = "librenms_hardware_rows"
             reason = f"LibreNMS {component_class} definitions returned {summary['rows']} component measurements"
         elif summary["supported"] and summary["complete"]:
-            status, reason_code, reason = "not_found", "no_instances", "Definitions were supported, but no table instances were returned"
+            status = "not_found"
+            if summary["filtered"]:
+                reason_code, reason = "instances_filtered", "Hardware rows were returned but excluded by LibreNMS skip conditions"
+            else:
+                reason_code, reason = "no_instances", "Definitions were supported, but no usable instances were found"
         elif not summary["supported"]:
             status, reason_code, reason = "unsupported", "unsupported_definition", "One or more LibreNMS YAML definitions use unsupported semantics or an unresolved OID"
         else:
@@ -2827,19 +3359,20 @@ async def poll_hardware_inventory(
     walk_func: Callable[..., Awaitable[list[tuple[str, str]]]] | None = None,
 ) -> dict[str, int]:
     """Poll every active sensor with exact-instance GET batches, then persist samples."""
+    from services.snmp_hardware_inventory_service import is_sensor_poll_and_export_allowed
+
     sensors = [
         sensor for sensor in sensors
-        if (
-            str(sensor.get("measurement_type") or "").strip().casefold()
-            not in _POLL_EXCLUDED_MEASUREMENT_TYPES
-        )
+        if is_sensor_poll_and_export_allowed(sensor)
     ]
     if not sensors:
         return {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
 
     plans: dict[str, dict[str, Any]] = {}
     for sensor in sensors:
-        if str(sensor.get("lifecycle_status") or "active") == "retired" or sensor.get("enabled") is False:
+        if str(sensor.get("lifecycle_status") or "active") == "retired":
+            continue
+        if sensor.get("enabled") is False and not sensor.get("_presence_reprobe"):
             continue
         metadata = sensor.get("metadata") if isinstance(sensor.get("metadata"), Mapping) else {}
         plan = metadata.get("poll_plan") if isinstance(metadata.get("poll_plan"), Mapping) else {}
@@ -2847,12 +3380,14 @@ async def poll_hardware_inventory(
         if kind in {"direct", "get"}:
             oid = _clean_oid(plan.get("oid") or sensor.get("oid"))
             if oid:
+                raw_factor = _number(plan.get("factor"))
+                raw_offset = _number(plan.get("offset"))
                 plans[str(sensor.get("sensor_key") or "")] = {
                     "kind": kind,
                     "oid": oid,
                     "index": "" if kind == "get" else str(plan.get("index") or ".".join(map(str, sensor.get("index") or []))),
-                    "factor": _number(plan.get("factor")) or 1.0,
-                    "offset": _number(plan.get("offset")) or 0.0,
+                    "factor": raw_factor if raw_factor is not None else 1.0,
+                    "offset": raw_offset if raw_offset is not None else 0.0,
                     "skip_values": plan.get("skip_values", metadata.get("skip_values")),
                     "skip_conditions_supported": plan.get("skip_conditions_supported", metadata.get("skip_conditions_supported", True)),
                     "transform_supported": plan.get("transform_supported", metadata.get("native_transform_supported", True)),
@@ -2970,6 +3505,17 @@ async def poll_hardware_inventory(
                     if dep_oid:
                         plan_item[name] = {"oid": dep_oid, "index": str(dependency.get("index") or ".".join(map(str, sensor.get("index") or []))), "factor": _number(dependency.get("factor")) or 1.0, "offset": _number(dependency.get("offset")) or 0.0}
             plans[str(sensor.get("sensor_key") or "")] = plan_item
+        elif kind == "ucd_memory":
+            total_oid = _clean_oid(plan.get("total_oid"))
+            avail_oid = _clean_oid(plan.get("avail_oid"))
+            if total_oid and avail_oid:
+                plans[str(sensor.get("sensor_key") or "")] = {
+                    "kind": "ucd_memory",
+                    "total_oid": total_oid,
+                    "avail_oid": avail_oid,
+                    "buffer_oid": _clean_oid(plan.get("buffer_oid")),
+                    "cached_oid": _clean_oid(plan.get("cached_oid")),
+                }
 
 
     requested_instances: dict[str, set[tuple[str, str]]] = {}
@@ -3020,6 +3566,10 @@ async def poll_hardware_inventory(
                     request_instance(relation.get("oid"), relation.get("index") or suffix)
             if plan.get("unit_oid"):
                 request_instance(plan.get("unit_oid"), suffix)
+        elif kind == "ucd_memory":
+            for field in ("total_oid", "avail_oid", "buffer_oid", "cached_oid"):
+                if plan.get(field):
+                    request_instance(plan[field])
 
 
         raw_conditions = plan.get("skip_values")
@@ -3051,6 +3601,11 @@ async def poll_hardware_inventory(
             plan["oid"] for plan in plans.values()
             if plan["kind"] == "get"
         }
+        for plan in plans.values():
+            if plan["kind"] == "ucd_memory":
+                for field in ("total_oid", "avail_oid", "buffer_oid", "cached_oid"):
+                    if plan.get(field):
+                        get_oids.add(plan[field])
         if get_oids:
             from services.snmp_service import _snmp_get_versioned
 
@@ -3082,10 +3637,13 @@ async def poll_hardware_inventory(
                     maps.setdefault(base_oid, {})[suffix] = str(raw_value)
                 else:
                     scalar_values[base_oid] = str(raw_value)
+        device_responded = any(v is not None for v in raw_instances.values())
         complete_oids = {
             base_oid
             for base_oid, instance_oids in requested_by_base.items()
-            if instance_oids and all(raw_instances.get(instance_oid) is not None for instance_oid in instance_oids)
+            if instance_oids
+            and device_responded
+            and all(instance_oid in raw_instances for instance_oid in instance_oids)
         }
         # Aggregate LibreNMS wireless tables need a full walk on every poll;
         # their row set can change independently of the discovery snapshot.
@@ -3391,10 +3949,29 @@ async def poll_hardware_inventory(
                             quality = "invalid"
                         else:
                             value = used_scaled + free_scaled
+                elif plan["kind"] == "ucd_memory":
+                    total_raw = scalar_values.get(plan["total_oid"])
+                    avail_raw = scalar_values.get(plan["avail_oid"])
+                    buf_raw = scalar_values.get(plan["buffer_oid"]) if plan.get("buffer_oid") else None
+                    cached_raw = scalar_values.get(plan["cached_oid"]) if plan.get("cached_oid") else None
+                    raw_value = avail_raw
+                    total_num = _number(total_raw)
+                    avail_num = _number(avail_raw)
+                    if total_num is None or avail_num is None:
+                        quality = "missing"
+                    elif total_num <= 0:
+                        quality = "invalid"
+                    else:
+                        buf_num = max(0.0, _number(buf_raw) or 0.0)
+                        cached_num = max(0.0, _number(cached_raw) or 0.0)
+                        used_num = max(0.0, total_num - avail_num - buf_num - cached_num)
+                        value = normalize_percentage(100.0 * used_num / total_num)
+                        if value is None:
+                            quality = "invalid"
 
                 if quality == "good":
                     measurement_type = str(sensor.get("measurement_type") or "").casefold()
-                    if measurement_type in {"cpu_usage_percent", "memory_usage_percent"}:
+                    if measurement_type in {"cpu_usage_percent", "memory_usage_percent", "fan_speed_percent"}:
                         value = normalize_percentage(value)
                     elif measurement_type == "temperature_celsius":
                         value = normalize_temperature_celsius(value)
@@ -3448,4 +4025,9 @@ def _persist_hardware_sensor_samples(samples: list[dict[str, Any]]) -> None:
         conn.close()
 
 
-__all__ = ["probe_librenms_hardware", "probe_librenms_os_hardware", "poll_hardware_inventory"]
+__all__ = [
+    "FOCUSED_OS_ADAPTER_KEYS",
+    "probe_librenms_hardware",
+    "probe_librenms_os_hardware",
+    "poll_hardware_inventory",
+]

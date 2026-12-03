@@ -19,10 +19,9 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe('network-device column preferences', () => {
-  it('defaults to the selected identity, tag, and health fields without CPU or memory columns', () => {
+  it('defaults to the core operating fields without asset metadata or CPU and memory columns', () => {
     expect(COLUMN_KEYS.filter((key) => DEFAULT_COLUMNS[key])).toEqual([
-      'hostname', 'assetTag', 'managementIp', 'category', 'role',
-      'vendor', 'model', 'tags', 'status', 'health', 'actions',
+      'hostname', 'managementIp', 'role', 'vendor', 'model', 'site', 'status', 'health', 'actions',
     ]);
     expect(DEFAULT_COLUMNS.adaptation).toBe(false);
     const columnKeys = COLUMN_KEYS.map(String);
@@ -65,8 +64,15 @@ describe('network-device column preferences', () => {
       assetTag: false, category: false, role: false, vendor: false, model: false,
       site: false, rack: false, rackUnit: false,
     };
+    const currentPreviousDefaults = {
+      ...DEFAULT_COLUMNS,
+      assetTag: true,
+      category: true,
+      site: false,
+      tags: true,
+    };
 
-    for (const previous of [previousDefaults, previousCompactDefaults]) {
+    for (const previous of [previousDefaults, previousCompactDefaults, currentPreviousDefaults]) {
       expect(loadColumnVisibility(memoryStorage({
         [COLUMN_VISIBILITY_STORAGE_KEY]: JSON.stringify(previous),
       }))).toEqual(DEFAULT_COLUMNS);

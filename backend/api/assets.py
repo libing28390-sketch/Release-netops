@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from database import get_db_connection
 from core.crypto import encrypt_credential, decrypt_credential
 from core.rbac import enforce_resource_scope, require_role
@@ -46,6 +46,7 @@ from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECO
 from core.read_cache import invalidate_read_cache
 from schemas.schemas import StackMemberCreate, StackMemberUpdate
 from schemas.web import WebAccessProfileInput
+from services.pam_access_endpoints import normalize_target_host
 
 import ping3
 import socket
@@ -321,7 +322,7 @@ def _management_port_for_storage(body) -> int:
 
 def _get_asset_web_profiles(conn, asset_id: str) -> list[dict]:
     rows = conn.execute(
-        """SELECT id, asset_id, profile_name, scheme, port, path, enabled,
+        """SELECT id, asset_id, profile_name, scheme, target_host, port, path, enabled,
                   credential_mode, normal_username, normal_password,
                   admin_username, admin_password, credential_id, admin_credential_id,
                   created_at, updated_at
@@ -3322,6 +3323,153 @@ def list_asset_web_profiles(asset_id: str, _user=require_role("Viewer")):
             raise HTTPException(status_code=404, detail='Asset not found')
         _enforce_asset_row_scope(_user, asset, 'view')
         return {'items': _get_asset_web_profiles(conn, asset_id)}
+    finally:
+        conn.close()
+
+
+class SSHAccessProfileInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    profile_name: str = Field(default='SSH', max_length=100)
+    target_host: str = Field(default='', max_length=253)
+    port: int = Field(default=22, ge=1, le=65535)
+    enabled: bool = True
+
+    @field_validator('profile_name', mode='before')
+    @classmethod
+    def normalize_profile_name(cls, value):
+        name = str(value or 'SSH').strip()
+        if any(ord(char) < 0x20 for char in name):
+            raise ValueError('SSH profile name contains control characters')
+        return name[:100] or 'SSH'
+
+    @field_validator('target_host', mode='before')
+    @classmethod
+    def validate_target_host(cls, value):
+        try:
+            return normalize_target_host(value, allow_empty=True)
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from exc
+
+
+def _public_ssh_access_profile(row) -> dict:
+    profile = dict(row)
+    profile['enabled'] = bool(profile.get('enabled'))
+    return profile
+
+
+def _load_asset_for_access_profile(conn, asset_id: str, user: dict, action: str):
+    asset = conn.execute(
+        '''SELECT pa.id, pa.site_id, s.tenant_id AS site_tenant_id
+             FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id
+            WHERE pa.id = ?''',
+        (asset_id,),
+    ).fetchone()
+    if not asset:
+        raise HTTPException(status_code=404, detail='Asset not found')
+    _enforce_asset_row_scope(user, asset, action)
+    return asset
+
+
+@router.get('/assets/{asset_id}/ssh-profiles')
+def list_asset_ssh_profiles(asset_id: str, _user=require_role('Viewer')):
+    conn = get_db_connection()
+    try:
+        _load_asset_for_access_profile(conn, asset_id, _user, 'view')
+        rows = conn.execute(
+            '''SELECT id, asset_id, profile_name, target_host, enabled, port, created_at, updated_at
+                 FROM asset_ssh_access_profiles
+                WHERE asset_id = ? ORDER BY port, profile_name, id''',
+            (asset_id,),
+        ).fetchall()
+        return {'items': [_public_ssh_access_profile(row) for row in rows]}
+    finally:
+        conn.close()
+
+
+@router.post('/assets/{asset_id}/ssh-profiles', status_code=201)
+def create_asset_ssh_profile(
+    asset_id: str,
+    body: SSHAccessProfileInput,
+    _user=require_role('Operator'),
+):
+    conn = get_db_connection()
+    try:
+        _load_asset_for_access_profile(conn, asset_id, _user, 'update')
+        profile_id = f'ssh-profile-{uuid.uuid4().hex}'
+        now = _utc_now()
+        conn.execute(
+            '''INSERT INTO asset_ssh_access_profiles
+                   (id, asset_id, profile_name, target_host, enabled, port, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+            (profile_id, asset_id, body.profile_name, body.target_host, body.enabled, body.port, now, now),
+        )
+        conn.commit()
+        row = conn.execute(
+            '''SELECT id, asset_id, profile_name, target_host, enabled, port, created_at, updated_at
+                 FROM asset_ssh_access_profiles WHERE id = ? AND asset_id = ?''',
+            (profile_id, asset_id),
+        ).fetchone()
+        return _public_ssh_access_profile(row)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@router.put('/assets/{asset_id}/ssh-profiles/{profile_id}')
+def update_asset_ssh_profile(
+    asset_id: str,
+    profile_id: str,
+    body: SSHAccessProfileInput,
+    _user=require_role('Operator'),
+):
+    conn = get_db_connection()
+    try:
+        _load_asset_for_access_profile(conn, asset_id, _user, 'update')
+        updated = conn.execute(
+            '''UPDATE asset_ssh_access_profiles
+                  SET profile_name = ?, target_host = ?, enabled = ?, port = ?, updated_at = ?
+                WHERE id = ? AND asset_id = ?''',
+            (body.profile_name, body.target_host, body.enabled, body.port, _utc_now(), profile_id, asset_id),
+        )
+        if getattr(updated, 'rowcount', 0) != 1:
+            raise HTTPException(status_code=404, detail='SSH profile not found')
+        conn.commit()
+        row = conn.execute(
+            '''SELECT id, asset_id, profile_name, target_host, enabled, port, created_at, updated_at
+                 FROM asset_ssh_access_profiles WHERE id = ? AND asset_id = ?''',
+            (profile_id, asset_id),
+        ).fetchone()
+        return _public_ssh_access_profile(row)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@router.delete('/assets/{asset_id}/ssh-profiles/{profile_id}')
+def delete_asset_ssh_profile(
+    asset_id: str,
+    profile_id: str,
+    _user=require_role('Administrator'),
+):
+    conn = get_db_connection()
+    try:
+        _load_asset_for_access_profile(conn, asset_id, _user, 'update')
+        deleted = conn.execute(
+            'DELETE FROM asset_ssh_access_profiles WHERE id = ? AND asset_id = ?',
+            (profile_id, asset_id),
+        )
+        if getattr(deleted, 'rowcount', 0) != 1:
+            raise HTTPException(status_code=404, detail='SSH profile not found')
+        conn.commit()
+        return {'ok': True}
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

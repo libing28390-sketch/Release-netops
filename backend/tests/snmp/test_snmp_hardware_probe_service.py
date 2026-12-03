@@ -23,6 +23,102 @@ def _accept_fixture_rule(monkeypatch):
     monkeypatch.setattr(probe, "_pinned_hardware_definition_matches", lambda _rule: True)
 
 
+def test_huawei_fan_percent_is_oid_scoped_polled_and_exported(monkeypatch):
+    _accept_fixture_rule(monkeypatch)
+    monkeypatch.setattr(probe, "get_db_connection", lambda: None)
+    fan_oid = "1.3.6.1.4.1.2011.5.25.31.1.1.10.1.5"
+    reading = {"value": "45"}
+    persisted = []
+    requested = []
+
+    async def read_many(_ip, _community, oids, _port, _version, *, walk_func=None):
+        return {
+            oid: probe.WalkResult(
+                [("1.2", reading["value"])] if oid == fan_oid else [],
+                complete=True,
+            )
+            for oid in oids
+        }
+
+    async def get_many(_ip, _community, oids, _port, _version):
+        requested.append(list(oids))
+        return {oid: reading["value"] for oid in oids}
+
+    monkeypatch.setattr(probe, "_walk_many", read_many)
+    monkeypatch.setattr(probe, "_persist_hardware_sensor_samples", lambda samples: persisted.extend(samples))
+    monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", get_many)
+    definition = {
+        "source_module": "sensors",
+        "source_class": "percent",
+        "component_class": "percent",
+        "measurement_type": "percent",
+        "table_oid": fan_oid,
+        "value_oid": fan_oid,
+        "numeric_oid_prefix": fan_oid,
+        "num_oid": f"{fan_oid}.{{{{ $index }}}}",
+        "index": "{{ $index }}",
+        "descr": "Fan {{ $index }} Speed",
+        "raw": {"num_oid": f"{fan_oid}.{{{{ $index }}}}"},
+    }
+    rule = {
+        "id": "huawei-fan-percent-test", "os_key": "vrp", "vendor": "Huawei",
+        "hardware_definitions": {
+            "processors": [], "mempools": [], "sensors": [definition],
+        },
+    }
+
+    discovered = asyncio.run(probe.probe_librenms_hardware(
+        "192.0.2.70", "test-only-community", 161, rule=rule,
+        identity={"vendor": "Huawei"},
+    ))
+    sensor = discovered["sensors"][0]
+    assert (sensor["component_class"], sensor["measurement_type"], sensor["unit"]) == (
+        "percent", "fan_speed_percent", "percent",
+    )
+    assert sensor["value"] == 45
+
+    poll_result = asyncio.run(probe.poll_hardware_inventory(
+        "192.0.2.70", "test-only-community", 161, "2c",
+        [{**sensor, "device_id": "huawei-fan-percent-device", "lifecycle_status": "active", "enabled": True}],
+    ))
+    assert poll_result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert requested == [[f"{fan_oid}.1.2"]]
+    assert persisted[-1]["value"] == 45
+    metrics = inventory.render_hardware_metrics(
+        [{
+            **sensor, "device_id": "huawei-fan-percent-device", "asset_id": "asset-fan-percent",
+            "last_value": persisted[-1]["value"], "last_raw_value": persisted[-1]["raw_value"],
+            "last_quality": persisted[-1]["quality"],
+        }],
+        {"tenant_id": "tenant-fan-percent", "device_id": "huawei-fan-percent-device", "asset_id": "asset-fan-percent"},
+    )
+    assert any(
+        line.startswith("nexora_hw_fan_speed_percent{") and line.endswith(" 45")
+        for line in metrics.splitlines()
+    )
+
+    reading["value"] = "101"
+    invalid_discovery = asyncio.run(probe.probe_librenms_hardware(
+        "192.0.2.70", "test-only-community", 161, rule=rule,
+        identity={"vendor": "Huawei"},
+    ))["sensors"][0]
+    assert invalid_discovery["quality"] == "invalid"
+    assert invalid_discovery["value"] is None
+    invalid_poll = asyncio.run(probe.poll_hardware_inventory(
+        "192.0.2.70", "test-only-community", 161, "2c",
+        [{**sensor, "device_id": "huawei-fan-percent-device", "lifecycle_status": "active", "enabled": True}],
+    ))
+    assert invalid_poll == {"good": 0, "missing": 0, "invalid": 1, "unsupported_mapping": 0}
+    assert persisted[-1]["value"] is None
+    assert persisted[-1]["quality"] == "invalid"
+
+    unrelated_percent = {
+        "source_module": "sensors", "source_class": "percent",
+        "component_class": "percent", "numeric_oid_prefix": "1.3.6.1.4.1.55555.1",
+    }
+    assert probe._measurement_for_entry(unrelated_percent) == ("percent", "sensor_value", "")
+
+
 def test_unverified_librenms_rule_fails_before_device_reads(monkeypatch):
     walked = []
     monkeypatch.setattr(probe, "get_db_connection", lambda: (_ for _ in ()).throw(AssertionError("database must not be opened")))
@@ -127,7 +223,20 @@ def test_definition_oid_prefers_explicit_value_and_fails_closed(monkeypatch):
 
     assert probe._resolve_definition_oid(
         None,
-        {"value_oid": "UNKNOWN-MIB::missing", "num_oid": "1.3.6.1.4.1.55555.1", "table_oid": "1.3.6.1.4.1.55555.2"},
+        {
+            "value_oid": "UNKNOWN-MIB::missing",
+            "num_oid": ".1.3.6.1.4.1.55555.1.{{ $index }}",
+            "table_oid": "1.3.6.1.4.1.55555.2",
+        },
+        vendor="Example",
+    ) == "1.3.6.1.4.1.55555.1"
+    # Never fall back to table_oid when value_oid symbolic lookup fails and num_oid is absent/non-numeric.
+    assert probe._resolve_definition_oid(
+        None,
+        {
+            "value_oid": "UNKNOWN-MIB::missing",
+            "table_oid": "1.3.6.1.4.1.55555.2",
+        },
         vendor="Example",
     ) == ""
     assert probe._resolve_definition_oid(
@@ -455,6 +564,14 @@ def test_vrp_fixture_executes_external_and_self_oid_skip_conditions(monkeypatch)
     assert poll_result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
     assert samples == [("device-vrp", "cpu-1", None, "34", "missing")]
 
+    rows[status_oid] = [("1", "2"), ("2", "2")]
+    filtered = asyncio.run(probe.probe_librenms_hardware(
+        "192.0.2.10", "test-only-community", 161, rule=rule,
+        identity={"vendor": "Huawei"}, walk_func=walk,
+    ))
+    processor = next(item for item in filtered["category_results"] if item["component_class"] == "processor")
+    assert (processor["status"], processor["reason_code"]) == ("not_found", "instances_filtered")
+
 
 def test_librenms_vrp_os_adapter_uses_memory_alternates_and_zero_usage(monkeypatch):
     _accept_fixture_rule(monkeypatch)
@@ -539,6 +656,36 @@ def test_librenms_vrp_os_adapter_uses_memory_alternates_and_zero_usage(monkeypat
     category = next(item for item in result["category_results"] if item["component_class"] == "memory_pool")
     assert category["status"] == "success"
     assert category["coverage_complete"] is True
+
+
+def test_vrp_cpu_fallback_uses_board_description_and_memory_size(monkeypatch):
+    _accept_fixture_rule(monkeypatch)
+    monkeypatch.setattr(probe, "get_db_connection", lambda: None)
+    oids = {
+        "hwEntityCpuUsage": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.5",
+        "hwEntityMemSize": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.9",
+        "hwEntityBomEnDesc": "1.3.6.1.4.1.2011.5.25.31.1.1.2.1.2",
+        "hwEntityMemUsage": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7",
+        "hwEntityMemSizeMega": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.19",
+        "entPhysicalName": probe._ENTITY_NAME_OID,
+    }
+    monkeypatch.setattr(probe, "_resolve_pinned_librenms_mib_symbol",
+                        lambda _conn, _path, symbol, **_kwargs: oids[symbol])
+    cpu_oid = oids["hwEntityCpuUsage"]
+    walk = _walk_from({
+        cpu_oid: [("1", "0"), ("2", "41"), ("3", "50"), ("4", "101")],
+        oids["hwEntityMemSize"]: [("1", "4096"), ("2", "0"), ("3", "4096"), ("4", "4096")],
+        oids["hwEntityBomEnDesc"]: [("1", "Main board"), ("2", "Empty board"), ("4", "Other board")],
+    })
+    result = asyncio.run(probe.probe_librenms_os_hardware(
+        "192.0.2.80", "test-only-community", 161, rule={"os_key": "vrp"},
+        identity={"vendor": "Huawei"}, walk_func=walk, vrp_cpu_fallback=True,
+    ))
+    cpu, = [sensor for sensor in result["sensors"] if sensor["component_class"] == "processor"]
+    assert (cpu["index"], cpu["value"], cpu["sensor_name"]) == ([1], 0.0, "Main board")
+    assert cpu["metadata"]["poll_plan"] == {"kind": "direct", "oid": cpu_oid, "index": "1"}
+    row = next(item for item in result["category_results"] if item["component_class"] == "processor")
+    assert (row["status"], row["reason_code"]) == ("success", "librenms_vrp_cpu")
 
 
 def test_librenms_vrp_partial_memory_walk_keeps_observations_but_blocks_complete_coverage(monkeypatch):

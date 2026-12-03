@@ -11,8 +11,9 @@ import secrets
 import hmac
 import re
 import tempfile
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,24 @@ _TELEMETRY_COLLECTOR_ID = "telemetry-collector-local"
 _METRIC_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,159}$")
 _MAX_MAPPINGS = 256
 logger = logging.getLogger("services.telemetry_config")
+_SEEDED_LOCK = threading.Lock()
+_SEEDED_TENANTS: set[tuple[str, str]] = set()
+
+
+def reset_official_seed_cache() -> None:
+    """Clear the in-process official template seed cache (primarily for tests)."""
+    with _SEEDED_LOCK:
+        _SEEDED_TENANTS.clear()
+
+
+def _db_seed_identity(conn) -> str:
+    try:
+        row = conn.execute("SELECT current_database(), current_schema()").fetchone()
+        if row:
+            return f"{row[0]}:{row[1]}"
+    except Exception:
+        pass
+    return os.environ.get("DATABASE_URL", "default")
 
 
 def _queue_bytes_limit() -> int:
@@ -265,7 +284,7 @@ def _collector_endpoint() -> dict[str, Any]:
     raw_port = os.environ.get("TELEMETRY_GRPC_BIND_PORT", "").strip()
     raw_bind_ip = os.environ.get("TELEMETRY_GRPC_BIND_IP", "0.0.0.0").strip() or "0.0.0.0"
     if not raw_address:
-        raw_address = os.environ.get("TELEMETRY_DEFAULT_TARGET_ADDRESS", "192.168.56.1").strip() or "192.168.56.1"
+        raw_address = os.environ.get("TELEMETRY_DEFAULT_TARGET_ADDRESS", "").strip()
     if not raw_port:
         raw_port = "10051"
     valid_address = False
@@ -338,14 +357,89 @@ def validate_collector_endpoint(collector_id: str, user: dict[str, Any]) -> dict
         conn.close()
 
 
+def _parse_prometheus_int_metric(metrics_text: str, pattern: str) -> int | None:
+    match = re.search(pattern, metrics_text, flags=re.MULTILINE)
+    if not match:
+        return None
+    try:
+        return int(float(match.group(1)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _probe_receiver_runtime_health() -> dict[str, Any]:
+    """Probe local Telemetry gRPC receiver /health and /metrics endpoints (1.5s fail-safe)."""
+    import urllib.request
+
+    checked_at = _now()
+    base_url = (
+        os.environ.get("TELEMETRY_HEALTH_URL", "http://127.0.0.1:10052").strip().rstrip("/")
+        or "http://127.0.0.1:10052"
+    )
+    snapshot: dict[str, Any] = {
+        "listener_online": False,
+        "checked_at": checked_at,
+        "accepted_messages": None,
+        "rejected_messages": None,
+        "forwarded_samples": None,
+        "uptime_seconds": None,
+    }
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"{base_url}/health", timeout=1.5) as resp:
+            if not (200 <= int(getattr(resp, "status", 200)) < 300):
+                return snapshot
+        snapshot["listener_online"] = True
+    except Exception:
+        return snapshot
+
+    try:
+        with opener.open(f"{base_url}/metrics", timeout=1.5) as resp:
+            if 200 <= int(getattr(resp, "status", 200)) < 300:
+                body = resp.read().decode("utf-8", errors="replace")
+                snapshot["accepted_messages"] = _parse_prometheus_int_metric(
+                    body,
+                    r'^nexora_telemetry_receiver_messages_total\{status="accepted"\}\s+([0-9eE.+_-]+)$',
+                )
+                snapshot["rejected_messages"] = _parse_prometheus_int_metric(
+                    body,
+                    r'^nexora_telemetry_receiver_messages_total\{status="rejected"\}\s+([0-9eE.+_-]+)$',
+                )
+                snapshot["forwarded_samples"] = _parse_prometheus_int_metric(
+                    body,
+                    r'^nexora_telemetry_receiver_samples_total\s+([0-9eE.+_-]+)$',
+                )
+                snapshot["uptime_seconds"] = _parse_prometheus_int_metric(
+                    body,
+                    r'^nexora_telemetry_receiver_uptime_seconds\s+([0-9eE.+_-]+)$',
+                )
+    except Exception:
+        logger.debug("Telemetry receiver /metrics probe failed while /health was online", exc_info=True)
+    return snapshot
+
+
 def list_telemetry_collectors(user: dict[str, Any]) -> dict[str, Any]:  # noqa: ARG001
     _require_postgres()
     conn = get_db_connection()
     try:
         rows = conn.execute("SELECT * FROM telemetry_collectors ORDER BY name, id").fetchall()
+        local_health: dict[str, Any] | None = None
         items = []
         for row in rows:
             item = _dict(row)
+            if str(item.get("collector_type") or "").upper() == "LOCAL":
+                if local_health is None:
+                    local_health = _probe_receiver_runtime_health()
+                runtime_health = dict(local_health)
+            else:
+                runtime_health = {
+                    "listener_online": False,
+                    "checked_at": _now(),
+                    "accepted_messages": None,
+                    "rejected_messages": None,
+                    "forwarded_samples": None,
+                    "uptime_seconds": None,
+                }
             items.append({
                 "id": item.get("id"),
                 "name": item.get("name"),
@@ -357,6 +451,7 @@ def list_telemetry_collectors(user: dict[str, Any]) -> dict[str, Any]:  # noqa: 
                 "samples_per_second_limit": float(item.get("samples_per_second_limit") or SAMPLES_PER_SECOND_LIMIT),
                 "message_bytes_limit": int(item.get("message_bytes_limit") or MESSAGE_BYTES_LIMIT),
                 "queue_bytes_limit": _queue_bytes_limit(),
+                "runtime_health": runtime_health,
                 **_collector_endpoint(),
             })
         return {"items": items}
@@ -381,13 +476,24 @@ def _h3c_release_pending(profile: dict[str, Any], version: str) -> bool:
 
 
 def _version_scope_matches(scope: str, version: str) -> bool:
-    """Match documented x wildcards, including H3C versions like R6717Pxx-6W101 and Comware 7.1.x."""
+    """Match documented x wildcards across Huawei VRP/V600, H3C Comware, and Cisco MDT platforms."""
     scope = scope.strip().casefold()
     v_clean = version.strip().casefold()
     if scope in {"7.1.x", "comware v7", "cmw710", "vrp", "vrp8"}:
         if scope in {"7.1.x", "comware v7", "cmw710"}:
             return bool(re.search(r"(?:\b7\.1\b|\bcmw710\b|\br6\d{3}\b)", v_clean, re.IGNORECASE))
         return bool(re.search(r"\bv[2368]00r\d{3}", v_clean, re.IGNORECASE))
+    if scope == "v600":
+        return bool(re.search(r"\bv600r\d{3}", v_clean, re.IGNORECASE))
+    if scope in {"ios-xe", "iosxe"}:
+        return bool(re.search(r"(?:\bios[\s_-]?xe\b|\b16\.12\b|\b17\.\d+)", v_clean, re.IGNORECASE))
+    if scope in {"nx-os", "nxos"}:
+        return bool(re.search(r"(?:\bnx[\s_-]?os\b|\b9\.3\b|\b10\.\d+)", v_clean, re.IGNORECASE))
+    if scope in {"ios-xr", "iosxr"}:
+        return bool(re.search(r"(?:\bios[\s_-]?xr\b|\b6\.[5-9]\b|\b7\.\d+\b|\b24\.\d+)", v_clean, re.IGNORECASE))
+    if re.fullmatch(r"\d+\.x", scope):
+        major = scope.split(".", 1)[0]
+        return bool(re.search(rf"\b{re.escape(major)}\.\d+", v_clean, re.IGNORECASE))
     if re.match(r"r[\dx]{4}", scope):
         version = re.sub(r"\brelease\s+(?=\d)", "r", version, flags=re.IGNORECASE)
         if scope == "r6717pxx-6w101":
@@ -556,9 +662,142 @@ def _validate_template_mappings(mappings: list[Any]) -> list[dict[str, Any]]:
 def _official_huawei_mappings(profile_key: str = "") -> list[dict[str, Any]]:
     evidence = [
         "https://info.support.huawei.com/info-finder/encyclopedia/zh/Telemetry.html",
-        "Huawei CloudEngine gRPC Dial-out JSON 官方 YANG 传感器路径规范",
+        "Huawei CloudEngine gRPC Dial-out JSON/GPB 官方 YANG 传感器路径规范",
     ]
     pkey = str(profile_key or "").casefold()
+    if "v600" in pkey:
+        v600_evidence = [
+            "https://info.support.huawei.com/info-finder/encyclopedia/zh/Telemetry.html",
+            "https://support.huawei.com/enterprise/zh/doc/EDOC1100332908",
+            "Huawei V600 CloudEngine S5700/S6700 YANG 2.0 短横线传感器路径规范",
+        ]
+        return [
+            {
+                "metric_key": "huawei_cpu_system_usage",
+                "source_path": "huawei-cpu-memory:cpu-memory/board-cpu-infos/board-cpu-info",
+                "source_field": "board-cpu-infos.board-cpu-info[*].system-cpu-usage",
+                "value_type": "gauge",
+                "unit": "percent",
+                "primary_key_mapping": {"cpu_position": "position|slot-id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_memory_os_usage",
+                "source_path": "huawei-cpu-memory:cpu-memory/board-memory-infos/board-memory-info",
+                "source_field": "board-memory-infos.board-memory-info[*].os-memory-usage",
+                "value_type": "gauge",
+                "unit": "percent",
+                "primary_key_mapping": {"memory_position": "position|slot-id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_interface_rx_bytes",
+                "source_path": "huawei-ifm:ifm/interfaces/interface/common-statistics",
+                "source_field": "interfaces.interface[*].common-statistics.receive-byte|interfaces.interface[*].common-statistics.in-octets",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "bytes",
+                "primary_key_mapping": {"interface_name": "name|if-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_interface_tx_bytes",
+                "source_path": "huawei-ifm:ifm/interfaces/interface/common-statistics",
+                "source_field": "interfaces.interface[*].common-statistics.send-byte|interfaces.interface[*].common-statistics.out-octets",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "bytes",
+                "primary_key_mapping": {"interface_name": "name|if-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_interface_rx_errors",
+                "source_path": "huawei-ifm:ifm/interfaces/interface/mib-statistics",
+                "source_field": "interfaces.interface[*].mib-statistics.receive-error-packet|interfaces.interface[*].common-statistics.receive-error-packet",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "packets",
+                "primary_key_mapping": {"interface_name": "name|if-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_interface_tx_drops",
+                "source_path": "huawei-ifm:ifm/interfaces/interface/mib-statistics",
+                "source_field": "interfaces.interface[*].mib-statistics.send-drop-packet|interfaces.interface[*].common-statistics.send-drop-packet",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "packets",
+                "primary_key_mapping": {"interface_name": "name|if-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_interface_speed_bps",
+                "source_path": "huawei-ifm:ifm/interfaces/interface",
+                "source_field": "interfaces.interface[*].bandwidth|interfaces.interface[*].speed|interfaces.interface[*].if-speed",
+                "value_type": "gauge",
+                "unit": "bits_per_second",
+                "primary_key_mapping": {"interface_name": "name|if-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_optical_rx_power_dbm",
+                "source_path": "huawei-devm:devm/ports/port/optical-info",
+                "source_field": "ports.port[*].optical-info.rx-power",
+                "value_type": "gauge",
+                "unit": "dbm",
+                "primary_key_mapping": {"port_position": "position"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_optical_tx_power_dbm",
+                "source_path": "huawei-devm:devm/ports/port/optical-info",
+                "source_field": "ports.port[*].optical-info.tx-power",
+                "value_type": "gauge",
+                "unit": "dbm",
+                "primary_key_mapping": {"port_position": "position"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_board_temperature_celsius",
+                "source_path": "huawei-devm:devm/temperature-infos/temperature-info",
+                "source_field": "temperature-infos.temperature-info[*].current-temperature",
+                "value_type": "gauge",
+                "unit": "celsius",
+                "primary_key_mapping": {"sensor_position": "position"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+            {
+                "metric_key": "huawei_fan_speed_rpm",
+                "source_path": "huawei-devm:devm/fans/fan",
+                "source_field": "fans.fan[*].speed",
+                "value_type": "gauge",
+                "unit": "rpm",
+                "primary_key_mapping": {"fan_position": "position"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": v600_evidence,
+            },
+        ]
     mappings: list[dict[str, Any]] = [
         {
             "metric_key": "huawei_cpu_system_usage",
@@ -926,12 +1165,291 @@ def _official_h3c_mappings(profile_key: str = "") -> list[dict[str, Any]]:
     return mappings
 
 
+def _official_cisco_mappings(profile_key: str = "") -> list[dict[str, Any]]:
+    pkey = str(profile_key or "").casefold()
+    if "nxos" in pkey:
+        evidence = [
+            "https://www.cisco.com/c/en/us/td/docs/dcn/nx-os/nexus9000/104x/programmability/cisco-nexus-9000-series-nx-os-programmability-guide-104x/m-telemetry.html",
+            "Cisco NX-OS Model-Driven Telemetry (MDT) gRPC Dial-out kvGPB/JSON 官方路径规范",
+        ]
+        return [
+            {
+                "metric_key": "cisco_cpu_usage_percent",
+                "source_path": "sys/procsys",
+                "source_field": "rows[*].content.cpuPct|rows[*].content.sysload.cpuPct|rows[*].content.userPct|data_json[*].content.cpuPct",
+                "value_type": "gauge",
+                "unit": "percent",
+                "primary_key_mapping": {"cpu_scope": "keys.dn|keys.id|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_memory_usage_percent",
+                "source_path": "sys/procsys",
+                "source_field": "rows[*].content.memUsedPct|rows[*].content.sysmem.usedPct|rows[*].content.used-percent|data_json[*].content.memUsedPct",
+                "value_type": "gauge",
+                "unit": "percent",
+                "primary_key_mapping": {"memory_scope": "keys.dn|keys.id|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_in_octets",
+                "source_path": "sys/intf",
+                "source_field": "rows[*].content.in-octets|rows[*].content.rxb|rows[*].content.rxBytes|rows[*].content.dbgIfIn.octets|data_json[*].content.in-octets",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "bytes",
+                "primary_key_mapping": {"interface_name": "keys.id|keys.name|keys.dn|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_out_octets",
+                "source_path": "sys/intf",
+                "source_field": "rows[*].content.out-octets|rows[*].content.txb|rows[*].content.txBytes|rows[*].content.dbgIfOut.octets|data_json[*].content.out-octets",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "bytes",
+                "primary_key_mapping": {"interface_name": "keys.id|keys.name|keys.dn|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_in_errors",
+                "source_path": "sys/intf",
+                "source_field": "rows[*].content.in-errors|rows[*].content.rxErrors|rows[*].content.dbgIfIn.errors|data_json[*].content.in-errors",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "packets",
+                "primary_key_mapping": {"interface_name": "keys.id|keys.name|keys.dn|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_out_discards",
+                "source_path": "sys/intf",
+                "source_field": "rows[*].content.out-discards|rows[*].content.txDiscards|rows[*].content.dbgIfOut.discards|data_json[*].content.out-discards",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "packets",
+                "primary_key_mapping": {"interface_name": "keys.id|keys.name|keys.dn|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_board_temperature_celsius",
+                "source_path": "sys/ch",
+                "source_field": "rows[*].content.currTemp|rows[*].content.temp|rows[*].content.current-reading|data_json[*].content.currTemp",
+                "value_type": "gauge",
+                "unit": "celsius",
+                "primary_key_mapping": {"sensor_name": "keys.id|keys.dn|keys.name|content.id"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+        ]
+
+    if "iosxr" in pkey:
+        evidence = [
+            "https://www.cisco.com/c/en/us/td/docs/iosxr/asr9000/telemetry/b-telemetry-cg-asr9000-79x.html",
+            "Cisco IOS-XR Model-Driven Telemetry (MDT) gRPC Dial-out kvGPB/JSON 官方路径规范",
+        ]
+        return [
+            {
+                "metric_key": "cisco_cpu_usage_percent",
+                "source_path": "Cisco-IOS-XR-wdsysmon-fd-oper:system-monitoring/cpu-utilization",
+                "source_field": "rows[*].content.total-cpu-one-minute|rows[*].content.total-cpu-five-minute|rows[*].content.total-cpu-fifteen-minute|data_json[*].content.total-cpu-one-minute",
+                "value_type": "gauge",
+                "unit": "percent",
+                "primary_key_mapping": {"node_name": "keys.node-name|content.node-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_memory_usage_percent",
+                "source_path": "Cisco-IOS-XR-nto-misc-oper:memory-summary/nodes/node/summary",
+                "source_field": "rows[*].content.used-percent|rows[*].content.memory-used-percent|data_json[*].content.used-percent",
+                "value_type": "gauge",
+                "unit": "percent",
+                "primary_key_mapping": {"node_name": "keys.node-name|content.node-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_in_octets",
+                "source_path": "Cisco-IOS-XR-infra-statsd-oper:infra-statistics/interfaces/interface/latest/generic-counters",
+                "source_field": "rows[*].content.bytes-received|rows[*].content.in-octets|data_json[*].content.bytes-received",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "bytes",
+                "primary_key_mapping": {"interface_name": "keys.interface-name|keys.name|content.interface-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_out_octets",
+                "source_path": "Cisco-IOS-XR-infra-statsd-oper:infra-statistics/interfaces/interface/latest/generic-counters",
+                "source_field": "rows[*].content.bytes-sent|rows[*].content.out-octets|data_json[*].content.bytes-sent",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "bytes",
+                "primary_key_mapping": {"interface_name": "keys.interface-name|keys.name|content.interface-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_in_errors",
+                "source_path": "Cisco-IOS-XR-infra-statsd-oper:infra-statistics/interfaces/interface/latest/generic-counters",
+                "source_field": "rows[*].content.input-errors|rows[*].content.in-errors|data_json[*].content.input-errors",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "packets",
+                "primary_key_mapping": {"interface_name": "keys.interface-name|keys.name|content.interface-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_interface_out_discards",
+                "source_path": "Cisco-IOS-XR-infra-statsd-oper:infra-statistics/interfaces/interface/latest/generic-counters",
+                "source_field": "rows[*].content.output-drops|rows[*].content.out-discards|data_json[*].content.output-drops",
+                "value_type": "counter",
+                "counter_bits": 64,
+                "unit": "packets",
+                "primary_key_mapping": {"interface_name": "keys.interface-name|keys.name|content.interface-name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+            {
+                "metric_key": "cisco_board_temperature_celsius",
+                "source_path": "Cisco-IOS-XR-envmon-oper:environmental-monitoring/racks/rack/slots/slot/modules/module/sensor-types/sensor-type/sensor-names/sensor-name",
+                "source_field": "rows[*].content.value-brief|rows[*].content.value-detailed.value|rows[*].content.current-reading|data_json[*].content.value-brief",
+                "value_type": "gauge",
+                "unit": "celsius",
+                "primary_key_mapping": {"sensor_name": "keys.name|keys.sensor-name|content.name"},
+                "source_timestamp_semantics": "sample",
+                "support_status": "DOCUMENTED",
+                "evidence": evidence,
+            },
+        ]
+
+    # Default: Cisco IOS-XE (Catalyst 9K / ASR1K / ISR4K / Catalyst 8000)
+    evidence = [
+        "https://www.cisco.com/c/en/us/td/docs/ios-xml/ios/prog/configuration/179/b_179_programmability_cg/m_179_model_driven_telemetry.html",
+        "Cisco IOS-XE Model-Driven Telemetry (MDT) gRPC Dial-out kvGPB/JSON 官方 YANG 路径规范",
+    ]
+    return [
+        {
+            "metric_key": "cisco_cpu_usage_percent",
+            "source_path": "Cisco-IOS-XE-process-cpu-oper:cpu-usage/cpu-utilization",
+            "source_field": "rows[*].content.five-seconds|rows[*].content.one-minute|rows[*].content.cpu-utilization.five-seconds|data_json[*].content.five-seconds",
+            "value_type": "gauge",
+            "unit": "percent",
+            "primary_key_mapping": {"cpu_scope": "keys.cpu|keys.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+        {
+            "metric_key": "cisco_memory_usage_percent",
+            "source_path": "Cisco-IOS-XE-memory-oper:memory-statistics/memory-statistic",
+            "source_field": "rows[*].content.used-percent|rows[*].content.used-memory-percent|data_json[*].content.used-percent",
+            "value_type": "gauge",
+            "unit": "percent",
+            "primary_key_mapping": {"memory_pool": "keys.name|content.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+        {
+            "metric_key": "cisco_interface_in_octets",
+            "source_path": "Cisco-IOS-XE-interfaces-oper:interfaces/interface/statistics",
+            "source_field": "rows[*].content.in-octets|rows[*].content.statistics.in-octets|data_json[*].content.in-octets",
+            "value_type": "counter",
+            "counter_bits": 64,
+            "unit": "bytes",
+            "primary_key_mapping": {"interface_name": "keys.name|content.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+        {
+            "metric_key": "cisco_interface_out_octets",
+            "source_path": "Cisco-IOS-XE-interfaces-oper:interfaces/interface/statistics",
+            "source_field": "rows[*].content.out-octets|rows[*].content.statistics.out-octets|data_json[*].content.out-octets",
+            "value_type": "counter",
+            "counter_bits": 64,
+            "unit": "bytes",
+            "primary_key_mapping": {"interface_name": "keys.name|content.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+        {
+            "metric_key": "cisco_interface_in_errors",
+            "source_path": "Cisco-IOS-XE-interfaces-oper:interfaces/interface/statistics",
+            "source_field": "rows[*].content.in-errors|rows[*].content.statistics.in-errors|data_json[*].content.in-errors",
+            "value_type": "counter",
+            "counter_bits": 64,
+            "unit": "packets",
+            "primary_key_mapping": {"interface_name": "keys.name|content.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+        {
+            "metric_key": "cisco_interface_out_discards",
+            "source_path": "Cisco-IOS-XE-interfaces-oper:interfaces/interface/statistics",
+            "source_field": "rows[*].content.out-discards|rows[*].content.statistics.out-discards|data_json[*].content.out-discards",
+            "value_type": "counter",
+            "counter_bits": 64,
+            "unit": "packets",
+            "primary_key_mapping": {"interface_name": "keys.name|content.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+        {
+            "metric_key": "cisco_board_temperature_celsius",
+            "source_path": "Cisco-IOS-XE-environment-oper:environment-sensors/environment-sensor",
+            "source_field": "rows[*].content.current-reading|data_json[*].content.current-reading",
+            "value_type": "gauge",
+            "unit": "celsius",
+            "primary_key_mapping": {"sensor_name": "keys.name|content.name"},
+            "source_timestamp_semantics": "sample",
+            "support_status": "DOCUMENTED",
+            "evidence": evidence,
+        },
+    ]
+
+
 def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID) -> None:
-    """Ensure comprehensive vendor/model scopes and official PUBLISHED starter templates exist."""
+    """Ensure comprehensive vendor/model scopes and official PUBLISHED starter templates exist.
+
+    Guarded once per (database, tenant) in-process so GET /profiles and GET /templates
+    do not run write transactions on every HTTP read.
+    """
     tenant = str(tenant_id or DEFAULT_TENANT_ID)
+    cache_key = (_db_seed_identity(conn), tenant)
+    with _SEEDED_LOCK:
+        if cache_key in _SEEDED_TENANTS:
+            return
+
     now = _now()
 
-    # 1. Seed & enrich comprehensive Huawei and H3C model/version scopes.
+    # 1. Seed & enrich comprehensive Huawei, H3C, and Cisco model/version scopes.
     profile_catalog = (
         (
             "70000000-0000-4000-8000-000000000001",
@@ -963,9 +1481,9 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
             "huawei",
             "switch",
             "CloudEngine S3700, S5700, S5720, S5730, S5731, S5731-H, S5731-S, S5732, S5732-H, S5735, S5735-L, S5735-S, S5735-L-V2, S5735-S-V2, S5736, S5736-S, S5755, S5755-H, S6700, S6720, S6720-EI, S6730, S6730-S, S6730-H, S6730-H-V2, S6750, S6750-H, S6750-S, S7700, S7703, S7706, S7712, S8700, S8700-4, S8700-6, S8700-10, S9700, S12700, S12700E, S12700E-4, S12700E-8, S12700E-12, S16700, S16700-4, S16700-8, NetEngine AR600, AR6100, AR6200, AR6300, AR6700, NE40E, NE8000, USG6000, USG6000E, USG6500E, USG6600E, USG6700E, AirEngine 9700, AC6508, AC6805",
-            "VRP, VRP8, V200R019, V200R020, V200R021, V200R022, V200R023, V300R022, V300R023, V300R024, V600R021, V600R022, V600R023, V600R024, V600R024C10, V800R021, V800R022",
+            "VRP, VRP8, V200R019, V200R020, V200R021, V200R022, V200R023, V300R022, V300R023, V300R024, V800R021, V800R022",
             "huawei_grpc_dialout_json",
-            "json",
+            "json+gpb",
             "device_configured",
             [
                 "https://e.huawei.com/en/documents/products/enterprise-network/16746037ed334a73ab8e8c5dc75b6c08",
@@ -982,7 +1500,7 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
             "h3c_grpc_dialout_json_v2",
             "json",
             "device_configured",
-            ["https://wwwsg.h3c.com/cn/d_202606/2861049_30005_0.htm"],
+            ["https://www.h3c.com/cn/d_202606/2861049_30005_0.htm"],
         ),
         (
             "70000000-0000-4000-8000-000000000005",
@@ -994,7 +1512,7 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
             "h3c_grpc_dialout_json_v3",
             "json+telemetry-header",
             "device_configured",
-            ["https://wwwsg.h3c.com/cn/d_202606/2861049_30005_0.htm"],
+            ["https://www.h3c.com/cn/d_202606/2861049_30005_0.htm"],
         ),
         (
             "70000000-0000-4000-8000-000000000006",
@@ -1004,7 +1522,7 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
             "CE5800, CE5855, CE5881, CE6800, CE6820, CE6850, CE6855, CE6857, CE6860, CE6863, CE6863E, CE6865, CE6866, CE6870, CE6881, CE6881E, CE6885, CE8800, CE8850, CE8851, CE8855, CE8860, CE8861, CE8868, CE9800, CE9860, CE9865, CE9866, CE12800, CE12804, CE12808, CE12812, CE12816, CE16800, CE16804, CE16808, CE16816, XH16800, XH16800-8, XH16800-16",
             "VRP, VRP8, V200R005C10, V200R019, V200R020, V200R021, V200R022, V200R023, V300R022, V300R023, V300R024",
             "huawei_grpc_dialout_json",
-            "json",
+            "json+gpb",
             "device_configured",
             [
                 "https://e.huawei.com/cn/products/switches/data-center-switches/ce6800",
@@ -1035,6 +1553,63 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
             "device_configured",
             ["https://www.h3c.com/cn/d_202504/2397915_30005_0.htm"],
         ),
+        (
+            "70000000-0000-4000-8000-000000000009",
+            "huawei_v600_campus_grpc_json",
+            "huawei",
+            "switch",
+            "CloudEngine S5700, S5731, S5731-H, S5731-S, S5732, S5732-H, S5735, S5735-L, S5735-S, S5735-L-V2, S5735-S-V2, S5736, S5736-S, S5755, S5755-H, S6700, S6730, S6730-S, S6730-H, S6730-H-V2, S6750, S6750-H, S6750-S, S7700, S8700, S8700-4, S8700-6, S8700-10, S12700E, S12700E-4, S12700E-8, S12700E-12, S16700, S16700-4, S16700-8",
+            "V600, V600R021, V600R022, V600R023, V600R024, V600R024C10",
+            "huawei_grpc_dialout_json",
+            "json+gpb",
+            "device_configured",
+            [
+                "https://info.support.huawei.com/info-finder/encyclopedia/zh/Telemetry.html",
+                "https://support.huawei.com/enterprise/zh/doc/EDOC1100332908",
+            ],
+        ),
+        (
+            "70000000-0000-4000-8000-000000000010",
+            "cisco_iosxe_mdt_grpc",
+            "cisco",
+            "switch",
+            "Catalyst 9200, C9200, C9200L, Catalyst 9300, C9300, C9300L, C9350, Catalyst 9400, C9400, Catalyst 9500, C9500, C9550, Catalyst 9600, C9600, C9610, C3850, C3650, ASR1000, ASR1001, ASR1002, ISR4000, ISR4300, ISR4321, ISR4331, ISR4351, ISR4431, ISR4451, C8200, C8300, C8500",
+            "IOS-XE, 16.12, 17.x, 17.3, 17.6, 17.9, 17.12, 17.15",
+            "cisco_mdt_grpc_dialout",
+            "kvgpb+json",
+            "device_configured",
+            [
+                "https://www.cisco.com/c/en/us/td/docs/ios-xml/ios/prog/configuration/179/b_179_programmability_cg/m_179_model_driven_telemetry.html",
+            ],
+        ),
+        (
+            "70000000-0000-4000-8000-000000000011",
+            "cisco_nxos_mdt_grpc",
+            "cisco",
+            "switch",
+            "Nexus 3000, N3K, N3K-C3172, N3K-C3232, Nexus 9000, Nexus 9200, Nexus 9300, Nexus 9500, N9K, N9K-C93180, N9K-C9364, N9K-C9336, N9K-C9504, N9K-C9508",
+            "NX-OS, 9.3, 10.x, 10.2, 10.3, 10.4",
+            "cisco_mdt_grpc_dialout",
+            "kvgpb+json",
+            "device_configured",
+            [
+                "https://www.cisco.com/c/en/us/td/docs/dcn/nx-os/nexus9000/104x/programmability/cisco-nexus-9000-series-nx-os-programmability-guide-104x/m-telemetry.html",
+            ],
+        ),
+        (
+            "70000000-0000-4000-8000-000000000012",
+            "cisco_iosxr_mdt_grpc",
+            "cisco",
+            "router",
+            "NCS500, NCS540, NCS560, NCS5000, NCS5500, NCS55A1, NCS55A2, ASR9000, ASR9001, ASR9006, ASR9010, ASR9900, Cisco 8000, 8100, 8200, 8800, XRv9000",
+            "IOS-XR, 6.5, 7.x, 7.3, 7.5, 7.7, 7.9, 7.11, 24.x",
+            "cisco_mdt_grpc_dialout",
+            "kvgpb+json",
+            "device_configured",
+            [
+                "https://www.cisco.com/c/en/us/td/docs/iosxr/asr9000/telemetry/b-telemetry-cg-asr9000-79x.html",
+            ],
+        ),
     )
 
     for pid, pkey, vendor, platform, m_scope, v_scope, adapter, enc, auth_mode, sources in profile_catalog:
@@ -1046,8 +1621,13 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
                    is_system, created_at, updated_at
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 5, ?, 'DOCUMENTED', TRUE, ?, ?)
                ON CONFLICT (id) DO UPDATE SET
+                   profile_key = EXCLUDED.profile_key,
                    model_scope = EXCLUDED.model_scope,
                    version_scope = EXCLUDED.version_scope,
+                   adapter_key = EXCLUDED.adapter_key,
+                   encoding = EXCLUDED.encoding,
+                   auth_mode = EXCLUDED.auth_mode,
+                   min_interval_seconds = EXCLUDED.min_interval_seconds,
                    official_sources = EXCLUDED.official_sources,
                    updated_at = EXCLUDED.updated_at""",
             (pid, pkey, vendor, platform, m_scope, v_scope, adapter, enc, auth_mode, json.dumps(sources, ensure_ascii=False), now, now),
@@ -1056,14 +1636,18 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
     profiles = [_dict(row) for row in conn.execute("SELECT * FROM telemetry_protocol_profiles").fetchall()]
     if not profiles:
         return
-    changed = False
     for profile in profiles:
         pid = str(profile.get("id") or "")
         pkey = str(profile.get("profile_key") or "")
         vendor = str(profile.get("vendor") or "").casefold()
-        if vendor not in {"huawei", "h3c"}:
+        if vendor == "huawei":
+            mappings = _official_huawei_mappings(pkey)
+        elif vendor == "h3c":
+            mappings = _official_h3c_mappings(pkey)
+        elif vendor == "cisco":
+            mappings = _official_cisco_mappings(pkey)
+        else:
             continue
-        mappings = _official_huawei_mappings(pkey) if vendor == "huawei" else _official_h3c_mappings(pkey)
         default_interval = max(10, int(profile.get("min_interval_seconds") or 10))
         template_key = f"{pkey}_official_standard"
         tid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"nexora:telemetry:{tenant}:{template_key}:1"))
@@ -1080,25 +1664,10 @@ def _ensure_official_starter_templates(conn, tenant_id: str = DEFAULT_TENANT_ID)
                    updated_at = EXCLUDED.updated_at""",
             (tid, tenant, pid, template_key, json.dumps(mappings, ensure_ascii=False), default_interval, now, now),
         )
-        changed = True
 
-    # Also upgrade the two initial starter drafts so they are immediately usable if selected.
-    conn.execute(
-        """UPDATE telemetry_subscription_templates
-              SET metric_mappings = ?, status = 'PUBLISHED', updated_at = ?
-            WHERE template_key = 'huawei_ce6800_v200r005c10_basic' AND status = 'DRAFT'""",
-        (json.dumps(_official_huawei_mappings(), ensure_ascii=False), now),
-    )
-    conn.execute(
-        """UPDATE telemetry_subscription_templates
-              SET status = 'PUBLISHED', updated_at = ?
-            WHERE template_key = 'h3c_s6850_v2_syslog_smoke' AND status = 'DRAFT'""",
-        (now,),
-    )
-    if changed:
-        conn.commit()
-    else:
-        conn.commit()
+    conn.commit()
+    with _SEEDED_LOCK:
+        _SEEDED_TENANTS.add(cache_key)
 
 
 def list_profiles() -> dict[str, Any]:
@@ -1647,28 +2216,118 @@ def _subscription_by_id(subscription_id: str, user: dict[str, Any]) -> dict[str,
     return result["items"][0]
 
 
-def list_subscriptions(user: dict[str, Any], page: int = 1, page_size: int = 20,
-                       subscription_id: str | None = None) -> dict[str, Any]:
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+_LATEST_JOB_STATE_SQL = (
+    "UPPER(COALESCE((SELECT j.state FROM telemetry_config_jobs j "
+    "WHERE j.subscription_id = s.id OR j.device_config_id = c.id "
+    "ORDER BY j.created_at DESC LIMIT 1), ''))"
+)
+_SUB_FAILED_PREDICATE = (
+    f"(UPPER(COALESCE(r.connection_state, '')) = 'ERROR' "
+    f"OR UPPER(COALESCE(r.data_state, '')) = 'INVALID' "
+    f"OR COALESCE(r.error_code, '') <> '' "
+    f"OR {_LATEST_JOB_STATE_SQL} = 'FAILED')"
+)
+_SUB_CONNECTED_PREDICATE = (
+    "(s.desired_enabled = TRUE AND UPPER(COALESCE(r.connection_state, 'DISABLED')) = 'CONNECTED')"
+)
+_SUB_DISABLED_PREDICATE = (
+    "(s.desired_enabled = FALSE OR UPPER(COALESCE(r.connection_state, 'DISABLED')) = 'DISABLED')"
+)
+_SUB_AWAITING_PREDICATE = (
+    "(s.desired_enabled = TRUE AND UPPER(COALESCE(r.connection_state, 'AWAITING_DEVICE')) IN ('AWAITING_DEVICE', 'CONNECTING'))"
+)
+
+
+def list_subscriptions(
+    user: dict[str, Any],
+    page: int = 1,
+    page_size: int = 20,
+    subscription_id: str | None = None,
+    q: str | None = None,
+    state: str | None = None,
+) -> dict[str, Any]:
     _require_postgres()
     page, page_size = _page_args(page, page_size)
     conn = get_db_connection()
     try:
         where, scope_params = _scope_where(conn, user, "view")
-        clauses = [where, "s.deleted_at IS NULL"]
-        values = list(scope_params)
+        base_clauses = [where, "s.deleted_at IS NULL"]
+        base_values = list(scope_params)
         tenant = tenant_scope_for_user(user)
         if tenant:
-            clauses.append("s.tenant_id = ?")
-            values.append(tenant)
+            base_clauses.append("s.tenant_id = ?")
+            base_values.append(tenant)
         if subscription_id:
-            clauses.append("s.id = ?")
-            values.append(subscription_id)
-        clause = " AND ".join(clauses)
+            base_clauses.append("s.id = ?")
+            base_values.append(subscription_id)
+        base_where = " AND ".join(base_clauses)
+
+        base_joins = """
+                  FROM telemetry_subscriptions s
+                  JOIN telemetry_device_configs c ON c.id = s.config_id AND c.tenant_id = s.tenant_id
+                  JOIN devices d ON d.id = c.device_id
+                  JOIN physical_assets pa ON pa.id = c.asset_id
+                  JOIN telemetry_collectors co ON co.id = c.collector_id
+                  JOIN telemetry_protocol_profiles p ON p.id = c.profile_id
+                  JOIN telemetry_subscription_templates t ON t.id = s.template_id
+                     AND t.tenant_id = s.tenant_id AND t.version = s.template_version
+                  LEFT JOIN telemetry_subscription_runtime r ON r.subscription_id = s.id
+        """
+
+        summary_row = _dict(conn.execute(
+            f"""SELECT COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN s.desired_enabled = TRUE THEN 1 ELSE 0 END), 0) AS enabled,
+                       COALESCE(SUM(CASE WHEN {_SUB_CONNECTED_PREDICATE} THEN 1 ELSE 0 END), 0) AS connected,
+                       COALESCE(SUM(CASE WHEN {_SUB_AWAITING_PREDICATE} THEN 1 ELSE 0 END), 0) AS awaiting,
+                       COALESCE(SUM(CASE WHEN {_SUB_DISABLED_PREDICATE} THEN 1 ELSE 0 END), 0) AS disabled,
+                       COALESCE(SUM(CASE WHEN {_SUB_FAILED_PREDICATE} THEN 1 ELSE 0 END), 0) AS failed
+                  {base_joins}
+                 WHERE {base_where}""",
+            tuple(base_values),
+        ).fetchone())
+        summary = {
+            "total": int(summary_row.get("total") or 0),
+            "enabled": int(summary_row.get("enabled") or 0),
+            "connected": int(summary_row.get("connected") or 0),
+            "awaiting": int(summary_row.get("awaiting") or 0),
+            "disabled": int(summary_row.get("disabled") or 0),
+            "failed": int(summary_row.get("failed") or 0),
+        }
+
+        filter_clauses = list(base_clauses)
+        filter_values = list(base_values)
+        search_text = str(q or "").strip()
+        if search_text:
+            like_pattern = f"%{_escape_like(search_text.casefold())}%"
+            filter_clauses.append(
+                "(LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(d.hostname, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(pa.asset_tag, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(p.profile_key, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(t.template_key, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(d.vendor, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(d.ip_address, '')) LIKE ? ESCAPE '\\')"
+            )
+            filter_values.extend([like_pattern] * 7)
+
+        state_filter = str(state or "").strip().casefold()
+        state_predicate = {
+            "connected": _SUB_CONNECTED_PREDICATE,
+            "awaiting": _SUB_AWAITING_PREDICATE,
+            "disabled": _SUB_DISABLED_PREDICATE,
+            "failed": _SUB_FAILED_PREDICATE,
+        }.get(state_filter)
+        if state_predicate:
+            filter_clauses.append(state_predicate)
+
+        clause = " AND ".join(filter_clauses)
         total = int(conn.execute(
-            f"""SELECT COUNT(*) FROM telemetry_subscriptions s
-                 JOIN telemetry_device_configs c ON c.id = s.config_id AND c.tenant_id = s.tenant_id
-                 JOIN devices d ON d.id = c.device_id
-                WHERE {clause}""", tuple(values)
+            f"SELECT COUNT(*) {base_joins} WHERE {clause}",
+            tuple(filter_values),
         ).fetchone()[0])
         rows = conn.execute(
             f"""SELECT s.*, d.id AS device_id, d.hostname AS device_name, pa.asset_tag,
@@ -1683,19 +2342,11 @@ def list_subscriptions(user: dict[str, Any], page: int = 1, page_size: int = 20,
                          ORDER BY j.created_at DESC LIMIT 1) AS publish_state,
                        (SELECT MAX(j.desired_version) FROM telemetry_config_jobs j
                          WHERE j.subscription_id = s.id OR j.device_config_id = c.id) AS desired_version
-                  FROM telemetry_subscriptions s
-                  JOIN telemetry_device_configs c ON c.id = s.config_id AND c.tenant_id = s.tenant_id
-                  JOIN devices d ON d.id = c.device_id
-                  JOIN physical_assets pa ON pa.id = c.asset_id
-                  JOIN telemetry_collectors co ON co.id = c.collector_id
-                  JOIN telemetry_protocol_profiles p ON p.id = c.profile_id
-                  JOIN telemetry_subscription_templates t ON t.id = s.template_id
-                     AND t.tenant_id = s.tenant_id AND t.version = s.template_version
-                  LEFT JOIN telemetry_subscription_runtime r ON r.subscription_id = s.id
+                  {base_joins}
                  WHERE {clause}
                  ORDER BY s.updated_at DESC, s.id
                  LIMIT ? OFFSET ?""",
-            (*values, page_size, (page - 1) * page_size),
+            (*filter_values, page_size, (page - 1) * page_size),
         ).fetchall()
         items = []
         for raw in rows:
@@ -1719,7 +2370,13 @@ def list_subscriptions(user: dict[str, Any], page: int = 1, page_size: int = 20,
             }
             row["runtime"]["published_version"] = row["runtime"].get("applied_version")
             items.append(row)
-        return {"items": items, "total": total, "page": page, "page_size": page_size}
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": summary,
+        }
     finally:
         conn.close()
 
@@ -2224,6 +2881,87 @@ def process_publish_job(job_id: str) -> None:
         conn.close()
 
 
+def _parse_iso_utc(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def recover_pending_publish_jobs(
+    *,
+    stale_running_seconds: int = 120,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Recover stuck QUEUED or stale RUNNING telemetry publish jobs after restarts."""
+    if not _USE_PG:
+        return {"checked": 0, "recovered": 0, "failed": 0, "job_ids": []}
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(1, int(stale_running_seconds)))
+    candidates: list[str] = []
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """SELECT id, state, updated_at
+                 FROM telemetry_config_jobs
+                WHERE state IN ('QUEUED', 'RUNNING')
+                ORDER BY created_at ASC
+                LIMIT ?""",
+            (max(1, int(limit)),),
+        ).fetchall()
+        now_iso = _now()
+        requeued_any = False
+        for raw in rows:
+            item = _dict(raw)
+            job_id = str(item.get("id") or "")
+            state = str(item.get("state") or "").upper()
+            if not job_id:
+                continue
+            if state == "QUEUED":
+                candidates.append(job_id)
+            elif state == "RUNNING":
+                updated_dt = _parse_iso_utc(item.get("updated_at"))
+                if updated_dt is None or updated_dt <= cutoff:
+                    conn.execute(
+                        """UPDATE telemetry_config_jobs
+                              SET state = 'QUEUED', updated_at = ?
+                            WHERE id = ? AND state = 'RUNNING'""",
+                        (now_iso, job_id),
+                    )
+                    requeued_any = True
+                    candidates.append(job_id)
+        if requeued_any:
+            conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    recovered = 0
+    failed = 0
+    recovered_ids: list[str] = []
+    for job_id in candidates:
+        try:
+            process_publish_job(job_id)
+            recovered += 1
+            recovered_ids.append(job_id)
+        except Exception:
+            failed += 1
+            logger.warning("Telemetry publish job recovery failed job_id=%s", job_id, exc_info=True)
+    return {
+        "checked": len(candidates),
+        "recovered": recovered,
+        "failed": failed,
+        "job_ids": recovered_ids,
+    }
+
+
 def _pb_varint(value: int) -> bytes:
     v = max(0, int(value))
     out = bytearray()
@@ -2242,8 +2980,121 @@ def _pb_field_bytes(field_number: int, payload: bytes) -> bytes:
     return _pb_varint((field_number << 3) | 2) + _pb_varint(len(payload)) + payload
 
 
+def _pb_cisco_kv_field(name: str, value: Any, *, timestamp: int | None = None) -> bytes:
+    """Encode one Cisco ``telemetry.TelemetryField`` recursively for simulation/tests."""
+    import struct
+
+    buf = bytearray()
+    if timestamp is not None:
+        buf.extend(_pb_field_varint(1, int(timestamp)))
+    if name:
+        buf.extend(_pb_field_bytes(2, name.encode("utf-8")))
+    if isinstance(value, dict):
+        for k, v in value.items():
+            buf.extend(_pb_field_bytes(15, _pb_cisco_kv_field(str(k), v)))
+    elif isinstance(value, list):
+        for item in value:
+            buf.extend(_pb_field_bytes(15, _pb_cisco_kv_field("", item)))
+    elif isinstance(value, bool):
+        buf.extend(_pb_field_varint(6, 1 if value else 0))
+    elif isinstance(value, int):
+        if value >= 0:
+            buf.extend(_pb_field_varint(8, value))
+        else:
+            zz = (value << 1) ^ (value >> 63)
+            buf.extend(_pb_field_varint(10, zz & ((1 << 64) - 1)))
+    elif isinstance(value, float):
+        buf.extend(_pb_varint((11 << 3) | 1) + struct.pack("<d", value))
+    elif value is not None:
+        buf.extend(_pb_field_bytes(5, str(value).encode("utf-8")))
+    return bytes(buf)
+
+
+def _pb_cisco_telemetry_gpbkv(
+    encoding_path: str,
+    hostname: str,
+    now_ms: int,
+    rows: list[dict[str, Any]],
+) -> bytes:
+    buf = bytearray()
+    buf.extend(_pb_field_bytes(1, hostname.encode("utf-8")))
+    buf.extend(_pb_field_bytes(2, b"nexora-sim"))
+    buf.extend(_pb_field_bytes(3, encoding_path.encode("utf-8")))
+    buf.extend(_pb_field_varint(6, now_ms))
+    for row in rows:
+        entry_fields = bytearray()
+        row_ts = int(row.get("timestamp") or now_ms)
+        entry_fields.extend(_pb_field_varint(1, row_ts))
+        if isinstance(row.get("keys"), dict):
+            entry_fields.extend(_pb_field_bytes(15, _pb_cisco_kv_field("keys", row["keys"])))
+        if isinstance(row.get("content"), dict):
+            entry_fields.extend(_pb_field_bytes(15, _pb_cisco_kv_field("content", row["content"])))
+        buf.extend(_pb_field_bytes(11, bytes(entry_fields)))
+    return bytes(buf)
+
+
 def _build_official_sample_document(source_path: str, hostname: str, now_ms: int) -> dict[str, Any]:
     path_lower = source_path.strip().casefold()
+    # --- Huawei V600 (YANG 2.0 kebab-case) ---
+    if "board-cpu-info" in path_lower:
+        return {
+            "sensor_path": source_path,
+            "msg_timestamp": now_ms,
+            "board-cpu-infos": {"board-cpu-info": [{"position": "0", "slot-id": "0", "system-cpu-usage": 23}]},
+        }
+    if "board-memory-info" in path_lower:
+        return {
+            "sensor_path": source_path,
+            "msg_timestamp": now_ms,
+            "board-memory-infos": {"board-memory-info": [{"position": "0", "slot-id": "0", "os-memory-usage": 46}]},
+        }
+    if "common-statistics" in path_lower:
+        return {
+            "sensor_path": source_path,
+            "msg_timestamp": now_ms,
+            "interfaces": {
+                "interface": [
+                    {
+                        "name": "10GE1/0/1",
+                        "common-statistics": {"receive-byte": "984521000", "send-byte": "541209000"},
+                    },
+                    {
+                        "name": "10GE1/0/2",
+                        "common-statistics": {"receive-byte": "312490000", "send-byte": "209884000"},
+                    },
+                ]
+            },
+        }
+    if "mib-statistics" in path_lower:
+        return {
+            "sensor_path": source_path,
+            "msg_timestamp": now_ms,
+            "interfaces": {
+                "interface": [
+                    {
+                        "name": "10GE1/0/1",
+                        "mib-statistics": {"receive-error-packet": "0", "send-drop-packet": "2"},
+                    },
+                ]
+            },
+        }
+    if "optical-info" in path_lower:
+        return {
+            "sensor_path": source_path,
+            "msg_timestamp": now_ms,
+            "ports": {
+                "port": [
+                    {"position": "10GE1/0/1", "optical-info": {"rx-power": "-2.4", "tx-power": "-1.8"}},
+                ]
+            },
+        }
+    if "temperature-info" in path_lower:
+        return {
+            "sensor_path": source_path,
+            "msg_timestamp": now_ms,
+            "temperature-infos": {"temperature-info": [{"position": "Slot1", "current-temperature": 40}]},
+        }
+
     # --- Huawei VRP / VRP8 (CloudEngine) ---
     if "cpuinfo" in path_lower:
         return {
@@ -2280,8 +3131,8 @@ def _build_official_sample_document(source_path: str, hostname: str, now_ms: int
             "msg_timestamp": now_ms,
             "interfaces": {
                 "interface": [
-                    {"ifName": "10GE1/0/1", "ifSpeed": 10000000000},
-                    {"ifName": "10GE1/0/2", "ifSpeed": 10000000000},
+                    {"ifName": "10GE1/0/1", "name": "10GE1/0/1", "ifSpeed": 10000000000, "bandwidth": 10000000000},
+                    {"ifName": "10GE1/0/2", "name": "10GE1/0/2", "ifSpeed": 10000000000, "bandwidth": 10000000000},
                 ]
             },
         }
@@ -2319,6 +3170,92 @@ def _build_official_sample_document(source_path: str, hostname: str, now_ms: int
             "sensor_path": source_path,
             "msg_timestamp": now_ms,
             "pfcPortStatistics": {"pfcPortStatistic": [{"ifName": "10GE1/0/1", "rxPauseFrames": 12}]},
+        }
+
+    # --- Cisco IOS-XE / NX-OS / IOS-XR ---
+    if "cisco-ios-xe-process-cpu-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"cpu": "system"}, "content": {"five-seconds": 19, "one-minute": 18}}],
+        }
+    if "cisco-ios-xe-memory-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"name": "Processor"}, "content": {"used-percent": 43.5}}],
+        }
+    if "cisco-ios-xe-interfaces-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [
+                {
+                    "timestamp": now_ms,
+                    "keys": {"name": "GigabitEthernet1/0/1"},
+                    "content": {"in-octets": 1842910400, "out-octets": 912341200, "in-errors": 0, "out-discards": 1},
+                },
+            ],
+        }
+    if "cisco-ios-xe-environment-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"name": "Temp: Inlet"}, "content": {"current-reading": 36}}],
+        }
+    if path_lower == "sys/procsys":
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"dn": "sys/procsys"}, "content": {"cpuPct": 16, "memUsedPct": 39}}],
+        }
+    if path_lower == "sys/intf":
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [
+                {
+                    "timestamp": now_ms,
+                    "keys": {"id": "eth1/1"},
+                    "content": {"in-octets": 2481024000, "out-octets": 1124809100, "in-errors": 0, "out-discards": 2},
+                },
+            ],
+        }
+    if path_lower == "sys/ch":
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"id": "Module-1"}, "content": {"currTemp": 38}}],
+        }
+    if "cisco-ios-xr-wdsysmon-fd-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"node-name": "0/RP0/CPU0"}, "content": {"total-cpu-one-minute": 14}}],
+        }
+    if "cisco-ios-xr-nto-misc-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"node-name": "0/RP0/CPU0"}, "content": {"used-percent": 41.2}}],
+        }
+    if "cisco-ios-xr-infra-statsd-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [
+                {
+                    "timestamp": now_ms,
+                    "keys": {"interface-name": "HundredGigE0/0/0/0"},
+                    "content": {"bytes-received": 4912004100, "bytes-sent": 3218901200, "input-errors": 0, "output-drops": 1},
+                },
+            ],
+        }
+    if "cisco-ios-xr-envmon-oper" in path_lower:
+        return {
+            "encoding_path": source_path,
+            "msg_timestamp": now_ms,
+            "rows": [{"timestamp": now_ms, "keys": {"name": "RP0 Inlet"}, "content": {"value-brief": 37}}],
         }
 
     # --- H3C Comware V7 ---
@@ -2417,10 +3354,31 @@ def _build_official_sample_document(source_path: str, hostname: str, now_ms: int
     }
 
 
+def _tag_simulated_sample(sample_line: str) -> str:
+    """Ensure simulated Prometheus samples carry simulated="true" without corrupting syntax."""
+    try:
+        identity, val_str, ts_str = sample_line.rsplit(" ", 2)
+    except ValueError:
+        return sample_line
+    if 'simulated="true"' in identity:
+        return sample_line
+    if "{" in identity and identity.endswith("}"):
+        metric_prefix, label_body = identity[:-1].split("{", 1)
+        if label_body.strip():
+            tagged_identity = f'{metric_prefix}{{{label_body},simulated="true"}}'
+        else:
+            tagged_identity = f'{metric_prefix}{{simulated="true"}}'
+    else:
+        tagged_identity = f'{identity}{{simulated="true"}}'
+    return f"{tagged_identity} {val_str} {ts_str}"
+
+
 def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> dict[str, Any]:
-    """Simulate an official Huawei or H3C gRPC Dial-out wire frame push and normalize it end-to-end."""
+    """Simulate an official Huawei, H3C, or Cisco gRPC Dial-out wire frame push without mutating production runtime."""
     from collectors.telemetry.normalizer import normalize_message
     from collectors.telemetry.wire import (
+        decode_cisco_mdt_dialout_args,
+        decode_cisco_telemetry_gpbkv,
         decode_h3c_v2_dialout,
         decode_h3c_v3_json,
         decode_huawei_service_args,
@@ -2446,21 +3404,11 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
             raise TelemetryServiceError("TELEMETRY_SUBSCRIPTION_NOT_FOUND", "Telemetry subscription not found", 404)
         row = _dict(sub_row)
         device = _load_device(conn, str(row["device_id"]), user, "update")
-        collector_id = str(row["collector_id"])
-
-        # Auto-enable the config and subscription if not yet enabled so simulation works in 1 click.
-        if not bool(row.get("config_enabled")):
-            conn.execute(
-                "UPDATE telemetry_device_configs SET enabled = TRUE, updated_at = ? WHERE id = ? AND tenant_id = ?",
-                (_now(), row["config_id"], row["tenant_id"]),
-            )
-            conn.commit()
     finally:
         conn.close()
 
-    if not bool(row.get("desired_enabled")):
-        job = set_subscription_enabled(subscription_id, True, user)
-        process_publish_job(job["job_id"])
+    current_sub = _subscription_by_id(subscription_id, user)
+    current_runtime = dict(current_sub.get("runtime") or {})
 
     adapter_key = str(row.get("adapter_key") or row.get("profile_key") or "").casefold()
     mappings = _json_value(row.get("metric_mappings"), [])
@@ -2489,7 +3437,26 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
     normalized_samples: list[str] = []
     decoded_frames: list[dict[str, Any]] = []
 
-    if "huawei" in adapter_key:
+    if "cisco" in adapter_key:
+        wire_format = "mdt_grpc_dialout.gRPCMdtDialout / MdtDialoutArgs(encode-kvgpb)"
+        for spath in paths:
+            doc = _build_official_sample_document(spath, hostname, now_ms)
+            rows = doc.get("rows") if isinstance(doc.get("rows"), list) else []
+            inner_kv = _pb_cisco_telemetry_gpbkv(spath, hostname, now_ms, rows)
+            raw_pb = _pb_field_varint(1, 4001) + _pb_field_bytes(2, inner_kv)
+            req_id, payload_bytes, _errors = decode_cisco_mdt_dialout_args(raw_pb)
+            decoded_doc = decode_cisco_telemetry_gpbkv(payload_bytes)
+            rec_bytes = json.dumps(decoded_doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            samples = normalize_message(
+                payload=rec_bytes,
+                source_path=str(decoded_doc.get("encoding_path") or spath),
+                source_timestamp=decoded_doc.get("msg_timestamp") or now_ms,
+                device=device_ctx,
+                subscription=sub_ctx,
+            )
+            normalized_samples.extend(samples)
+            decoded_frames.append({"request_id": req_id, "encoding": "kvgpb", "sensor_path": spath, "wire_bytes": len(raw_pb), "sample_count": len(samples)})
+    elif "huawei" in adapter_key:
         wire_format = "huawei_dialout.gRPCDataservice / serviceArgs(packed_data_json)"
         records = [_build_official_sample_document(p, hostname, now_ms) for p in paths]
         packed_json = json.dumps({"telemetry": records}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -2551,11 +3518,13 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
             normalized_samples.extend(samples)
             decoded_frames.append({"producer": producer, "device": dev_name, "sensor_path": decoded_path, "wire_bytes": len(raw_pb), "sample_count": len(samples)})
 
+    normalized_samples = [_tag_simulated_sample(line) for line in normalized_samples]
     now_iso = _now()
     interval = max(1, int(row.get("interval_seconds") or 10))
     sample_rate = round(len(normalized_samples) / float(interval), 2)
 
-    # Best-effort forward simulated Prometheus samples to VictoriaMetrics so they appear live in Grafana.
+    # Best-effort forward simulated Prometheus samples (strictly labeled simulated="true")
+    # to VictoriaMetrics so isolated simulation previews can be inspected without polluting real metrics.
     metrics_written_to_vm = False
     vm_import_url = ""
     if normalized_samples:
@@ -2566,7 +3535,7 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
             vm_base = os.environ.get("VICTORIAMETRICS_URL", "http://127.0.0.1:8428").strip().rstrip("/")
             vm_import_url = remote_write or f"{vm_base}/api/v1/import/prometheus"
             # Synthesize a 6-point (5-minute) continuous burst ending at now_ms so
-            # Grafana immediately draws smooth waves & rate() traffic curves for every simulated device.
+            # simulation previews render smooth waves & rate() traffic curves.
             vm_lines: list[str] = []
             host_seed = sum(ord(ch) for ch in hostname) % 11
             step_offsets = (-300_000, -240_000, -180_000, -120_000, -60_000, 0)
@@ -2580,11 +3549,9 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
                     for idx, delta_ms in enumerate(step_offsets):
                         ts_i = base_ts + delta_ms
                         if is_counter:
-                            # Monotonically increasing counter so rate() renders realistic bps/pps
                             step_inc = max(125_000.0, abs(base_val) * 0.002) if ("octets" in metric_name or "bytes" in metric_name) else max(1.0, abs(base_val) * 0.05)
                             val_i = max(0.0, base_val - (len(step_offsets) - 1 - idx) * step_inc)
                         else:
-                            # Subtle per-device wave variation (+/- 4%) so multiple devices separate cleanly
                             wave = ((idx + host_seed) % 5 - 2) * 0.02
                             val_i = round(base_val * (1.0 + wave), 3)
                         vm_lines.append(f"{identity} {val_i:.15g} {ts_i}")
@@ -2602,24 +3569,20 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
         except Exception:
             logger.debug("Simulated telemetry samples were not written to VictoriaMetrics (offline or unreachable)", exc_info=True)
 
-    record_receiver_status(
-        collector_id,
-        [
-            {
-                "subscription_id": subscription_id,
-                "last_received_at": now_iso,
-                "last_valid_at": now_iso,
-                "active_series": len(normalized_samples),
-                "sample_rate": sample_rate,
-                "dropped_samples": 0,
-                "clock_skew_ms": 0,
-                "error_code": "",
-                "connection_state": "CONNECTED",
-                "data_state": "FRESH",
-            }
-        ],
-    )
-    updated_sub = _subscription_by_id(subscription_id, user)
+    # Never overwrite production telemetry_subscription_runtime with simulated CONNECTED/FRESH state.
+    simulated_runtime = {
+        **current_runtime,
+        "connection_state": "CONNECTED",
+        "data_state": "FRESH",
+        "last_received_at": now_iso,
+        "last_valid_at": now_iso,
+        "active_series": len(normalized_samples),
+        "samples_per_second": sample_rate,
+        "clock_skew_ms": 0,
+        "error": None,
+        "updated_at": now_iso,
+        "simulated": True,
+    }
     return {
         "subscription_id": subscription_id,
         "device_id": str(row["device_id"]),
@@ -2627,6 +3590,7 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
         "vendor": str(device.get("vendor") or ""),
         "protocol_profile": str(row.get("profile_key") or ""),
         "wire_format": wire_format,
+        "simulated_only": True,
         "simulated_paths": paths,
         "decoded_frames": decoded_frames,
         "active_series": len(normalized_samples),
@@ -2634,5 +3598,5 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
         "metrics_written_to_vm": metrics_written_to_vm,
         "vm_import_url": vm_import_url,
         "normalized_samples": normalized_samples,
-        "runtime": updated_sub.get("runtime") or {},
+        "runtime": simulated_runtime,
     }

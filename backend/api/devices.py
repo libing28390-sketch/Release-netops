@@ -20,7 +20,7 @@ from services import tag_service
 from core.crypto import encrypt_credential, decrypt_credential
 from core.rbac import authorize_resource, is_global_administrator, require_role
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write
-from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
 from services.vault_service import resolve_device_credentials, resolve_collector_credentials, write_credentials as vault_write, vault_available
 from services.snmp_mib_service import (
     list_mibs_page,
@@ -1201,6 +1201,7 @@ def read_devices(
     role_exact: bool = Query(default=False),
     status: Optional[str] = Query(default=None),
     site: Optional[str] = Query(default=None),
+    site_id: str = 'all',
     vendor: Optional[str] = Query(default=None),
     device_category: Optional[str] = Query(default=None, pattern='^(network|server)$'),
     mode: Optional[str] = Query(default='full'),
@@ -1226,6 +1227,14 @@ def read_devices(
             if scope.tenant_id:
                 base_where_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
                 base_params.append(scope.tenant_id)
+
+        requested_site_id = str(site_id or 'all').strip() or 'all'
+        if requested_site_id.lower() != 'all':
+            if not isinstance(user, dict):
+                raise HTTPException(status_code=403, detail='Site scope requires an authenticated user')
+            enforce_device_site_scope(conn, user, requested_site_id, action='view', resource_type='asset')
+            base_where_clauses.append("COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) = ?")
+            base_params.append(requested_site_id)
 
         if asset_type and asset_type != 'all':
             # Default unlinked devices to 'network_device'
@@ -1339,11 +1348,23 @@ def read_devices(
             'FROM devices d '
             'LEFT JOIN physical_assets pa ON d.asset_id = pa.id '
             "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) "
-            'LEFT JOIN rack_devices rd ON rd.asset_id = pa.id '
+            # The device list is a logical-device projection. Stack-member
+            # placements are separate physical rows and must not fan one
+            # devices.id out into multiple list items. Keep the legacy
+            # asset-level placement when present; member locations remain
+            # available through the rack/stack detail APIs.
+            "LEFT JOIN rack_devices rd ON rd.id = ("
+            "SELECT MIN(rd_pick.id) FROM rack_devices rd_pick "
+            "WHERE rd_pick.asset_id = pa.id "
+            "AND COALESCE(NULLIF(TRIM(rd_pick.stack_member_id), ''), '') = '' "
+            "HAVING COUNT(*) = 1) "
             'LEFT JOIN racks r ON r.id = COALESCE(NULLIF(d.rack_id, \'\'), NULLIF(rd.rack_id, \'\')) '
-            "LEFT JOIN racks r_legacy ON NULLIF(pa.rack, '') IS NOT NULL "
-            "AND r_legacy.site_id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) "
-            'AND (r_legacy.rack_code = pa.rack OR r_legacy.rack_name = pa.rack OR r_legacy.name = pa.rack)'
+            "LEFT JOIN racks r_legacy ON r_legacy.id = ("
+            "SELECT MIN(legacy_rack.id) FROM racks legacy_rack "
+            "WHERE NULLIF(pa.rack, '') IS NOT NULL "
+            "AND legacy_rack.site_id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) "
+            "AND (legacy_rack.rack_code = pa.rack OR legacy_rack.rack_name = pa.rack OR legacy_rack.name = pa.rack) "
+            "HAVING COUNT(*) = 1)"
         )
 
         where_without_vendor_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
@@ -1388,7 +1409,7 @@ def read_devices(
         # Safety cap: never return more than 200 rows without explicit pagination to prevent UI hangs.
         if page is None or page_size is None:
             devices = conn.execute(
-                f'SELECT {select_clause} {from_clause} {where_sql} ORDER BY {order_col} {order_dir} LIMIT 200',
+            f'SELECT {select_clause} {from_clause} {where_sql} ORDER BY {order_col} {order_dir}, d.id ASC LIMIT 200',
                 tuple(params)
             ).fetchall()
             if mode_name == 'light':
@@ -1469,7 +1490,7 @@ def read_devices(
 
         offset = (page - 1) * page_size
         devices = conn.execute(
-            f'SELECT {select_clause} {from_clause} {where_sql} ORDER BY {order_col} {order_dir} LIMIT ? OFFSET ?',
+            f'SELECT {select_clause} {from_clause} {where_sql} ORDER BY {order_col} {order_dir}, d.id ASC LIMIT ? OFFSET ?',
             tuple([*params, page_size, offset])
         ).fetchall()
 
@@ -1500,6 +1521,7 @@ def read_devices(
 @router.get("/devices/summary")
 def read_devices_summary(
     asset_type: Optional[str] = Query(default='network_device'),
+    site_id: str = 'all',
     user=require_role("Viewer"),
 ):
     """Return database-only device counters for the complete asset filter set.
@@ -1512,6 +1534,7 @@ def read_devices_summary(
     try:
         where_clauses = []
         params = []
+        scope = None
 
         if asset_type and asset_type != 'all':
             # Match /devices: an unlinked device is treated as a network
@@ -1531,6 +1554,74 @@ def read_devices_summary(
             if scope.tenant_id:
                 where_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
                 params.append(scope.tenant_id)
+
+        # Build site options from the same authorized logical-device scope.
+        # This is one grouped query, not a per-site or per-device lookup.
+        base_where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
+        site_rows = conn.execute(
+            f'''SELECT COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id,
+                       COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), NULLIF(d.site, '')) AS site_name,
+                       COUNT(DISTINCT d.id) AS device_count
+                  FROM devices d
+                  LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                  LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
+                  {base_where_sql}
+                 GROUP BY 1, 2
+                HAVING COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) IS NOT NULL
+                 ORDER BY 2''',
+            tuple(params),
+        ).fetchall()
+        site_options = [
+            {
+                'site_id': str(row['site_id'] or ''),
+                'site_name': str(row['site_name'] or row['site_id'] or ''),
+                'device_count': int(row['device_count'] or 0),
+            }
+            for row in site_rows
+            if str(row['site_id'] or '').strip()
+        ]
+        site_counts = {option['site_id']: option['device_count'] for option in site_options}
+        if isinstance(user, dict) and scope is not None and scope.device_group_ids is None:
+            site_catalog_where = []
+            site_catalog_params = []
+            if scope.site_ids is not None:
+                if scope.site_ids:
+                    site_placeholders = ','.join('?' for _ in scope.site_ids)
+                    site_catalog_where.append(f's.id IN ({site_placeholders})')
+                    site_catalog_params.extend(scope.site_ids)
+                else:
+                    site_catalog_where.append('1 = 0')
+            if scope.tenant_id:
+                site_catalog_where.append('s.tenant_id = ?')
+                site_catalog_params.append(scope.tenant_id)
+            site_catalog_sql = f"WHERE {' AND '.join(site_catalog_where)}" if site_catalog_where else ''
+            site_catalog = conn.execute(
+                f'''SELECT s.id AS site_id,
+                           COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), s.id) AS site_name
+                      FROM sites s {site_catalog_sql}
+                     ORDER BY 2''',
+                tuple(site_catalog_params),
+            ).fetchall()
+            site_options = [
+                {
+                    'site_id': str(row['site_id'] or ''),
+                    'site_name': str(row['site_name'] or row['site_id'] or ''),
+                    'device_count': site_counts.get(str(row['site_id'] or ''), 0),
+                }
+                for row in site_catalog
+            ]
+
+        requested_site_id = str(site_id or 'all').strip() or 'all'
+        if requested_site_id.lower() != 'all':
+            selected_site = enforce_device_site_scope(
+                conn, user, requested_site_id, action='view', resource_type='asset',
+            ) if isinstance(user, dict) else {'id': requested_site_id}
+            if not selected_site:
+                raise HTTPException(status_code=404, detail='Site not found')
+            if not any(option['site_id'] == requested_site_id for option in site_options):
+                raise HTTPException(status_code=403, detail='Site is outside the visible device scope')
+            where_clauses.append("COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) = ?")
+            params.append(requested_site_id)
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
         platform_expr = "COALESCE(NULLIF(TRIM(d.platform), ''), 'unknown')"
@@ -1576,6 +1667,14 @@ def read_devices_summary(
                 'platform': str(row['platform'] or 'unknown'),
                 'count': int(row['platform_count'] or 0),
             })
+        summary.update({
+            'sites': site_options,
+            'scope': {
+                'site_id': requested_site_id,
+                'kind': 'site' if requested_site_id.lower() != 'all' else 'all_authorized_sites',
+            },
+            'as_of': datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        })
         return summary
     finally:
         conn.close()
@@ -1602,7 +1701,7 @@ def get_snmp_mibs(
         count_row = conn.execute("SELECT COUNT(*) AS c FROM snmp_mibs").fetchone()
         if not count_row or int(count_row[0] if isinstance(count_row, tuple) else count_row["c"]) == 0:
             seed_builtin_mibs()
-        allowed_vendors = [*list_platform_vendor_names(conn), "Standard"]
+        allowed_vendors = [*_librenms_mib_sync_vendors(list_platform_vendor_names(conn)), "Standard"]
         mibs, total = list_mibs_page(
             conn,
             search=search,
@@ -1810,7 +1909,7 @@ def get_sync_librenms_mibs_status(user=require_role("Viewer")):
     conn = get_db_connection()
     try:
         rule_count = conn.execute("SELECT COUNT(*) AS count FROM snmp_librenms_rules").fetchone()
-        allowed_vendors = [*list_platform_vendor_names(conn), "Standard"]
+        allowed_vendors = [*_librenms_mib_sync_vendors(list_platform_vendor_names(conn)), "Standard"]
         return {
             "success": True,
             "data": {

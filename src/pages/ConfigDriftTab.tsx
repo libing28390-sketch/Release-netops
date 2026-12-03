@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { RefreshCw, ShieldAlert, ShieldCheck, GitCompare, RotateCcw, Download, ChevronDown, ChevronRight, AlertTriangle, TrendingUp } from 'lucide-react';
 import PageHero from '../components/PageHero';
 import { ActionButton } from '../components/ui/ActionIconButton';
@@ -44,6 +45,8 @@ interface ConfigDriftTabProps {
 }
 
 const ConfigDriftTab: React.FC<ConfigDriftTabProps> = ({ language, t }) => {
+  const [searchParams] = useSearchParams();
+  const requestedSiteId = searchParams.get('site_id') || 'all';
   const [scanning, setScanning] = useState(false);
   const [items, setItems] = useState<DriftItem[]>([]);
   const [summary, setSummary] = useState({ total: 0, drifted: 0, compliant: 0, no_baseline: 0 });
@@ -58,7 +61,7 @@ const ConfigDriftTab: React.FC<ConfigDriftTabProps> = ({ language, t }) => {
   const runScan = useCallback(async () => {
     setScanning(true);
     try {
-      const r = await fetch('/api/config-drift/scan', { headers: authHeaders() });
+      const r = await fetch('/api/config-drift/scan?site_id=' + encodeURIComponent(requestedSiteId), { headers: authHeaders() });
       if (r.ok) {
         const data = await r.json();
         setItems(data.items || []);
@@ -66,7 +69,7 @@ const ConfigDriftTab: React.FC<ConfigDriftTabProps> = ({ language, t }) => {
       }
     } catch { /* ignore */ }
     setScanning(false);
-  }, []);
+  }, [requestedSiteId]);
 
   useEffect(() => { runScan(); }, [runScan]);
 

@@ -111,12 +111,13 @@ export const NETWORK_VENDOR_NAMES = [
   'DPtech', 'DCN', 'FiberHome', 'Nokia', 'Aruba', 'Extreme Networks',
   'Ruckus', 'MikroTik', 'Ubiquiti', 'D-Link', 'TP-Link', 'Dell', 'Brocade',
   'Ciena', 'Alcatel-Lucent Enterprise', 'Allied Telesis', 'Edgecore',
+  'BDCOM', 'NVIDIA', 'HPE', 'APC', 'Eaton', 'Vertiv', 'Raritan',
 ] as const;
 
 export const SECURITY_VENDOR_NAMES = [
   'Fortinet', 'Palo Alto', 'Hillstone', 'Sangfor', 'Check Point', 'Sophos',
   'SonicWall', 'WatchGuard', 'F5', 'A10 Networks', 'Barracuda', 'Venustech',
-  'NSFOCUS', 'Topsec', 'Qi An Xin',
+  'NSFOCUS', 'Topsec', 'Qi An Xin', 'Citrix', 'Radware',
 ] as const;
 
 export const NETWORK_VENDOR_GROUPS = [

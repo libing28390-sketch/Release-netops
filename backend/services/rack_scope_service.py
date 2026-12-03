@@ -315,6 +315,74 @@ def enforce_site(
     return record
 
 
+def enforce_device_site_scope(
+    conn,
+    user: dict,
+    site_id: str,
+    action: str = "view",
+    resource_type: str = "asset",
+) -> dict:
+    """Authorize a site filter against the caller's visible logical devices.
+
+    Site and tenant grants can authorize an empty site directly. Device-group
+    grants authorize a site only when at least one visible device belongs to
+    it, so the dashboard cannot use a site selector to widen that grant.
+    """
+    requested = str(site_id or "").strip()
+    row = conn.execute(
+        "SELECT id, site_name, site_code, tenant_id FROM sites WHERE id = ?",
+        (requested,),
+    ).fetchone()
+    if not row:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="Site not found")
+
+    record = dict(row)
+    scope = allowed_resource_scope(conn, user, resource_type, action)
+    if scope.tenant_id and str(record.get("tenant_id") or "") != scope.tenant_id:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="Site is outside the visible tenant scope")
+
+    if scope.site_ids is None and scope.device_group_ids is None:
+        from core.rbac import enforce_resource_scope
+        enforce_resource_scope(
+            user,
+            resource_type,
+            action,
+            conn=conn,
+            tenant_id=record.get("tenant_id"),
+            site_id=record["id"],
+        )
+        return record
+
+    if scope.site_ids and requested in scope.site_ids:
+        return record
+
+    if scope.device_group_ids:
+        device_filter, device_params = device_scope_predicate(scope, device_alias="d")
+        clauses = [
+            "(COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) = ? "
+            "OR (COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) IS NULL "
+            "AND d.site IN (?, ?)))",
+            device_filter,
+        ]
+        params: list[Any] = [requested, str(record.get("site_name") or ""), str(record.get("site_code") or "")]
+        params.extend(device_params)
+        if scope.tenant_id:
+            clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+            params.append(scope.tenant_id)
+        visible = conn.execute(
+            "SELECT 1 FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+            f"WHERE {' AND '.join(clauses)} LIMIT 1",
+            tuple(params),
+        ).fetchone()
+        if visible:
+            return record
+
+    from fastapi import HTTPException
+    raise HTTPException(status_code=403, detail="Site is outside the visible device scope")
+
+
 def resolve_and_enforce_site(
     conn,
     user: dict,

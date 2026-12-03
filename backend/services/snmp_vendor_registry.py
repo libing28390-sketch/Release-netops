@@ -15,12 +15,13 @@ ASSET_NETWORK_VENDORS = (
     "Cisco", "Huawei", "H3C", "Arista", "Juniper", "Ruijie", "ZTE", "Raisecom", "Maipu",
     "DPtech", "DCN", "FiberHome", "Nokia", "Aruba", "Extreme Networks", "Ruckus", "MikroTik",
     "Ubiquiti", "D-Link", "TP-Link", "Dell", "Brocade", "Ciena", "Alcatel-Lucent Enterprise",
-    "Allied Telesis", "Edgecore",
+    "Allied Telesis", "Edgecore", "BDCOM", "NVIDIA", "HPE", "APC", "Eaton", "Vertiv", "Raritan",
 )
 
 ASSET_SECURITY_VENDORS = (
     "Fortinet", "Palo Alto", "Hillstone", "Sangfor", "Check Point", "Sophos", "SonicWall",
     "WatchGuard", "F5", "A10 Networks", "Barracuda", "Venustech", "NSFOCUS", "Topsec", "Qi An Xin",
+    "Citrix", "Radware",
 )
 
 # Concrete platform codes from VENDOR_PLATFORMS in
@@ -103,6 +104,12 @@ LIBRENMS_OS_VENDOR_OVERRIDES = {
     "bigip": "F5", "a10": "A10 Networks", "a10networks": "A10 Networks",
     "barracuda": "Barracuda", "venustech": "Venustech", "nsfocus": "NSFOCUS",
     "topsec": "Topsec", "qianxin": "Qi An Xin",
+    "netscaler": "Citrix", "citrix": "Citrix", "alteonos": "Radware", "radware": "Radware",
+    # Data center, whitebox, DCIM power, and OOB management vendors.
+    "bdcom": "BDCOM", "cumulus": "NVIDIA", "mellanox": "NVIDIA", "mlnx-os": "NVIDIA",
+    "nvidia": "NVIDIA", "hpe-ilo": "HPE", "ilo": "HPE", "hpe": "HPE",
+    "apc": "APC", "eatonups": "Eaton", "eaton": "Eaton", "powerware": "Eaton",
+    "liebert": "Vertiv", "vertiv": "Vertiv", "raritan-pdu": "Raritan", "raritan": "Raritan",
 }
 
 # Enterprise roots are identity evidence only. Hardware metrics still come
@@ -148,6 +155,34 @@ ASSET_VENDOR_ENTERPRISE_PREFIXES = {
     "1.3.6.1.4.1.20632.": "Barracuda",
     "1.3.6.1.4.1.10704.": "Barracuda",
     "1.3.6.1.4.1.28557.": "Hillstone",
+    "1.3.6.1.4.1.25461.": "Palo Alto",
+    "1.3.6.1.4.1.259.": "Edgecore",
+    "1.3.6.1.4.1.11.": "Aruba",
+    "1.3.6.1.4.1.47196.": "Aruba",
+    "1.3.6.1.4.1.3224.": "Juniper",
+    "1.3.6.1.4.1.4874.": "Juniper",
+    "1.3.6.1.4.1.52642.": "Ruijie",
+    "1.3.6.1.4.1.15227.": "Venustech",
+    "1.3.6.1.4.1.24968.": "NSFOCUS",
+    "1.3.6.1.4.1.14331.": "Topsec",
+    "1.3.6.1.4.1.54572.": "Qi An Xin",
+    "1.3.6.1.4.1.1991.": "Brocade",
+    "1.3.6.1.4.1.1271.": "Ciena",
+    "1.3.6.1.4.1.6141.": "Ciena",
+    "1.3.6.1.4.1.6027.": "Dell",
+    "1.3.6.1.4.1.2272.": "Extreme Networks",
+    "1.3.6.1.4.1.5624.": "Extreme Networks",
+    "1.3.6.1.4.1.10002.": "Ubiquiti",
+    "1.3.6.1.4.1.3320.": "BDCOM",
+    "1.3.6.1.4.1.40310.": "NVIDIA",
+    "1.3.6.1.4.1.33049.": "NVIDIA",
+    "1.3.6.1.4.1.5951.": "Citrix",
+    "1.3.6.1.4.1.1872.": "Radware",
+    "1.3.6.1.4.1.318.": "APC",
+    "1.3.6.1.4.1.534.": "Eaton",
+    "1.3.6.1.4.1.476.": "Vertiv",
+    "1.3.6.1.4.1.13742.": "Raritan",
+    "1.3.6.1.4.1.232.": "HPE",
 }
 
 # ``catalog`` is populated by monitoring_oid_catalog; the explicit entries here
@@ -172,6 +207,9 @@ def normalize_asset_vendor(value: Any) -> str:
         "阿尔卡特": "Alcatel-Lucent Enterprise", "安奈特": "Allied Telesis", "智邦": "Edgecore",
         "优比快": "Ubiquiti", "检查点科技": "Check Point", "奇安信": "Qi An Xin",
         "绿盟": "NSFOCUS", "天融信": "Topsec", "启明星辰": "Venustech",
+        "博达": "BDCOM", "英伟达": "NVIDIA", "迈络思": "NVIDIA", "惠普企业": "HPE",
+        "思杰": "Citrix", "维谛": "Vertiv", "艾默生": "Vertiv", "伊顿": "Eaton",
+        "力登": "Raritan",
     }
     if raw in aliases:
         return aliases[raw]
@@ -193,7 +231,11 @@ def normalize_asset_vendor(value: Any) -> str:
         "watchguard": "WatchGuard", "f5": "F5", "a10 networks": "A10 Networks",
         "a10": "A10 Networks", "barracuda": "Barracuda", "venustech": "Venustech",
         "nsfocus": "NSFOCUS", "topsec": "Topsec", "qi an xin": "Qi An Xin",
-        "qianxin": "Qi An Xin",
+        "qianxin": "Qi An Xin", "bdcom": "BDCOM", "nvidia": "NVIDIA", "mellanox": "NVIDIA",
+        "cumulus": "NVIDIA", "hpe": "HPE", "apc": "APC", "eaton": "Eaton",
+        "powerware": "Eaton", "vertiv": "Vertiv", "liebert": "Vertiv",
+        "raritan": "Raritan", "citrix": "Citrix", "netscaler": "Citrix",
+        "radware": "Radware", "alteon": "Radware",
     }
     return normalized_aliases.get(folded, raw)
 
@@ -266,6 +308,10 @@ def infer_librenms_vendor(os_key: Any, detection: Any) -> str:
         "big-ip": "F5", "f5": "F5", "a10": "A10 Networks", "barracuda": "Barracuda",
         "venustech": "Venustech", "nsfocus": "NSFOCUS", "topsec": "Topsec",
         "qianxin": "Qi An Xin", "奇安信": "Qi An Xin", "绿盟": "NSFOCUS",
+        "bdcom": "BDCOM", "nvidia": "NVIDIA", "mellanox": "NVIDIA", "cumulus": "NVIDIA",
+        "hpe": "HPE", "apc": "APC", "eaton": "Eaton", "powerware": "Eaton",
+        "vertiv": "Vertiv", "liebert": "Vertiv", "raritan": "Raritan",
+        "citrix": "Citrix", "netscaler": "Citrix", "radware": "Radware", "alteon": "Radware",
     }
     for alias in sorted(aliases, key=len, reverse=True):
         if alias in searchable:

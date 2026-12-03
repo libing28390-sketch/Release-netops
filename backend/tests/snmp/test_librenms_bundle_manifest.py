@@ -142,6 +142,7 @@ def test_security_profiles_are_pinned_and_have_parsed_hardware_rules() -> None:
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     expected = {
         "acos": "A10 Networks",
+        "alteonos": "Radware",
         "barracudaspamfirewall": "Barracuda",
         "f5": "F5",
         "f5os": "F5",
@@ -156,6 +157,7 @@ def test_security_profiles_are_pinned_and_have_parsed_hardware_rules() -> None:
         "fortiweb": "Fortinet",
         "fortiwlc": "Fortinet",
         "gaia": "Check Point",
+        "netscaler": "Citrix",
         "secureplatform": "Check Point",
         "panos": "Palo Alto",
         "sophos-xg": "Sophos",
@@ -292,20 +294,23 @@ def test_manifest_explains_upstream_directory_count_vs_platform_vendor_scope() -
     def folder_name(scope: str) -> str:
         return re.sub(r"[^a-z0-9]+", "-", scope.casefold()).strip("-")
 
-    assert len(upstream_vendor_dirs) == 44
-    assert len(platform_scopes - {"Standard"}) == 31
+    assert len(upstream_vendor_dirs) == 51
+    assert len(platform_scopes - {"Standard"}) == 38
     assert {folder_name(scope) for scope in platform_scopes} == bundle_dirs
-    assert len(manifest["asset_network_vendors"]) == 26
-    assert len(manifest["vendors_with_upstream_os_profiles"]) == 25
-    assert len(manifest["asset_security_vendors"]) == 15
-    assert len(manifest["security_vendors_with_upstream_os_profiles"]) == 10
-    assert len(manifest["security_vendors_with_bundled_hardware_rules"]) == 9
+    assert len(manifest["asset_network_vendors"]) == 33
+    assert len(manifest["vendors_with_upstream_os_profiles"]) == 32
+    assert len(manifest["asset_security_vendors"]) == 17
+    assert len(manifest["security_vendors_with_upstream_os_profiles"]) == 12
+    assert len(manifest["security_vendors_with_bundled_hardware_rules"]) == 11
     assert len(manifest["security_vendors_without_upstream_os_profiles"]) == 5
-    assert len(manifest["profiles"]) == 156
-    assert len(manifest["rule_files"]) == 298
-    assert len(manifest["mibs"]) == 2403
+    assert len(manifest["profiles"]) == 166
+    assert len(manifest["rule_files"]) == 317
+    assert len(manifest["mibs"]) == 2428
     assert "Arista" in manifest["vendors_with_upstream_os_profiles"]
     assert "Edgecore" in manifest["vendors_with_upstream_os_profiles"]
+    assert "BDCOM" in manifest["vendors_with_upstream_os_profiles"]
+    assert "NVIDIA" in manifest["vendors_with_upstream_os_profiles"]
+    assert "APC" in manifest["vendors_with_upstream_os_profiles"]
     assert "DPtech" in manifest["asset_vendors_without_upstream_os_profiles"]
 
 

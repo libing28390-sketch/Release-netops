@@ -25,6 +25,7 @@ def credential_is_shared(
     credential_row: dict | None = None,
     *,
     device_hostname: str | None = None,
+    reference_count: int | None = None,
 ) -> bool:
     """Return whether a credential is a shared credential-center binding.
 
@@ -56,6 +57,8 @@ def credential_is_shared(
         # always carry account_role. Treat them as shared unless they match the
         # device-local naming convention used by asset-form password entry.
         return True
+    if reference_count is not None:
+        return int(reference_count or 0) > 1
     count_row = conn.execute(
         'SELECT COUNT(*) AS reference_count FROM devices '
         'WHERE credential_id = ? OR admin_credential_id = ?',
@@ -188,7 +191,15 @@ def delete_credentials(vault_path: str) -> bool:
         return False
 
 
-def resolve_device_credentials(device: dict) -> dict[str, str]:
+def resolve_device_credentials(
+    device: dict,
+    *,
+    conn=None,
+    asset_data: dict | None = None,
+    credential_map: dict[str, dict] | None = None,
+    credential_reference_counts: dict[str, int] | None = None,
+    vault_credentials: dict[str, dict | None] | None = None,
+) -> dict[str, str]:
     """
     Unified credential resolver.
     - If credential_source='vault' and Vault is available, fetch from Vault.
@@ -206,24 +217,30 @@ def resolve_device_credentials(device: dict) -> dict[str, str]:
     source = (device.get('credential_source') or 'local').lower()
 
     resolved: dict[str, str] | None = None
-    if source == 'vault' and vault_available():
-        vault_path = device.get('vault_path', '')
-        if vault_path:
+    if source == 'vault':
+        vault_path = str(device.get('vault_path') or '')
+        if vault_path and vault_credentials is not None:
+            resolved = vault_credentials.get(vault_path)
+        elif vault_path and vault_available():
             resolved = read_credentials(vault_path)
-            if resolved is None:
-                logger.warning("Vault read failed for %s, falling back to local", vault_path)
+        if vault_path and resolved is None and (vault_credentials is None or vault_path in vault_credentials):
+            logger.warning("Vault read failed for %s, falling back to local", vault_path)
 
     # Resolve the linked asset before reading the credential vault.  A device
     # row normally carries these IDs, but callers such as the terminal launch
     # path may pass a physical_assets row directly.
-    asset = {}
+    asset = dict(asset_data or {})
     asset_id = str(device.get('asset_id') or '').strip()
-    if asset_id:
+    if asset_id and asset_data is None:
         try:
             from database import get_db_connection
-            conn = get_db_connection()
+            owned_conn = conn
+            close_owned = False
+            if owned_conn is None:
+                owned_conn = get_db_connection()
+                close_owned = True
             try:
-                row = conn.execute(
+                row = owned_conn.execute(
                     '''SELECT credential_id, admin_credential_id, snmp_credential_id,
                               username, password, normal_username, normal_password,
                               admin_username, admin_password, enable_password,
@@ -233,7 +250,8 @@ def resolve_device_credentials(device: dict) -> dict[str, str]:
                 ).fetchone()
                 asset = dict(row) if row else {}
             finally:
-                conn.close()
+                if close_owned:
+                    owned_conn.close()
         except Exception as exc:  # noqa: BLE001
             logger.warning('Failed to load linked asset credentials for %s: %s', asset_id, exc)
 
@@ -247,16 +265,53 @@ def resolve_device_credentials(device: dict) -> dict[str, str]:
     db_admin_creds = {}
     linked_role_cache_authoritative = False
 
+    def _credential_record(reference: str | None) -> dict:
+        if not reference:
+            return {}
+        if credential_map is not None:
+            return dict(credential_map.get(str(reference)) or {})
+        owned_conn = conn
+        close_owned = False
+        if owned_conn is None:
+            from database import get_db_connection
+            owned_conn = get_db_connection()
+            close_owned = True
+        try:
+            row = owned_conn.execute('SELECT * FROM credentials WHERE id = ?', (reference,)).fetchone()
+            return dict(row) if row else {}
+        finally:
+            if close_owned:
+                owned_conn.close()
+
+    def _credential_shared(reference: str | None, row: dict | None) -> bool:
+        if not reference:
+            return False
+        owned_conn = conn
+        close_owned = False
+        if owned_conn is None:
+            from database import get_db_connection
+            owned_conn = get_db_connection()
+            close_owned = True
+        try:
+            reference_count = (
+                credential_reference_counts.get(str(reference), 0)
+                if credential_reference_counts is not None
+                else None
+            )
+            return credential_is_shared(
+                owned_conn,
+                reference,
+                row,
+                device_hostname=device.get('hostname'),
+                reference_count=reference_count,
+            )
+        finally:
+            if close_owned:
+                owned_conn.close()
+
     if snmp_credential_id:
         try:
-            from database import get_db_connection
-            conn = get_db_connection()
-            try:
-                row = conn.execute('SELECT * FROM credentials WHERE id = ?', (snmp_credential_id,)).fetchone()
-                if row:
-                    db_snmp_creds = dict(row)
-            finally:
-                conn.close()
+            db_snmp_creds = _credential_record(str(snmp_credential_id))
         except Exception as exc:
             logger.warning('Failed to fetch SNMP credential for %s: %s', device.get('hostname') or device.get('id'), exc)
 
@@ -266,21 +321,8 @@ def resolve_device_credentials(device: dict) -> dict[str, str]:
         # unbound records and must not override a newer vault value.
         if credential_id or admin_credential_id:
             try:
-                from database import get_db_connection
-                conn = get_db_connection()
-                try:
-                    if credential_id:
-                        row = conn.execute('SELECT * FROM credentials WHERE id = ?', (credential_id,)).fetchone()
-                        if row:
-                            db_creds = dict(row)
-                    if admin_credential_id:
-                        row = conn.execute('SELECT * FROM credentials WHERE id = ?', (admin_credential_id,)).fetchone()
-                        if row:
-                            db_admin_creds = dict(row)
-                except Exception as e:
-                    logger.warning(f"Failed to fetch credentials in resolve_device_credentials: {e}")
-                finally:
-                    conn.close()
+                db_creds = _credential_record(str(credential_id or ''))
+                db_admin_creds = _credential_record(str(admin_credential_id or ''))
             except Exception as e:
                 logger.warning(f"Database error during resolve_device_credentials in vault_service: {e}")
 
@@ -289,13 +331,8 @@ def resolve_device_credentials(device: dict) -> dict[str, str]:
         # Only shared credential-center records may suppress that fallback.
         if credential_id or admin_credential_id:
             try:
-                from database import get_db_connection
-                conn = get_db_connection()
-                try:
-                    normal_bound = credential_is_shared(conn, credential_id, db_creds, device_hostname=device.get('hostname')) if credential_id else False
-                    admin_bound = credential_is_shared(conn, admin_credential_id, db_admin_creds, device_hostname=device.get('hostname')) if admin_credential_id else False
-                finally:
-                    conn.close()
+                normal_bound = _credential_shared(credential_id, db_creds) if credential_id else False
+                admin_bound = _credential_shared(admin_credential_id, db_admin_creds) if admin_credential_id else False
             except Exception as exc:
                 logger.warning('Failed to classify credential binding for %s: %s', device.get('hostname') or device.get('id'), exc)
                 normal_bound = False
@@ -356,13 +393,11 @@ def resolve_device_credentials(device: dict) -> dict[str, str]:
     # used below.
     if resolved is not None and (credential_id or admin_credential_id) and not (normal_bound or admin_bound):
         try:
-            from database import get_db_connection
-            conn = get_db_connection()
-            try:
-                normal_bound = credential_is_shared(conn, credential_id, device_hostname=device.get('hostname')) if credential_id else False
-                admin_bound = credential_is_shared(conn, admin_credential_id, device_hostname=device.get('hostname')) if admin_credential_id else False
-            finally:
-                conn.close()
+            if credential_map is not None:
+                db_creds = dict(credential_map.get(str(credential_id or '')) or {})
+                db_admin_creds = dict(credential_map.get(str(admin_credential_id or '')) or {})
+            normal_bound = _credential_shared(credential_id, db_creds) if credential_id else False
+            admin_bound = _credential_shared(admin_credential_id, db_admin_creds) if admin_credential_id else False
         except Exception as exc:
             logger.warning('Failed to classify vault credential binding for %s: %s', device.get('hostname') or device.get('id'), exc)
         if linked_role_cache_authoritative:

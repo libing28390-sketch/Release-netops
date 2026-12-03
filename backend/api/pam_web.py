@@ -26,6 +26,12 @@ from core.tenant_policy import tenant_id_for_write
 from schemas.web import WebSessionCreateInput, WebSessionExchangeInput, WebSessionStatusInput
 from services.audit_service import log_audit_event
 from services.pam_recording_storage import finalize_pam_recording
+from services.pam_access_endpoints import (
+    encrypt_request_token,
+    find_idempotent_session,
+    normalize_target_host,
+    request_fingerprint,
+)
 
 
 router = APIRouter()
@@ -71,9 +77,7 @@ def _target_url(ip: str, scheme: str, port: int, path: str) -> str:
     path = str(path or "/").strip()
     if not path.startswith("/") or any(ord(char) < 0x20 for char in path):
         raise HTTPException(status_code=422, detail="Invalid Web path")
-    host = str(ip or "").strip()
-    if not host:
-        raise HTTPException(status_code=422, detail="Asset has no management IP configured")
+    host = normalize_target_host(ip)
     try:
         parsed = ipaddress.ip_address(host)
         if parsed.version == 6:
@@ -132,7 +136,8 @@ def create_web_session(payload: WebSessionCreateInput, request: Request):
                       d.id AS device_id, d.tenant_id AS device_tenant_id,
                       d.site_id AS device_site_id, d.site AS device_site,
                       d.device_group_id AS device_group_id,
-                      wp.id AS web_profile_id, wp.profile_name, wp.scheme, wp.port, wp.path, wp.enabled
+                      wp.id AS web_profile_id, wp.profile_name, wp.scheme, wp.target_host,
+                      wp.port, wp.path, wp.enabled
                FROM physical_assets pa
                LEFT JOIN sites s ON s.id = pa.site_id
                JOIN asset_web_access_profiles wp ON wp.asset_id = pa.id
@@ -152,15 +157,41 @@ def create_web_session(payload: WebSessionCreateInput, request: Request):
             "site": target.get("device_site"),
             "device_group_id": target.get("device_group_id"),
         }
-        _authorize_pam_session_create(requester, target, device if device.get("id") else None)
+        _authorize_pam_session_create(requester, target, device if device.get("id") else None, conn=conn)
+
+        target_host = str(target.get("target_host") or "").strip() or str(target.get("management_ip") or "").strip()
 
         # Validate all target components before creating durable audit rows.
         _target_url(
-            target.get("management_ip") or "",
+            target_host,
             str(target.get("scheme") or "https"),
             int(target.get("port") or 443),
             str(target.get("path") or "/"),
         )
+
+        fingerprint = request_fingerprint(
+            asset_id=payload.asset_id,
+            device_id=str(target.get("device_id") or ""),
+            profile_id=str(target.get("web_profile_id") or ""),
+            protocol="web",
+            access_level=payload.access_level,
+            reason=payload.reason,
+        )
+        replay = find_idempotent_session(
+            conn,
+            username=username,
+            session_kind="device_web",
+            request_id=payload.request_id,
+            fingerprint=fingerprint,
+        )
+        if replay:
+            return {
+                "session_id": replay["id"],
+                "request_id": replay.get("request_id") or "",
+                "session_token": replay["replay_token"],
+                "expires_at": replay["token_expires_at"],
+                "access_level": replay.get("access_level") or payload.access_level,
+            }
 
         request_id = f"pam-web-req-{uuid.uuid4().hex[:12]}"
         session_id = f"pam-web-{uuid.uuid4().hex[:12]}"
@@ -188,16 +219,20 @@ def create_web_session(payload: WebSessionCreateInput, request: Request):
                     access_level, session_kind, connect_method, target_ip, target_port,
                     target_scheme, target_path, web_profile_id, target_hostname, status,
                     session_token, token_expires_at, token_consumed, recording_status,
+                    client_request_id, client_request_fingerprint, client_request_token,
                     created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, 'device_web', 'web', ?, ?, ?, ?, ?, ?,
-                       'connecting', ?, ?, 0, 'not_started', ?, ?)""",
+                       'connecting', ?, ?, 0, 'not_started', ?, ?, ?, ?, ?)""",
             (
                 session_id, tenant_id, request_id, payload.asset_id,
                 target.get("device_id") or "", username, payload.access_level,
-                target.get("management_ip") or "", int(target.get("port") or 443),
+                target_host, int(target.get("port") or 443),
                 target.get("scheme") or "https", target.get("path") or "/",
                 payload.web_profile_id, target.get("hostname") or target.get("management_ip") or "",
-                session_token, expires_at, now, now,
+                session_token, expires_at, str(payload.request_id or "").strip(),
+                fingerprint,
+                encrypt_request_token(session_token) if str(payload.request_id or "").strip() else "",
+                now, now,
             ),
         )
         log_audit_event(
@@ -205,13 +240,13 @@ def create_web_session(payload: WebSessionCreateInput, request: Request):
             category="access",
             severity="info",
             status="open",
-            summary=f"PAM Web session created for {target.get('hostname') or target.get('management_ip')}",
+            summary=f"PAM Web session created for {target.get('hostname') or target_host}",
             actor_id=str(requester.get("user_id") or requester.get("id") or ""),
             actor_username=username,
             actor_role=str(requester.get("role") or ""),
             target_type="asset",
             target_id=payload.asset_id,
-            target_name=target.get("hostname") or target.get("management_ip") or "",
+            target_name=target.get("hostname") or target_host,
             device_id=target.get("device_id") or None,
             request_id=request_id,
             details={
@@ -251,7 +286,8 @@ def exchange_web_session(payload: WebSessionExchangeInput):
             """SELECT ps.*, pa.asset_type, wp.profile_name, wp.enabled
                FROM pam_sessions ps
                JOIN physical_assets pa ON pa.id = ps.asset_id
-               JOIN asset_web_access_profiles wp ON wp.id = ps.web_profile_id
+               JOIN asset_web_access_profiles wp
+                 ON wp.id = ps.web_profile_id AND wp.asset_id = ps.asset_id
                WHERE ps.session_token = ? AND ps.session_kind = 'device_web'""",
             (payload.session_token,),
         ).fetchone()

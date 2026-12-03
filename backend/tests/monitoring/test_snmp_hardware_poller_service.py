@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from services import snmp_hardware_poller_service as poller
 
 
@@ -426,7 +428,8 @@ def test_rule_probe_exception_is_persisted(monkeypatch) -> None:
     )
 
 
-def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch) -> None:
+@pytest.mark.parametrize("yaml_cpu_good", [False, True])
+def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch, yaml_cpu_good) -> None:
     from services import (
         librenms_rule_service,
         librenms_wireless_rule_service,
@@ -444,8 +447,11 @@ def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch) -> None:
     async def get_identity(_ip, _community, oid, _port, _version):
         return identity_values[oid]
 
-    async def no_rule_hardware(*_args, **_kwargs):
-        return {"sensors": [], "category_results": []}
+    async def yaml_hardware(*_args, **_kwargs):
+        return {
+            "sensors": [{"component_class": "processor", "quality": "good"}] if yaml_cpu_good else [],
+            "category_results": [],
+        }
 
     async def os_hardware(*_args, **kwargs):
         os_probe_calls.append(kwargs)
@@ -468,7 +474,7 @@ def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch) -> None:
         {"vendor": "Huawei", "model": "CE12800", "role": "network_device"},
         {"id": "huawei-vrp", "vendor": "Huawei", "os_key": "vrp"},
     ))
-    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_hardware", no_rule_hardware)
+    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_hardware", yaml_hardware)
     monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_os_hardware", os_hardware)
     monkeypatch.setattr(librenms_wireless_rule_service, "probe_librenms_wireless_hardware", no_wireless)
     persisted: list[dict[str, Any]] = []
@@ -487,6 +493,7 @@ def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch) -> None:
     assert result["status"] == "no_sensors"
     assert len(os_probe_calls) == 1
     assert os_probe_calls[0]["rule"]["os_key"] == "vrp"
+    assert os_probe_calls[0]["vrp_cpu_fallback"] is (not yaml_cpu_good)
     assert persisted[0]["category_results"][0]["component_class"] == "memory_pool"
 
 

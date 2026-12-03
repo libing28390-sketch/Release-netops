@@ -36,6 +36,7 @@ import {
   getTelemetrySubscriptions,
   runTelemetrySubscriptionAction,
   simulateTelemetrySubscription,
+  type TelemetrySubscriptionStateFilter,
 } from '../api/telemetry';
 import type {
   TelemetryActionAccepted,
@@ -47,10 +48,13 @@ import type {
   TelemetrySubscription,
   TelemetrySubscriptionAction,
   TelemetrySubscriptionStatus,
+  TelemetrySubscriptionSummary,
 } from '../types/telemetry';
 import type { Device } from '../types';
 import Pagination from './Pagination';
-import TelemetryControlSetupPanel from './TelemetryControlSetupPanel';
+import TelemetryControlSetupPanel, {
+  UNCONFIGURED_TELEMETRY_ENDPOINT_PLACEHOLDER,
+} from './TelemetryControlSetupPanel';
 
 interface TelemetryManagementPageProps {
   /** Pass false when the current user's role is known to be read-only. */
@@ -124,11 +128,12 @@ function displayDate(value?: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
 }
 
-function displayVendor(value?: string): string {
+export function displayVendor(value?: string): string {
   if (!value) return '—';
   const normalized = value.toLowerCase();
-  if (normalized.includes('huawei')) return '华为';
-  if (normalized === 'h3c' || normalized.includes('h3c')) return '华三';
+  if (normalized.includes('huawei') || normalized.includes('华为')) return '华为 Huawei';
+  if (normalized === 'h3c' || normalized.includes('h3c') || normalized.includes('华三')) return '华三 H3C';
+  if (normalized.includes('cisco') || normalized.includes('思科')) return '思科 Cisco';
   return value;
 }
 
@@ -174,7 +179,7 @@ function StatusPill({
   );
 }
 
-function profileDisplayName(profile: TelemetryProtocolProfile): string {
+export function profileDisplayName(profile: TelemetryProtocolProfile): string {
   const key = profile.profile_key;
   if (key === 'h3c_grpc_dialout_json_v2') return '华三数据中心核心交换机协议 (二层 JSON)';
   if (key === 'h3c_grpc_dialout_json_v2_s6850_r6717') return '华三数据中心 ToR/Spine 协议 (二层 JSON)';
@@ -182,8 +187,12 @@ function profileDisplayName(profile: TelemetryProtocolProfile): string {
   if (key === 'h3c_grpc_dialout_json_v2_sec_wlan') return '华三安全防火墙 / 无线 AC / 路由器协议';
   if (key === 'h3c_grpc_dialout_json_v3') return '华三园区与核心交换机协议 (三层 JSON v3)';
   if (key === 'h3c_grpc_dialout_json_v3_s6850_r6717') return '华三数据中心交换机协议 (三层 JSON v3)';
-  if (key === 'huawei_grpc_dialout_json') return '华为园区交换机 / 路由器 / 防火墙协议';
-  if (key === 'huawei_ce6800_v200r005c10_grpc_json') return '华为 CloudEngine 数据中心全系列协议';
+  if (key === 'huawei_ce6800_v200r005c10_grpc_json') return '华为 CloudEngine 数据中心协议 (VRP8 JSON/GPB)';
+  if (key === 'huawei_v600_campus_grpc_json') return '华为 V600 园区交换机协议 (YANG 2.0 JSON)';
+  if (key === 'huawei_grpc_dialout_json') return '华为 VRP8 / V800 路由与安全协议 (gRPC JSON)';
+  if (key === 'cisco_iosxe_mdt_grpc') return '思科 IOS-XE MDT 协议 (Catalyst 9K / ASR1K / ISR4K)';
+  if (key === 'cisco_nxos_mdt_grpc') return '思科 NX-OS MDT 协议 (Nexus 9K / 3K)';
+  if (key === 'cisco_iosxr_mdt_grpc') return '思科 IOS-XR MDT 协议 (NCS5500 / ASR9000 / Cisco 8000)';
   return profile.profile_key;
 }
 
@@ -211,14 +220,19 @@ function profileSeriesBadges(profile: TelemetryProtocolProfile): { visible: stri
   };
 }
 
-function profileFriendlyVersion(profile: TelemetryProtocolProfile): string {
+export function profileFriendlyVersion(profile: TelemetryProtocolProfile): string {
   const key = profile.profile_key;
+  if (key === 'cisco_iosxe_mdt_grpc') return 'IOS-XE 16.12+ / 17.x';
+  if (key === 'cisco_nxos_mdt_grpc') return 'NX-OS 9.3+ / 10.x';
+  if (key === 'cisco_iosxr_mdt_grpc') return 'IOS-XR 6.5+ / 7.x';
+  if (key.startsWith('cisco_')) return 'IOS-XE 16.12+ / NX-OS 9.3+ / IOS-XR 6.5+';
   if (key.startsWith('h3c_')) {
     if (key.includes('s6850_r6717')) return 'Comware V7 (7.1.x / R67xx~R68xx)';
     return 'Comware V7 (7.1.x / R63xx~R69xx)';
   }
-  if (key.includes('ce6800')) return 'VRP8 (V200R005+ / V300R022+)';
-  return 'VRP (V200R019+ / V600R022+ / V800)';
+  if (key === 'huawei_v600_campus_grpc_json') return 'V600 (V600R021+ / YANG 2.0)';
+  if (key.includes('ce6800')) return 'VRP8 (V200R005C10+ / V300R022+)';
+  return 'VRP8 / V800 (V200R019+ / V800R021+)';
 }
 
 function MetricValue({ label, value, icon: Icon }: { label: string; value: string; icon: LucideIcon }) {
@@ -321,8 +335,8 @@ function StatusDetails({ status }: { status: TelemetrySubscriptionStatus }) {
 
 type TelemetrySubPage = 'onboarding' | 'subscriptions' | 'protocols' | 'capacity';
 
-const SUPPORTED_MODEL_FAMILIES: Array<{
-  vendor: 'h3c' | 'huawei';
+export const SUPPORTED_MODEL_FAMILIES: Array<{
+  vendor: 'h3c' | 'huawei' | 'cisco';
   vendorLabel: string;
   category: string;
   protocolLabel: string;
@@ -441,7 +455,7 @@ const SUPPORTED_MODEL_FAMILIES: Array<{
     vendor: 'huawei',
     vendorLabel: '华为 Huawei',
     category: '园区接入与汇聚交换机 (CloudEngine S)',
-    protocolLabel: 'VRP · gRPC Dial-out JSON',
+    protocolLabel: 'V600 YANG 2.0 · gRPC Dial-out JSON',
     series: 'CloudEngine S3700 / S5700 / S5720 / S5730 / S5731-H/S / S5732-H / S5735-L/S/V2 / S5736-S / S5755-H / S6720-EI / S6730-H/S/V2 / S6750-H/S',
     models: [
       'CloudEngine S5731-H24P4XC',
@@ -495,7 +509,7 @@ const SUPPORTED_MODEL_FAMILIES: Array<{
     vendor: 'huawei',
     vendorLabel: '华为 Huawei',
     category: '数据中心交换机 (CloudEngine CE)',
-    protocolLabel: 'VRP8 · gRPC Dial-out JSON',
+    protocolLabel: 'VRP8 · gRPC Dial-out JSON / GPB',
     series: 'CloudEngine CE5800 / CE6800 / CE8800 / CE9800 / CE12800 / CE16800 / XH16800',
     models: [
       'CE5855-48T4S2Q-EI',
@@ -551,6 +565,70 @@ const SUPPORTED_MODEL_FAMILIES: Array<{
       'NetEngine 8000 M8',
     ],
   },
+  {
+    vendor: 'cisco',
+    vendorLabel: '思科 Cisco',
+    category: '园区接入与汇聚交换机 / 路由器 (IOS-XE)',
+    protocolLabel: 'IOS-XE 16.12+/17.x · gRPC MDT (kvGPB/JSON)',
+    series: 'Catalyst 9200 / 9300 / 9400 / 9500 / 9600 / ASR1000 / ISR4000',
+    models: [
+      'Catalyst 9200-24P',
+      'Catalyst 9200-48P',
+      'Catalyst 9200L-48T-4X',
+      'Catalyst 9300-24T',
+      'Catalyst 9300-48P',
+      'Catalyst 9300X-48HX',
+      'Catalyst 9407R',
+      'Catalyst 9410R',
+      'Catalyst 9500-24Y4C',
+      'Catalyst 9500-48Y4C',
+      'Catalyst 9606R',
+      'ASR1001-X',
+      'ASR1002-HX',
+      'ISR4331',
+      'ISR4451-X',
+    ],
+  },
+  {
+    vendor: 'cisco',
+    vendorLabel: '思科 Cisco',
+    category: '数据中心交换机 (Nexus NX-OS)',
+    protocolLabel: 'NX-OS 9.3+/10.x · gRPC MDT (kvGPB/JSON)',
+    series: 'Nexus 9300 / 9500 / 3000',
+    models: [
+      'Nexus 93180YC-FX',
+      'Nexus 93180YC-FX3',
+      'Nexus 93240YC-FX2',
+      'Nexus 9336C-FX2',
+      'Nexus 9364C',
+      'Nexus 9504',
+      'Nexus 9508',
+      'Nexus 9516',
+      'Nexus 3172PQ',
+      'Nexus 3232C',
+      'Nexus 3548-X',
+    ],
+  },
+  {
+    vendor: 'cisco',
+    vendorLabel: '思科 Cisco',
+    category: '核心路由器 / 城域骨干 (IOS-XR)',
+    protocolLabel: 'IOS-XR 6.5+/7.x · gRPC MDT (kvGPB/JSON)',
+    series: 'NCS5500 / ASR9000 / Cisco 8000',
+    models: [
+      'NCS-5501',
+      'NCS-5502',
+      'NCS-5504',
+      'NCS-5508',
+      'ASR-9006',
+      'ASR-9010',
+      'ASR-9904',
+      'ASR-9910',
+      'Cisco 8201',
+      'Cisco 8202',
+      'Cisco 8808',
+    ],
+  },
 ];
 
 const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canManage = true, devices = [] }) => {
@@ -574,11 +652,14 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
   const [collectors, setCollectors] = useState<TelemetryCollectorOption[]>([]);
   const [subscriptions, setSubscriptions] = useState<TelemetrySubscription[]>([]);
   const [totalSubscriptions, setTotalSubscriptions] = useState(0);
+  const [subscriptionSummary, setSubscriptionSummary] = useState<TelemetrySubscriptionSummary | null>(null);
   const [page, setPage] = useState(1);
   const [loadedPage, setLoadedPage] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadIssues, setLoadIssues] = useState<LoadIssue[]>([]);
+  const [metadataLoading, setMetadataLoading] = useState(true);
+  const [metadataIssues, setMetadataIssues] = useState<LoadIssue[]>([]);
+  const [subscriptionIssue, setSubscriptionIssue] = useState<LoadIssue | null>(null);
   const [mutationDenied, setMutationDenied] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busyActions, setBusyActions] = useState<Record<string, string>>({});
@@ -593,9 +674,10 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
   const [latestSimulation, setLatestSimulation] = useState<TelemetrySimulationResult | null>(null);
 
   const [subSearch, setSubSearch] = useState('');
-  const [subStateFilter, setSubStateFilter] = useState<'all' | 'connected' | 'awaiting' | 'disabled'>('all');
+  const [debouncedSubSearch, setDebouncedSubSearch] = useState('');
+  const [subStateFilter, setSubStateFilter] = useState<TelemetrySubscriptionStateFilter>('all');
   const [protocolViewTab, setProtocolViewTab] = useState<'profiles' | 'models'>('profiles');
-  const [modelVendorFilter, setModelVendorFilter] = useState<'all' | 'h3c' | 'huawei'>('all');
+  const [modelVendorFilter, setModelVendorFilter] = useState<'all' | 'h3c' | 'huawei' | 'cisco'>('all');
   const [modelCategoryFilter, setModelCategoryFilter] = useState<string>('all');
   const [modelSearch, setModelSearch] = useState('');
   const [modelPage, setModelPage] = useState(1);
@@ -603,15 +685,21 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
   const [expandedProfileId, setExpandedProfileId] = useState<string | null>(null);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSubSearch(subSearch);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [subSearch]);
+
+  useEffect(() => {
     const controller = new AbortController();
-    setIsLoading(true);
-    setLoadIssues([]);
+    setMetadataLoading(true);
+    setMetadataIssues([]);
     void Promise.allSettled([
       getTelemetryProfiles(controller.signal),
-      getTelemetrySubscriptions({ page, page_size: PAGE_SIZE }, controller.signal),
       getTelemetryCollectors(controller.signal),
     ])
-      .then(([profilesResult, subscriptionsResult, collectorsResult]) => {
+      .then(([profilesResult, collectorsResult]) => {
         if (controller.signal.aborted) return;
         const issues: LoadIssue[] = [];
         if (profilesResult.status === 'fulfilled') setProfiles(profilesResult.value.items || []);
@@ -621,17 +709,6 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
             message: errorMessage(profilesResult.reason, '协议档加载失败。'),
             forbidden: errorStatus(profilesResult.reason) === 403,
           });
-        if (subscriptionsResult.status === 'fulfilled') {
-          setSubscriptions(subscriptionsResult.value.items || []);
-          setTotalSubscriptions(subscriptionsResult.value.total || 0);
-          setLoadedPage(page);
-        } else {
-          issues.push({
-            source: '订阅列表',
-            message: errorMessage(subscriptionsResult.reason, '订阅列表加载失败。'),
-            forbidden: errorStatus(subscriptionsResult.reason) === 403,
-          });
-        }
         if (collectorsResult.status === 'fulfilled')
           setCollectors(
             (collectorsResult.value.items || []).filter(
@@ -644,13 +721,53 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
             message: errorMessage(collectorsResult.reason, '采集器列表加载失败。'),
             forbidden: errorStatus(collectorsResult.reason) === 403,
           });
-        setLoadIssues(issues);
+        setMetadataIssues(issues);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMetadataLoading(false);
+      });
+    return () => controller.abort();
+  }, [reloadKey]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoading(true);
+    setSubscriptionIssue(null);
+    const trimmedQ = debouncedSubSearch.trim();
+    void getTelemetrySubscriptions(
+      {
+        page,
+        page_size: PAGE_SIZE,
+        ...(trimmedQ ? { q: trimmedQ } : {}),
+        ...(subStateFilter !== 'all' ? { state: subStateFilter } : {}),
+      },
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setSubscriptions(result.items || []);
+        setTotalSubscriptions(result.total || 0);
+        setSubscriptionSummary(result.summary ?? null);
+        setLoadedPage(page);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setSubscriptionIssue({
+          source: '订阅列表',
+          message: errorMessage(reason, '订阅列表加载失败。'),
+          forbidden: errorStatus(reason) === 403,
+        });
       })
       .finally(() => {
         if (!controller.signal.aborted) setIsLoading(false);
       });
     return () => controller.abort();
-  }, [page, reloadKey]);
+  }, [page, debouncedSubSearch, subStateFilter, reloadKey]);
+
+  const loadIssues = useMemo(
+    () => (subscriptionIssue ? [...metadataIssues, subscriptionIssue] : metadataIssues),
+    [metadataIssues, subscriptionIssue],
+  );
 
   const currentPageSubscriptions = loadedPage === page ? subscriptions : [];
 
@@ -756,7 +873,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
       setLatestSimulation(sim);
       setNotice({
         kind: 'success',
-        message: `模拟推流成功！「${sim.hostname}」通过 ${sim.wire_format} 解码生成 ${sim.active_series} 条 Prometheus 指标序列，状态已更新为「已连接 · 数据新鲜」。`,
+        message: `模拟演练完成！「${sim.hostname}」通过 ${sim.wire_format} 解码生成 ${sim.active_series} 条隔离演练样本（已打标 simulated="true"，不污染生产运行态）。`,
       });
       setReloadKey((current) => current + 1);
     } catch (reason) {
@@ -790,21 +907,39 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
   }, [latestSimulation?.subscription_id]);
 
   const managedDisabled = !canManage || mutationDenied || loadIssues.some((issue) => issue.forbidden);
-  const currentPageCount = Math.ceil(totalSubscriptions / PAGE_SIZE);
-  const activeCount = currentPageSubscriptions.filter((item) => item.desired_enabled).length;
-  const failedCount = currentPageSubscriptions.filter(
+  const pageEnabledCount = currentPageSubscriptions.filter((item) => item.desired_enabled).length;
+  const pageConnectedCount = currentPageSubscriptions.filter((item) => item.runtime?.connection_state === 'CONNECTED').length;
+  const pageAwaitingCount = currentPageSubscriptions.filter((item) => item.runtime?.connection_state === 'AWAITING_DEVICE').length;
+  const pageDisabledCount = currentPageSubscriptions.filter((item) => !item.desired_enabled).length;
+  const pageFailedCount = currentPageSubscriptions.filter(
     (item) =>
       item.runtime?.publish_state === 'FAILED' ||
       item.runtime?.connection_state === 'ERROR' ||
       item.runtime?.data_state === 'INVALID',
   ).length;
 
+  const summaryTotal = subscriptionSummary?.total ?? totalSubscriptions;
+  const activeCount = subscriptionSummary?.enabled ?? pageEnabledCount;
+  const connectedCount = subscriptionSummary?.connected ?? pageConnectedCount;
+  const awaitingCount = subscriptionSummary?.awaiting ?? pageAwaitingCount;
+  const disabledCount = subscriptionSummary?.disabled ?? pageDisabledCount;
+  const failedCount = subscriptionSummary?.failed ?? pageFailedCount;
+
   const filteredSubscriptions = useMemo(() => {
+    if (subscriptionSummary) return currentPageSubscriptions;
     const q = subSearch.trim().toLowerCase();
     return currentPageSubscriptions.filter((sub) => {
       if (subStateFilter === 'connected' && sub.runtime?.connection_state !== 'CONNECTED') return false;
       if (subStateFilter === 'awaiting' && sub.runtime?.connection_state !== 'AWAITING_DEVICE') return false;
       if (subStateFilter === 'disabled' && sub.desired_enabled) return false;
+      if (
+        subStateFilter === 'failed' &&
+        sub.runtime?.publish_state !== 'FAILED' &&
+        sub.runtime?.connection_state !== 'ERROR' &&
+        sub.runtime?.data_state !== 'INVALID'
+      ) {
+        return false;
+      }
       if (!q) return true;
       const hay = [
         sub.device_name,
@@ -819,11 +954,11 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [currentPageSubscriptions, subSearch, subStateFilter]);
+  }, [subscriptionSummary, currentPageSubscriptions, subSearch, subStateFilter]);
 
   const allModelRows = useMemo(() => {
     const rows: Array<{
-      vendor: 'h3c' | 'huawei';
+      vendor: 'h3c' | 'huawei' | 'cisco';
       vendorLabel: string;
       sku: string;
       seriesName: string;
@@ -834,7 +969,11 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
     }> = [];
     for (const fam of SUPPORTED_MODEL_FAMILIES) {
       for (const sku of fam.models) {
-        const cleanToken = sku.replace(/^CloudEngine\s+/i, '').replace(/^HiSecEngine\s+/i, '').replace(/^NetEngine\s+/i, '').replace(/^AirEngine\s+/i, '');
+        const cleanToken = sku
+          .replace(/^CloudEngine\s+/i, '')
+          .replace(/^HiSecEngine\s+/i, '')
+          .replace(/^NetEngine\s+/i, '')
+          .replace(/^AirEngine\s+/i, '');
         const seriesPrefix = cleanToken.split('-')[0] || cleanToken;
         let defaultProfileKey = 'h3c_grpc_dialout_json_v2';
         let osVersion = 'Comware V7 (7.1.070+ / R63xx~R69xx)';
@@ -848,13 +987,27 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
           } else {
             defaultProfileKey = 'h3c_grpc_dialout_json_v2';
           }
+        } else if (fam.vendor === 'cisco') {
+          if (fam.category.includes('NX-OS')) {
+            defaultProfileKey = 'cisco_nxos_mdt_grpc';
+            osVersion = 'NX-OS 9.3+ / 10.x';
+          } else if (fam.category.includes('IOS-XR')) {
+            defaultProfileKey = 'cisco_iosxr_mdt_grpc';
+            osVersion = 'IOS-XR 6.5+ / 7.x';
+          } else {
+            defaultProfileKey = 'cisco_iosxe_mdt_grpc';
+            osVersion = 'IOS-XE 16.12+ / 17.x';
+          }
         } else {
           if (fam.category.includes('数据中心')) {
             defaultProfileKey = 'huawei_ce6800_v200r005c10_grpc_json';
             osVersion = 'VRP8 (V200R005C10+ / V300R023+)';
+          } else if (fam.category.includes('园区')) {
+            defaultProfileKey = 'huawei_v600_campus_grpc_json';
+            osVersion = 'V600 (V600R021+ / YANG 2.0)';
           } else {
             defaultProfileKey = 'huawei_grpc_dialout_json';
-            osVersion = 'VRP (V200R019+ / V600R022+ / V800R021+)';
+            osVersion = 'VRP8 / V800 (V200R019+ / V800R021+)';
           }
         }
         rows.push({
@@ -876,7 +1029,14 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
     const q = modelSearch.trim().toLowerCase();
     return allModelRows.filter((row) => {
       if (modelVendorFilter !== 'all' && row.vendor !== modelVendorFilter) return false;
-      if (modelCategoryFilter !== 'all' && row.category !== modelCategoryFilter) return false;
+      if (modelCategoryFilter !== 'all') {
+        const prefix = modelCategoryFilter.slice(0, 4);
+        const matchesCategory =
+          row.category === modelCategoryFilter ||
+          row.category.includes(prefix) ||
+          (modelCategoryFilter.includes('路由器') && row.category.includes('路由'));
+        if (!matchesCategory) return false;
+      }
       if (!q) return true;
       return (
         row.sku.toLowerCase().includes(q) ||
@@ -956,13 +1116,13 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
             <div>
               <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                 <Sparkles size={13} />
-                官方 Protobuf 报文仿真验证通过
+                模拟演练结果 · 已打标 simulated=&quot;true&quot;，不污染生产运行态
               </p>
               <h3 className="mt-1 text-sm font-extrabold text-[var(--app-text)]">
                 {latestSimulation.hostname}（{displayVendor(latestSimulation.vendor)}）· {latestSimulation.wire_format}
               </h3>
               <p className="mt-0.5 text-xs text-[var(--muted-text)]">
-                已按厂商官方 Protobuf 帧结构完成二进制编码 → wire.py 解包 → normalizer.py 指标归一化 → 接收器状态回写。
+                已按厂商官方 Protobuf 帧结构完成二进制编码 → wire.py 解包 → normalizer.py 指标归一化（仅输出隔离仿真预览，不修改生产订阅运行态）。
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1025,7 +1185,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
           <div className="grid gap-3 sm:grid-cols-3">
             <MetricValue
               label="已配置订阅总数"
-              value={`${currentPageSubscriptions.length} / ${loadedPage === page ? totalSubscriptions : '—'}`}
+              value={loadedPage === page ? summaryTotal.toLocaleString('zh-CN') : '—'}
               icon={Activity}
             />
             <MetricValue label="已启用订阅" value={activeCount.toLocaleString('zh-CN')} icon={Play} />
@@ -1040,13 +1200,13 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                   订阅列表与无真机推流测试
                 </h2>
                 <p className="mt-1 text-[11px] text-[var(--muted-text)]">
-                  可随时启停订阅，或点击「模拟推流」验证华为/华三官方 Protobuf + JSON 报文解析与状态流转。
+                  可随时启停订阅，或点击「模拟推流」验证华为 / 华三 / 思科官方 Protobuf 报文解析（已打标 simulated=&quot;true&quot;，不污染生产运行态）。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-black/[0.04] px-2.5 py-1 text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.06]">
                   <Clock3 size={12} />
-                  支持无真机官方报文仿真
+                  支持无真机隔离模拟演练
                 </span>
                 <button
                   type="button"
@@ -1066,14 +1226,20 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                 <input
                   type="text"
                   value={subSearch}
-                  onChange={(e) => setSubSearch(e.target.value)}
+                  onChange={(e) => {
+                    setSubSearch(e.target.value);
+                    setPage(1);
+                  }}
                   placeholder="搜索订阅设备、订阅名称或协议档..."
                   className="h-9 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] pl-8 pr-8 text-xs text-[var(--app-text)] outline-none transition focus:border-cyan-600"
                 />
                 {subSearch && (
                   <button
                     type="button"
-                    onClick={() => setSubSearch('')}
+                    onClick={() => {
+                      setSubSearch('');
+                      setPage(1);
+                    }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-text)] hover:text-[var(--app-text)]"
                   >
                     <X size={13} />
@@ -1083,25 +1249,20 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
               <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
-                    { key: 'all', label: `全部 (${currentPageSubscriptions.length})` },
-                    {
-                      key: 'connected',
-                      label: `已连接推流 (${currentPageSubscriptions.filter((s) => s.runtime?.connection_state === 'CONNECTED').length})`,
-                    },
-                    {
-                      key: 'awaiting',
-                      label: `等待设备推流 (${currentPageSubscriptions.filter((s) => s.runtime?.connection_state === 'AWAITING_DEVICE').length})`,
-                    },
-                    {
-                      key: 'disabled',
-                      label: `已停用 (${currentPageSubscriptions.filter((s) => !s.desired_enabled).length})`,
-                    },
+                    { key: 'all', label: `全部 (${summaryTotal})` },
+                    { key: 'connected', label: `已连接推流 (${connectedCount})` },
+                    { key: 'awaiting', label: `等待设备推流 (${awaitingCount})` },
+                    { key: 'disabled', label: `已停用 (${disabledCount})` },
+                    { key: 'failed', label: `异常 / 告警 (${failedCount})` },
                   ] as const
                 ).map((f) => (
                   <button
                     key={f.key}
                     type="button"
-                    onClick={() => setSubStateFilter(f.key)}
+                    onClick={() => {
+                      setSubStateFilter(f.key);
+                      setPage(1);
+                    }}
                     className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                       subStateFilter === f.key
                         ? 'bg-cyan-700 text-white'
@@ -1375,7 +1536,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                   placeholder={
                     protocolViewTab === 'profiles'
                       ? '搜索协议名称或 Sensor Path...'
-                      : '搜索型号 (如 S5135S-24P4S-EI / CE6885)...'
+                      : '搜索型号 (如 S5135S / CE6885 / Catalyst 9300 / Nexus 9300)...'
                   }
                   className="h-9 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] pl-8 pr-8 text-xs text-[var(--app-text)] outline-none transition focus:border-cyan-600"
                 />
@@ -1399,6 +1560,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                     { key: 'all', label: '全部' },
                     { key: 'h3c', label: '华三 H3C' },
                     { key: 'huawei', label: '华为 Huawei' },
+                    { key: 'cisco', label: '思科 Cisco' },
                   ] as const
                 ).map((v) => (
                   <button
@@ -1439,11 +1601,24 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                 </thead>
                 <tbody className="divide-y divide-[var(--card-border)]">
                   {filteredProfiles.map((profile) => {
-                    const isHuawei = String(profile.vendor || '').toLowerCase().includes('huawei');
+                    const vendorLower = String(profile.vendor || '').toLowerCase();
+                    const isHuawei = vendorLower.includes('huawei');
+                    const isCisco = vendorLower.includes('cisco');
                     const isV3 = String(profile.adapter_key || profile.profile_key).includes('v3');
                     const uniquePaths = Array.from(new Set((profile.paths || []).map((item) => item.path)));
                     const seriesBadges = profileSeriesBadges(profile);
                     const isExpanded = expandedProfileId === profile.id;
+                    const encapsulationLabel = isCisco
+                      ? 'gRPC MDT (kvGPB / JSON)'
+                      : profile.profile_key === 'huawei_ce6800_v200r005c10_grpc_json'
+                        ? 'gRPC JSON / GPB (serviceArgs)'
+                        : profile.profile_key === 'huawei_v600_campus_grpc_json'
+                          ? 'gRPC JSON (V600 YANG 2.0)'
+                          : isHuawei
+                            ? 'gRPC JSON (serviceArgs)'
+                            : isV3
+                              ? '三层 JSON (v3)'
+                              : '二层 JSON (v2)';
                     return (
                       <Fragment key={profile.id}>
                         <tr className="align-middle transition hover:bg-black/[0.015] dark:hover:bg-white/[0.02]">
@@ -1458,15 +1633,17 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                               className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold ${
                                 isHuawei
                                   ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-                                  : 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
+                                  : isCisco
+                                    ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                    : 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
                               }`}
                             >
-                              {isHuawei ? '华为 Huawei' : '华三 H3C'}
+                              {isHuawei ? '华为 Huawei' : isCisco ? '思科 Cisco' : '华三 H3C'}
                             </span>
                           </td>
                           <td className="whitespace-nowrap px-3 py-3">
                             <span className="inline-flex whitespace-nowrap rounded-md border border-[var(--card-border)] bg-black/[0.02] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--app-text)] dark:bg-white/[0.04]">
-                              {isHuawei ? 'gRPC JSON (serviceArgs)' : isV3 ? '三层 JSON (v3)' : '二层 JSON (v2)'}
+                              {encapsulationLabel}
                             </span>
                           </td>
                           <td className="px-3 py-3">
@@ -1620,7 +1797,9 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                             className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold ${
                               row.vendor === 'huawei'
                                 ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-                                : 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
+                                : row.vendor === 'cisco'
+                                  ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                  : 'bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
                             }`}
                           >
                             {row.vendorLabel}
@@ -1681,13 +1860,43 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                 <tbody className="divide-y divide-[var(--card-border)]">
                   <tr>
                     <td className="px-3 py-2.5 font-bold text-[var(--app-text)]">本地 Telemetry gRPC 接收器</td>
-                    <td className="px-3 py-2.5 font-mono font-bold text-cyan-700 dark:text-cyan-300">
-                      {collectors[0]?.target_address || '192.168.56.1'}:{collectors[0]?.grpc_port || 10051}
+                    <td
+                      className={`px-3 py-2.5 font-mono font-bold ${
+                        collectors[0]?.endpoint_configured && collectors[0]?.target_address
+                          ? 'text-cyan-700 dark:text-cyan-300'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {collectors[0]?.endpoint_configured && collectors[0]?.target_address
+                        ? `${collectors[0].target_address}:${collectors[0].grpc_port || 10051}`
+                        : `${UNCONFIGURED_TELEMETRY_ENDPOINT_PLACEHOLDER}:${collectors[0]?.grpc_port || 10051}`}
                     </td>
                     <td className="px-3 py-2.5 text-[var(--muted-text)]">HTTP/2 + Protobuf 双向流</td>
                     <td className="px-3 py-2.5 text-[var(--muted-text)]">无 TLS 直连 (no-tls + IP 白名单) / mTLS 双向证书</td>
                     <td className="px-3 py-2.5">
-                      <StatusPill value="CONNECTED" type="connection" label="监听就绪" />
+                      {metadataLoading && !collectors.length ? (
+                        <StatusPill value="CONNECTING" type="connection" label="探测中…" />
+                      ) : collectors[0]?.runtime_health?.listener_online ? (
+                        <div>
+                          <StatusPill value="CONNECTED" type="connection" label="监听就绪" />
+                          {(collectors[0].runtime_health.accepted_messages != null ||
+                            collectors[0].runtime_health.forwarded_samples != null) && (
+                            <p className="mt-1 font-mono text-[10px] text-[var(--muted-text)]">
+                              已接收 {(collectors[0].runtime_health.accepted_messages ?? 0).toLocaleString('zh-CN')} 帧 · 已转发{' '}
+                              {(collectors[0].runtime_health.forwarded_samples ?? 0).toLocaleString('zh-CN')} 样本
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <StatusPill value="ERROR" type="connection" label="未启动 / 不可达" />
+                          {collectors[0]?.runtime_health?.checked_at && (
+                            <p className="mt-1 font-mono text-[10px] text-[var(--muted-text)]">
+                              最近探测：{displayDate(collectors[0].runtime_health.checked_at)}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                   <tr>
@@ -1709,9 +1918,18 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                     </td>
                   </tr>
                   <tr>
-                    <td className="px-3 py-2.5 font-bold text-[var(--app-text)]">华为 VRP / VRP8 CloudEngine 解包器</td>
+                    <td className="px-3 py-2.5 font-bold text-[var(--app-text)]">华为 VRP8 / V600 CloudEngine 解包器</td>
                     <td className="px-3 py-2.5 font-mono text-[var(--app-text)]">/huawei_dialout.gRPCDataservice/dataPublish</td>
-                    <td className="px-3 py-2.5 font-mono text-[var(--muted-text)]">serviceArgs (ReqId + packed_data_json / data_json)</td>
+                    <td className="px-3 py-2.5 font-mono text-[var(--muted-text)]">serviceArgs (ReqId + data_json / packed_data_json / GPB data)</td>
+                    <td className="px-3 py-2.5 text-[var(--muted-text)]">源 IP 白名单匹配 / TLS</td>
+                    <td className="px-3 py-2.5">
+                      <StatusPill value="DOCUMENTED" type="support" label="已启用" />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-3 py-2.5 font-bold text-[var(--app-text)]">思科 Cisco MDT gRPC Dial-out 解包器</td>
+                    <td className="px-3 py-2.5 font-mono text-[var(--app-text)]">/mdt_grpc_dialout.gRPCMdtDialout/MdtDialout</td>
+                    <td className="px-3 py-2.5 font-mono text-[var(--muted-text)]">MdtDialoutArgs / telemetry.Telemetry (encode-kvgpb + encode-json)</td>
                     <td className="px-3 py-2.5 text-[var(--muted-text)]">源 IP 白名单匹配 / TLS</td>
                     <td className="px-3 py-2.5">
                       <StatusPill value="DOCUMENTED" type="support" label="已启用" />

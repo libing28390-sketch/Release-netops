@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package mdt_grpc_dialout;
+
+// Cisco Model-Driven Telemetry (MDT) gRPC Dial-out contract
+// Supported on Cisco IOS-XE (16.12+/17.x), NX-OS (9.3+/10.x), and IOS-XR (6.5+/7.x).
+service gRPCMdtDialout {
+  rpc MdtDialout(stream MdtDialoutArgs) returns (stream MdtDialoutArgs);
+}
+
+message MdtDialoutArgs {
+  int64 ReqId = 1;
+  // Encoded telemetry.Telemetry payload (encode-kvgpb protobuf or encode-json UTF-8 bytes).
+  bytes data = 2;
+  string errors = 3;
+}
+
+// Reference inner telemetry.Telemetry / telemetry.TelemetryField wire layout
+// decoded by backend/collectors/telemetry/wire.py (decode_cisco_telemetry_gpbkv):
+//   Telemetry:
+//     1: string node_id_str
+//     2: string subscription_id_str
+//     3: string encoding_path
+//     4: uint64 collection_id
+//     5: uint64 collection_start_time
+//     6: uint64 msg_timestamp
+//    11: repeated TelemetryField data_gpbkv
+//    12: TelemetryGPBTable data_gpb
+//    13: uint64 collection_end_time
+//   TelemetryField:
+//     1: uint64 timestamp
+//     2: string name
+//     4: bytes bytes_value
+//     5: string string_value
+//     6: bool bool_value
+//     7: uint32 uint32_value
+//     8: uint64 uint64_value
+//     9: sint32 sint32_value
+//    10: sint64 sint64_value
+//    11: double double_value
+//    12: float float_value
+//    15: repeated TelemetryField fields

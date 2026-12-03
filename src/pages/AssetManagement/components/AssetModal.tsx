@@ -28,6 +28,7 @@ import { ApiError, apiRequest, authHeaders } from '../../../api/http';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import RemoteDesktopProfileEditor from './RemoteDesktopProfileEditor';
+import SshProfileEditor from './SshProfileEditor';
 import { getMissingAssetRequiredFields } from '../requiredFields';
 import { AssetChassisMembers } from '../../../components/AssetChassisMembers';
 import { deviceRoleLabel } from '../../../domain/deviceLabels';
@@ -113,6 +114,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     && !['verified', 'active'].includes(onboardingStatus);
   const createDefaultWebProfile = (assetType: string) => ({
     profile_name: assetType === 'server' ? 'BMC' : 'Web管理',
+    target_host: '',
     scheme: 'https',
     port: '443',
     path: '/',
@@ -655,11 +657,21 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                 </div>
               </div>
 
-              {showMoreAssetDetails && isWindowsMachine && (isEditMode && editingAsset?.id ? (
+              {showMoreAssetDetails && (isEditMode && editingAsset?.id ? (
+                <SshProfileEditor assetId={editingAsset.id} language={language} />
+              ) : (
+                <div className="sm:col-span-2 rounded-xl border border-cyan-100 bg-cyan-50/35 px-3.5 py-3 text-xs leading-4 text-slate-500">
+                  <span className="font-bold text-cyan-700">{zh ? '附加 SSH 入口：' : 'Additional SSH entries: '}</span>
+                  {zh ? '请先保存资产以生成资产 ID，然后重新打开该资产配置附加 SSH 端点。' : 'Save the asset first to create its ID, then reopen it to configure additional SSH endpoints.'}
+                </div>
+              ))}
+
+              {showMoreAssetDetails && form.asset_type === 'server' && (isEditMode && editingAsset?.id ? (
                 <RemoteDesktopProfileEditor
                   assetId={editingAsset.id}
                   credentials={credentials}
                   language={language}
+                  managementIp={form.management_ip}
                 />
               ) : (
                 <div className="sm:col-span-2 rounded-xl border border-violet-100 bg-violet-50/35 px-3.5 py-3 text-xs leading-4 text-slate-500">
@@ -1410,7 +1422,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-600"><Globe2 size={16} /></span>
                 <div className="min-w-0">
                   <h3 id={webProfilesDialogTitleId} className="text-sm font-bold text-slate-800">{zh ? '配置 Web 管理入口' : 'Configure Web management entries'}</h3>
-                  <p className="truncate text-xs text-slate-400">{zh ? '管理 IP 使用资产表单中的管理 IP；在这里设置协议、端口、路径和登录凭据。' : 'The management IP comes from the asset form. Set protocol, port, path and login credentials here.'}</p>
+                  <p className="truncate text-xs text-slate-400">{zh ? '目标主机可单独指定；留空时使用资产管理 IP。' : 'Set a target host per entry, or leave it blank to use the asset management IP.'}</p>
                 </div>
               </div>
               <button type="button" onClick={cancelWebProfilesDialog} aria-label={zh ? '关闭' : 'Close'} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X size={16} /></button>
@@ -1429,7 +1441,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     <ActionIconButton icon={Trash2} label={zh ? '删除入口' : 'Remove entry'} size="xs" variant="danger" onClick={() => setWebProfilesDraft(current => current.filter((_: any, itemIndex: number) => itemIndex !== index))} />
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                    <div className="sm:col-span-4"><Field label={zh ? '入口名称' : 'Name'} value={profile.profile_name || ''} onChange={value => updateWebProfileDraft(index, { profile_name: value })} placeholder={form.asset_type === 'server' ? 'iDRAC / iLO' : 'Web管理'} /></div>
+                    <div className="sm:col-span-3"><Field label={zh ? '入口名称' : 'Name'} value={profile.profile_name || ''} onChange={value => updateWebProfileDraft(index, { profile_name: value })} placeholder={form.asset_type === 'server' ? 'iDRAC / iLO' : 'Web管理'} /></div>
                     <div className="sm:col-span-2">
                       <label className="mb-0.5 block text-xs text-black/40">{zh ? '协议' : 'Protocol'}</label>
                       <select value={profile.scheme || 'https'} onChange={event => {
@@ -1441,9 +1453,10 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                       </select>
                     </div>
                     <div className="sm:col-span-2"><Field label={zh ? '端口' : 'Port'} value={String(profile.port || '')} onChange={value => updateWebProfileDraft(index, { port: value })} placeholder={profile.scheme === 'http' ? '80' : '443'} /></div>
-                    <div className="sm:col-span-4"><Field label={zh ? '登录路径' : 'Login path'} value={profile.path || '/'} onChange={value => updateWebProfileDraft(index, { path: value })} placeholder="/ or /login" /></div>
+                    <div className="sm:col-span-2"><Field label={zh ? '登录路径' : 'Login path'} value={profile.path || '/'} onChange={value => updateWebProfileDraft(index, { path: value })} placeholder="/ or /login" /></div>
+                    <div className="sm:col-span-3"><Field label={zh ? '目标主机（选填）' : 'Target host (optional)'} value={profile.target_host || ''} onChange={value => updateWebProfileDraft(index, { target_host: value })} placeholder={form.management_ip || (zh ? '留空使用管理 IP' : 'Use management IP')} /></div>
                     <div className="sm:col-span-12 truncate rounded-lg bg-cyan-50 px-2.5 py-2 text-xs text-cyan-800">
-                      {zh ? '最终地址：' : 'Final URL: '}{`${profile.scheme || 'https'}://${form.management_ip || (zh ? '管理IP' : '<mgmt-ip>')}:${profile.port || (profile.scheme === 'http' ? '80' : '443')}${String(profile.path || '/').startsWith('/') ? (profile.path || '/') : `/${profile.path || ''}`}`}
+                      {zh ? '最终地址：' : 'Final URL: '}{`${profile.scheme || 'https'}://${profile.target_host || form.management_ip || (zh ? '管理IP' : '<mgmt-ip>')}:${profile.port || (profile.scheme === 'http' ? '80' : '443')}${String(profile.path || '/').startsWith('/') ? (profile.path || '/') : `/${profile.path || ''}`}`}
                     </div>
                     <div className="sm:col-span-12 rounded-xl border border-slate-200 bg-white p-3">
                       <label className="mb-1 block text-xs font-semibold text-slate-500">{zh ? 'Web 凭据模式' : 'Web credential mode'}</label>

@@ -13,21 +13,66 @@ PINNED_LIBRENMS_COMMIT = "6c26b4fe4a40f7b392c19c36a44257212736e38c"
 LIBRENMS_BUNDLE_ROOT = Path(__file__).resolve().parents[1] / "vendor" / "librenms"
 _RULE_SOURCE_TYPES = frozenset({"librenms_rule"})
 _OS_RULE_SOURCE_TYPE = "librenms_os_rule"
-_OS_RULE_SOURCES: dict[str, dict[str, frozenset[str]]] = {
+STANDARD_MIB_FALLBACK_SOURCE_TYPE = "standard_mib_fallback"
+_STANDARD_MIB_FALLBACK_SOURCES: dict[str, frozenset[str]] = {
+    "mibs/HOST-RESOURCES-MIB": frozenset({"mibs/HOST-RESOURCES-MIB"}),
+    "mibs/UCD-SNMP-MIB": frozenset({"mibs/UCD-SNMP-MIB"}),
+    "mibs/ENTITY-SENSOR-MIB": frozenset({"mibs/ENTITY-SENSOR-MIB", "mibs/ENTITY-MIB"}),
+    "mibs/cisco/CISCO-ENTITY-SENSOR-MIB": frozenset({"mibs/cisco/CISCO-ENTITY-SENSOR-MIB", "mibs/ENTITY-MIB"}),
+}
+_CISCO_SHARED_MIBS = frozenset({
+    "mibs/cisco/CISCO-ENHANCED-MEMPOOL-MIB",
+    "mibs/cisco/CISCO-ENTITY-QFP-MIB",
+    "mibs/cisco/CISCO-MEMORY-POOL-MIB",
+    "mibs/cisco/CISCO-PROCESS-MIB",
+    "mibs/cisco/OLD-CISCO-CPU-MIB",
+    "mibs/ENTITY-MIB",
+})
+_OS_RULE_SOURCES: dict[str, dict[str, Any]] = {
     "ios": {
         "source_path": frozenset({"LibreNMS/OS/Ios.php"}),
         "adapter_source_files": frozenset({
             "LibreNMS/OS/Ios.php",
             "LibreNMS/OS/Shared/Cisco.php",
         }),
-        "mib_source_files": frozenset({
-            "mibs/cisco/CISCO-ENHANCED-MEMPOOL-MIB",
-            "mibs/cisco/CISCO-ENTITY-QFP-MIB",
-            "mibs/cisco/CISCO-MEMORY-POOL-MIB",
-            "mibs/cisco/CISCO-PROCESS-MIB",
-            "mibs/cisco/OLD-CISCO-CPU-MIB",
-            "mibs/ENTITY-MIB",
-        }),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": True,
+    },
+    "iosxe": {
+        "source_path": frozenset({"LibreNMS/OS/Iosxe.php", "LibreNMS/OS/Shared/Cisco.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Iosxe.php", "LibreNMS/OS/Shared/Cisco.php"}),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": False,
+    },
+    "iosxr": {
+        "source_path": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": False,
+    },
+    "nxos": {
+        "source_path": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": False,
+    },
+    "asa": {
+        "source_path": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": False,
+    },
+    "ftd": {
+        "source_path": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Shared/Cisco.php"}),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": False,
+    },
+    "ciscowlc": {
+        "source_path": frozenset({"LibreNMS/OS/Ciscowlc.php", "LibreNMS/OS/Shared/Cisco.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Ciscowlc.php", "LibreNMS/OS/Shared/Cisco.php"}),
+        "mib_source_files": _CISCO_SHARED_MIBS,
+        "require_manifest_os_record": False,
     },
     "comware": {
         "source_path": frozenset({"LibreNMS/OS/Comware.php"}),
@@ -44,6 +89,7 @@ _OS_RULE_SOURCES: dict[str, dict[str, frozenset[str]]] = {
             "mibs/ENTITY-MIB",
             "mibs/IF-MIB",
         }),
+        "require_manifest_os_record": True,
     },
     "vrp": {
         "source_path": frozenset({"LibreNMS/OS/Vrp.php"}),
@@ -52,6 +98,28 @@ _OS_RULE_SOURCES: dict[str, dict[str, frozenset[str]]] = {
             "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB",
             "mibs/ENTITY-MIB",
         }),
+        "require_manifest_os_record": True,
+    },
+    "yunshan": {
+        "source_path": frozenset({"LibreNMS/OS/Vrp.php"}),
+        "adapter_source_files": frozenset({"LibreNMS/OS/Vrp.php"}),
+        "mib_source_files": frozenset({
+            "mibs/huawei/HUAWEI-ENTITY-EXTENT-MIB",
+            "mibs/ENTITY-MIB",
+        }),
+        "require_manifest_os_record": False,
+    },
+    "f5": {
+        "source_path": frozenset({"mibs/f5/F5-BIGIP-SYSTEM-MIB"}),
+        "adapter_source_files": frozenset(),
+        "mib_source_files": frozenset({"mibs/f5/F5-BIGIP-SYSTEM-MIB"}),
+        "require_manifest_os_record": False,
+    },
+    "exos": {
+        "source_path": frozenset({"mibs/extreme/EXTREME-SOFTWARE-MONITOR-MIB"}),
+        "adapter_source_files": frozenset(),
+        "mib_source_files": frozenset({"mibs/extreme/EXTREME-SOFTWARE-MONITOR-MIB"}),
+        "require_manifest_os_record": False,
     },
 }
 _MIB_RULE_SOURCES: dict[str, dict[str, Any]] = {
@@ -622,43 +690,78 @@ def verify_librenms_os_rule(rule_or_sensor: Mapping[str, Any]) -> bool:
     source_path = _normalized_relative_path(_consistent_provenance_field(documents, "source_path"))
     if source_path not in allowed["source_path"]:
         return False
-    adapter_paths = _normalized_path_set(
-        _consistent_provenance_field(documents, "adapter_source_files")
-    )
+    expected_adapter_paths = allowed["adapter_source_files"]
+    raw_adapter_paths = _consistent_provenance_field(documents, "adapter_source_files")
+    adapter_paths = _normalized_path_set(raw_adapter_paths) if expected_adapter_paths else frozenset()
     mib_paths = _normalized_path_set(
         _consistent_provenance_field(documents, "mib_source_files")
     )
-    if adapter_paths != allowed["adapter_source_files"] or mib_paths != allowed["mib_source_files"]:
+    if expected_adapter_paths:
+        if adapter_paths != expected_adapter_paths:
+            return False
+    elif raw_adapter_paths not in (None, [], ()):
+        return False
+    if mib_paths != allowed["mib_source_files"]:
         return False
 
-    source_records = manifest.get("os_rule_sources")
-    if not isinstance(source_records, list):
-        return False
-    matching_records = [
-        record for record in source_records
-        if isinstance(record, Mapping)
-        and str(record.get("os_key") or "").strip().casefold() == os_key
-    ]
-    if len(matching_records) != 1:
-        return False
-    record = matching_records[0]
-    manifest_source_path = _normalized_relative_path(record.get("source_path"))
-    manifest_adapter_paths = _normalized_path_set(record.get("adapter_source_files"))
-    manifest_mib_paths = _normalized_path_set(record.get("mib_source_files"))
-    if (
-        manifest_source_path != source_path
-        or manifest_adapter_paths != allowed["adapter_source_files"]
-        or manifest_mib_paths != allowed["mib_source_files"]
-    ):
-        return False
+    if allowed.get("require_manifest_os_record", True):
+        source_records = manifest.get("os_rule_sources")
+        if not isinstance(source_records, list):
+            return False
+        matching_records = [
+            record for record in source_records
+            if isinstance(record, Mapping)
+            and str(record.get("os_key") or "").strip().casefold() == os_key
+        ]
+        if len(matching_records) != 1:
+            return False
+        record = matching_records[0]
+        manifest_source_path = _normalized_relative_path(record.get("source_path"))
+        manifest_adapter_paths = _normalized_path_set(record.get("adapter_source_files"))
+        manifest_mib_paths = _normalized_path_set(record.get("mib_source_files"))
+        if (
+            manifest_source_path != source_path
+            or manifest_adapter_paths != expected_adapter_paths
+            or manifest_mib_paths != allowed["mib_source_files"]
+        ):
+            return False
 
-    for adapter_path in sorted(adapter_paths):
+    for adapter_path in sorted(adapter_paths or ()):
         if not _verified_manifest_source(
             manifest,
             section="adapter_files",
             upstream_path=adapter_path,
         ):
             return False
+    for mib_path in sorted(mib_paths):
+        if not mib_path.startswith("mibs/") or not _verified_manifest_source(
+            manifest,
+            section="mibs",
+            upstream_path=mib_path,
+            allow_bundle_path_mapping=True,
+        ):
+            return False
+    return True
+
+
+def verify_standard_mib_fallback(rule_or_sensor: Mapping[str, Any]) -> bool:
+    """Verify an audited standard RFC/Cisco Entity Sensor fallback sensor."""
+    if not isinstance(rule_or_sensor, Mapping):
+        return False
+    documents = _provenance_documents(rule_or_sensor)
+    source_type = _consistent_provenance_field(documents, "source_type")
+    if str(source_type or "").strip().casefold() != STANDARD_MIB_FALLBACK_SOURCE_TYPE:
+        return False
+    if str(_consistent_provenance_field(documents, "source_commit") or "").strip() != PINNED_LIBRENMS_COMMIT:
+        return False
+    source_path = _normalized_relative_path(_consistent_provenance_field(documents, "source_path"))
+    expected_mibs = _STANDARD_MIB_FALLBACK_SOURCES.get(source_path)
+    manifest = _manifest()
+    if expected_mibs is None or manifest is None:
+        return False
+    mib_paths = _normalized_path_set(_consistent_provenance_field(documents, "mib_source_files"))
+    if mib_paths != expected_mibs:
+        return False
     for mib_path in sorted(mib_paths):
         if not mib_path.startswith("mibs/") or not _verified_manifest_source(
             manifest,
@@ -778,6 +881,8 @@ def is_trusted_hardware_sensor(sensor: Mapping[str, Any]) -> bool:
         return verify_librenms_os_rule(sensor)
     if source_type == "librenms_mib_rule":
         return verify_librenms_mib_rule(sensor)
+    if source_type == STANDARD_MIB_FALLBACK_SOURCE_TYPE:
+        return verify_standard_mib_fallback(sensor)
     if source_type not in _RULE_SOURCE_TYPES:
         return False
     manifest = _manifest()
@@ -847,9 +952,11 @@ def verify_bundled_rule(rule: Mapping[str, Any]) -> bool:
 
 __all__ = [
     "PINNED_LIBRENMS_COMMIT",
+    "STANDARD_MIB_FALLBACK_SOURCE_TYPE",
     "hardware_sensor_trust_cache_key",
     "is_trusted_hardware_sensor",
     "verify_librenms_os_rule",
     "verify_librenms_mib_rule",
+    "verify_standard_mib_fallback",
     "verify_bundled_rule",
 ]

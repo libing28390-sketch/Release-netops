@@ -1,4 +1,5 @@
 import type { WebAccessProfile } from '../pages/AssetManagement/types';
+import { createClientRequestId } from './http';
 
 export type WebAccessLevel = 'normal' | 'admin';
 
@@ -22,6 +23,7 @@ interface CreateWebSessionInput {
   profileId: string;
   accessLevel: WebAccessLevel;
   reason: string;
+  requestId?: string;
 }
 
 export async function createPamWebSession(input: CreateWebSessionInput) {
@@ -35,6 +37,7 @@ export async function createPamWebSession(input: CreateWebSessionInput) {
     body: JSON.stringify({
       asset_id: input.assetId,
       web_profile_id: input.profileId,
+      request_id: input.requestId || createClientRequestId('pam-web'),
       access_level: input.accessLevel,
       reason: input.reason,
     }),

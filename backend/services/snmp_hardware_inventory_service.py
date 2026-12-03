@@ -22,6 +22,63 @@ _METRIC_EXPORT_EXCLUDED_MEASUREMENT_TYPES = frozenset({
     "current_amperes",
     "sensor_value",
 })
+_WHITELISTED_SENSOR_VALUE_CLASSES = frozenset({
+    "count",
+    "charge",
+    "runtime",
+    "humidity",
+})
+_WHITELISTED_ELECTRICAL_GROUPS_RE = re.compile(
+    r"(?:transceiver|xcvr|sfp|qsfp|xfp|ddm|optical|optics|power[\s_-]*supply|psu|pem|ports)",
+    re.I,
+)
+_PRESENCE_REPROBE_CLASSES = (
+    "fan_state",
+    "power_supply_state",
+    "fan",
+    "power_supply",
+    "optical_power",
+)
+
+
+def is_sensor_poll_and_export_allowed(sensor: Mapping[str, Any]) -> bool:
+    """Return whether a sensor is eligible for 60s polling and Prometheus export.
+
+    Core hardware measurements are always allowed. High-cardinality generic
+    ``sensor_value``, ``voltage_volts``, and ``current_amperes`` remain
+    excluded unless matched by an explicit business/electrical whitelist:
+    - ``sensor_value``: firewall/LB ``count``, UPS ``charge``/``runtime``, ``humidity``
+    - ``voltage_volts`` / ``current_amperes``: ``transceiver`` or ``power_supply``
+    """
+    measurement_type = str(sensor.get("measurement_type") or "").strip().casefold()
+    if measurement_type not in _METRIC_EXPORT_EXCLUDED_MEASUREMENT_TYPES:
+        return True
+    component_class = str(sensor.get("component_class") or "").strip().casefold()
+    metadata = _decode_json_field(sensor.get("metadata", sensor.get("metadata_json")), fallback={})
+    if not isinstance(metadata, Mapping):
+        metadata = {}
+    if measurement_type == "sensor_value":
+        sensor_class = str(metadata.get("librenms_sensor_class") or "").strip().casefold()
+        return (
+            component_class in _WHITELISTED_SENSOR_VALUE_CLASSES
+            or sensor_class in _WHITELISTED_SENSOR_VALUE_CLASSES
+        )
+    if str(metadata.get("ent_physical_index_measured") or "").strip().casefold() == "ports":
+        return True
+    group_blob = " ".join(
+        str(value or "")
+        for value in (
+            component_class,
+            sensor.get("group_name"),
+            metadata.get("group"),
+            metadata.get("group_name"),
+            sensor.get("sensor_name"),
+            sensor.get("entity_name"),
+            sensor.get("source_id"),
+        )
+        if value
+    )
+    return bool(group_blob and _WHITELISTED_ELECTRICAL_GROUPS_RE.search(group_blob))
 _METRIC_FAMILIES = {
     "cpu_usage_percent": "nexora_hw_cpu_usage_percent",
     "memory_used_bytes": "nexora_hw_memory_used_bytes",
@@ -29,6 +86,7 @@ _METRIC_FAMILIES = {
     "memory_usage_percent": "nexora_hw_memory_usage_percent",
     "temperature_celsius": "nexora_hw_temperature_celsius",
     "fan_speed_rpm": "nexora_hw_fan_speed_rpm",
+    "fan_speed_percent": "nexora_hw_fan_speed_percent",
     "component_state": "nexora_hw_component_state",
     "component_present": "nexora_hw_component_present",
     "power_watts": "nexora_hw_power_watts",
@@ -61,6 +119,7 @@ _FAMILY_HELP = {
     "nexora_hw_memory_usage_percent": "Memory utilization percentage for one memory pool.",
     "nexora_hw_temperature_celsius": "Temperature in degrees Celsius for one sensor.",
     "nexora_hw_fan_speed_rpm": "Fan speed in revolutions per minute.",
+    "nexora_hw_fan_speed_percent": "Fan speed as a percentage for one fan sensor.",
     "nexora_hw_component_state": "Normalized state code for one hardware component.",
     "nexora_hw_component_present": "Explicit hardware component presence state.",
     "nexora_hw_power_watts": "Power measurement in watts.",
@@ -478,7 +537,11 @@ def _record_sensor_sample(
                    WHEN ? = 'good' AND ? <> '' THEN ? ELSE discovery_status END,
                missing_success_count = CASE WHEN ? = 'good' THEN 0 ELSE missing_success_count END,
                last_missing_run_id = CASE WHEN ? = 'good' THEN '' ELSE last_missing_run_id END,
-               enabled = CASE WHEN ? = 'good' THEN TRUE ELSE enabled END,
+               enabled = CASE
+                   WHEN ? = 'good'
+                    AND NOT (enabled = FALSE AND LOWER(BTRIM(COALESCE(discovery_status, ''))) = 'not_present' AND ? = 'not_present')
+                   THEN TRUE
+                   ELSE enabled END,
                last_success = CASE
                    WHEN ? <> 'good' THEN last_success
                    WHEN last_success IS NULL THEN ?
@@ -490,7 +553,7 @@ def _record_sensor_sample(
         (
             value, raw_value, quality, observed_at, observed_at, observed_at, observed_at,
             quality, quality, presence_value, presence_value,
-            quality, quality, quality, quality,
+            quality, quality, quality, presence_value, quality,
             observed_at, observed_at, observed_at, device_id, sensor_key,
         ),
     )
@@ -557,7 +620,10 @@ def _update_sensor_sample_batch(conn, samples: Sequence[Mapping[str, Any]]) -> i
                last_missing_run_id = CASE
                    WHEN sample.quality = 'good' THEN '' ELSE sensor.last_missing_run_id END,
                enabled = CASE
-                   WHEN sample.quality = 'good' THEN TRUE ELSE sensor.enabled END,
+                   WHEN sample.quality = 'good'
+                    AND NOT (sensor.enabled = FALSE AND LOWER(BTRIM(COALESCE(sensor.discovery_status, ''))) = 'not_present' AND sample.presence_status = 'not_present')
+                   THEN TRUE
+                   ELSE sensor.enabled END,
                last_success = CASE
                    WHEN sample.quality <> 'good' THEN sensor.last_success
                    WHEN sensor.last_success IS NULL THEN sample.observed_at
@@ -1047,6 +1113,57 @@ def list_hardware_sensors(
     return result
 
 
+def list_presence_reprobe_sensors(
+    conn,
+    device_id: str,
+    *,
+    cutoff: datetime,
+    collection_version: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return disabled `not_present` redundant component sensors due for a 10m presence re-probe."""
+    class_placeholders = ", ".join("?" for _ in _PRESENCE_REPROBE_CLASSES)
+    params: list[Any] = [
+        _clean_text(device_id, field="device_id", required=True),
+        *_PRESENCE_REPROBE_CLASSES,
+        _timestamp(cutoff),
+    ]
+    version_clause = ""
+    if collection_version:
+        version_clause = "AND metadata_json->>'collection_version' = ?"
+        params.append(collection_version)
+    rows = conn.execute(
+        f"""
+        SELECT * FROM snmp_hardware_sensors
+         WHERE device_id = ?
+           AND lifecycle_status = 'active'
+           AND enabled = FALSE
+           AND LOWER(BTRIM(COALESCE(discovery_status, ''))) = 'not_present'
+           AND LOWER(BTRIM(COALESCE(component_class, ''))) IN ({class_placeholders})
+           AND (last_sample_at IS NULL OR last_sample_at <= ?)
+           {version_clause}
+         ORDER BY component_class, sensor_key
+        """,
+        tuple(params),
+    ).fetchall()
+    json_fields = {
+        "index_json": "index",
+        "index_labels_json": "index_labels",
+        "states_json": "states",
+        "thresholds_json": "thresholds",
+        "metadata_json": "metadata",
+    }
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        for database_field, public_field in json_fields.items():
+            item[public_field] = _decode_json_field(
+                item.pop(database_field, None),
+                fallback={} if public_field != "index" else [],
+            )
+        result.append(item)
+    return result
+
+
 def list_hardware_metric_rows(
     conn,
     *,
@@ -1055,8 +1172,6 @@ def list_hardware_metric_rows(
 ) -> list[dict[str, Any]]:
     """Load active sensors eligible for Prometheus export with safe device labels."""
     query_started = time.perf_counter() if timings is not None else 0.0
-    excluded_types = tuple(sorted(_METRIC_EXPORT_EXCLUDED_MEASUREMENT_TYPES))
-    excluded_placeholders = ", ".join("?" for _ in excluded_types)
     rows = conn.execute(
         f"""
         SELECT s.tenant_id, s.asset_id, s.device_id, s.sensor_key,
@@ -1076,10 +1191,9 @@ def list_hardware_metric_rows(
          WHERE s.lifecycle_status <> 'retired' AND s.enabled = TRUE
            AND s.data_origin IN ('librenms_native', 'legacy_snmp')
            {"AND s.metadata_json->>'collection_version' = ?" if collection_version else ""}
-           AND LOWER(BTRIM(COALESCE(s.measurement_type, ''))) NOT IN ({excluded_placeholders})
          ORDER BY s.device_id, s.component_class, s.sensor_key
         """,
-        (*((collection_version,) if collection_version else ()), *excluded_types),
+        ((collection_version,) if collection_version else ()),
     ).fetchall()
     if timings is not None:
         timings["sensor_query_ms"] = (time.perf_counter() - query_started) * 1000
@@ -1097,6 +1211,8 @@ def list_hardware_metric_rows(
         for db_field, (public_field, fallback) in json_fields.items():
             item[public_field] = _decode_json_field(item.get(db_field), fallback=fallback)
             item.pop(db_field, None)
+        if not is_sensor_poll_and_export_allowed(item):
+            continue
         item["tenant_id"] = item.pop("tenant_id", None) or item.pop("device_tenant_id", None)
         item["asset_id"] = item.pop("asset_id", None) or item.pop("device_asset_id", None) or item.get("device_id")
         result.append(item)
@@ -1225,7 +1341,7 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
         if not isinstance(sensor, Mapping):
             raise HardwareInventoryError("each renderer sensor must be a mapping")
         measurement_type = str(sensor.get("measurement_type") or "").strip().casefold()
-        if measurement_type in _METRIC_EXPORT_EXCLUDED_MEASUREMENT_TYPES:
+        if not is_sensor_poll_and_export_allowed(sensor):
             continue
         lifecycle = str(sensor.get("lifecycle_status") or "active")
         if lifecycle == "retired" or sensor.get("enabled") is False:
@@ -1357,11 +1473,13 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
 __all__ = [
     "HardwareInventoryError",
     "build_sensor_key",
+    "is_sensor_poll_and_export_allowed",
     "upsert_discovery_run",
     "record_sensor_sample",
     "record_sensor_samples_batch",
     "mark_sensor_poll_success",
     "list_hardware_sensors",
+    "list_presence_reprobe_sensors",
     "list_hardware_metric_rows",
     "list_hardware_discovery_runs",
     "list_hardware_capabilities",

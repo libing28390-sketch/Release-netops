@@ -171,10 +171,15 @@ def create_telemetry_subscription(device_id: str, body: TelemetrySubscriptionCre
 
 
 @router.get("/subscriptions")
-def telemetry_subscriptions(page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
-                            _user=require_role("Viewer")):
+def telemetry_subscriptions(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    q: str | None = Query(default=None, max_length=160),
+    state: str | None = Query(default=None, max_length=32),
+    _user=require_role("Viewer"),
+):
     try:
-        return service.list_subscriptions(_user, page, page_size)
+        return service.list_subscriptions(_user, page, page_size, q=q, state=state)
     except service.TelemetryServiceError as exc:
         _raise_service_error(exc)
 

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from database import get_db_connection
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
 
 
 def _history_timestamp(value: Any) -> datetime | None:
@@ -128,6 +129,9 @@ def get_execution_history(
     user: dict[str, Any],
     include_playbooks: bool,
     include_backup_runs: bool,
+    source: str = 'all',
+    status: str = 'all',
+    window_hours: int = 0,
 ) -> dict[str, Any]:
     """Return one globally ordered page across the authorized execution sources."""
     inspection_select = '''
@@ -162,6 +166,11 @@ def get_execution_history(
     source_params: list[Any] = []
 
     if include_playbooks:
+        scope_conn = get_db_connection()
+        try:
+            asset_scope = allowed_resource_scope(scope_conn, user, 'asset', 'view')
+        finally:
+            scope_conn.close()
         playbook_conditions = [
             "NOT (COALESCE(pb.scenario_id, '') = 'instant' "
             "AND COALESCE(pb.scenario_name, '') LIKE 'Config Backup · %')"
@@ -170,6 +179,32 @@ def get_execution_history(
             # Match GET /api/playbooks: tenant users cannot see unassociated rows.
             playbook_conditions.append('pb.tenant_id = ?')
             source_params.append(str(user.get('tenant_id') or ''))
+
+        device_scope_sql, device_scope_params = device_scope_predicate(
+            asset_scope,
+            device_alias='history_target_device',
+        )
+        invalid_target_clauses = ['history_target_device.id IS NULL']
+        if device_scope_sql:
+            invalid_target_clauses.append(f'NOT ({device_scope_sql})')
+        if asset_scope.tenant_id:
+            invalid_target_clauses.append("COALESCE(history_target_device.tenant_id, 'tenant-default') <> ?")
+        target_ids_json = "COALESCE(NULLIF(pb.device_ids, ''), '[]')::jsonb"
+        playbook_conditions.append(
+            f'''NOT EXISTS (
+                SELECT 1
+                  FROM jsonb_array_elements_text(
+                       CASE WHEN jsonb_typeof({target_ids_json}) = 'array'
+                            THEN {target_ids_json} ELSE '[]'::jsonb END
+                  ) AS history_target(device_id)
+                  LEFT JOIN devices history_target_device
+                    ON history_target_device.id = history_target.device_id
+                 WHERE {' OR '.join(invalid_target_clauses)}
+            )'''
+        )
+        source_params.extend(device_scope_params)
+        if asset_scope.tenant_id:
+            source_params.append(asset_scope.tenant_id)
         playbook_where = 'WHERE ' + ' AND '.join(playbook_conditions)
         source_selects.append(f'''
             SELECT
@@ -244,6 +279,16 @@ def get_execution_history(
 
     where_clauses: list[str] = []
     filter_params: list[Any] = []
+    if source != 'all':
+        where_clauses.append('source = ?')
+        filter_params.append(source)
+    if status != 'all':
+        where_clauses.append('LOWER(COALESCE(status, \'unknown\')) = ?')
+        filter_params.append(status.lower())
+    if window_hours > 0:
+        window_start = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).isoformat(timespec='seconds')
+        where_clauses.append("CAST(NULLIF(started_at, '') AS TIMESTAMPTZ) >= ?::timestamptz")
+        filter_params.append(window_start)
     if trigger_type != 'all':
         where_clauses.append('trigger_type = ?')
         filter_params.append(trigger_type)

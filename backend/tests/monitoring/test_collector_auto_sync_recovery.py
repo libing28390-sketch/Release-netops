@@ -15,6 +15,7 @@ def recovery_runtime(isolated_db, monkeypatch, tmp_path):
     monkeypatch.setattr(collector_sync_service, "get_db_connection", database.get_db_connection)
     monkeypatch.setattr(monitoring_v1, "_audit", lambda *args, **kwargs: None)
     monkeypatch.setattr(monitoring_v1, "_reload_snmp_exporter_config", lambda: True)
+    monkeypatch.setattr(monitoring_v1, "_reload_vmagent_config", lambda: True)
     monkeypatch.setenv("MONITORING_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(monitoring_v1, "_load_compile_inputs", lambda *args: (
         [], [], [], [], [], [], {},
@@ -74,7 +75,7 @@ def test_auto_sync_repairs_runtime_without_manual_publish(recovery_runtime, dama
 def test_auto_sync_rebuilds_lost_or_corrupt_version_artifact(recovery_runtime, missing):
     root, _ = recovery_runtime
     _, first = _sync()
-    source = root / f"artifact-v{first['config_version']:08d}"
+    source = root / "versions" / f"{first['config_version']:08d}"
     if missing:
         shutil.rmtree(source)
     else:

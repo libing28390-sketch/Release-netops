@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useInventoryStore } from '../store/inventoryStore';
 import { useInventoryTableActions } from '../hooks/useInventoryTableActions';
 import {
@@ -40,8 +41,8 @@ const COLUMN_LABELS: Record<ColumnKey, { zh: string; en: string }> = {
   rack: { zh: '机柜', en: 'Rack' },
   rackUnit: { zh: 'U 位', en: 'Rack unit' },
   tags: { zh: '标签', en: 'Tags' },
-  status: { zh: '在线状态', en: 'Status' },
-  health: { zh: '健康状态', en: 'Health' },
+  status: { zh: '设备状态', en: 'Device status' },
+  health: { zh: '健康 / 告警 / 采集', en: 'Health / alerts / collection' },
   lifecycle: { zh: '生命周期', en: 'Lifecycle' },
   checkStatus: { zh: '连通性检查', en: 'Connectivity check' },
   checkTime: { zh: '检查时间', en: 'Check time' },
@@ -78,12 +79,17 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   setSelectedDevice, setActiveTab, onRefresh, language, currentUserRole, t,
 }) => {
   const zh = language === 'zh';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedStatus = searchParams.get('status') || '';
+  const requestedSiteId = searchParams.get('site_id') || '';
+  const requestedSiteName = searchParams.get('site_name') || '';
 
   const {
     inventoryRows, inventoryTotal, inventoryStatusCounts, inventoryPage, setInventoryPage,
     inventoryHealthCounts,
     inventoryPageSize, setInventoryPageSize,
     inventorySearch, setInventorySearch,
+    inventorySiteIdFilter, setInventorySiteIdFilter,
     inventoryPlatformFilter, setInventoryPlatformFilter,
     inventoryRoleFilter, setInventoryRoleFilter,
     inventoryStatusFilter, setInventoryStatusFilter,
@@ -106,6 +112,18 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   const [batchTagLoading, setBatchTagLoading] = useState(false);
   const [batchPlatformOpen, setBatchPlatformOpen] = useState(false);
   const batchTagRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (requestedStatus === 'offline') {
+      setInventoryStatusFilter('offline');
+      setInventoryPage(1);
+    }
+    if (requestedSiteId) {
+      setInventorySiteIdFilter(requestedSiteId);
+      setInventorySearch('');
+      setInventoryPage(1);
+    }
+  }, [requestedStatus, requestedSiteId, setInventoryStatusFilter, setInventorySiteIdFilter, setInventorySearch, setInventoryPage]);
 
   useEffect(() => {
     saveColumnVisibility(columns);
@@ -189,7 +207,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
     if (quickFilter === 'offline') return baseRows.filter(d => d.status === 'offline');
     if (quickFilter === 'warning') return baseRows.filter(d => d.health_status === 'warning' || d.health_status === 'critical' || (d.open_alert_count && d.open_alert_count > 0));
     if (quickFilter === 'staging_maintenance') return baseRows.filter(d => d.lifecycle_status === 'staging' || d.lifecycle_status === 'maintenance' || d.status === 'pending');
-    if (quickFilter === 'healthy') return baseRows.filter(d => d.status === 'online' && d.health_status !== 'warning' && d.health_status !== 'critical' && (!d.open_alert_count || d.open_alert_count === 0));
+    if (quickFilter === 'healthy') return baseRows.filter(d => d.status === 'online' && d.health_status === 'healthy' && (!d.open_alert_count || d.open_alert_count === 0));
     return baseRows;
   }, [baseRows, quickFilter]);
 
@@ -201,6 +219,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
       platform: inventoryPlatformFilter,
       role: inventoryRoleFilter,
       status: inventoryStatusFilter,
+      site_id: inventorySiteIdFilter,
       sort_key: inventorySortConfig?.key || 'hostname',
       sort_direction: inventorySortConfig?.direction || 'asc',
       asset_type: 'network_device',
@@ -232,6 +251,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
     inventoryPlatformFilter,
     inventoryRoleFilter,
     inventorySearch,
+    inventorySiteIdFilter,
     inventorySortConfig,
     inventoryStatusFilter,
     language,
@@ -241,6 +261,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
 
   const hasFilters = Boolean(
     inventorySearch.trim() ||
+    inventorySiteIdFilter !== 'all' ||
     inventoryPlatformFilter !== 'all' ||
     inventoryRoleFilter !== 'all' ||
     inventoryStatusFilter !== 'all' ||
@@ -251,12 +272,18 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
 
   const clearAllFilters = () => {
     setInventorySearch('');
+    setInventorySiteIdFilter('all');
     setInventoryPlatformFilter('all');
     setInventoryRoleFilter('all');
     setInventoryStatusFilter('all');
     setInventoryLifecycleFilter('all');
     setTagFilterIds([]);
     setQuickFilter('all');
+    const next = new URLSearchParams(searchParams);
+    next.delete('status');
+    next.delete('site_id');
+    next.delete('site_name');
+    setSearchParams(next, { replace: true });
   };
 
   const handleEditDevice = (device: Device) => {
@@ -417,6 +444,11 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
         <div className="rounded-2xl border border-gray-100 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 shadow-2xs p-3.5">
           <ListToolbar className="2xl:flex-nowrap">
             {/* Search Input */}
+            {inventorySiteIdFilter !== 'all' && (
+              <span className="inline-flex shrink-0 items-center rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300">
+                {zh ? '站点：' : 'Site: '}{requestedSiteName || inventorySiteIdFilter}
+              </span>
+            )}
             <ListSearchInput
                 language={language}
                 className="min-w-[220px] 2xl:max-w-[320px]"

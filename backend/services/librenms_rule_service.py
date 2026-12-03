@@ -20,6 +20,7 @@ from typing import Any, Mapping
 from services.librenms_user_functions import supports_librenms_user_func
 from services.snmp_vendor_registry import (
     ASSET_NETWORK_VENDORS,
+    ASSET_SECURITY_VENDORS,
     infer_librenms_vendor,
     normalize_asset_vendor,
 )
@@ -1550,15 +1551,25 @@ def _predicate_matches(
     score = 0
     if field in {"snmp_get", "snmp_walk"}:
         oid = str(predicate.get("resolved_oid") or "")
-        if not oid or not isinstance(observed, Mapping) or oid not in observed:
+        if not oid or not isinstance(observed, Mapping):
             return False, None, 0
-        actual_values = observed.get(oid)
-        if field == "snmp_get":
-            candidates = [actual_values]
-        elif isinstance(actual_values, (list, tuple)):
-            candidates = list(actual_values)
+        if oid not in observed:
+            # Static resolution (no live probe dict supplied) cannot assume an
+            # unprobed OID is absent. Once a live probe ran (field present in
+            # identity), a missing scalar GET key means NoSuchObject/None, which
+            # LibreNMS rules like raisecom/airos/edgeos evaluate via `= false`
+            # or `snmpget_except`.
+            if field != "snmp_get" or field not in identity:
+                return False, None, 0
+            candidates = [None]
         else:
-            candidates = []
+            actual_values = observed.get(oid)
+            if field == "snmp_get":
+                candidates = [actual_values]
+            elif isinstance(actual_values, (list, tuple)):
+                candidates = list(actual_values)
+            else:
+                candidates = []
         # An empty/failed walk provides no positive device identity evidence.
         if not candidates:
             return False, None, 0
@@ -1589,20 +1600,25 @@ def _predicate_matches(
     for expected in values:
         if operator == "oid_prefix":
             candidate_match = _oid_prefix_matches(observed, str(expected))
-            candidate_score = 1000 + len(str(expected).split("."))
+            arc_count = len([arc for arc in str(expected).strip(".").split(".") if arc])
+            candidate_score = 700 + min(arc_count, 50)
         elif operator == "contains":
             candidate_match = bool(str(expected)) and str(expected).casefold() in str(observed or "").casefold()
-            candidate_score = 600
+            candidate_score = 900
         elif operator == "regex":
             pattern, flags, error = _regex_parts(expected)
             if error:
                 candidate_match = False
             else:
                 try:
-                    candidate_match = re.search(pattern, str(observed or ""), flags) is not None
+                    target_text = str(observed or "")
+                    candidate_match = re.search(pattern, target_text, flags) is not None
+                    if not candidate_match and field == "sys_object_id" and target_text:
+                        alt_text = target_text.lstrip(".") if target_text.startswith(".") else f".{target_text}"
+                        candidate_match = re.search(pattern, alt_text, flags) is not None
                 except re.error:
                     candidate_match = False
-            candidate_score = 800 if field == "sys_object_id" else 700
+            candidate_score = 700 if field == "sys_object_id" else 900
         else:
             candidate_match = False
             candidate_score = 0
@@ -1625,6 +1641,54 @@ def _predicate_matches(
             "negated": bool(predicate.get("negated")),
         }
     return matched, evidence, score
+
+
+_POSITIVE_TEXT_EVIDENCE_FIELDS = frozenset({
+    "sys_descr", "sysdescr", "sysdescr_regex",
+    "sys_name", "sysname", "sysname_regex",
+    "sys_contact", "syscontact", "syscontact_regex",
+    "sys_location", "syslocation", "syslocation_regex",
+})
+_POSITIVE_OID_EVIDENCE_FIELDS = frozenset({
+    "sys_object_id", "sysobjectid", "sysobjectid_regex",
+})
+_SNMP_PROBE_EVIDENCE_FIELDS = frozenset({
+    "snmp_get", "snmpget", "snmpget_except",
+    "snmp_walk", "snmpwalk", "snmpwalk_except",
+})
+
+
+def _clause_match_score(evidence: list[dict[str, Any]], predicate_scores: list[int]) -> int:
+    """Rank matched clauses so broad OID prefixes never override explicit text fingerprints.
+
+    Precedence tiers:
+    1. Live SNMP GET/WALK probe clauses (1200)
+    2. Explicit positive sysDescr/sysName/sysContact/sysLocation + sysObjectID (950)
+    3. Explicit positive sysDescr/sysName/sysContact/sysLocation (900)
+    4. Pure sysObjectID prefix/regex (700 + arc specificity, <= 750)
+    5. Negated-only clauses (500)
+    """
+    has_snmp_probe = any(
+        str(item.get("field") or "").casefold() in _SNMP_PROBE_EVIDENCE_FIELDS
+        for item in evidence
+    )
+    if has_snmp_probe:
+        return 1200
+    has_positive_text = any(
+        not item.get("negated")
+        and str(item.get("field") or "").casefold() in _POSITIVE_TEXT_EVIDENCE_FIELDS
+        for item in evidence
+    )
+    has_positive_oid = any(
+        not item.get("negated")
+        and str(item.get("field") or "").casefold() in _POSITIVE_OID_EVIDENCE_FIELDS
+        for item in evidence
+    )
+    if has_positive_text and has_positive_oid:
+        return 950
+    if has_positive_text:
+        return 900
+    return max(predicate_scores or [0])
 
 
 def match_identity(identity_match: Mapping[str, Any], identity: Mapping[str, Any]) -> dict[str, Any]:
@@ -1658,7 +1722,7 @@ def match_identity(identity_match: Mapping[str, Any], identity: Mapping[str, Any
                 evidence.append(item)
             scores.append(score)
         if clause_matched and predicates:
-            clause_score = max(scores or [0])
+            clause_score = _clause_match_score(evidence, scores)
             if best is None or clause_score > best[0]:
                 best = (clause_score, clause_index, evidence)
     return {
@@ -1850,8 +1914,15 @@ def resolve_rule(conn: Any, identity: Mapping[str, Any]) -> dict[str, Any] | Non
 
     if not matches:
         return None
-    matches.sort(key=lambda pair: (-pair[0], str(pair[1].get("os_key") or "")))
+    matches.sort(key=lambda pair: (-pair[0], str(pair[1].get("os_key") or "").casefold()))
     best_score, best_item = matches[0]
+    best_vendor = (
+        normalize_asset_vendor(best_item.get("vendor"))
+        or str(best_item.get("vendor") or "").strip().casefold()
+    )
+    # Same-vendor candidate ties follow LibreNMS official alphabetical `os_key`
+    # precedence instead of failing closed as ambiguous. Cross-vendor equal-score
+    # ties remain explicit conflicts.
     best_item["identity_match"]["conflicts"] = [
         {
             "rule_id": other.get("id"),
@@ -1860,7 +1931,12 @@ def resolve_rule(conn: Any, identity: Mapping[str, Any]) -> dict[str, Any] | Non
             "score": score,
         }
         for score, other in matches[1:]
-        if score == best_score and other.get("id") != best_item.get("id")
+        if score == best_score
+        and other.get("id") != best_item.get("id")
+        and (
+            normalize_asset_vendor(other.get("vendor"))
+            or str(other.get("vendor") or "").strip().casefold()
+        ) != best_vendor
     ]
     return best_item
 
@@ -1898,7 +1974,7 @@ def ensure_rules_available() -> dict[str, Any]:
             # pinned local snapshot before the first hardware collection.
             mib_result = import_mibs_from_directory(
                 mibs_dir=mibs_dir,
-                target_vendors=[*ASSET_NETWORK_VENDORS, "Standard"],
+                target_vendors=[*ASSET_NETWORK_VENDORS, *ASSET_SECURITY_VENDORS, "Standard"],
                 retire_missing_files=False,
                 retire_out_of_scope=False,
                 rules_source_commit=str(result.get("source_commit") or current_source_commit),

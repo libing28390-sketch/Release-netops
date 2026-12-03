@@ -574,10 +574,7 @@ const AppMainContent: React.FC = () => {
             currentUser={currentUser}
             isAuthenticated={isAuthenticated}
             autoRefreshEnabled={autoRefreshEnabled}
-            jobs={jobs}
-            notifications={notifications}
             hostResources={hostResources}
-            userCount={users?.length}
           />
         </Suspense>
       )}

@@ -122,19 +122,55 @@ export function buildMonitoringModuleExportData(
   };
 }
 
+export interface MonitoringCollectorExportRow {
+  id?: string;
+  site_id?: string;
+  name?: string;
+  code?: string;
+  collector_type?: string;
+  status?: string;
+  enabled?: boolean | number | string;
+  collection_probe?: {
+    state?: string;
+    target_count?: number | null;
+    healthy_count?: number | null;
+    failed_count?: number | null;
+  } | null;
+}
+
 export function buildMonitoringCollectorExportData(
-  collectors: Array<{ id?: string; site_id?: string; name?: string; code?: string; collector_type?: string; status?: string; enabled?: boolean | number | string }>,
+  collectors: MonitoringCollectorExportRow[],
   zh: boolean,
   displayType: (value: string | undefined, zh: boolean) => string,
   displayStatus: (value: string | undefined, zh: boolean) => string,
+  summarize?: (collector: MonitoringCollectorExportRow, zh: boolean) => { label: string; detail?: string },
 ): TableExportData {
   return {
     // site_id is a database key without a human-readable site label, so it is omitted.
     headers: [zh ? '采集器名称' : 'Collector name', zh ? '采集器编码' : 'Collector code', zh ? '类型' : 'Type', zh ? '运行状态' : 'Runtime status', zh ? '启用' : 'Enabled'],
-    rows: collectors.map(collector => [
-      collector.name || '—', collector.code || '—', displayType(collector.collector_type, zh), displayStatus(collector.status, zh),
-      enabledValue(collector.enabled) ? (zh ? '是' : 'YES') : (zh ? '否' : 'NO'),
-    ]),
+    rows: collectors.map(collector => {
+      let runtimeStatus = displayStatus(collector.status, zh);
+      if (summarize) {
+        const summary = summarize(collector, zh);
+        runtimeStatus = [summary.label, summary.detail].filter(Boolean).join(' · ') || runtimeStatus;
+      } else if (collector.collection_probe?.state) {
+        const probeState = String(collector.collection_probe.state).trim().toUpperCase();
+        const total = collector.collection_probe.target_count;
+        const healthy = collector.collection_probe.healthy_count;
+        const failed = collector.collection_probe.failed_count;
+        const countText = typeof total === 'number' && Number.isFinite(total)
+          ? (zh ? `${healthy ?? 0}/${total} 正常${failed ? ` · ${failed} 异常` : ''}` : `${healthy ?? 0}/${total} healthy${failed ? ` · ${failed} failed` : ''}`)
+          : '';
+        runtimeStatus = [displayStatus(probeState, zh), countText].filter(Boolean).join(' · ');
+      }
+      return [
+        collector.name || '—',
+        collector.code || '—',
+        displayType(collector.collector_type, zh),
+        runtimeStatus,
+        enabledValue(collector.enabled) ? (zh ? '是' : 'YES') : (zh ? '否' : 'NO'),
+      ];
+    }),
   };
 }
 

@@ -30,7 +30,7 @@ def example_values():
             "VM_MIN_FREE_DISK_SPACE_BYTES",
             str(10 * 1024**3),
         ),
-        ("vmagent", "remoteWrite.maxDiskUsagePerURL", "VMAGENT_MAX_DISK_USAGE", "1GB"),
+        ("vmagent", "remoteWrite.maxDiskUsagePerURL", "VMAGENT_MAX_DISK_USAGE", "4GB"),
     ],
 )
 def test_compose_defaults_match_example_disk_safeguards(service, flag, variable, expected):

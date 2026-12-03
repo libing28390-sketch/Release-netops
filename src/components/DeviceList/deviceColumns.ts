@@ -38,19 +38,7 @@ const LEGACY_DEFAULT_COLUMNS: Record<string, boolean> = {
   actions: true,
 };
 
-const LEGACY_COMPACT_DEFAULT_COLUMNS: Record<string, boolean> = {
-  ...LEGACY_DEFAULT_COLUMNS,
-  assetTag: false,
-  category: false,
-  role: false,
-  vendor: false,
-  model: false,
-  site: false,
-  rack: false,
-  rackUnit: false,
-};
-
-export const DEFAULT_COLUMNS: ColumnVisibility = {
+const PREVIOUS_DEFAULT_COLUMNS: Record<string, boolean> = {
   hostname: true,
   assetTag: true,
   managementIp: true,
@@ -65,6 +53,50 @@ export const DEFAULT_COLUMNS: ColumnVisibility = {
   rack: false,
   rackUnit: false,
   tags: true,
+  status: true,
+  health: true,
+  lifecycle: false,
+  checkStatus: false,
+  checkTime: false,
+  actions: true,
+};
+
+const LEGACY_COMPACT_DEFAULT_COLUMNS: Record<string, boolean> = {
+  ...LEGACY_DEFAULT_COLUMNS,
+  assetTag: false,
+  category: false,
+  role: false,
+  vendor: false,
+  model: false,
+  site: false,
+  rack: false,
+  rackUnit: false,
+};
+
+const PREVIOUS_COMPACT_DEFAULT_COLUMNS: Record<string, boolean> = {
+  ...PREVIOUS_DEFAULT_COLUMNS,
+  assetTag: false,
+  category: false,
+  role: false,
+  vendor: false,
+  model: false,
+};
+
+export const DEFAULT_COLUMNS: ColumnVisibility = {
+  hostname: true,
+  assetTag: false,
+  managementIp: true,
+  category: false,
+  role: true,
+  connectionMethod: false,
+  vendor: true,
+  model: true,
+  version: false,
+  adaptation: false,
+  site: true,
+  rack: false,
+  rackUnit: false,
+  tags: false,
   status: true,
   health: true,
   lifecycle: false,
@@ -109,7 +141,12 @@ export function loadColumnVisibility(storage = browserStorage()): ColumnVisibili
     const saved = storage.getItem(COLUMN_VISIBILITY_STORAGE_KEY);
     if (!saved) return defaultColumnVisibility();
     const parsed = JSON.parse(saved) as Record<string, unknown>;
-    const matchesLegacyDefault = [LEGACY_DEFAULT_COLUMNS, LEGACY_COMPACT_DEFAULT_COLUMNS].some(legacy =>
+    const matchesLegacyDefault = [
+      LEGACY_DEFAULT_COLUMNS,
+      LEGACY_COMPACT_DEFAULT_COLUMNS,
+      PREVIOUS_DEFAULT_COLUMNS,
+      PREVIOUS_COMPACT_DEFAULT_COLUMNS,
+    ].some(legacy =>
       COLUMN_KEYS.every(key => parsed[key] === legacy[key]),
     );
     return matchesLegacyDefault ? defaultColumnVisibility() : normalizeColumnVisibility(parsed);

@@ -13,7 +13,10 @@ import {
   resolveCustomFacilityVisible,
   resolveEffectiveBusinessView,
   resolveHonestThermalVisual,
+  resolveRackCabinetRenderTransform,
+  resolveRackLabelTopOffset,
   resolveRoomLayers,
+  type RoomSceneRackPlacement,
 } from './DataCenterRoomScene';
 import type { RackSummary } from '../types';
 
@@ -76,6 +79,34 @@ describe('rack camera framing', () => {
     );
     expect(rearPsu.position[2]).toBeLessThan(rearPsu.lookAt[2]);
     expect(rearPsu.distance).toBeCloseTo(2.15, 2);
+  });
+});
+
+describe('schematic rack footprint transform', () => {
+  it('keeps a rotated non-square 2D placeholder aligned to its measured footprint', () => {
+    const rotationY = Math.PI / 2;
+    const placement: RoomSceneRackPlacement = {
+      rack: makeRack({ id: '__preview__:rotated-rack' }),
+      instanceIndex: 0,
+      groupKey: 'custom-2d',
+      groupLabel: '2D Plan',
+      zoneKind: 'general',
+      archetype: 'standard',
+      facing: 1,
+      rotationY,
+      inferred: true,
+      entitySource: 'plan_item',
+      position: [0, 1.05, 0],
+      schematicFootprint: { width: 0.6, height: 2.1, depth: 1.2 },
+    };
+    const transform = resolveRackCabinetRenderTransform(placement);
+
+    expect(transform.rotationY).toBeCloseTo(rotationY);
+    expect(transform.footprint).toEqual({ width: 0.6, height: 2.1, depth: 1.2 });
+    expect(transform.scale[0]).toBeCloseTo(0.6 / 0.82);
+    expect(transform.scale[1]).toBeCloseTo(2.1 / 2);
+    expect(transform.scale[2]).toBeCloseTo(1.2 / 0.96);
+    expect(resolveRackLabelTopOffset(placement)).toBeCloseTo(1.17);
   });
 });
 

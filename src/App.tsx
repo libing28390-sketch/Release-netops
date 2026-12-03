@@ -275,7 +275,7 @@ export const useAppSharedDataRefreshLifecycle = ({
       || (activeTab === 'change-orders' && changeOrderPage === 'new')
       ? 'configuration'
       : 'none';
-  const shouldFetchHotData = activeTab === 'dashboard';
+  const shouldFetchHotData = activeTab === 'overview';
 
   useEffect(() => {
     if (!isAuthenticated) {

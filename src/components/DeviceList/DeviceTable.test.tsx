@@ -81,6 +81,61 @@ describe('network device table core columns', () => {
     expect(onShowDetails).toHaveBeenCalledWith(sampleDevice);
   });
 
+  it('shows unknown device availability, active alert count, and collection freshness as separate facts', () => {
+    const device = {
+      ...sampleDevice,
+      status: 'pending',
+      availability_status: 'unknown',
+      health_status: 'unknown',
+      open_alert_count: 2,
+      critical_open_alerts: 1,
+      collection_status: 'stale',
+      collection_last_success_at: '2026-12-01T23:45:00Z',
+    } as Device;
+    renderTable({ rows: [device] });
+
+    const row = screen.getByRole('row', { name: /S6850-6/ });
+    expect(within(row).getAllByText('未知')).toHaveLength(2);
+    expect(within(row).getByText('2 告警')).toBeTruthy();
+    expect(within(row).getByText(/采集 已过期/)).toBeTruthy();
+    expect(within(row).getByTitle(/2026-12-01T23:45:00Z/)).toBeTruthy();
+  });
+
+  it('does not turn missing health or collection data into a zero score or healthy state', () => {
+    const device = {
+      ...sampleDevice,
+      status: 'pending',
+      availability_status: 'unknown',
+      health_status: 'unknown',
+      health_score_available: false,
+      health_score: null,
+      open_alert_count: null,
+      collection_status: 'unknown',
+      collection_last_success_at: null,
+    } as Device;
+    renderTable({ rows: [device] });
+
+    const row = screen.getByRole('row', { name: /S6850-6/ });
+    expect(within(row).getAllByText('未知')).toHaveLength(2);
+    expect(within(row).queryByText(/0 告警/)).toBeNull();
+    expect(within(row).queryByText(/健康/)).toBeNull();
+    expect(within(row).getByText(/暂无成功时间/)).toBeTruthy();
+  });
+
+  it('marks an unconfirmed hardware model explicitly', () => {
+    renderTable({ rows: [{ ...sampleDevice, model: '' } as Device] });
+
+    expect(screen.getByText('待核验')).toBeTruthy();
+  });
+
+  it('keeps the actions column available while horizontal scrolling the core fields', () => {
+    renderTable();
+    const table = screen.getByRole('table');
+    expect(table.className).toContain('min-w-[1260px]');
+    expect(screen.getByRole('columnheader', { name: '操作' }).className).toContain('sticky');
+    expect(screen.getByRole('button', { name: '管理 / 配置' }).closest('td')?.className).toContain('sticky');
+  });
+
   it('shows aligned loading and empty states using the visible column count', () => {
     const loadingView = renderTable({ rows: [], loading: true });
     const loadingCell = screen.getByText('加载中…').closest('td');

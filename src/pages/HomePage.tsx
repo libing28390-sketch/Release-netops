@@ -1,36 +1,34 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
+  ArrowUpRight,
   BarChart2,
   Bell,
   Building2,
   CheckCircle2,
   ClipboardList,
-  Clock,
-  Cpu,
+  Database,
   FileCode2,
-  HardDrive,
-  MemoryStick,
+  Globe,
+  Layers3,
   Plus,
-  Play,
+  RefreshCw,
   Server,
   SlidersHorizontal,
-  Wifi,
+  Terminal,
   Zap,
-  Globe,
-  Database,
   Bot,
-  Sparkles,
 } from 'lucide-react';
-import type { DeviceSummary, Job, NotificationItem, HostResourceSnapshot, SessionUser } from '../types';
+import type { HostResourceSnapshot, SessionUser } from '../types';
 import { authHeaders } from '../api/http';
-import { hasAnyDcimPermission, resolveDcimPermissions } from '../components/AppSidebar/navConfig';
+import {
+  canViewNavItem,
+  hasAnyDcimPermission,
+  navConfig,
+  resolveDcimPermissions,
+} from '../components/AppSidebar/navConfig';
 import { resolveDefaultDcimPath } from '../domain/dcimRoutes';
-
-/* ─────────────── Types ─────────────── */
 
 interface HomePageProps {
   language: string;
@@ -39,109 +37,160 @@ interface HomePageProps {
   currentUser?: SessionUser;
   isAuthenticated: boolean;
   autoRefreshEnabled?: boolean;
-  jobs: Job[];
-  notifications: NotificationItem[];
   hostResources: HostResourceSnapshot | null;
-  userCount: number;
 }
 
-const EMPTY_DEVICE_SUMMARY: DeviceSummary = {
-  total: 0,
-  online: 0,
-  offline: 0,
-  pending: 0,
-  unknown: 0,
-  by_platform: [],
-};
+type LoadStatus = 'loading' | 'ready' | 'error' | 'forbidden';
 
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-  typeof value === 'object' && value !== null
-);
+interface LoadState<T> {
+  status: LoadStatus;
+  value: T | null;
+  reason?: string;
+}
 
-const parseAssetSummary = (payload: unknown): DeviceSummary => {
-  if (!isRecord(payload) || !isRecord(payload.by_type)) {
-    throw new Error('Invalid asset summary response');
-  }
+interface SiteOption {
+  site_id: string;
+  site_name: string;
+  device_count?: number;
+}
 
-  const count = (source: Record<string, unknown>, key: string, missingAsZero = false): number => {
-    const hasValue = Object.prototype.hasOwnProperty.call(source, key);
-    const value = hasValue ? source[key] : missingAsZero ? 0 : undefined;
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-      throw new Error(`Invalid asset summary field: ${key}`);
-    }
-    return Math.floor(value);
-  };
+interface DeviceSummary {
+  total: number;
+  online: number;
+  offline: number;
+  pending: number;
+  unknown: number;
+  sites: SiteOption[];
+  as_of?: string;
+}
 
-  const byOnlineStatus = payload.by_online_status;
-  const platformCounts = payload.by_platform;
-  if (!isRecord(byOnlineStatus) || !isRecord(platformCounts)) {
-    throw new Error('Invalid asset summary status or platform counts');
-  }
+interface AlertSummary {
+  open_count: number;
+  critical_open: number;
+  major_open: number;
+  warning_open: number;
+  as_of?: string;
+}
 
-  const online = count(byOnlineStatus, 'online', true);
-  const offline = count(byOnlineStatus, 'offline', true);
-  const pending = count(byOnlineStatus, 'pending', true);
-  const total = count(payload.by_type, 'network_device') + count(payload.by_type, 'server');
-  const by_platform = Object.entries(platformCounts).map(([platform, value]) => {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-      throw new Error(`Invalid asset summary platform count: ${platform}`);
-    }
-    return { platform: platform.trim() || 'unknown', count: Math.floor(value) };
-  });
+interface ChangeOrderSummary {
+  my_todo_count: number;
+  group_todo_count: number;
+}
 
-  return {
-    total,
-    online,
-    offline,
-    pending,
-    unknown: Math.max(0, total - online - offline - pending),
-    by_platform,
-  };
-};
+interface DriftSummary {
+  status: 'ready' | 'stale' | 'unavailable' | string;
+  reason?: string;
+  drifted: number | null;
+  errors: number | null;
+  as_of?: string | null;
+}
+
+interface BackupSummary {
+  status: string;
+  failed_devices: number;
+  run_id: string | null;
+  run_started_at?: string | null;
+  as_of?: string;
+}
+
+interface AutomationSummary {
+  status: string;
+  failed_count: number;
+  latest_failure_at?: string | null;
+  window_hours: number;
+  as_of?: string;
+}
 
 interface AppEntry {
   id: string;
   label: string;
   labelEn: string;
-  desc: string;
-  descEn: string;
-  icon: React.ComponentType<any>;
   path: string;
-  accent: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
 }
 
-/* ─────────────── App definitions (12 Modules) ─────────────── */
+interface NavItemLike {
+  path?: string;
+  activeMatch?: string;
+  requiredRole?: string;
+  requiredPermission?: string;
+  children?: NavItemLike[];
+}
 
 const apps: AppEntry[] = [
-  { id: 'access',     label: '操作工作台', labelEn: 'Operation Workspace', desc: '终端接入与登录',     descEn: 'Terminal access',      icon: Activity,          path: '/access/workspace',    accent: '#13c2c2' },
-  { id: 'monitor',    label: '实时监控',   labelEn: 'Monitoring',   desc: '设备状态与流量',     descEn: 'Status & traffic',     icon: Activity,          path: '/monitor/overview',   accent: '#1677ff' },
-  { id: 'alerts',     label: '告警管理',   labelEn: 'Alerts',       desc: '告警查看与处置',     descEn: 'View & handle alerts', icon: Bell,              path: '/alerts/desk',        accent: '#fa8c16' },
-  { id: 'assets',     label: '资产与配置', labelEn: 'Assets',       desc: '设备台账与资产',     descEn: 'Inventory & assets',   icon: Server,            path: '/assets/dashboard',   accent: '#1677ff' },
-  { id: 'ipam',       label: 'IPAM地址管理', labelEn: 'IPAM',       desc: '网段前缀与IP分配',    descEn: 'IPAM & prefixes',      icon: Globe,             path: '/ipam/ips',           accent: '#06b6d4' },
-  { id: 'dcim',       label: '基础设施管理', labelEn: 'DCIM',       desc: '总览、机房、机柜与光配', descEn: 'Overview, rooms, racks & ODF', icon: Building2, path: '/dcim/overview', accent: '#0284c7' },
-  { id: 'cmdb',       label: 'CMDB基础数据', labelEn: 'CMDB Core',  desc: '凭据、站点、VLAN', descEn: 'CMDB Core records',    icon: Database,          path: '/cmdb/credentials',   accent: '#6366f1' },
-  { id: 'config',     label: '配置管理',   labelEn: 'Config',       desc: '备份、差异与合规',   descEn: 'Backup & compliance',  icon: FileCode2,         path: '/config/backup',      accent: '#722ed1' },
-  { id: 'automation', label: '自动化',     labelEn: 'Automation',   desc: '作业执行与编排',     descEn: 'Jobs & orchestration', icon: Zap,               path: '/automation/quick-ops',   accent: '#0891b2' },
-  { id: 'tickets',    label: '工单管理',   labelEn: 'Tickets',      desc: '变更审批与跟踪',     descEn: 'Change & approval',    icon: ClipboardList,     path: '/change-orders/all',  accent: '#1677ff' },
-  { id: 'capacity',   label: '容量与报表', labelEn: 'Reports',      desc: '趋势分析与报表',     descEn: 'Trends & reports',     icon: BarChart2,         path: '/capacity/analysis',  accent: '#13c2c2' },
-  { id: 'platform',   label: '平台管理',   labelEn: 'Platform',     desc: '用户、审计与系统',   descEn: 'Users, audit & system', icon: SlidersHorizontal, path: '/management/audit',   accent: '#8c8c8c' },
-  { id: 'ai',         label: 'AI 中心',    labelEn: 'AI Center',    desc: 'Copilot、Agent与排障', descEn: 'Copilot, Agent & RAG', icon: Bot,               path: '/ai/center',          accent: '#6366f1' },
+  { id: 'access', label: '操作工作台', labelEn: 'Operation Workspace', path: '/access/workspace', icon: Terminal },
+  { id: 'monitor', label: '实时监控', labelEn: 'Monitoring', path: '/monitor/overview', icon: Activity },
+  { id: 'alerts', label: '告警管理', labelEn: 'Alerts', path: '/alerts/desk', icon: Bell },
+  { id: 'assets', label: '资产与配置', labelEn: 'Assets', path: '/assets/dashboard', icon: Server },
+  { id: 'ipam', label: 'IPAM 地址管理', labelEn: 'IPAM', path: '/ipam/ips', icon: Globe },
+  { id: 'dcim', label: '基础设施管理', labelEn: 'Infrastructure', path: '/dcim/overview', icon: Building2 },
+  { id: 'cmdb', label: 'CMDB 基础数据', labelEn: 'CMDB', path: '/cmdb/credentials', icon: Database },
+  { id: 'config', label: '配置管理', labelEn: 'Configuration', path: '/config/backup', icon: FileCode2 },
+  { id: 'automation', label: '自动化', labelEn: 'Automation', path: '/automation/quick-ops', icon: Zap },
+  { id: 'tickets', label: '工单管理', labelEn: 'Change Orders', path: '/change-orders/all', icon: ClipboardList },
+  { id: 'capacity', label: '容量与报表', labelEn: 'Capacity & Reports', path: '/capacity/analysis', icon: BarChart2 },
+  { id: 'platform', label: '平台管理', labelEn: 'Platform Management', path: '/management/audit', icon: SlidersHorizontal },
+  { id: 'ai', label: 'AI 中心', labelEn: 'AI Center', path: '/ai/center', icon: Bot },
 ];
 
-/* ─────────────── Helpers ─────────────── */
+const initialSources = () => ({
+  devices: { status: 'loading', value: null } as LoadState<DeviceSummary>,
+  alerts: { status: 'loading', value: null } as LoadState<AlertSummary>,
+  workOrders: { status: 'loading', value: null } as LoadState<{ data?: ChangeOrderSummary; as_of?: string }>,
+  drift: { status: 'loading', value: null } as LoadState<DriftSummary>,
+  backups: { status: 'loading', value: null } as LoadState<BackupSummary>,
+  automation: { status: 'loading', value: null } as LoadState<AutomationSummary>,
+});
 
-function timeAgo(ts: string, zh: boolean): string {
-  const diff = Date.now() - new Date(ts).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return zh ? '刚刚' : 'just now';
-  if (mins < 60) return zh ? `${mins} 分钟前` : `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return zh ? `${hrs} 小时前` : `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  return zh ? `${days} 天前` : `${days}d ago`;
+const isRecord = (value: unknown): value is Record<string, unknown> => (
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+);
+
+async function loadSource<T>(path: string, signal: AbortSignal): Promise<LoadState<T>> {
+  try {
+    const response = await fetch(path, { headers: authHeaders(), signal });
+    if (response.status === 401 || response.status === 403) {
+      return { status: 'forbidden', value: null, reason: '当前账号无权查看' };
+    }
+    if (!response.ok) {
+      return { status: 'error', value: null, reason: '数据源暂不可用' };
+    }
+    const value: unknown = await response.json();
+    if (!isRecord(value)) {
+      return { status: 'error', value: null, reason: '数据源返回格式无效' };
+    }
+    return { status: 'ready', value: value as T };
+  } catch (error) {
+    if (signal.aborted) return { status: 'error', value: null, reason: '请求已取消' };
+    return {
+      status: 'error',
+      value: null,
+      reason: error instanceof Error ? '连接数据源失败' : '数据源暂不可用',
+    };
+  }
 }
 
-/* ─────────────── Main Component ─────────────── */
+function countValue(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function formatTime(value: string | null | undefined, zh: boolean): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return date.toLocaleTimeString(zh ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+}
+
+function flattenNavItems(items: NavItemLike[]): NavItemLike[] {
+  return items.flatMap((item) => [item, ...flattenNavItems(item.children || [])]);
+}
+
+function sourceMessage<T>(source: LoadState<T>, zh: boolean): string {
+  if (source.status === 'loading') return zh ? '正在读取…' : 'Loading…';
+  if (source.status === 'forbidden') return zh ? '无权限' : 'No permission';
+  if (source.status === 'error') return zh ? (source.reason || '数据暂不可用') : 'Data unavailable';
+  return '';
+}
 
 const HomePage: React.FC<HomePageProps> = ({
   language,
@@ -150,447 +199,523 @@ const HomePage: React.FC<HomePageProps> = ({
   currentUser,
   isAuthenticated,
   autoRefreshEnabled = true,
-  jobs,
   hostResources,
-  userCount,
 }) => {
   const zh = language === 'zh';
+  const role = userRole || currentUser?.role || '';
+  const isAdministrator = role === 'Administrator';
+  const [selectedSiteId, setSelectedSiteId] = useState('all');
+  const [sources, setSources] = useState(initialSources);
+  const [pageUpdatedAt, setPageUpdatedAt] = useState<string | null>(null);
+
+  const dcimPermissions = useMemo(
+    () => resolveDcimPermissions(userRole, currentUser as any),
+    [userRole, currentUser],
+  );
   const visibleApps = useMemo(() => {
-    const hasIdentity = userRole !== undefined || currentUser !== undefined;
-    const dcimPerms = hasIdentity
-      ? resolveDcimPermissions(userRole, currentUser as any)
-      : { overview: true, rooms: true, racks: true, odf: true };
-    const canViewDcim = hasAnyDcimPermission(dcimPerms);
-    const dcimPath = resolveDefaultDcimPath(dcimPerms) || '/dcim/overview';
-    return apps
-      .filter((app) => (app.id === 'dcim' ? canViewDcim : true))
-      .map((app) => (app.id === 'dcim' ? { ...app, path: dcimPath } : app));
-  }, [userRole, currentUser]);
-  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'));
-  const [deviceSummary, setDeviceSummary] = useState<DeviceSummary | null>(null);
-  const [deviceSummaryLoading, setDeviceSummaryLoading] = useState(true);
-  const [deviceSummaryError, setDeviceSummaryError] = useState<string | null>(null);
-  const hasLoadedSummaryRef = useRef(false);
-  const [criticalAlertCount, setCriticalAlertCount] = useState<number | null>(null);
-  const [criticalAlertLoadError, setCriticalAlertLoadError] = useState(false);
-
-  useEffect(() => {
-    if (!isAuthenticated) {
-      setDeviceSummaryLoading(false);
-      return;
-    }
-
-    let disposed = false;
-    let requestInFlight = false;
-    let activeController: AbortController | null = null;
-
-    const loadDeviceSummary = async () => {
-      if (disposed || requestInFlight) return;
-      requestInFlight = true;
-      const controller = new AbortController();
-      activeController = controller;
-      if (!hasLoadedSummaryRef.current) setDeviceSummaryLoading(true);
-
-      try {
-        const response = await fetch('/api/assets/summary', {
-          headers: authHeaders(),
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          throw new Error(`Failed to load asset summary (${response.status})`);
-        }
-        const nextSummary = parseAssetSummary(await response.json());
-        if (disposed) return;
-        setDeviceSummary(nextSummary);
-        setDeviceSummaryError(null);
-        hasLoadedSummaryRef.current = true;
-      } catch (error) {
-        if (disposed || controller.signal.aborted) return;
-        const message = error instanceof Error ? error.message : 'Failed to load device summary';
-        setDeviceSummaryError(message);
-        console.error('Failed to fetch device summary:', error);
-      } finally {
-        if (activeController === controller) activeController = null;
-        requestInFlight = false;
-        if (!disposed) setDeviceSummaryLoading(false);
+    const navItems = flattenNavItems(navConfig as unknown as NavItemLike[]);
+    return apps.flatMap((app) => {
+      if (app.id === 'dcim') {
+        return hasAnyDcimPermission(dcimPermissions)
+          ? [{ ...app, path: resolveDefaultDcimPath(dcimPermissions) || '/dcim/overview' }]
+          : [];
       }
-    };
-
-    void loadDeviceSummary();
-    const refreshTimer = autoRefreshEnabled
-      ? window.setInterval(() => { void loadDeviceSummary(); }, 30000)
-      : undefined;
-
-    return () => {
-      disposed = true;
-      if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
-      activeController?.abort();
-    };
-  }, [isAuthenticated, autoRefreshEnabled]);
+      if (app.id === 'ai' && role !== 'Administrator') {
+        const copilot = navItems.find((item) => item.path === '/ai/copilot');
+        return copilot && canViewNavItem(copilot, role, currentUser as any)
+          ? [{ ...app, path: '/ai/copilot' }]
+          : [];
+      }
+      const navItem = navItems.find((item) => item.path === app.path);
+      return !navItem || canViewNavItem(navItem, role, currentUser as any) ? [app] : [];
+    });
+  }, [dcimPermissions, role, currentUser]);
 
   useEffect(() => {
     if (!isAuthenticated) {
-      setCriticalAlertCount(null);
-      setCriticalAlertLoadError(false);
+      setSources(initialSources());
+      setPageUpdatedAt(null);
       return;
     }
 
-    let active = true;
     let requestInFlight = false;
     const controller = new AbortController();
-    const loadCriticalAlerts = async () => {
-      if (!active || requestInFlight) return;
-      requestInFlight = true;
-      try {
-        const params = new URLSearchParams({
-          page: '1',
-          page_size: '1',
-          status: 'open',
-          severity: 'critical',
-          site: 'all',
-          assignee: 'all',
-          search: '',
-        });
-        const response = await fetch(`/api/alerts?${params.toString()}`, {
-          headers: authHeaders(),
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error(`Failed to load critical alerts (${response.status})`);
-        const payload = await response.json();
-        if (typeof payload?.total !== 'number' || !Number.isFinite(payload.total) || payload.total < 0) {
-          throw new Error('Invalid critical alert count response');
-        }
-        if (!active) return;
-        setCriticalAlertCount(Math.floor(payload.total));
-        setCriticalAlertLoadError(false);
-      } catch (error) {
-        if (!active) return;
-        setCriticalAlertCount(null);
-        setCriticalAlertLoadError(true);
-        console.error('Failed to fetch unresolved critical alerts:', error);
-      } finally {
-        requestInFlight = false;
+    const siteQuery = encodeURIComponent(selectedSiteId);
+
+    const refreshSource = async <K extends keyof typeof sources>(
+      key: K,
+      request: Promise<(typeof sources)[K]>,
+    ) => {
+      const result = await request;
+      if (!controller.signal.aborted) {
+        setSources((previous) => ({ ...previous, [key]: result }));
       }
     };
 
-    void loadCriticalAlerts();
-    const refreshTimer = autoRefreshEnabled
-      ? window.setInterval(() => { void loadCriticalAlerts(); }, 30000)
-      : undefined;
+    const refresh = async () => {
+      if (requestInFlight || controller.signal.aborted) return;
+      requestInFlight = true;
+      await Promise.all([
+        refreshSource('devices', loadSource<DeviceSummary>('/api/devices/summary?asset_type=all&site_id=' + siteQuery, controller.signal)),
+        refreshSource('alerts', loadSource<AlertSummary>('/api/alerts/summary?site_id=' + siteQuery, controller.signal)),
+        refreshSource('workOrders', loadSource<{ data?: ChangeOrderSummary; as_of?: string }>('/api/change-orders/summary', controller.signal)),
+        refreshSource('drift', loadSource<DriftSummary>('/api/config-drift/summary?site_id=' + siteQuery, controller.signal)),
+        refreshSource('backups', loadSource<BackupSummary>('/api/configs/backup-failures-summary?site_id=' + siteQuery, controller.signal)),
+        // Automation is tenant/permission scoped and remains global when a site is selected.
+        refreshSource('automation', loadSource<AutomationSummary>('/api/playbooks/summary?site_id=all', controller.signal)),
+      ]);
+      if (!controller.signal.aborted) {
+        setPageUpdatedAt(new Date().toISOString());
+      }
+      requestInFlight = false;
+    };
 
+    setSources(initialSources());
+    void refresh();
+    const timer = autoRefreshEnabled ? window.setInterval(() => { void refresh(); }, 30000) : undefined;
     return () => {
-      active = false;
       controller.abort();
-      if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
+      if (timer !== undefined) window.clearInterval(timer);
     };
-  }, [isAuthenticated, autoRefreshEnabled]);
+  }, [isAuthenticated, autoRefreshEnabled, selectedSiteId]);
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => {
-      setIsDark(document.documentElement.classList.contains('dark'));
-    });
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
+  const sites = Array.isArray(sources.devices.value?.sites) ? sources.devices.value.sites : [];
+  const selectedSite = sites.find((site) => site.site_id === selectedSiteId);
+  const selectedSiteName = selectedSite?.site_name || '';
 
-  const stats = useMemo(() => {
-    const summary = deviceSummary || EMPTY_DEVICE_SUMMARY;
-    const online = summary.online;
-    const offline = summary.offline;
-    const pending = summary.pending;
-    const now = Date.now();
-    const todayJobs = jobs.filter(j => new Date(j.created_at).getTime() > now - 86400000);
-    const successJobs = todayJobs.filter(j => j.status === 'success').length;
-    const failedJobs = todayJobs.filter(j => j.status === 'failed').length;
-    const runningJobs = todayJobs.filter(j => j.status === 'running').length;
-    const pendingJobs = todayJobs.filter(j => j.status === 'pending').length;
-    const successRate = todayJobs.length > 0 ? Math.round((successJobs / todayJobs.length) * 100) : 100;
-    // Platform distribution
-    const platforms = summary.by_platform
-      .map(({ platform, count }) => [
-        !platform || platform.toLowerCase() === 'unknown' ? (zh ? '未知' : 'Unknown') : platform,
-        count,
-      ] as [string, number])
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6);
+  const deviceCounts = useMemo(() => {
+    const value = sources.devices.value;
+    if (sources.devices.status !== 'ready' || !value) return null;
+    const total = countValue(value.total);
+    const online = countValue(value.online);
+    const offline = countValue(value.offline);
+    const pending = countValue(value.pending);
+    const unknown = countValue(value.unknown);
+    if (total === null || online === null || offline === null || pending === null || unknown === null) return null;
+    if (online + offline + pending + unknown !== total) return null;
+    return { total, online, offline, unknown: total - online - offline };
+  }, [sources.devices]);
 
-    return {
-      total: summary.total, online, offline, pending,
-      onlineRate: summary.total > 0 ? Math.min(100, Math.max(0, (online / summary.total) * 100)) : 0,
-      cpuPercent: hostResources?.cpu_percent ?? null,
-      memPercent: hostResources?.memory_percent ?? null,
-      diskPercent: hostResources?.disk_percent ?? null,
-      memUsedGb: hostResources?.memory_used_gb ?? null,
-      memTotalGb: hostResources?.memory_total_gb ?? null,
-      diskUsedGb: hostResources?.disk_used_gb ?? null,
-      diskTotalGb: hostResources?.disk_total_gb ?? null,
-      uptimeHours: hostResources?.uptime_hours ?? null,
-      dbStatus: hostResources?.database_status ?? null,
-      dbOk: hostResources?.database_ok ?? null,
-      hostname: hostResources?.hostname ?? null,
-      successRate, userCount,
-      todayJobs: todayJobs.length,
-      successJobs, failedJobs, runningJobs, pendingJobs,
-      platforms,
-    };
-  }, [deviceSummary, jobs, hostResources, userCount, zh]);
+  const alertCounts = useMemo(() => {
+    const value = sources.alerts.value;
+    if (sources.alerts.status !== 'ready' || !value) return null;
+    const total = countValue(value.open_count);
+    const critical = countValue(value.critical_open);
+    const major = countValue(value.major_open);
+    const warning = countValue(value.warning_open);
+    if (total === null || critical === null || major === null || warning === null) return null;
+    return { total, critical, major, warning };
+  }, [sources.alerts]);
 
-  /* ── Stat blocks data ── */
-  const statBlocks = [
-    { label: zh ? '在线率' : 'Online Rate',   value: stats.total === 0 ? '0%' : stats.online >= stats.total ? '100%' : `${Math.min(stats.onlineRate, 99.99).toFixed(2)}%`, sub: `${stats.online} / ${stats.total}`, icon: Wifi,          accent: '#1677ff' },
-    {
-      label: zh ? '严重告警' : 'Critical',
-      value: criticalAlertCount === null ? '—' : String(criticalAlertCount),
-      sub: criticalAlertLoadError
-        ? (zh ? '告警统计暂不可用' : 'Alert count unavailable')
-        : criticalAlertCount === null
-          ? (zh ? '加载中' : 'Loading')
-          : (zh ? '待处理' : 'open'),
-      icon: AlertTriangle,
-      accent: criticalAlertCount !== null && criticalAlertCount > 0 ? '#f5222d' : '#52c41a',
-      path: '/alerts/desk?status=open&severity=critical',
-    },
-    { label: zh ? '自动化成功率' : 'Success',   value: `${stats.successRate}%`, sub: zh ? `今日 ${stats.todayJobs} 任务` : `${stats.todayJobs} jobs today`, icon: CheckCircle2, accent: '#52c41a' },
-    { label: zh ? 'CPU 使用率' : 'CPU Usage',  value: stats.cpuPercent !== null ? `${stats.cpuPercent}%` : '—', sub: zh ? '主机资源' : 'host resource', icon: Cpu, accent: '#722ed1' },
+  const orderCounts = useMemo(() => {
+    const value = sources.workOrders.value?.data;
+    if (sources.workOrders.status !== 'ready' || !value) return null;
+    const personal = countValue(value.my_todo_count);
+    const team = countValue(value.group_todo_count);
+    return personal === null || team === null ? null : { personal, team };
+  }, [sources.workOrders]);
+
+  const driftSummary = sources.drift.value;
+  const driftValue = sources.drift.status === 'ready' && driftSummary?.status === 'ready'
+    ? countValue(driftSummary.drifted)
+    : null;
+  const backupValue = sources.backups.status === 'ready'
+    ? countValue(sources.backups.value?.failed_devices)
+    : null;
+  const automationValue = sources.automation.status === 'ready'
+    ? countValue(sources.automation.value?.failed_count)
+    : null;
+
+  const platformData = hostResources;
+  const platformState = !isAdministrator
+    ? 'forbidden'
+    : hostResources
+      ? 'ready'
+      : pageUpdatedAt
+        ? 'error'
+        : 'loading';
+  const platformUpdatedAt = platformData?.updated_at || '';
+  const platformAgeMs = platformUpdatedAt ? Date.now() - new Date(platformUpdatedAt).getTime() : Number.POSITIVE_INFINITY;
+  const platformFresh = Number.isFinite(platformAgeMs) && platformAgeMs >= 0 && platformAgeMs <= 5 * 60 * 1000;
+  const platformMetricsValid = Boolean(
+    platformData?.metrics_available
+      && [platformData.cpu_percent, platformData.memory_percent, platformData.disk_percent]
+        .every((value) => typeof value === 'number' && Number.isFinite(value)),
+  );
+  const platformStatusKnown = Boolean(platformData && ['healthy', 'degraded', 'critical'].includes(platformData.status));
+  const platformValue = platformState === 'ready' && platformFresh && platformMetricsValid && platformStatusKnown
+    ? platformData.status
+    : null;
+
+  const siteQueryString = selectedSiteId === 'all'
+    ? ''
+    : '&site_id=' + encodeURIComponent(selectedSiteId);
+  const alertPath = '/alerts/desk?status=unresolved' + siteQueryString;
+  const offlinePath = '/assets/network-devices?status=offline&site_id=' + encodeURIComponent(selectedSiteId)
+    + (selectedSiteName ? '&site_name=' + encodeURIComponent(selectedSiteName) : '');
+  const driftPath = '/config/drift?site_id=' + encodeURIComponent(selectedSiteId);
+  const backupPath = sources.backups.value?.run_id
+    ? '/config/backup?run_id=' + encodeURIComponent(sources.backups.value.run_id)
+      + '&status=failed'
+      + (selectedSiteName ? '&site=' + encodeURIComponent(selectedSiteName) : '')
+    : '/config/backup';
+
+  const dcimLinks = [
+    { id: 'overview', label: zh ? '资源总览' : 'Resource overview', path: '/dcim/overview', allowed: dcimPermissions.overview },
+    { id: 'rooms', label: zh ? '机房管理' : 'Rooms', path: '/dcim/rooms', allowed: dcimPermissions.rooms },
+    { id: 'racks', label: zh ? '机柜管理' : 'Racks', path: '/dcim/racks', allowed: dcimPermissions.racks },
+    { id: 'odf', label: zh ? '光配管理' : 'ODF', path: '/dcim/odf', allowed: dcimPermissions.odf },
+  ].filter((item) => item.allowed);
+
+  const appById = new Map(visibleApps.map((app) => [app.id, app]));
+  const groups = [
+    { id: 'network', label: zh ? '网络运维' : 'Network Operations', appIds: ['access', 'monitor', 'alerts', 'automation'] },
+    { id: 'assets', label: zh ? '资源与资产' : 'Resources & Assets', appIds: ['assets', 'cmdb', 'ipam'] },
+    { id: 'infrastructure', label: zh ? '基础设施' : 'Infrastructure', appIds: [] },
+    { id: 'management', label: zh ? '管理与智能' : 'Management & Intelligence', appIds: ['config', 'tickets', 'capacity', 'ai', 'platform'] },
   ];
 
-  /* ── Quick Action Buttons ── */
   const quickActions = [
-    { label: zh ? '添加网络设备' : 'Add Network Device', path: '/assets/dashboard', icon: Plus },
-    { label: zh ? '执行自动化巡检' : 'Run Inspection', path: '/automation/inspections', icon: Play },
-    { label: zh ? '查看配置差异' : 'View Config Diff', path: '/config/diff', icon: FileCode2 },
-    { label: zh ? '新建变更工单' : 'New Change Order', path: '/change-orders/new', icon: ClipboardList },
+    { label: zh ? '快速登录' : 'Quick login', path: appById.get('access')?.path, icon: Terminal },
+    { label: zh ? '添加设备' : 'Add device', path: appById.get('assets')?.path, icon: Plus },
+    { label: zh ? '实时监控' : 'Live monitoring', path: appById.get('monitor')?.path, icon: Activity },
+    { label: zh ? '查看告警' : 'View alerts', path: appById.get('alerts')?.path, icon: Bell },
+    { label: zh ? '配置差异' : 'Config diff', path: appById.has('config') ? '/config/diff' : undefined, icon: FileCode2 },
+    { label: zh ? '智能排障' : 'AI troubleshooting', path: appById.get('ai')?.path, icon: Bot },
+  ].filter((action) => Boolean(action.path));
+
+  const displayCount = (value: number | null, state: LoadState<unknown>) => {
+    if (value !== null) return value.toLocaleString(zh ? 'zh-CN' : 'en-US');
+    if (state.status === 'loading') return zh ? '读取中' : 'Loading';
+    return '—';
+  };
+
+  const valueReason = (state: LoadState<unknown>, detail?: string) => {
+    if (state.status !== 'ready') return sourceMessage(state, zh);
+    if (detail) return detail;
+    return '';
+  };
+
+  const sourceUpdated = (state: LoadState<unknown>, asOf?: string | null) => {
+    if (state.status !== 'ready') return valueReason(state);
+    const updatedAt = formatTime(asOf, zh);
+    return updatedAt === '—'
+      ? (zh ? '更新时间未知' : 'Update time unknown')
+      : (zh ? '数据截至 ' : 'Updated ') + updatedAt;
+  };
+
+  const platformLabel = platformValue === 'healthy'
+    ? (zh ? '正常' : 'Healthy')
+    : platformValue === 'degraded'
+      ? (zh ? '有异常' : 'Degraded')
+      : platformValue === 'critical'
+        ? (zh ? '严重异常' : 'Critical')
+        : null;
+  const platformReason = platformState === 'loading'
+    ? (zh ? '正在读取健康采样' : 'Loading health sample')
+    : platformState === 'forbidden'
+      ? (zh ? '无权查看平台健康' : 'No permission to view platform health')
+      : platformState === 'error'
+        ? (zh ? '健康采样暂不可用' : 'Health sample unavailable')
+        : !platformData?.updated_at
+          ? (zh ? '尚无健康采样' : 'No health sample yet')
+          : !platformFresh
+            ? (zh ? '健康采样已过期' : 'Health sample is stale')
+            : !platformMetricsValid
+              ? (zh ? '健康指标不可用' : 'Health metrics unavailable')
+            : !platformStatusKnown
+              ? (zh ? '平台健康状态未知' : 'Platform health status is unknown')
+              : (zh ? '健康检查状态' : 'Health check status');
+
+  const statCards = [
+    {
+      id: 'devices',
+      label: zh ? '纳管设备' : 'Managed Devices',
+      icon: Server,
+      value: displayCount(deviceCounts?.total ?? null, sources.devices),
+      detail: deviceCounts
+        ? (zh ? '在线 ' + deviceCounts.online + ' · 离线 ' + deviceCounts.offline + ' · 未知 ' + deviceCounts.unknown
+          : 'Online ' + deviceCounts.online + ' · Offline ' + deviceCounts.offline + ' · Unknown ' + deviceCounts.unknown)
+        : valueReason(sources.devices, zh ? '设备状态统计不完整' : 'Device counts are incomplete'),
+      updated: sourceUpdated(sources.devices, sources.devices.value?.as_of),
+      tone: 'blue',
+    },
+    {
+      id: 'alerts',
+      label: zh ? '活动告警' : 'Active Alerts',
+      icon: AlertTriangle,
+      value: displayCount(alertCounts?.total ?? null, sources.alerts),
+      detail: alertCounts
+        ? (zh ? '严重 ' + alertCounts.critical + ' · 重要 ' + alertCounts.major + ' · 提醒 ' + alertCounts.warning
+          : 'Critical ' + alertCounts.critical + ' · Major ' + alertCounts.major + ' · Warning ' + alertCounts.warning)
+        : valueReason(sources.alerts, zh ? '告警统计不完整' : 'Alert summary incomplete'),
+      updated: sourceUpdated(sources.alerts, sources.alerts.value?.as_of),
+      tone: 'red',
+      path: alertPath,
+    },
+    {
+      id: 'work-orders',
+      label: zh ? '待处理工单' : 'Pending Work Orders',
+      icon: ClipboardList,
+      value: orderCounts
+        ? (zh ? '个人 ' + orderCounts.personal : 'Mine ' + orderCounts.personal)
+        : displayCount(null, sources.workOrders),
+      detail: orderCounts
+        ? (zh ? '团队待办 ' + orderCounts.team : 'Team todo ' + orderCounts.team)
+        : valueReason(sources.workOrders, zh ? '工单统计不完整' : 'Work-order summary incomplete'),
+      updated: sourceUpdated(sources.workOrders, sources.workOrders.value?.as_of),
+      tone: 'amber',
+      path: '/change-orders/my-todo',
+    },
+    ...(isAdministrator ? [{
+      id: 'platform',
+      label: zh ? '平台状态' : 'Platform Status',
+      icon: CheckCircle2,
+      value: platformLabel || '—',
+      detail: platformReason,
+      updated: platformUpdatedAt && platformFresh
+        ? (zh ? '采样 ' : 'Sampled ') + formatTime(platformUpdatedAt, zh)
+        : (zh ? '健康检查' : 'Health check'),
+      tone: platformValue === 'healthy' ? 'green' : platformValue ? 'red' : 'slate',
+      path: '/management/audit',
+    }] : []),
+  ];
+
+  const todoItems = [
+    {
+      id: 'availability',
+      title: zh ? '设备离线与活动告警' : 'Offline Devices & Active Alerts',
+      description: zh
+        ? '离线 ' + displayCount(deviceCounts?.offline ?? null, sources.devices) + ' 台 · 告警 ' + displayCount(alertCounts?.total ?? null, sources.alerts) + ' 条'
+        : 'Offline ' + displayCount(deviceCounts?.offline ?? null, sources.devices) + ' devices · Alerts ' + displayCount(alertCounts?.total ?? null, sources.alerts),
+      detail: deviceCounts && alertCounts
+        ? ''
+        : [
+          valueReason(sources.devices, deviceCounts ? undefined : (zh ? '设备状态统计不完整' : 'Device status summary incomplete')),
+          valueReason(sources.alerts, alertCounts ? undefined : (zh ? '告警统计不完整' : 'Alert summary incomplete')),
+        ].filter(Boolean).join(' · '),
+      actions: [
+        { label: zh ? '查看离线设备' : 'View offline devices', path: offlinePath, disabled: sources.devices.status !== 'ready' },
+        { label: zh ? '查看活动告警' : 'View active alerts', path: alertPath, disabled: sources.alerts.status !== 'ready' },
+      ],
+      tone: 'red',
+    },
+    {
+      id: 'configuration',
+      title: zh ? '配置异常与备份失败' : 'Config Drift & Backup Failures',
+      description: zh
+        ? '漂移 ' + displayCount(driftValue, sources.drift) + ' 台 · 备份失败 ' + displayCount(backupValue, sources.backups) + ' 台'
+        : 'Drifted ' + displayCount(driftValue, sources.drift) + ' devices · Backup failures ' + displayCount(backupValue, sources.backups) + ' devices',
+      detail: [
+        valueReason(
+          sources.drift,
+          driftSummary?.status === 'stale'
+            ? (driftSummary.reason || (zh ? '配置检查数据已过期' : 'Configuration check data is stale'))
+            : driftSummary?.status === 'unavailable'
+              ? (driftSummary.reason || (zh ? '配置检查数据不可用' : 'Configuration check data is unavailable'))
+              : driftValue === null
+                ? (zh ? '配置漂移统计不完整' : 'Config-drift summary incomplete')
+                : undefined,
+        ),
+        valueReason(sources.backups, backupValue === null ? (zh ? '备份统计不完整' : 'Backup summary incomplete') : undefined),
+      ].filter(Boolean).join(' · '),
+      actions: [
+        { label: zh ? '查看配置漂移' : 'View config drift', path: driftPath, disabled: sources.drift.status !== 'ready' },
+        { label: zh ? '查看备份失败' : 'View backup failures', path: backupPath, disabled: sources.backups.status !== 'ready' || !sources.backups.value?.run_id },
+      ],
+      tone: 'amber',
+    },
+    {
+      id: 'automation',
+      title: zh ? '自动化任务失败' : 'Failed Automation Tasks',
+      description: automationValue === null
+        ? displayCount(null, sources.automation)
+        : (zh ? '近 24 小时失败 ' + automationValue + ' 个' : automationValue + ' failures in 24 hours'),
+      detail: sources.automation.status === 'ready'
+        ? (automationValue === null
+          ? (zh ? '自动化统计不完整' : 'Automation summary incomplete')
+          : (zh ? '全部授权范围' : 'All authorized scope'))
+        : valueReason(sources.automation),
+      actions: [{
+        label: zh ? '查看失败作业' : 'View failed playbooks',
+        path: '/automation/history?source=playbook&status=failed&window_hours=24',
+        disabled: sources.automation.status !== 'ready',
+      }],
+      tone: 'violet',
+    },
+    {
+      id: 'change-orders',
+      title: zh ? '待审批变更工单' : 'Change Orders Awaiting Review',
+      description: orderCounts
+        ? (zh ? '个人待办 ' + orderCounts.personal + ' · 团队待办 ' + orderCounts.team
+          : 'Mine ' + orderCounts.personal + ' · Team ' + orderCounts.team)
+        : displayCount(null, sources.workOrders),
+      detail: sources.workOrders.status === 'ready'
+        ? (zh ? '全部授权工单范围' : 'All authorized change-order scope')
+        : valueReason(sources.workOrders),
+      actions: [
+        { label: zh ? '个人待办' : 'My todo', path: '/change-orders/my-todo', disabled: sources.workOrders.status !== 'ready' },
+        { label: zh ? '团队待办' : 'Group todo', path: '/change-orders/group-todo', disabled: sources.workOrders.status !== 'ready' },
+      ],
+      tone: 'blue',
+    },
   ];
 
   return (
-    <div className="w-full p-6 max-w-7xl mx-auto space-y-6">
-      {/* ════════ 1. Title + Inline Metrics ════════ */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.25 }}
-        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b pb-5"
-        style={{ borderColor: 'var(--card-border)' }}
-      >
-        <div className="min-w-0 flex-1">
-          <h1 className="nx-page-title" style={{ color: 'var(--heading-text)' }}>
-            {zh ? '你好，欢迎回来' : 'Welcome back'}
+    <div className="mx-auto w-full max-w-[1600px] space-y-4 px-4 py-4 sm:px-6 sm:py-5">
+      <header className="flex flex-col gap-3 border-b border-[var(--card-border)] pb-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-xl font-bold tracking-tight text-[var(--heading-text)] sm:text-2xl">
+            {zh ? '网络运行总览' : 'Network Operations Overview'}
           </h1>
-          {/* Loading/error text replaces the summary instead of adding a row
-              that collapses and pulls every card upward when loading ends. */}
-          <p
-            className="nx-page-description mt-1 min-h-[3em] sm:min-h-[1.5em]"
-            style={{ color: !deviceSummaryLoading && deviceSummaryError ? 'var(--ui-warning)' : 'var(--muted-text)' }}
-            role="status"
-          >
-            {deviceSummaryLoading && !deviceSummary
-              ? (zh ? '正在加载设备统计…' : 'Loading device summary…')
-              : !deviceSummaryLoading && deviceSummaryError
-                ? (deviceSummary
-                  ? (zh ? '设备统计刷新失败，显示最近一次数据' : 'Device summary refresh failed; showing the latest data')
-                  : (zh ? '设备统计加载失败，请稍后重试' : 'Device summary failed to load; try again later'))
-                : (zh
-                  ? `今日网络 · ${stats.total} 台设备 · ${stats.online} 台在线 · ${criticalAlertCount ?? '—'} 条待处理严重告警`
-                  : `Today · ${stats.total} devices · ${stats.online} online · ${criticalAlertCount ?? '—'} open critical alerts`)}
+          <p className="mt-1 text-xs text-[var(--muted-text)]">
+            {zh ? '快速掌握运行状态，处理日常运维任务' : 'Review service status and handle daily operations'}
           </p>
         </div>
-        <div className="flex min-h-7 shrink-0 items-center gap-2 text-[11px]" style={{ color: 'var(--dim-text)' }}>
-          {stats.hostname && (
-            <span className="px-2.5 py-1 rounded-full" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-              {stats.hostname}
-            </span>
-          )}
-          {stats.dbStatus && (
-            <span
-              className="px-2.5 py-1 rounded-full font-medium"
-              style={{
-                background: stats.dbOk ? 'rgba(82,196,26,0.12)' : 'rgba(245,34,45,0.12)',
-                color: stats.dbOk ? '#52c41a' : '#f5222d',
-              }}
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <label className="flex h-9 items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card-bg)] px-3 text-xs text-[var(--muted-text)]">
+            <Layers3 size={14} aria-hidden="true" />
+            <span>{zh ? '站点' : 'Site'}</span>
+            <select
+              aria-label={zh ? '站点范围' : 'Site scope'}
+              value={selectedSiteId}
+              onChange={(event) => setSelectedSiteId(event.target.value)}
+              className="max-w-[180px] bg-transparent font-medium text-[var(--heading-text)] outline-none"
             >
-              DB · {stats.dbStatus}
-            </span>
-          )}
+              <option value="all">{zh ? '全部授权站点' : 'All authorized sites'}</option>
+              {sites.map((site) => (
+                <option key={site.site_id} value={site.site_id}>{site.site_name}</option>
+              ))}
+            </select>
+          </label>
+          <span className="inline-flex h-9 items-center gap-1.5 px-1 text-xs text-[var(--dim-text)]" title={pageUpdatedAt || ''}>
+            <RefreshCw size={12} aria-hidden="true" />
+            {pageUpdatedAt
+              ? (zh ? '更新于 ' : 'Updated ') + formatTime(pageUpdatedAt, zh)
+              : (zh ? '等待数据' : 'Waiting for data')}
+          </span>
         </div>
-      </motion.div>
+      </header>
 
-      {/* ════════ 2. Stat Blocks — 4 cols ════════ */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.3, delay: 0.04 }}
-        className="grid grid-cols-2 sm:grid-cols-4 gap-3.5"
-      >
-        {statBlocks.map((block, idx) => {
-          const Icon = block.icon;
+      <section aria-label={zh ? '运行指标' : 'Operations metrics'} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {statCards.map((card) => {
+          const Icon = card.icon;
           const content = (
             <>
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted-text)' }}>
-                  {block.label}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--muted-text)]">{card.label}</span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--ui-surface-muted)] text-[var(--accent-color)]">
+                  <Icon size={16} aria-hidden="true" />
                 </span>
-                <div className="w-7 h-7 rounded-md flex items-center justify-center" style={{ background: block.accent + '15', color: block.accent }}>
-                  <Icon size={15} strokeWidth={2} />
-                </div>
               </div>
-              <div className="mt-3">
-                <div className="text-2xl font-bold tracking-tight" style={{ color: 'var(--heading-text)' }}>
-                  {block.value}
-                </div>
-                <div className="text-[11px] mt-0.5" style={{ color: 'var(--dim-text)' }}>
-                  {block.sub}
-                </div>
-              </div>
+              <div className="mt-2 text-2xl font-bold tracking-tight text-[var(--heading-text)]">{card.value}</div>
+              <div className="mt-1 min-h-4 text-[11px] leading-4 text-[var(--muted-text)]">{card.detail || (zh ? '—' : '—')}</div>
+              <div className="mt-2 text-[10px] text-[var(--dim-text)]">{card.updated}</div>
             </>
           );
-          const className = 'rounded-xl p-4 flex flex-col justify-between transition-all duration-150';
-          const style = { background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' };
-          return block.path ? (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => navigate(block.path!)}
-              className={`${className} w-full cursor-pointer text-left hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30`}
-              style={style}
-            >
+          const classes = 'min-h-[122px] rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 text-left shadow-sm';
+          return card.path ? (
+            <button key={card.id} type="button" onClick={() => navigate(card.path)} className={classes + ' w-full transition hover:border-blue-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500'}>
               {content}
             </button>
           ) : (
-            <div key={idx} className={className} style={style}>
-              {content}
-            </div>
+            <div key={card.id} className={classes}>{content}</div>
           );
         })}
-      </motion.div>
+      </section>
 
-      {/* ════════ 3. Module Grid — 4 cols card nav (12 Modules) ════════ */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.3, delay: 0.08 }}
-        className="grid grid-cols-2 sm:grid-cols-4 gap-3"
-      >
-        {visibleApps.map((app, idx) => {
-          const Icon = app.icon;
-          return (
-            <motion.button
-              key={app.id}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.2, delay: 0.06 + 0.025 * idx }}
-              onClick={() => navigate(app.path)}
-              className="group flex items-center gap-3 rounded-xl px-3.5 py-3 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30 transition-all duration-150 text-left"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' }}
-              onMouseEnter={e => { e.currentTarget.style.borderColor = app.accent + '60'; }}
-              onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--card-border)'; }}
-            >
-              <div
-                className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 transition-transform duration-150 group-hover:scale-105"
-                style={{ background: app.accent + '15', color: app.accent }}
-              >
-                <Icon size={18} strokeWidth={2} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-medium truncate" style={{ color: 'var(--heading-text)' }}>
-                  {zh ? app.label : app.labelEn}
-                </div>
-                <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--dim-text)' }}>
-                  {zh ? app.desc : app.descEn}
-                </div>
-              </div>
-            </motion.button>
-          );
-        })}
-      </motion.div>
-
-      {/* ════════ 3. Two-Column Layout — Platform Distribution + Quick Actions ════════ */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Left (2 cols): System Platform Overview */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.3, delay: 0.18 }}
-          className="lg:col-span-2 rounded-xl p-5 space-y-4"
-          style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' }}
-        >
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold tracking-tight" style={{ color: 'var(--heading-text)' }}>
-              {zh ? '厂商与平台分布' : 'Platform Distribution'}
-            </h3>
-            <button
-              onClick={() => navigate('/assets/network-devices')}
-              className="text-xs flex items-center gap-1 hover:underline cursor-pointer"
-              style={{ color: 'var(--accent-color)' }}
-            >
-              {zh ? '查看全部设备' : 'View all devices'} <ArrowRight size={13} />
-            </button>
+      <section className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-label={zh ? '待处理与快捷入口' : 'Todos and quick actions'}>
+        <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <h2 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '待处理事项' : 'Needs Attention'}</h2>
+            <span className="text-[10px] text-[var(--dim-text)]">
+              {selectedSiteId === 'all' ? (zh ? '站点级 + 授权工单范围' : 'Site + authorized order scopes') : selectedSiteName}
+            </span>
           </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {stats.platforms.map(([platform, count]) => (
-              <div
-                key={platform}
-                className="p-3 rounded-lg flex items-center justify-between text-xs"
-                style={{ background: 'var(--subtle-bg)', border: '1px solid var(--subtle-border)' }}
-              >
-                <span className="font-mono text-gray-700 dark:text-gray-300 truncate">{platform}</span>
-                <span className="font-bold text-indigo-600 dark:text-indigo-400 ml-2">{count} 台</span>
-              </div>
+          <ul className="divide-y divide-[var(--card-border)]">
+            {todoItems.map((item) => (
+              <li key={item.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold text-[var(--heading-text)]">{item.title}</h3>
+                  <p className="mt-1 text-xs text-[var(--muted-text)]">{item.description}</p>
+                  {item.detail && <p className="mt-1 text-[10px] text-[var(--dim-text)]">{item.detail}</p>}
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-1.5">
+                  {item.actions.map((action) => (
+                    <button
+                      key={action.label}
+                      type="button"
+                      disabled={action.disabled}
+                      onClick={() => navigate(action.path)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--card-border)] px-2 text-[10px] font-semibold text-[var(--accent-color)] transition hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:text-[var(--dim-text)]"
+                    >
+                      {action.label}<ArrowUpRight size={11} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </li>
             ))}
-          </div>
+          </ul>
+        </div>
 
-          {/* Quick host resources details if available */}
-          {hostResources && (
-            <div className="pt-3 border-t grid grid-cols-3 gap-3 text-xs" style={{ borderColor: 'var(--card-border)' }}>
-              <div>
-                <span style={{ color: 'var(--dim-text)' }}>内存使用:</span>{' '}
-                <strong style={{ color: 'var(--heading-text)' }}>{stats.memUsedGb} GB / {stats.memTotalGb} GB ({stats.memPercent}%)</strong>
-              </div>
-              <div>
-                <span style={{ color: 'var(--dim-text)' }}>磁盘使用:</span>{' '}
-                <strong style={{ color: 'var(--heading-text)' }}>{stats.diskUsedGb} GB / {stats.diskTotalGb} GB ({stats.diskPercent}%)</strong>
-              </div>
-              <div>
-                <span style={{ color: 'var(--dim-text)' }}>在线运行:</span>{' '}
-                <strong style={{ color: 'var(--heading-text)' }}>{stats.uptimeHours} 小时</strong>
-              </div>
-            </div>
-          )}
-        </motion.div>
-
-        {/* Right (1 col): Quick Actions */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.3, delay: 0.22 }}
-          className="rounded-xl p-5 space-y-4"
-          style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' }}
-        >
-          <h3 className="text-sm font-semibold tracking-tight" style={{ color: 'var(--heading-text)' }}>
-            {zh ? '快捷入口' : 'Quick Actions'}
-          </h3>
-
-          <div className="space-y-2">
-            {quickActions.map((qa, idx) => {
-              const Icon = qa.icon;
+        <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+          <h2 className="mb-3 text-sm font-bold text-[var(--heading-text)]">{zh ? '常用快捷入口' : 'Quick Actions'}</h2>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {quickActions.map((action) => {
+              const Icon = action.icon;
               return (
                 <button
-                  key={idx}
-                  onClick={() => navigate(qa.path)}
-                  className="w-full flex items-center justify-between p-3 rounded-lg text-xs font-medium transition cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/60"
-                  style={{ border: '1px solid var(--subtle-border)' }}
+                  key={action.label}
+                  type="button"
+                  onClick={() => navigate(action.path)}
+                  className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--card-border)] px-2.5 text-left text-xs font-medium text-[var(--heading-text)] transition hover:border-blue-300 hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <Icon size={15} className="text-indigo-500" />
-                    <span style={{ color: 'var(--heading-text)' }}>{qa.label}</span>
-                  </div>
-                  <ArrowRight size={13} style={{ color: 'var(--dim-text)' }} />
+                  <Icon size={15} className="shrink-0 text-[var(--accent-color)]" aria-hidden="true" />
+                  <span className="truncate">{action.label}</span>
                 </button>
               );
             })}
           </div>
-        </motion.div>
-      </div>
+        </div>
+      </section>
+
+      <section aria-label={zh ? '全部功能' : 'All modules'}>
+        <h2 className="mb-2 text-sm font-bold text-[var(--heading-text)]">{zh ? '全部功能' : 'All Modules'}</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {groups.map((group) => {
+            const entries = group.id === 'infrastructure'
+              ? dcimLinks.map((link) => ({ ...link, icon: Building2 }))
+              : group.appIds.flatMap((id) => {
+                const app = appById.get(id);
+                return app ? [{ id: app.id, label: zh ? app.label : app.labelEn, path: app.path, icon: app.icon }] : [];
+              });
+            return (
+              <div key={group.id} className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5">
+                <h3 className="mb-2 text-xs font-bold text-[var(--muted-text)]">{group.label}</h3>
+                <div className="grid grid-cols-1 gap-1">
+                  {entries.map((entry) => {
+                    const Icon = entry.icon;
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => navigate(entry.path)}
+                        className="group flex min-h-8 items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-[var(--heading-text)] transition hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Icon size={13} className="shrink-0 text-[var(--dim-text)]" aria-hidden="true" />
+                          <span className="truncate">{entry.label}</span>
+                        </span>
+                        <ArrowUpRight size={11} className="shrink-0 text-[var(--dim-text)] opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 };

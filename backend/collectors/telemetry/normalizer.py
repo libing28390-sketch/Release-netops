@@ -12,10 +12,24 @@ from typing import Any, Iterable
 _METRIC_NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]{0,199}$")
 _METRIC_KEY = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,159}$")
 _LABEL_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,99}$")
+_XPATH_PREDICATE = re.compile(r"\[[^\]]*\]")
 _MAX_JSON_BYTES = 4 * 1024 * 1024
 _MAX_DEPTH = 32
 _MAX_POINTS_PER_MESSAGE = 10_000
 _MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
+_MAX_LABELS = 20
+_CORE_LABEL_KEYS = (
+    "tenant_id",
+    "asset_id",
+    "device_id",
+    "subscription_id",
+    "hostname",
+    "vendor",
+    "platform",
+    "source_type",
+    "source_path",
+    "unit",
+)
 
 
 class TelemetryPayloadError(ValueError):
@@ -28,27 +42,141 @@ def _escape_label(value: Any) -> str:
     return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')[:512]
 
 
-def _lookup_path(document: Any, expression: str) -> Iterable[tuple[Any, dict[str, Any]]]:
-    """Resolve a deliberately small JSON path grammar: ``a.b[*].c``."""
+def _parse_numeric_value(value: Any) -> float | None:
+    """Accept native numbers and RFC 7951 string-encoded numbers safely."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+        return numeric if math.isfinite(numeric) else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            numeric = float(text)
+        except ValueError:
+            return None
+        return numeric if math.isfinite(numeric) else None
+    return None
+
+
+def _normalize_sensor_path(path: str) -> str:
+    cleaned = _XPATH_PREDICATE.sub("", str(path or "").strip())
+    return cleaned.strip("/").casefold()
+
+
+def _source_path_matches(mapping: dict[str, Any], source_path: str) -> bool:
+    candidates: list[str] = []
+    raw_primary = str(mapping.get("source_path") or "").strip()
+    if raw_primary:
+        candidates.extend(part.strip() for part in raw_primary.split("|") if part.strip())
+    extra_paths = mapping.get("source_paths")
+    if isinstance(extra_paths, (list, tuple)):
+        candidates.extend(str(part).strip() for part in extra_paths if str(part).strip())
+    if not candidates:
+        return True
+    actual = _normalize_sensor_path(source_path)
+    return any(_normalize_sensor_path(candidate) == actual for candidate in candidates)
+
+
+def _lookup_dict_key(mapping: dict[str, Any], token: str) -> tuple[bool, Any]:
+    if token in mapping:
+        return True, mapping[token]
+    token_cf = token.casefold()
+    for key, val in mapping.items():
+        if not isinstance(key, str):
+            continue
+        if key.casefold() == token_cf:
+            return True, val
+        if ":" in key and key.split(":", 1)[1].casefold() == token_cf:
+            return True, val
+    return False, None
+
+
+def _lookup_single_path(document: Any, expression: str) -> list[tuple[Any, dict[str, Any]]]:
+    """Resolve a bounded JSON path expression such as ``a.b[*].c``."""
     normalized_expr = str(expression or "").replace("[*]", ".*").strip(".")
     tokens = [token for token in normalized_expr.split(".") if token]
-    current: list[tuple[Any, dict[str, Any]]] = [(document, {})]
-    for token in tokens:
+    if not tokens:
+        return []
+    current: list[tuple[Any, dict[str, Any]]] = [(document, {"__parents": ()})]
+    for idx, token in enumerate(tokens):
+        has_more = idx < len(tokens) - 1
         next_values: list[tuple[Any, dict[str, Any]]] = []
         if token == "*":
             for value, labels in current:
+                parents = tuple(labels.get("__parents") or ())
                 if isinstance(value, list):
-                    next_values.extend((item, {**labels, "index": index, "__object": item}) for index, item in enumerate(value))
+                    for index, item in enumerate(value):
+                        next_values.append(
+                            (item, {**labels, "index": index, "__object": item, "__parents": parents + (item,)})
+                        )
                 elif isinstance(value, dict):
-                    next_values.extend((item, {**labels, "key": key, "__object": item}) for key, item in value.items())
+                    if has_more:
+                        nested_found = False
+                        for key, item in value.items():
+                            if isinstance(item, list):
+                                nested_found = True
+                                for index, elem in enumerate(item):
+                                    next_values.append(
+                                        (
+                                            elem,
+                                            {
+                                                **labels,
+                                                "key": key,
+                                                "index": index,
+                                                "__object": elem,
+                                                "__parents": parents + (value, elem),
+                                            },
+                                        )
+                                    )
+                            elif isinstance(item, dict):
+                                nested_found = True
+                                next_values.append(
+                                    (
+                                        item,
+                                        {
+                                            **labels,
+                                            "key": key,
+                                            "__object": item,
+                                            "__parents": parents + (value, item),
+                                        },
+                                    )
+                                )
+                        if not nested_found:
+                            # Single-row XML-to-JSON object without a list wrapper.
+                            next_values.append(
+                                (value, {**labels, "__object": value, "__parents": parents + (value,)})
+                            )
+                    else:
+                        for key, item in value.items():
+                            next_values.append(
+                                (item, {**labels, "key": key, "__object": item, "__parents": parents + (value,)})
+                            )
         else:
             for value, labels in current:
-                if isinstance(value, dict) and token in value:
-                    next_values.append((value[token], labels))
+                if isinstance(value, dict):
+                    found, matched = _lookup_dict_key(value, token)
+                    if found:
+                        next_values.append((matched, labels))
         current = next_values
         if not current:
             break
     return current
+
+
+def _lookup_path(document: Any, expression: str | Iterable[str]) -> Iterable[tuple[Any, dict[str, Any]]]:
+    """Resolve one or more candidate JSON paths separated by ``|``."""
+    if isinstance(expression, str):
+        candidates = [part.strip() for part in expression.split("|") if part.strip()]
+    else:
+        candidates = [str(part).strip() for part in expression if str(part).strip()]
+    for candidate in candidates:
+        matches = _lookup_single_path(document, candidate)
+        if matches:
+            return matches
+    return []
 
 
 def _timestamp_ms(value: Any) -> int | None:
@@ -77,11 +205,55 @@ def _timestamp_ms(value: Any) -> int | None:
     return int(parsed.timestamp() * 1000)
 
 
-def _resolve_object_path(value: Any, path: str) -> Any:
+def _resolve_object_path(
+    value: Any,
+    path: str,
+    *,
+    parents: tuple[Any, ...] = (),
+    document: Any = None,
+) -> Any:
     if not path:
         return None
-    resolved = list(_lookup_path(value, path))
-    return resolved[0][0] if resolved else None
+    candidates = [part.strip() for part in str(path).split("|") if part.strip()]
+    search_targets: list[Any] = [value]
+    for parent in reversed(parents):
+        if parent is not value:
+            search_targets.append(parent)
+    if document is not None and document is not value:
+        search_targets.append(document)
+    for candidate in candidates:
+        for target in search_targets:
+            resolved = list(_lookup_single_path(target, candidate))
+            if resolved and resolved[0][0] is not None:
+                return resolved[0][0]
+    return None
+
+
+def _select_bounded_labels(
+    core_labels: dict[str, Any],
+    configured_label_keys: Iterable[str],
+    all_labels: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep core and primary-key labels first before applying the 20-label cap."""
+    selected: dict[str, Any] = {}
+
+    def _add(name: str) -> None:
+        if name in selected or len(selected) >= _MAX_LABELS:
+            return
+        val = all_labels.get(name)
+        if val not in (None, ""):
+            selected[name] = val
+
+    for key in _CORE_LABEL_KEYS:
+        if key in core_labels or key in all_labels:
+            _add(key)
+    for key in configured_label_keys:
+        _add(str(key))
+    for key in sorted(all_labels):
+        if len(selected) >= _MAX_LABELS:
+            break
+        _add(key)
+    return selected
 
 
 def normalize_message(
@@ -117,22 +289,28 @@ def normalize_message(
     for mapping in mappings:
         if not isinstance(mapping, dict):
             continue
-        expected_path = str(mapping.get("source_path") or "").strip()
-        if expected_path and expected_path.casefold() != str(source_path or "").strip().casefold():
+        if not _source_path_matches(mapping, source_path):
             continue
         metric_key = str(mapping.get("metric_key") or "").strip()
-        source_field = str(mapping.get("source_field") or "").strip()
-        if not _METRIC_KEY.fullmatch(metric_key) or not source_field:
+        source_field_candidates: list[str] = []
+        raw_field = str(mapping.get("source_field") or "").strip()
+        if raw_field:
+            source_field_candidates.extend(part.strip() for part in raw_field.split("|") if part.strip())
+        extra_fields = mapping.get("source_fields")
+        if isinstance(extra_fields, (list, tuple)):
+            source_field_candidates.extend(str(part).strip() for part in extra_fields if str(part).strip())
+        if not _METRIC_KEY.fullmatch(metric_key) or not source_field_candidates:
             continue
         normalized_key = re.sub(r"[^a-zA-Z0-9_]", "_", metric_key).lower()
         metric_name = normalized_key if normalized_key.startswith("nexora_telemetry_") else f"nexora_telemetry_{normalized_key}"
         if not _METRIC_NAME.fullmatch(metric_name):
             continue
-        values = list(_lookup_path(document, source_field))
+        values = list(_lookup_path(document, source_field_candidates))
         for value, wildcard_labels in values:
             if len(output) >= _MAX_POINTS_PER_MESSAGE:
                 raise TelemetryPayloadError("telemetry message exceeds the sample count limit")
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            numeric_value = _parse_numeric_value(value)
+            if numeric_value is None:
                 continue
             transform = str(mapping.get("transform") or "identity").strip().casefold()
             transform_value = 1.0
@@ -143,8 +321,8 @@ def normalize_message(
                     raise TelemetryPayloadError("metric mapping contains an invalid scale transform") from None
             elif transform not in {"", "identity"}:
                 raise TelemetryPayloadError("metric mapping transform is not supported by this decoder")
-            normalized_value = float(value) * transform_value
-            labels = {
+            normalized_value = numeric_value * transform_value
+            core_labels: dict[str, Any] = {
                 "tenant_id": device.get("tenant_id"),
                 "asset_id": device.get("asset_id"),
                 "device_id": device.get("device_id"),
@@ -155,14 +333,26 @@ def normalize_message(
                 "source_type": "telemetry",
                 "source_path": str(source_path or "")[:160],
             }
-            configured_labels = mapping.get("labels") if isinstance(mapping.get("labels"), dict) else {}
-            configured_labels = mapping.get("primary_key_mapping") if isinstance(mapping.get("primary_key_mapping"), dict) else configured_labels
+            if mapping.get("unit"):
+                core_labels["unit"] = str(mapping.get("unit"))[:64]
+            labels: dict[str, Any] = dict(core_labels)
+            configured_labels: dict[str, Any] = {}
+            if isinstance(mapping.get("labels"), dict):
+                configured_labels.update(mapping["labels"])
+            if isinstance(mapping.get("primary_key_mapping"), dict):
+                configured_labels.update(mapping["primary_key_mapping"])
             current_object = wildcard_labels.get("__object", document)
+            parents = tuple(wildcard_labels.get("__parents") or ())
             for label_name, json_path in configured_labels.items():
                 if not _LABEL_NAME.fullmatch(str(label_name)):
                     continue
-                label_value = _resolve_object_path(current_object, str(json_path))
-                if label_value is not None and isinstance(label_value, (str, int, float)):
+                label_value = _resolve_object_path(
+                    current_object,
+                    str(json_path),
+                    parents=parents,
+                    document=document,
+                )
+                if label_value is not None and isinstance(label_value, (str, int, float)) and not isinstance(label_value, bool):
                     labels[str(label_name)] = label_value
             for label_name, label_value in wildcard_labels.items():
                 if str(label_name).startswith("__"):
@@ -170,13 +360,11 @@ def normalize_message(
                 safe_name = "telemetry_" + str(label_name)
                 if _LABEL_NAME.fullmatch(safe_name):
                     labels.setdefault(safe_name, label_value)
-            if mapping.get("unit"):
-                labels["unit"] = str(mapping.get("unit"))[:64]
-            labels = dict(list(sorted(labels.items()))[:20])
+            bounded_labels = _select_bounded_labels(core_labels, configured_labels.keys(), labels)
             rendered_labels = ",".join(
-                f'{name}="{_escape_label(value)}"'
-                for name, value in sorted(labels.items())
-                if value not in (None, "")
+                f'{name}="{_escape_label(val)}"'
+                for name, val in sorted(bounded_labels.items())
+                if val not in (None, "")
             )
             output.append(f"{metric_name}{{{rendered_labels}}} {normalized_value:.15g} {sample_time}")
     return output

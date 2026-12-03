@@ -20,7 +20,7 @@ from services import alert_rule_service
 from services.audit_service import log_audit_event
 from services.alert_control_service import AlertState, check_no_data, compute_health, correlate_alerts, detect_storm, suppress_dependency_alerts, transition_state
 from services import notification_service
-from services.rack_scope_service import RackScope, allowed_resource_scope, device_scope_predicate
+from services.rack_scope_service import RackScope, allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
 
 
 router = APIRouter()
@@ -500,18 +500,50 @@ def expire_alert_silence(silence_id: str, payload: dict = Body(default={} ), use
 
 
 @router.get('/alerts/summary')
-def get_alert_summary(user=require_role("Viewer")):
+def get_alert_summary(site_id: str = 'all', user=require_role("Viewer")):
     conn = get_db_connection()
     try:
         now = datetime.now(timezone.utc)
         since_24h = (now - timedelta(hours=24)).replace(microsecond=0).isoformat()
-        tenant_predicate, tenant_params = _alert_tenant_predicate(user, conn=conn)
+        resource_scope = _alert_resource_scope(conn, user)
+        resource_predicate, resource_params = _alert_tenant_predicate(
+            user, conn=conn, scope=resource_scope,
+        )
+        site_value = str(site_id or 'all').strip() or 'all'
+        site_predicate = ''
+        site_params: tuple[Any, ...] = ()
+        if site_value.lower() != 'all':
+            site = enforce_device_site_scope(conn, user, site_value, action='view', resource_type='asset')
+            site_predicate = '''EXISTS (
+                SELECT 1
+                  FROM devices alert_summary_site_device
+                  LEFT JOIN physical_assets alert_summary_site_asset
+                    ON alert_summary_site_asset.id = alert_summary_site_device.asset_id
+                 WHERE alert_summary_site_device.id = a.device_id
+                   AND (
+                     COALESCE(NULLIF(alert_summary_site_asset.site_id, ''),
+                              NULLIF(alert_summary_site_device.site_id, '')) = ?
+                     OR (
+                       COALESCE(NULLIF(alert_summary_site_asset.site_id, ''),
+                                NULLIF(alert_summary_site_device.site_id, '')) IS NULL
+                       AND alert_summary_site_device.site IN (?, ?)
+                     )
+                   )
+            )'''
+            site_params = (
+                site_value,
+                str(site.get('site_name') or ''),
+                str(site.get('site_code') or ''),
+            )
+
+        visibility_clauses = [resource_predicate]
+        if site_predicate:
+            visibility_clauses.append(site_predicate)
+        visibility_sql = ' AND '.join(visibility_clauses)
+        visibility_params = (*resource_params, *site_params)
 
         def scoped_where(condition: str) -> str:
-            predicates = [condition]
-            if tenant_predicate:
-                predicates.append(tenant_predicate)
-            return f"WHERE {' AND '.join(predicates)}"
+            return f"WHERE {condition} AND {visibility_sql}"
 
         # Compute all counters in one caller-scoped scan. Dashboard polling must
         # not rescan alert history once for every summary card during a storm.
@@ -528,9 +560,9 @@ def get_alert_summary(user=require_role("Viewer")):
                 COUNT(*) FILTER (WHERE a.created_at >= ?) AS alerts_24h,
                 COUNT(*) FILTER (WHERE a.resolved_at IS NOT NULL AND a.resolved_at >= ?) AS resolved_24h
             FROM alert_events a
-            {f'WHERE {tenant_predicate}' if tenant_predicate else ''}
+            {scoped_where('1 = 1')}
             ''',
-            (since_24h, since_24h, *tenant_params),
+            (since_24h, since_24h, *visibility_params),
         ).fetchone()
         mttr_rows = conn.execute(
             f'''
@@ -539,7 +571,7 @@ def get_alert_summary(user=require_role("Viewer")):
             ORDER BY resolved_at DESC
             LIMIT 200
             ''',
-            tuple([since_24h, *tenant_params]),
+            tuple([since_24h, *visibility_params]),
         ).fetchall()
         mttr_minutes = []
         for row in mttr_rows:
@@ -556,7 +588,7 @@ def get_alert_summary(user=require_role("Viewer")):
             ORDER BY ack_at DESC
             LIMIT 200
             '''
-            , tuple(tenant_params)
+            , tuple(visibility_params)
         ).fetchall()
         mtta_minutes = []
         for row in ack_rows:
@@ -574,6 +606,11 @@ def get_alert_summary(user=require_role("Viewer")):
             )},
             'avg_mttr_minutes': round(sum(mttr_minutes) / len(mttr_minutes), 1) if mttr_minutes else None,
             'avg_mtta_minutes': round(sum(mtta_minutes) / len(mtta_minutes), 1) if mtta_minutes else None,
+            'scope': {
+                'site_id': site_value,
+                'kind': 'site' if site_value.lower() != 'all' else 'all_authorized_sites',
+            },
+            'as_of': now.replace(microsecond=0).isoformat(),
         }
     finally:
         conn.close()
@@ -586,6 +623,7 @@ def list_alerts(
     notification_status: str = Query(default='all'),
     search: str = Query(default=''),
     site: str = Query(default='all'),
+    site_id: str = 'all',
     assignee: str = Query(default='all'),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -610,6 +648,8 @@ def list_alerts(
         status_value = (status or 'open').lower()
         if status_value == 'open':
             where.append('a.resolved_at IS NULL AND COALESCE(a.workflow_status, \'open\') = \'open\'')
+        elif status_value == 'unresolved':
+            where.append("a.resolved_at IS NULL AND COALESCE(a.workflow_status, 'open') != 'suppressed'")
         elif status_value == 'acknowledged':
             where.append("a.resolved_at IS NULL AND a.workflow_status = 'acknowledged'")
         elif status_value == 'investigating':
@@ -636,10 +676,36 @@ def list_alerts(
             )
             params.append(notification_status_value)
 
-        site_value = (site or 'all').strip()
-        if site_value and site_value.lower() != 'all':
-            where.append('COALESCE(d.site, \'\') = ?')
-            params.append(site_value)
+        site_id_value = str(site_id or 'all').strip() or 'all'
+        site_scope_predicate = ''
+        site_scope_params: tuple[Any, ...] = ()
+        if site_id_value.lower() != 'all':
+            site_record = enforce_device_site_scope(conn, user, site_id_value, 'view', 'asset')
+            site_scope_predicate = '''EXISTS (
+                SELECT 1 FROM devices alert_list_site_device
+                LEFT JOIN physical_assets alert_list_site_asset
+                  ON alert_list_site_asset.id = alert_list_site_device.asset_id
+                WHERE alert_list_site_device.id = a.device_id
+                  AND (
+                    COALESCE(NULLIF(alert_list_site_asset.site_id, ''),
+                             NULLIF(alert_list_site_device.site_id, '')) = ?
+                    OR (COALESCE(NULLIF(alert_list_site_asset.site_id, ''),
+                                 NULLIF(alert_list_site_device.site_id, '')) IS NULL
+                        AND alert_list_site_device.site IN (?, ?))
+                  )
+            )'''
+            site_scope_params = (
+                site_id_value,
+                str(site_record.get('site_name') or ''),
+                str(site_record.get('site_code') or ''),
+            )
+            where.append(site_scope_predicate)
+            params.extend(site_scope_params)
+        else:
+            site_value = (site or 'all').strip()
+            if site_value and site_value.lower() != 'all':
+                where.append('COALESCE(d.site, \'\') = ?')
+                params.append(site_value)
 
         assignee_value = (assignee or 'all').strip()
         if assignee_value and assignee_value.lower() != 'all':
@@ -735,6 +801,12 @@ def list_alerts(
             tenant_params,
         ).fetchall()
 
+        status_scope_clauses = [tenant_predicate] if tenant_predicate else []
+        status_scope_params = list(tenant_params)
+        if site_scope_predicate:
+            status_scope_clauses.append(site_scope_predicate)
+            status_scope_params.extend(site_scope_params)
+        status_scope_sql = f"WHERE {' AND '.join(status_scope_clauses)}" if status_scope_clauses else ''
         status_row = conn.execute(
             f'''
             SELECT
@@ -744,13 +816,14 @@ def list_alerts(
                 COUNT(*) FILTER (WHERE a.resolved_at IS NULL AND a.workflow_status = 'suppressed') AS suppressed,
                 COUNT(*) FILTER (WHERE a.resolved_at IS NOT NULL) AS resolved
             FROM alert_events a
-            {f'WHERE {tenant_predicate}' if tenant_predicate else ''}
+            {status_scope_sql}
             ''',
-            tuple(tenant_params),
+            tuple(status_scope_params),
         ).fetchone()
         status_counts = {key: int(status_row[key]) for key in (
             'open', 'acknowledged', 'investigating', 'suppressed', 'resolved',
         )}
+        status_counts['unresolved'] = status_counts['open'] + status_counts['acknowledged'] + status_counts['investigating']
         status_counts['all_active'] = status_counts['open'] + status_counts['acknowledged'] + status_counts['investigating'] + status_counts['suppressed']
         status_counts['all'] = status_counts['all_active'] + status_counts['resolved']
 

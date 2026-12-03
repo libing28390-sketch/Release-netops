@@ -17,6 +17,7 @@ from core.rbac import is_global_administrator
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_scope_for_user
 from database import get_db_connection
 from services.audit_service import log_audit_event
+from services.pam_access_endpoints import normalize_target_host
 from services.rack_scope_service import allowed_resource_scope, enforce_loaded_resource
 
 
@@ -77,6 +78,7 @@ def public_profile(row: Any) -> dict:
         "asset_id": profile.get("asset_id"),
         "protocol": profile.get("protocol"),
         "profile_name": profile.get("profile_name") or "",
+        "target_host": profile.get("target_host") or "",
         "enabled": bool(profile.get("enabled")),
         "port": int(profile.get("port") or (3389 if profile.get("protocol") == "rdp" else 5900)),
         "normal_credential_id": profile.get("normal_credential_id") or "",
@@ -143,6 +145,10 @@ def normalize_profile_payload(protocol: str, payload: dict) -> dict:
         return value or None
 
     profile_name = str(payload.get("profile_name") or "").strip()
+    try:
+        target_host = normalize_target_host(payload.get("target_host"), allow_empty=True)
+    except HTTPException:
+        raise
     domain = str(payload.get("rdp_domain") or "").strip()
     cert_fingerprint = str(payload.get("rdp_cert_fingerprint") or "").strip()
     if len(profile_name) > 120 or len(domain) > 255 or len(cert_fingerprint) > 64:
@@ -154,6 +160,7 @@ def normalize_profile_payload(protocol: str, payload: dict) -> dict:
     return {
         "protocol": normalized_protocol,
         "profile_name": profile_name or ("RDP" if normalized_protocol == "rdp" else "VNC"),
+        "target_host": target_host,
         "enabled": bool(payload.get("enabled", True)),
         "port": normalized_port,
         "normal_credential_id": credential_ref("normal_credential_id"),
@@ -174,7 +181,16 @@ def list_asset_profiles(conn, asset_id: str) -> list[dict]:
     return [public_profile(row) for row in rows]
 
 
-def save_asset_profile(conn, asset_id: str, protocol: str, payload: dict, actor: str) -> dict:
+def save_asset_profile(
+    conn,
+    asset_id: str,
+    protocol: str,
+    payload: dict,
+    actor: str,
+    *,
+    profile_id: str = "",
+    create_new: bool = False,
+) -> dict:
     normalized = normalize_profile_payload(protocol, payload)
     for level, key in (("normal", "normal_credential_id"), ("admin", "admin_credential_id")):
         validate_credential_reference(
@@ -184,49 +200,58 @@ def save_asset_profile(conn, asset_id: str, protocol: str, payload: dict, actor:
             access_level=level,
         )
     now = utc_iso()
-    existing = conn.execute(
-        "SELECT id, created_at FROM asset_remote_desktop_profiles WHERE asset_id = ? AND protocol = ?",
-        (asset_id, normalized["protocol"]),
-    ).fetchone()
+    if profile_id:
+        existing = conn.execute(
+            "SELECT id, created_at FROM asset_remote_desktop_profiles WHERE id = ? AND asset_id = ? AND protocol = ?",
+            (profile_id, asset_id, normalized["protocol"]),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Remote desktop profile not found")
+    elif create_new:
+        existing = None
+    else:
+        # Compatibility for the former PUT /{protocol} route and asset imports:
+        # update the oldest matching profile instead of choosing an arbitrary row.
+        existing = conn.execute(
+            """SELECT id, created_at FROM asset_remote_desktop_profiles
+                 WHERE asset_id = ? AND protocol = ? ORDER BY created_at, id LIMIT 1""",
+            (asset_id, normalized["protocol"]),
+        ).fetchone()
     profile_id = str(existing["id"]) if existing else f"rdp-{uuid.uuid4().hex}"
     created_at = existing["created_at"] if existing else now
-    conn.execute(
-        """INSERT INTO asset_remote_desktop_profiles
-               (id, asset_id, protocol, profile_name, enabled, port,
-                normal_credential_id, admin_credential_id, rdp_domain,
-                rdp_security_mode, rdp_cert_fingerprint, clipboard_enabled, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (asset_id, protocol) DO UPDATE SET
-                profile_name = EXCLUDED.profile_name,
-                enabled = EXCLUDED.enabled,
-                port = EXCLUDED.port,
-                normal_credential_id = EXCLUDED.normal_credential_id,
-                admin_credential_id = EXCLUDED.admin_credential_id,
-                rdp_domain = EXCLUDED.rdp_domain,
-                rdp_security_mode = EXCLUDED.rdp_security_mode,
-                rdp_cert_fingerprint = EXCLUDED.rdp_cert_fingerprint,
-                clipboard_enabled = EXCLUDED.clipboard_enabled,
-                updated_at = EXCLUDED.updated_at""",
-        (
-            profile_id,
-            asset_id,
-            normalized["protocol"],
-            normalized["profile_name"],
-            normalized["enabled"],
-            normalized["port"],
-            normalized["normal_credential_id"],
-            normalized["admin_credential_id"],
-            normalized["rdp_domain"],
-            normalized["rdp_security_mode"],
-            normalized["rdp_cert_fingerprint"],
-            normalized["clipboard_enabled"],
-            created_at,
-            now,
-        ),
+    values = (
+        normalized["profile_name"], normalized["target_host"], normalized["enabled"],
+        normalized["port"], normalized["normal_credential_id"], normalized["admin_credential_id"],
+        normalized["rdp_domain"], normalized["rdp_security_mode"],
+        normalized["rdp_cert_fingerprint"], normalized["clipboard_enabled"], now,
     )
+    if existing:
+        conn.execute(
+            """UPDATE asset_remote_desktop_profiles
+                  SET profile_name = ?, target_host = ?, enabled = ?, port = ?,
+                      normal_credential_id = ?, admin_credential_id = ?, rdp_domain = ?,
+                      rdp_security_mode = ?, rdp_cert_fingerprint = ?, clipboard_enabled = ?, updated_at = ?
+                WHERE id = ? AND asset_id = ?""",
+            (*values, profile_id, asset_id),
+        )
+    else:
+        conn.execute(
+            """INSERT INTO asset_remote_desktop_profiles
+                   (id, asset_id, protocol, profile_name, target_host, enabled, port,
+                    normal_credential_id, admin_credential_id, rdp_domain,
+                    rdp_security_mode, rdp_cert_fingerprint, clipboard_enabled, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                profile_id, asset_id, normalized["protocol"], normalized["profile_name"],
+                normalized["target_host"], normalized["enabled"], normalized["port"],
+                normalized["normal_credential_id"], normalized["admin_credential_id"],
+                normalized["rdp_domain"], normalized["rdp_security_mode"],
+                normalized["rdp_cert_fingerprint"], normalized["clipboard_enabled"], created_at, now,
+            ),
+        )
     row = conn.execute(
-        "SELECT * FROM asset_remote_desktop_profiles WHERE asset_id = ? AND protocol = ?",
-        (asset_id, normalized["protocol"]),
+        "SELECT * FROM asset_remote_desktop_profiles WHERE id = ? AND asset_id = ?",
+        (profile_id, asset_id),
     ).fetchone()
     return public_profile(row)
 
@@ -300,6 +325,10 @@ def resolve_remote_desktop_credentials(
     profile: dict,
     protocol: str,
     access_level: str,
+    *,
+    device: dict | None = None,
+    resolved_device_credentials: dict | None = None,
+    credential_map: dict[str, dict] | None = None,
 ) -> tuple[str, str]:
     """Resolve profile credentials, inheriting the corresponding asset role only if unset."""
     explicit_ref = str(profile.get(f"{access_level}_credential_id") or "").strip()
@@ -310,7 +339,11 @@ def resolve_remote_desktop_credentials(
             inherited_ref = str(asset.get("credential_id") or "").strip() if access_level == "normal" else ""
     credential_id = explicit_ref or inherited_ref
     if credential_id:
-        credential = _credential_for_ref(conn, credential_id)
+        credential = (
+            dict(credential_map.get(credential_id) or {})
+            if credential_map is not None
+            else _credential_for_ref(conn, credential_id)
+        )
         # A reference that became stale must fail closed instead of silently
         # falling through to legacy asset fields.
         if not credential:
@@ -321,14 +354,20 @@ def resolve_remote_desktop_credentials(
     # Device rows can own the normal/admin binding even when the physical
     # asset has no duplicate credential_id; the resolver also applies the
     # shared-vault versus legacy asset-cache rules used by PAM SSH.
-    device_row = conn.execute(
-        "SELECT * FROM devices WHERE asset_id = ? ORDER BY id LIMIT 1",
-        (str(asset.get("id") or ""),),
-    ).fetchone()
-    if device_row:
+    if device is None:
+        device_row = conn.execute(
+            "SELECT * FROM devices WHERE asset_id = ? ORDER BY id LIMIT 1",
+            (str(asset.get("id") or ""),),
+        ).fetchone()
+        device = dict(device_row) if device_row else None
+    if device:
         from services.vault_service import resolve_device_credentials
 
-        resolved = resolve_device_credentials(dict(device_row))
+        resolved = (
+            resolved_device_credentials
+            if resolved_device_credentials is not None
+            else resolve_device_credentials(device)
+        )
         username = str(resolved.get(f"{access_level}_username") or "").strip()
         password = str(resolved.get(f"{access_level}_password") or "")
         if password:

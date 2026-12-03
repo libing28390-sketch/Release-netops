@@ -59,7 +59,7 @@
   "panels": [
     {
       "id": 900,
-      "title": "Telemetry 实时遥测总览（华为 VRP / 华三 Comware V7 gRPC Dial-out）",
+      "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC Dial-out）",
       "type": "row",
       "collapsed": false,
       "gridPos": {
@@ -252,7 +252,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(last_over_time(nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
+          "expr": "max(last_over_time(nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
           "legendFormat": "最高 CPU"
         }
       ],
@@ -316,7 +316,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(last_over_time(nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
+          "expr": "max(last_over_time(nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
           "legendFormat": "最高内存"
         }
       ],
@@ -394,9 +394,14 @@
           "refId": "B",
           "expr": "nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
           "legendFormat": "{{hostname}} CPU-{{cpu_position}} (Huawei)"
+        },
+        {
+          "refId": "C",
+          "expr": "nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "legendFormat": "{{hostname}} (Cisco)"
         }
       ],
-      "description": "华为与华三设备秒级上报的 CPU 利用率实时波动曲线。"
+      "description": "华为、华三与思科设备秒级上报的 CPU 利用率实时波动曲线。"
     },
     {
       "id": 6,
@@ -457,9 +462,14 @@
           "refId": "B",
           "expr": "nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
           "legendFormat": "{{hostname}} Pos-{{memory_position}} (Huawei)"
+        },
+        {
+          "refId": "C",
+          "expr": "nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "legendFormat": "{{hostname}} (Cisco)"
         }
       ],
-      "description": "华为与华三设备秒级上报的内存占用实时走势。"
+      "description": "华为、华三与思科设备秒级上报的内存占用实时走势。"
     },
     {
       "id": 7,
@@ -518,6 +528,11 @@
           "refId": "B",
           "expr": "nexora_telemetry_huawei_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
           "legendFormat": "{{hostname}} · {{sensor_position}}"
+        },
+        {
+          "refId": "C",
+          "expr": "nexora_telemetry_cisco_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "legendFormat": "{{hostname}} · {{sensor_name}} (Cisco)"
         }
       ],
       "description": "核心交换机与路由器各单板及芯片实时温度监测，辅助提前发现散热异常。"
@@ -653,6 +668,11 @@
           "refId": "B",
           "expr": "rate(nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} Rx (Huawei)"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} In (Cisco)"
         }
       ],
       "description": "秒级捕捉接口入向微突发流量速率，比传统 SNMP 轮询更快发现拥塞。"
@@ -714,6 +734,11 @@
           "refId": "B",
           "expr": "rate(nexora_telemetry_huawei_interface_tx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} Tx (Huawei)"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(nexora_telemetry_cisco_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} Out (Cisco)"
         }
       ],
       "description": "秒级捕捉接口出向实时流量速率与带宽波峰。"
@@ -788,6 +813,16 @@
           "refId": "D",
           "expr": "nexora_telemetry_huawei_interface_tx_drops{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
           "legendFormat": "{{hostname}} {{interface_name}} TxDrops"
+        },
+        {
+          "refId": "E",
+          "expr": "nexora_telemetry_cisco_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "legendFormat": "{{hostname}} {{interface_name}} InErrors (Cisco)"
+        },
+        {
+          "refId": "F",
+          "expr": "nexora_telemetry_cisco_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "legendFormat": "{{hostname}} {{interface_name}} OutDiscards (Cisco)"
         }
       ],
       "description": "接口错包与丢包秒级脉冲柱状图，异常尖峰一目了然。"
@@ -819,7 +854,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"} or nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"} or nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"} or nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
           "format": "table",
           "instant": true
         }
@@ -1173,6 +1208,7 @@
     "telemetry",
     "huawei",
     "h3c",
+    "cisco",
     "grpc"
   ],
   "templating": {
@@ -1234,5 +1270,5 @@
   "title": "14 Telemetry 实时遥测大盘",
   "uid": "nexora-telemetry-realtime",
   "version": 1,
-  "description": "华为 VRP / VRP8 与华三 Comware V7 秒级 gRPC Dial-out 主动遥测实时大盘：覆盖设备 CPU/内存仪表盘、单板温度与风扇、秒级接口流量及错包丢包、光模块 DDM 诊断、数据中心无损网络 QoS/PFC 缓存以及防火墙并发会话与无线 AP 规模。"
+  "description": "华为 VRP/V600、华三 Comware V7 与思科 IOS-XE/NX-OS/IOS-XR 秒级 gRPC Dial-out 主动遥测实时大盘：覆盖设备 CPU/内存仪表盘、单板温度与风扇、秒级接口流量及错包丢包、光模块 DDM 诊断、数据中心无损网络 QoS/PFC 缓存以及防火墙并发会话与无线 AP 规模。"
 }

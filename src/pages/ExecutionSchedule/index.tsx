@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { CalendarClock, Plus, RotateCcw } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import { ActionButton } from '../../components/ui/ActionIconButton';
@@ -182,7 +182,12 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({
 }) => {
   const { systemInfo } = useSystem();
   const navigate = useNavigate();
+  const location = useLocation();
   const zh = language === 'zh';
+  const historyQuery = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const historySourceFilter = historyQuery.get('source') || 'all';
+  const historyStatusFilter = historyQuery.get('status') || 'all';
+  const historyWindowHours = Number(historyQuery.get('window_hours') || 0);
 
   /* ═══ STATE ═══ */
   const [inspSchedules, setInspSchedules] = useState<ScheduledJob[]>([]);
@@ -563,6 +568,9 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({
         page: String(inspRunPage),
         page_size: String(inspRunPageSize),
         trigger_type: executionTypeFilter,
+        source: historySourceFilter,
+        status: historyStatusFilter,
+        window_hours: String(Number.isInteger(historyWindowHours) && historyWindowHours > 0 ? historyWindowHours : 0),
       });
       if (executionHistorySearch.trim()) params.set('query', executionHistorySearch.trim());
       const response = await fetch(`/api/inspections/execution-history?${params.toString()}`, {
@@ -597,7 +605,7 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({
     } finally {
       if (!controller.signal.aborted) setInspRunsLoading(false);
     }
-  }, [authHeaders, zh, inspRunPage, inspRunPageSize, executionTypeFilter, executionHistorySearch]);
+  }, [authHeaders, zh, inspRunPage, inspRunPageSize, executionTypeFilter, executionHistorySearch, historySourceFilter, historyStatusFilter, historyWindowHours]);
 
   const loadAllExecutionLogs = useCallback(async (): Promise<UnifiedExecutionLog[]> => {
     const allLogs: UnifiedExecutionLog[] = [];
@@ -605,7 +613,14 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({
     let page = 1;
     let total = Number.POSITIVE_INFINITY;
     while (allLogs.length < total) {
-      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), trigger_type: 'all' });
+      const params = new URLSearchParams({
+        page: String(page),
+        page_size: String(pageSize),
+        trigger_type: 'all',
+        source: historySourceFilter,
+        status: historyStatusFilter,
+        window_hours: String(Number.isInteger(historyWindowHours) && historyWindowHours > 0 ? historyWindowHours : 0),
+      });
       const response = await fetch(`/api/inspections/execution-history?${params.toString()}`, { headers: authHeaders });
       if (response.status === 401) {
         window.dispatchEvent(new Event('netops:auth-expired'));
@@ -622,7 +637,7 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({
       page += 1;
     }
     return allLogs;
-  }, [authHeaders, zh]);
+  }, [authHeaders, zh, historySourceFilter, historyStatusFilter, historyWindowHours]);
 
   const handleExecutionTypeFilterChange = useCallback((filter: 'all' | 'manual' | 'plan' | 'job') => {
     setExecutionTypeFilter(filter);
@@ -1600,25 +1615,35 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({
 
         {/* History sub-tab */}
         {inspSubTab === 'history' && (
-          <HistoryList
-            zh={zh}
-            language={language}
-            loading={inspRunsLoading}
-            errorMessage={inspRunsError}
-            logs={unifiedLogs}
-            total={inspRunTotal}
-            page={inspRunPage}
-            pageSize={inspRunPageSize}
-            onPageChange={setInspRunPage}
-            onPageSizeChange={handleExecutionHistoryPageSizeChange}
-            searchQuery={executionHistorySearch}
-            onSearchChange={handleExecutionHistorySearchChange}
-            executionTypeFilter={executionTypeFilter}
-            onFilterChange={handleExecutionTypeFilterChange}
-            onSelectLog={handleSelectLog}
-            onExport={handleExportReport}
-            loadAllLogs={loadAllExecutionLogs}
-          />
+          <>
+            {(historySourceFilter !== 'all' || historyStatusFilter !== 'all' || historyWindowHours > 0) && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-100 bg-cyan-50 px-3 py-2 text-xs text-cyan-900">
+                <span>{zh ? '当前筛选：失败 Playbook · 近 24 小时' : 'Filtered: failed playbooks · last 24 hours'}</span>
+                <button type="button" onClick={() => navigate('/automation/history')} className="font-semibold underline underline-offset-2">
+                  {zh ? '清除筛选' : 'Clear filter'}
+                </button>
+              </div>
+            )}
+            <HistoryList
+              zh={zh}
+              language={language}
+              loading={inspRunsLoading}
+              errorMessage={inspRunsError}
+              logs={unifiedLogs}
+              total={inspRunTotal}
+              page={inspRunPage}
+              pageSize={inspRunPageSize}
+              onPageChange={setInspRunPage}
+              onPageSizeChange={handleExecutionHistoryPageSizeChange}
+              searchQuery={executionHistorySearch}
+              onSearchChange={handleExecutionHistorySearchChange}
+              executionTypeFilter={executionTypeFilter}
+              onFilterChange={handleExecutionTypeFilterChange}
+              onSelectLog={handleSelectLog}
+              onExport={handleExportReport}
+              loadAllLogs={loadAllExecutionLogs}
+            />
+          </>
         )}
       </div>
 

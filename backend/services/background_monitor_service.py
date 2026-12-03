@@ -2162,6 +2162,9 @@ async def _process_device_raw(device, cycle_tick: int):
             )
             fan = component_statuses.get('fan_status')
             psu = component_statuses.get('psu_status')
+            cpu_usage = component_statuses.get('cpu_usage_max')
+            memory_usage = component_statuses.get('memory_usage_max')
+            temp = component_statuses.get('temperature_max')
         except Exception as component_err:
             logger.debug(
                 "SNMP hardware component status lookup failed for %s (%s)",
@@ -2259,9 +2262,17 @@ async def _process_device_raw(device, cycle_tick: int):
                 )
 
         # 3. Device info collection (every ~10 minutes)
-        if snmp_enabled and collect_info and snmp_community:
+        snmp_version = str(snmp_credentials.get('version') or '2c').strip().lower()
+        is_snmp_v3 = snmp_version in {'3', 'v3', 'snmpv3'}
+        snmp_auth: str | Mapping[str, Any] = snmp_credentials if is_snmp_v3 else snmp_community
+        if snmp_enabled and collect_info and snmp_credentials.get('configured'):
             try:
-                dev_info = await collect_device_info(snmp_ip, snmp_community, snmp_port)
+                dev_info = await collect_device_info(
+                    snmp_ip,
+                    snmp_auth,
+                    snmp_port,
+                    version='3' if is_snmp_v3 else (snmp_version or '2c'),
+                )
                 if any(value is not None for value in dev_info.values()):
                     snmp_available = True
                 updates = {}

@@ -7,20 +7,20 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import TerminalWindow from '../components/access/TerminalWindow';
 import { DataTable } from '../components/DataTable';
-import { TableActionHeader } from '../components/ui/TableActionColumn';
 import { PasswordInputField } from '../components/ui/PasswordInputField';
 import Pagination from '../components/Pagination';
 import PageHero from '../components/PageHero';
 import DeviceMfaModal from './AccessCenterTab/components/DeviceMfaModal';
-import { createPamWebSession, enabledWebProfiles, ensurePamWebAgent, launchPamWebSession, type WebAccessLevel } from '../api/pamWeb';
-import type { WebAccessProfile } from './AssetManagement/types';
+import { createPamWebSession, ensurePamWebAgent, launchPamWebSession, type WebAccessLevel } from '../api/pamWeb';
+import { createClientRequestId } from '../api/http';
+import type { WebAccessProfile, RemoteDesktopProfile, RemoteDesktopProtocol } from './AssetManagement/types';
 import { WebAccessRequestModal } from './AssetManagement/components/WebAccessRequestModal';
 import WindowsServiceModal from './AccessCenterTab/components/WindowsServiceModal';
 import { formatTerminalAgentError, getLocalTerminalConfig, TERMINAL_APP_LABELS } from '../utils/localTerminal';
 import { buildAccessCenterExportData } from './AccessCenterTab/exportData';
-import { listRemoteDesktopProfilesBatch, type RemoteDesktopAccessLevel } from '../api/pamRemoteDesktop';
+import { listAccessEndpointSummariesBatch, type AccessEndpointSummary } from '../api/pamAccessEndpoints';
+import type { RemoteDesktopAccessLevel } from '../api/pamRemoteDesktop';
 import { ApiError } from '../api/http';
-import type { RemoteDesktopProfile, RemoteDesktopProtocol } from './AssetManagement/types';
 import RemoteDesktopAccessModal from '../components/access/RemoteDesktopAccessModal';
 
 interface Device {
@@ -29,6 +29,7 @@ interface Device {
   hostname: string;
   ip_address: string;
   status: 'online' | 'offline' | 'pending';
+  availability_status?: 'online' | 'offline' | 'unknown';
   platform?: string;
   connection_method?: 'ssh' | 'netconf' | 'web' | 'none' | string;
   management_port?: number;
@@ -49,7 +50,7 @@ interface Device {
 
 type WebScheme = 'http' | 'https';
 type AccessCategory = 'ALL' | 'SSH' | 'RDP' | 'VNC' | 'WEB';
-type AllAccessMethod = 'ssh-terminal' | 'ssh-web' | 'rdp' | 'vnc' | 'http' | 'https';
+
 
 type AccessTreeKind = 'root' | 'site' | 'type' | 'role';
 interface AccessTreeNode {
@@ -81,6 +82,34 @@ function accessRoleOf(device: Device, isZh: boolean): { key: string; label: stri
   if (/(switch|交换)/.test(raw)) return { key: 'switch', label: isZh ? '交换机' : 'Switches' };
   if (/(server|linux|windows|unix)/.test(raw)) return { key: 'server', label: isZh ? '服务器' : 'Servers' };
   return { key: 'other', label: isZh ? '其他角色' : 'Other roles' };
+}
+
+function accessRoleLabel(device: Device, isZh: boolean): string {
+  const raw = String(device.role || device.device_category || '').trim();
+  if (!raw) return accessTypeOf(device, isZh).label;
+  if (!isZh) return raw;
+  const known: Record<string, string> = {
+    switch: '交换机',
+    firewall: '防火墙',
+    router: '路由器',
+    load_balancer: '负载均衡',
+    wireless_ap: '无线 AP',
+    wireless_controller: '无线控制器',
+    core: '核心层',
+    distribution: '汇聚层',
+    access: '接入层',
+    server: '服务器',
+    network_device: '网络设备',
+    rack_server: '机架式服务器',
+    blade_server: '刀片服务器',
+    tower_server: '塔式服务器',
+    high_density: '高密度服务器',
+    gpu_server: 'GPU 服务器',
+    storage_server: '存储服务器',
+    virtual_host: '虚拟/物理宿主机',
+    other: '其他',
+  };
+  return known[raw.toLowerCase()] || raw;
 }
 
 function buildAccessTree(devices: Device[], isZh: boolean): AccessTreeNode {
@@ -146,9 +175,8 @@ export default function AccessCenterTab({
     } catch { /* ignore */ }
   }, []);
   const [activeCategory, setActiveCategory] = useState<AccessCategory>('ALL');
-  const [allAccessMethods, setAllAccessMethods] = useState<Record<string, AllAccessMethod>>({});
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(20);
   const [selectedTreeKey, setSelectedTreeKey] = useState('root');
   const [expandedTreeKeys, setExpandedTreeKeys] = useState<Set<string>>(new Set(['root']));
   const [accessTreeCollapsed, setAccessTreeCollapsed] = useState(false);
@@ -161,7 +189,7 @@ export default function AccessCenterTab({
   // Kept only for backward-compatible request payloads; the active flow uses
   // the authenticator TOTP code directly and never requests a webhook code.
   const [mfaNonce, setMfaNonce] = useState('');
-  const [mfaTarget, setMfaTarget] = useState<{device: Device, appType: 'xshell' | 'web', identity: 'normal' | 'privileged'} | null>(null);
+  const [mfaTarget, setMfaTarget] = useState<{ device: Device; appType: 'xshell' | 'web'; identity: 'normal' | 'privileged'; sshProfileId?: string; requestId?: string } | null>(null);
   // Legacy webhook-request state is retained for old sessions only; the
   // rendered authorization dialog no longer exposes it.
   const [isSending, setIsSending] = useState(false);
@@ -175,65 +203,75 @@ export default function AccessCenterTab({
   const [webAccessProfiles, setWebAccessProfiles] = useState<WebAccessProfile[]>([]);
   const [webAccessProfileId, setWebAccessProfileId] = useState('');
   const [webAccessLevel, setWebAccessLevel] = useState<WebAccessLevel>('normal');
+  const [webAccessAllowPrivileged, setWebAccessAllowPrivileged] = useState(false);
+  const [webAccessRequestId, setWebAccessRequestId] = useState('');
   const [webAccessReason, setWebAccessReason] = useState('');
   const [webAccessRequesting, setWebAccessRequesting] = useState(false);
+  const webAccessInFlightRef = useRef(false);
+  const sshSessionRequestIdsRef = useRef(new Map<string, string>());
+  const sshSessionInFlightKeysRef = useRef(new Set<string>());
   const [windowsServiceTarget, setWindowsServiceTarget] = useState<Device | null>(null);
-  const [remoteDesktopProfilesByAssetId, setRemoteDesktopProfilesByAssetId] = useState<Record<string, RemoteDesktopProfile[]>>({});
-  const [remoteDesktopProfilesLoading, setRemoteDesktopProfilesLoading] = useState(false);
-  const [remoteDesktopProfilesError, setRemoteDesktopProfilesError] = useState<{ status: number | null; message: string } | null>(null);
-  const [remoteDesktopProfilesRetry, setRemoteDesktopProfilesRetry] = useState(0);
-  const [remoteDesktopTarget, setRemoteDesktopTarget] = useState<{ device: Device; protocol: RemoteDesktopProtocol; profile: RemoteDesktopProfile; accessLevel: RemoteDesktopAccessLevel } | null>(null);
+  const [accessEndpointsByAssetId, setAccessEndpointsByAssetId] = useState<Record<string, AccessEndpointSummary[]>>({});
+  const [accessEndpointsLoading, setAccessEndpointsLoading] = useState(false);
+  const [accessEndpointsError, setAccessEndpointsError] = useState<{ status: number | null; message: string } | null>(null);
+  const [accessEndpointsRetry, setAccessEndpointsRetry] = useState(0);
+  const [remoteDesktopTarget, setRemoteDesktopTarget] = useState<{ device: Device; protocol: RemoteDesktopProtocol; profile: RemoteDesktopProfile; accessLevel: RemoteDesktopAccessLevel; allowNormal: boolean; allowPrivileged: boolean } | null>(null);
 
-  const remoteDesktopAssetIds = useMemo(
+  useEffect(() => {
+    if (!webAccessTarget) return;
+    setWebAccessRequestId(createClientRequestId('pam-web'));
+  }, [webAccessTarget, webAccessProfileId, webAccessLevel, webAccessReason]);
+
+  const accessAssetIds = useMemo(
     () => Array.from(new Set((devices || []).map(device => String(device.asset_id || '').trim()).filter(Boolean))),
     [devices],
   );
-  const remoteDesktopAssetIdsKey = remoteDesktopAssetIds.join(',');
+  const accessAssetIdsKey = accessAssetIds.join(',');
 
   useEffect(() => {
-    const assetIds = remoteDesktopAssetIdsKey ? remoteDesktopAssetIdsKey.split(',') : [];
+    const assetIds = accessAssetIdsKey ? accessAssetIdsKey.split(',') : [];
     const controller = new AbortController();
     let active = true;
     if (assetIds.length === 0) {
-      setRemoteDesktopProfilesByAssetId({});
-      setRemoteDesktopProfilesError(null);
-      setRemoteDesktopProfilesLoading(false);
+      setAccessEndpointsByAssetId({});
+      setAccessEndpointsError(null);
+      setAccessEndpointsLoading(false);
       return () => controller.abort();
     }
 
-    setRemoteDesktopProfilesLoading(true);
-    setRemoteDesktopProfilesError(null);
-    listRemoteDesktopProfilesBatch(assetIds, controller.signal)
-      .then(profiles => {
+    setAccessEndpointsLoading(true);
+    setAccessEndpointsError(null);
+    listAccessEndpointSummariesBatch(assetIds, controller.signal)
+      .then(endpoints => {
         if (!active) return;
-        const grouped: Record<string, RemoteDesktopProfile[]> = {};
-        profiles.forEach(profile => {
-          const assetId = String(profile.asset_id || '').trim();
-          if (!assetId || (profile.protocol !== 'rdp' && profile.protocol !== 'vnc')) return;
-          (grouped[assetId] ||= []).push(profile);
+        const grouped: Record<string, AccessEndpointSummary[]> = {};
+        endpoints.forEach(endpoint => {
+          const assetId = String(endpoint.asset_id || '').trim();
+          if (!assetId) return;
+          (grouped[assetId] ||= []).push(endpoint);
         });
-        setRemoteDesktopProfilesByAssetId(grouped);
+        setAccessEndpointsByAssetId(grouped);
       })
       .catch((error: unknown) => {
         if (!active || (error instanceof DOMException && error.name === 'AbortError')) return;
         const status = error instanceof ApiError ? error.status : null;
         const message = status === 401
-          ? (isZh ? '登录状态已失效，请重新登录后查看远程桌面入口。' : 'Your session has expired. Sign in again to view remote desktop entries.')
+          ? (isZh ? '登录状态已失效，请重新登录后查看接入入口。' : 'Your session has expired. Sign in again to view access entries.')
           : status === 403
-            ? (isZh ? '你没有权限读取部分资产的远程桌面配置。' : 'You do not have permission to read remote desktop profiles for some assets.')
-            : (error instanceof Error ? error.message : (isZh ? '远程桌面入口加载失败。' : 'Remote desktop entries could not be loaded.'));
-        setRemoteDesktopProfilesByAssetId({});
-        setRemoteDesktopProfilesError({ status, message });
+            ? (isZh ? '你没有权限读取部分资产的接入配置。' : 'You do not have permission to read access entries for some assets.')
+            : (error instanceof Error ? error.message : (isZh ? '接入入口加载失败。' : 'Access entries could not be loaded.'));
+        setAccessEndpointsByAssetId({});
+        setAccessEndpointsError({ status, message });
       })
       .finally(() => {
-        if (active) setRemoteDesktopProfilesLoading(false);
+        if (active) setAccessEndpointsLoading(false);
       });
 
     return () => {
       active = false;
       controller.abort();
     };
-  }, [isZh, remoteDesktopAssetIdsKey, remoteDesktopProfilesRetry]);
+  }, [isZh, accessAssetIdsKey, accessEndpointsRetry]);
 
   // Real current username from session
   const [currentUsername, setCurrentUsername] = useState<string>('');
@@ -266,61 +304,39 @@ export default function AccessCenterTab({
     fetchCurrentUser();
   }, []);
 
-  const getTerminalProtocol = (dev: Device): 'SSH' | null => {
-    if (dev.connection_method === 'web' || dev.connection_method === 'none' || dev.connection_method === 'winrm') return null;
-    if ((dev.platform || '').toLowerCase().includes('windows')) return null;
-    return 'SSH';
-  };
-
-  const getRemoteDesktopProfile = (dev: Device, protocol: RemoteDesktopProtocol) => {
+  const getAccessEndpoints = (dev: Device, protocol?: string) => {
     const assetId = String(dev.asset_id || '').trim();
-    return (remoteDesktopProfilesByAssetId[assetId] || []).find(profile => profile.protocol === protocol && profile.enabled !== false);
+    const endpoints = accessEndpointsByAssetId[assetId] || [];
+    return protocol ? endpoints.filter(endpoint => endpoint.protocol.toLowerCase() === protocol) : endpoints;
   };
 
-  // HTTP(S) management-page access is independent from the SSH terminal
-  // transport.  A device can be SSH-capable without having an HTTP(S)
-  // profile, and it must still expose the Web SSH terminal action.
-  const hasHttpWebAccess = (dev: Device) => Boolean(
-    dev.web_access_enabled || dev.web_http_enabled || dev.web_https_enabled,
+  const endpointUsesExpectedMode = (endpoint: AccessEndpointSummary) => {
+    const protocol = endpoint.protocol.toLowerCase();
+    if (protocol === 'ssh') return endpoint.access_mode === 'pam_terminal';
+    if (protocol === 'rdp' || protocol === 'vnc') return endpoint.access_mode === 'pam_guacamole';
+    if (protocol === 'http' || protocol === 'https') return endpoint.access_mode === 'pam_web_agent';
+    return false;
+  };
+
+  const getTerminalProtocol = (dev: Device): 'SSH' | null =>
+    getAccessEndpoints(dev, 'ssh').some(endpoint => endpoint.enabled && endpointUsesExpectedMode(endpoint)) ? 'SSH' : null;
+
+  const getRemoteDesktopProfiles = (dev: Device, protocol: RemoteDesktopProtocol): RemoteDesktopProfile[] =>
+    getAccessEndpoints(dev, protocol).filter(endpoint => endpoint.enabled && endpointUsesExpectedMode(endpoint) && endpoint.profile_id).map(endpoint => ({
+      id: endpoint.profile_id,
+      asset_id: endpoint.asset_id,
+      protocol,
+      profile_name: endpoint.name,
+      target_host: endpoint.host,
+      port: Number(endpoint.port),
+      enabled: endpoint.enabled,
+    }));
+
+  const getRemoteDesktopProfile = (dev: Device, protocol: RemoteDesktopProtocol) => getRemoteDesktopProfiles(dev, protocol)[0];
+
+  const hasHttpWebAccess = (dev: Device) => getAccessEndpoints(dev).some(endpoint =>
+    (endpoint.protocol.toLowerCase() === 'http' || endpoint.protocol.toLowerCase() === 'https') && endpoint.enabled && endpointUsesExpectedMode(endpoint),
   );
-
-  const getAllAccessMethods = (dev: Device): AllAccessMethod[] => {
-    const methods: AllAccessMethod[] = [];
-    const terminalProtocol = getTerminalProtocol(dev);
-    if (terminalProtocol === 'SSH') {
-      // Web SSH renders the same SSH transport in a browser terminal. It is
-      // independent of device HTTP(S) management pages, so an SSH-only asset
-      // must expose both the native-terminal and browser-terminal actions.
-      // Prefer the browser terminal as the default entry in the ALL view.
-      methods.push('ssh-web', 'ssh-terminal');
-    }
-    if (getRemoteDesktopProfile(dev, 'rdp')) methods.push('rdp');
-    if (getRemoteDesktopProfile(dev, 'vnc')) methods.push('vnc');
-    if (dev.web_http_enabled) methods.push('http');
-    if (dev.web_https_enabled) methods.push('https');
-    return methods;
-  };
-
-  const getAllAccessMethodLabel = (method: AllAccessMethod) => {
-    if (isZh) {
-      return {
-        'ssh-terminal': 'SSH 终端',
-        'ssh-web': 'Web SSH',
-        rdp: 'RDP',
-        vnc: 'VNC',
-        http: 'HTTP',
-        https: 'HTTPS',
-      }[method];
-    }
-    return {
-      'ssh-terminal': 'SSH terminal',
-      'ssh-web': 'Web SSH',
-      rdp: 'RDP',
-      vnc: 'VNC',
-      http: 'HTTP',
-      https: 'HTTPS',
-    }[method];
-  };
 
   const baseFilteredDevices = useMemo(() => {
     const list = Array.isArray(devices) ? devices : [];
@@ -334,12 +350,12 @@ export default function AccessCenterTab({
             : activeCategory === 'RDP' ? Boolean(getRemoteDesktopProfile(d, 'rdp'))
               : activeCategory === 'VNC' ? Boolean(getRemoteDesktopProfile(d, 'vnc'))
                 : false);
-      const name = (d?.hostname || '').toLowerCase();
-      const ip = (d?.ip_address || '').toLowerCase();
-      const matchesSearch = name.includes(query) || ip.includes(query);
+      const searchFields = [d?.hostname, d?.ip_address, d?.role, d?.device_category, d?.site_name, d?.site]
+        .map((value) => String(value || '').toLowerCase());
+      const matchesSearch = searchFields.some((value) => value.includes(query));
       return matchesCategory && matchesSearch;
     });
-  }, [devices, searchQuery, activeCategory, remoteDesktopProfilesByAssetId]);
+  }, [devices, searchQuery, activeCategory, accessEndpointsByAssetId]);
 
   const accessTree = useMemo(
     () => buildAccessTree(baseFilteredDevices, isZh),
@@ -370,7 +386,7 @@ export default function AccessCenterTab({
       activeCategory,
       isZh,
     ),
-    [filteredDevices, activeCategory, isZh, remoteDesktopProfilesByAssetId],
+    [filteredDevices, activeCategory, isZh, accessEndpointsByAssetId],
   );
   const selectedTreeLabel = accessTreeIndex.get(selectedTreeKey)?.label || accessTree.label;
   const totalCount = filteredDevices.length;
@@ -382,7 +398,7 @@ export default function AccessCenterTab({
 
   const nodeStats = {
     total: filteredDevices.length,
-    online: filteredDevices.filter((device) => device.status === 'online').length,
+    online: filteredDevices.filter((device) => (device.availability_status || device.status) === 'online').length,
     terminal: filteredDevices.filter((device) => Boolean(getTerminalProtocol(device) || getRemoteDesktopProfile(device, 'rdp') || getRemoteDesktopProfile(device, 'vnc'))).length,
     web: filteredDevices.filter((device) => hasHttpWebAccess(device)).length,
   };
@@ -459,32 +475,44 @@ export default function AccessCenterTab({
     setShowMFAModal(true);
   };
 
-  const openWebAccess = async (dev: Device, level: WebAccessLevel = 'normal', preferredScheme?: WebScheme) => {
+  const toWebAccessProfile = (endpoint: AccessEndpointSummary): WebAccessProfile => ({
+    id: endpoint.profile_id,
+    asset_id: endpoint.asset_id,
+    profile_name: endpoint.name,
+    target_host: endpoint.host,
+    scheme: endpoint.protocol.toLowerCase() === 'http' ? 'http' : 'https',
+    port: endpoint.port,
+    path: endpoint.path || '/',
+    enabled: endpoint.enabled,
+    credential_mode: 'inherit_asset',
+    privileged_allowed: endpoint.privileged_allowed,
+  });
+
+  const openWebAccess = async (dev: Device, level: WebAccessLevel = 'normal', preferredScheme?: WebScheme, selectedEndpoint?: AccessEndpointSummary) => {
     const assetId = String(dev.asset_id || '').trim();
     if (!assetId) {
       showToast(isZh ? '\u8be5\u8bbe\u5907\u5c1a\u672a\u5173\u8054\u7269\u7406\u8d44\u4ea7' : 'This device is not linked to a physical asset', 'info');
       return;
     }
     try {
-      const token = localStorage.getItem('netops_token') || '';
-      const response = await fetch(`/api/assets/${encodeURIComponent(assetId)}/web-profiles`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        cache: 'no-store',
-      });
-      const payload = await response.json().catch(() => ({}));
-      const profiles = enabledWebProfiles(Array.isArray(payload?.items) ? payload.items : []);
-      const matchingProfiles = preferredScheme
-        ? profiles.filter(profile => profile.scheme.toLowerCase() === preferredScheme)
-        : profiles;
-      if (!response.ok || matchingProfiles.length === 0) {
+      const endpoints = selectedEndpoint
+        ? [selectedEndpoint]
+        : getAccessEndpoints(dev).filter(endpoint => ['http', 'https'].includes(endpoint.protocol.toLowerCase()) && endpoint.enabled);
+      const matchingEndpoints = preferredScheme
+        ? endpoints.filter(endpoint => endpoint.protocol.toLowerCase() === preferredScheme)
+        : endpoints;
+      const endpoint = matchingEndpoints.find(item => endpointUsesExpectedMode(item) && (level === 'admin' ? item.privileged_allowed : item.normal_allowed));
+      if (!endpoint) {
         const protocolLabel = preferredScheme ? preferredScheme.toUpperCase() : 'HTTP/HTTPS';
-        showToast(isZh ? `请先在资产中配置 ${protocolLabel} Web 入口` : `Configure a ${protocolLabel} Web entry for this asset first`, 'info');
+        showToast(isZh ? `没有可用的 ${protocolLabel} Web 入口` : `No authorized ${protocolLabel} Web entry is available for this asset`, 'info');
         return;
       }
+      const profile = toWebAccessProfile(endpoint);
       setWebAccessTarget(dev);
-      setWebAccessProfiles(matchingProfiles);
-      setWebAccessProfileId(String(matchingProfiles[0].id || ''));
+      setWebAccessProfiles([profile]);
+      setWebAccessProfileId(String(profile.id || ''));
       setWebAccessLevel(level);
+      setWebAccessAllowPrivileged(endpoint.privileged_allowed);
       setWebAccessReason('');
     } catch {
       showToast(isZh ? '\u65e0\u6cd5\u52a0\u8f7d Web \u5165\u53e3' : 'Unable to load Web entries', 'error');
@@ -494,7 +522,8 @@ export default function AccessCenterTab({
   const requestWebAccess = async () => {
     const target = webAccessTarget;
     const assetId = String(target?.asset_id || '').trim();
-    if (!target || !assetId || !webAccessProfileId) return;
+    if (!target || !assetId || !webAccessProfileId || webAccessInFlightRef.current) return;
+    webAccessInFlightRef.current = true;
     setWebAccessRequesting(true);
     try {
       await ensurePamWebAgent();
@@ -503,12 +532,15 @@ export default function AccessCenterTab({
         profileId: webAccessProfileId,
         accessLevel: webAccessLevel,
         reason: webAccessReason,
+        requestId: webAccessRequestId,
       });
       await launchPamWebSession(session.session_token);
       showToast(isZh ? 'Web PAM \u4f1a\u8bdd\u5df2\u4ea4\u7531\u672c\u5730 Agent \u6253\u5f00' : 'Web PAM session opened by the local Agent', 'success');
       setWebAccessTarget(null);
       setWebAccessProfiles([]);
       setWebAccessProfileId('');
+      setWebAccessAllowPrivileged(false);
+      setWebAccessRequestId('');
       setWebAccessReason('');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error || '');
@@ -519,6 +551,7 @@ export default function AccessCenterTab({
         'error',
       );
     } finally {
+      webAccessInFlightRef.current = false;
       setWebAccessRequesting(false);
     }
   };
@@ -528,6 +561,8 @@ export default function AccessCenterTab({
     setWebAccessTarget(null);
     setWebAccessProfiles([]);
     setWebAccessProfileId('');
+    setWebAccessAllowPrivileged(false);
+    setWebAccessRequestId('');
     setWebAccessReason('');
   };
 
@@ -539,21 +574,30 @@ export default function AccessCenterTab({
     setWindowsServiceTarget(dev);
   };
 
-  const openRemoteDesktop = (dev: Device, protocol: RemoteDesktopProtocol, accessLevel: RemoteDesktopAccessLevel) => {
-    if (remoteDesktopProfilesError) {
-      showToast(remoteDesktopProfilesError.message, remoteDesktopProfilesError.status === 401 || remoteDesktopProfilesError.status === 403 ? 'info' : 'error');
+  const openRemoteDesktop = (dev: Device, endpoint: AccessEndpointSummary, accessLevel: RemoteDesktopAccessLevel) => {
+    if (accessEndpointsError) {
+      showToast(accessEndpointsError.message, accessEndpointsError.status === 401 || accessEndpointsError.status === 403 ? 'info' : 'error');
       return;
     }
-    const profile = getRemoteDesktopProfile(dev, protocol);
-    if (!profile) {
-      showToast(isZh ? `请先在资产中配置并启用 ${protocol.toUpperCase()} 入口` : `Configure and enable a ${protocol.toUpperCase()} profile for this asset first`, 'info');
+    const protocol = endpoint.protocol.toLowerCase() as RemoteDesktopProtocol;
+    if (!endpoint.enabled || !endpoint.profile_id || !endpointUsesExpectedMode(endpoint) || (accessLevel === 'normal' ? !endpoint.normal_allowed : !endpoint.privileged_allowed)) {
+      showToast(isZh ? '当前入口未启用或不允许此访问级别' : 'This entry is disabled or does not allow this access level', 'info');
       return;
     }
     if (!dev.asset_id) {
       showToast(isZh ? '该设备尚未关联物理资产' : 'This device is not linked to a physical asset', 'info');
       return;
     }
-    setRemoteDesktopTarget({ device: dev, protocol, profile, accessLevel });
+    const profile: RemoteDesktopProfile = {
+      id: endpoint.profile_id,
+      asset_id: endpoint.asset_id,
+      protocol,
+      profile_name: endpoint.name,
+      target_host: endpoint.host,
+      port: Number(endpoint.port),
+      enabled: endpoint.enabled,
+    };
+    setRemoteDesktopTarget({ device: dev, protocol, profile, accessLevel, allowNormal: endpoint.normal_allowed, allowPrivileged: endpoint.privileged_allowed });
   };
 
   const closeMFAModal = () => {
@@ -782,11 +826,16 @@ export default function AccessCenterTab({
 
     // Privileged web login via PAM Session Gateway
     closeMFAModal();
-    requestSession(target.device, 'admin', code, pin);
+    requestSession(target.device, 'admin', target.sshProfileId, code, pin, target.requestId);
   };
 
-  const requestSession = async (dev: Device, accessLevel: 'normal' | 'admin', mfaCode?: string, fixedPw?: string, mfaNonce?: string) => {
-    const assetId = dev.asset_id || dev.id; // Fallback to id if asset_id is not mapped in UI properly yet
+  const requestSession = async (dev: Device, accessLevel: 'normal' | 'admin', sshProfileId?: string, mfaCode?: string, fixedPw?: string, requestIdOverride?: string) => {
+    const assetId = String(dev.asset_id || dev.id); // Fallback to id if asset_id is not mapped in UI properly yet
+    const requestKey = JSON.stringify([assetId, sshProfileId || '', accessLevel]);
+    if (sshSessionInFlightKeysRef.current.has(requestKey)) return;
+    const requestId = requestIdOverride || sshSessionRequestIdsRef.current.get(requestKey) || createClientRequestId('pam-ssh');
+    sshSessionRequestIdsRef.current.set(requestKey, requestId);
+    sshSessionInFlightKeysRef.current.add(requestKey);
 
     try {
       const res = await fetch('/api/pam/sessions', {
@@ -797,17 +846,18 @@ export default function AccessCenterTab({
         },
         body: JSON.stringify({
           asset_id: assetId,
+          ...(sshProfileId ? { ssh_profile_id: sshProfileId } : {}),
           access_level: accessLevel,
-          connect_method: 'web',
+          request_id: requestId,
+          reason: '',
           mfa_code: mfaCode,
           fixed_pin: fixedPw,
-          mfa_nonce: mfaNonce,
-          requester_username: currentUsername || 'Admin',
         })
       });
       const result = await res.json();
 
       if (!res.ok) {
+        if (res.status === 409) sshSessionRequestIdsRef.current.delete(requestKey);
         showToast(result.detail || result.error || 'Failed to request session', 'error');
         if (autoLoginModeRef.current) {
           autoLoginModeRef.current = false;
@@ -818,7 +868,7 @@ export default function AccessCenterTab({
 
       if (result.requires_mfa) {
         // Only trigger MFA if the backend says we need it (should only happen for admin without provided codes)
-        setMfaTarget({ device: dev, appType: 'web', identity: 'privileged' });
+        setMfaTarget({ device: dev, appType: 'web', identity: 'privileged', sshProfileId, requestId });
         setFixedPassword('');
         setDynamicCode('');
         setShowMFAModal(true);
@@ -826,6 +876,7 @@ export default function AccessCenterTab({
       }
 
       if (result.session_token) {
+        sshSessionRequestIdsRef.current.delete(requestKey);
         const terminalUrl = `/terminal?session=${result.session_token}&hostname=${encodeURIComponent(dev.hostname || 'Terminal')}`;
         if (autoLoginModeRef.current) {
           // The new tab is intentionally still on the loading gate. Replace
@@ -848,6 +899,8 @@ export default function AccessCenterTab({
         autoLoginModeRef.current = false;
         setAutoLoginInProgress(false);
       }
+    } finally {
+      sshSessionInFlightKeysRef.current.delete(requestKey);
     }
   };
 
@@ -877,111 +930,23 @@ export default function AccessCenterTab({
     window.history.replaceState(window.history.state, '', nextUrl);
   }, [devices]);
 
-  const tableHeader = (label: string, align: 'left' | 'center' | 'right' = 'left', ignoreExport = false) => (
-    <th
-      className="px-8 py-5 text-[10px] font-black uppercase tracking-[0.15em] text-slate-400"
-      style={{ textAlign: align }}
-      data-export={ignoreExport ? 'ignore' : undefined}
-    >
-      {label}
-    </th>
-  );
-
-  const renderFlagCell = (enabled: boolean) => (
-    <td className="px-5 py-4 text-center">
-      <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-400'}`}>
-        {enabled ? (isZh ? '已启用' : 'Enabled') : (isZh ? '未启用' : 'Disabled')}
-      </span>
-    </td>
-  );
-
-  const renderDeviceCells = (dev: Device, displayPort: number = dev.management_port || 22) => (
-    <>
-      <td className="px-5 py-4">
-        <div className="flex items-center gap-2.5">
-          <div className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${dev.status === 'online' ? 'border-cyan-100 bg-cyan-50 text-cyan-600' : 'border-slate-200 bg-slate-50 text-slate-400'}`}>
-            <Server className="h-4 w-4" />
-            <button
-              type="button"
-              aria-label={favoriteDeviceIds.includes(dev.id)
-                ? (isZh ? `取消收藏 ${dev.hostname}` : `Remove ${dev.hostname} from favorites`)
-                : (isZh ? `收藏 ${dev.hostname}` : `Add ${dev.hostname} to favorites`)}
-              title={favoriteDeviceIds.includes(dev.id)
-                ? (isZh ? '取消收藏' : 'Remove from favorites')
-                : (isZh ? '加入收藏' : 'Add to favorites')}
-              onClick={(event) => { event.stopPropagation(); onToggleFavorite?.(dev); }}
-              className={`absolute -right-2 -top-2 rounded-md bg-white p-1 transition-colors ${favoriteDeviceIds.includes(dev.id) ? 'text-amber-500' : 'text-slate-300 hover:text-amber-500'}`}
-            >
-              <Star size={12} fill={favoriteDeviceIds.includes(dev.id) ? 'currentColor' : 'none'} />
-            </button>
-          </div>
-          <span className="font-bold text-slate-800">{dev.hostname}</span>
-        </div>
-      </td>
-      <td className="px-5 py-4">{dev.platform || 'General Linux'}</td>
-      <td className="px-5 py-4">{dev.vendor || '—'}</td>
-      <td className="px-5 py-4">
-        <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${dev.status === 'online' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-          {dev.status === 'online' ? (isZh ? '在线' : 'Online') : (isZh ? '离线' : 'Offline')}
-        </span>
-      </td>
-      <td className="px-5 py-4 font-mono">{dev.ip_address}</td>
-      <td className="px-5 py-4 font-mono">{displayPort}</td>
-      <td className="px-5 py-4">{dev.site_name || dev.site || (isZh ? '未分配站点' : 'Unassigned site')}</td>
-    </>
-  );
-
-  const renderTerminalActions = (dev: Device) => (
-    <div className="flex flex-nowrap items-center justify-center gap-2.5 whitespace-nowrap">
-      <button
+  const renderRemoteDesktopActions = (dev: Device, protocol: RemoteDesktopProtocol, endpoint: AccessEndpointSummary) => {
+    return <>
+      {endpoint.normal_allowed && <button
         type="button"
-        onClick={() => handleAccessRequest(dev, 'xshell', 'normal')}
-        aria-label={isZh ? `使用普通凭据通过本地终端连接 ${dev.hostname}` : `Open a local terminal for ${dev.hostname} with standard credentials`}
-        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-600"
-      >
-        <Terminal className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{dev.normal_username || (isZh ? '普通' : 'user')}</span>
-      </button>
-      <button
+        onClick={() => openRemoteDesktop(dev, endpoint, 'normal')}
+        aria-label={isZh ? `使用普通凭据通过 ${protocol.toUpperCase()} 连接 ${dev.hostname}，${endpoint.name}` : `Connect to ${dev.hostname} over ${protocol.toUpperCase()} with standard credentials, ${endpoint.name}`}
+        title={`${endpoint.name} · ${endpoint.host}:${endpoint.port}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700"
+      ><Monitor size={13} />{isZh ? '普通' : 'Normal'}</button>}
+      {endpoint.privileged_allowed && <button
         type="button"
-        onClick={() => handleAccessRequest(dev, 'xshell', 'privileged')}
-        aria-label={isZh ? `使用特权凭据通过本地终端连接 ${dev.hostname}` : `Open a local terminal for ${dev.hostname} with privileged credentials`}
-        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-orange-500 hover:bg-orange-50 hover:text-orange-600"
-      >
-        <Lock className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{dev.admin_username || (isZh ? '特权' : 'admin')}</span>
-      </button>
-    </div>
-  );
-
-  const renderRemoteDesktopActions = (dev: Device, protocol: RemoteDesktopProtocol) => {
-    const profile = getRemoteDesktopProfile(dev, protocol);
-    if (remoteDesktopProfilesLoading && !profile) {
-      return <span className="inline-flex items-center gap-1.5 text-[10px] text-slate-400"><Loader2 size={12} className="animate-spin" />{isZh ? '加载中' : 'Loading'}</span>;
-    }
-    if (!profile) return <span className="text-[10px] font-semibold text-slate-300">—</span>;
-    return (
-      <div className="flex flex-nowrap items-center justify-center gap-1.5 whitespace-nowrap">
-        <button
-          type="button"
-          onClick={() => openRemoteDesktop(dev, protocol, 'normal')}
-          aria-label={isZh ? `使用普通凭据通过 ${protocol.toUpperCase()} 连接 ${dev.hostname}` : `Connect to ${dev.hostname} over ${protocol.toUpperCase()} with standard credentials`}
-          className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700"
-          title={isZh ? `普通凭据 · ${profile.profile_name}` : `Normal credentials · ${profile.profile_name}`}
-        >
-          <Monitor className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 truncate">{isZh ? '普通' : 'Normal'}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => openRemoteDesktop(dev, protocol, 'admin')}
-          aria-label={isZh ? `使用管理员凭据通过 ${protocol.toUpperCase()} 连接 ${dev.hostname}` : `Connect to ${dev.hostname} over ${protocol.toUpperCase()} with administrator credentials`}
-          className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-orange-500 hover:bg-orange-50 hover:text-orange-700"
-          title={isZh ? `管理员凭据 · ${profile.profile_name}` : `Administrator credentials · ${profile.profile_name}`}
-        >
-          <Lock className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 truncate">{isZh ? '管理员' : 'Admin'}</span>
-        </button>
-      </div>
-    );
+        onClick={() => openRemoteDesktop(dev, endpoint, 'admin')}
+        aria-label={isZh ? `使用管理员凭据通过 ${protocol.toUpperCase()} 连接 ${dev.hostname}，${endpoint.name}` : `Connect to ${dev.hostname} over ${protocol.toUpperCase()} with administrator credentials, ${endpoint.name}`}
+        title={`${endpoint.name} · ${endpoint.host}:${endpoint.port}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-orange-500 hover:bg-orange-50 hover:text-orange-700"
+      ><Lock size={13} />{isZh ? '特权' : 'Privileged'}</button>}
+    </>;
   };
 
   const renderWindowsServicesButton = (dev: Device) => (
@@ -995,323 +960,211 @@ export default function AccessCenterTab({
     </button>
   );
 
-  // HTTP/HTTPS management-page login. This is used by the WEB category and
-  // by the corresponding method selected in ALL.
-  const renderHttpWebActions = (dev: Device, scheme?: WebScheme) => {
-    const enabled = scheme === 'http' ? dev.web_http_enabled : scheme === 'https' ? dev.web_https_enabled : hasHttpWebAccess(dev);
-    if (!enabled) {
-      return <span className="text-[10px] font-semibold text-slate-300">—</span>;
+  const renderHttpWebActions = (dev: Device, endpoint: AccessEndpointSummary) => {
+    return <>
+      {endpoint.normal_allowed && <button
+        type="button"
+        onClick={() => void openWebAccess(dev, 'normal', endpoint.protocol.toLowerCase() as WebScheme, endpoint)}
+        aria-label={isZh ? `普通访问 ${dev.hostname} 的 Web 入口 ${endpoint.name}` : `Open ${dev.hostname}'s Web entry ${endpoint.name} with standard access`}
+        title={`${endpoint.name} · ${endpoint.host}:${endpoint.port}${endpoint.path || '/'}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-cyan-500 hover:bg-cyan-50 hover:text-cyan-800"
+      ><Globe size={13} />{isZh ? '普通' : 'Normal'}</button>}
+      {endpoint.privileged_allowed && <button
+        type="button"
+        onClick={() => void openWebAccess(dev, 'admin', endpoint.protocol.toLowerCase() as WebScheme, endpoint)}
+        aria-label={isZh ? `特权访问 ${dev.hostname} 的 Web 入口 ${endpoint.name}` : `Open ${dev.hostname}'s Web entry ${endpoint.name} with privileged access`}
+        title={`${endpoint.name} · ${endpoint.host}:${endpoint.port}${endpoint.path || '/'}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-orange-500 hover:bg-orange-50 hover:text-orange-800"
+      ><Lock size={13} />{isZh ? '特权' : 'Privileged'}</button>}
+    </>;
+  };
+
+  const renderSshWebActions = (dev: Device, endpoint: AccessEndpointSummary, level: 'normal' | 'admin') => {
+    const suffix = endpoint.profile_id ? ` · ${endpoint.name}` : '';
+    return <>
+      {level === 'normal' && endpoint.normal_allowed && <button
+        type="button"
+        onClick={() => { void requestSession(dev, 'normal', endpoint.profile_id || undefined); }}
+        aria-label={isZh ? `在网页终端中以普通凭据连接 ${dev.hostname}${suffix}` : `Connect to ${dev.hostname} via Web SSH${suffix}`}
+        title={`${endpoint.name} · ${endpoint.host}:${endpoint.port}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-cyan-500 hover:bg-cyan-50 hover:text-cyan-800"
+      ><Globe size={13} />Web SSH</button>}
+      {level === 'admin' && endpoint.privileged_allowed && <button
+        type="button"
+        onClick={() => { void requestSession(dev, 'admin', endpoint.profile_id || undefined); }}
+        aria-label={isZh ? `在网页终端中以特权凭据连接 ${dev.hostname}${suffix}` : `Open a privileged browser terminal for ${dev.hostname}${suffix}`}
+        title={`${endpoint.name} · ${endpoint.host}:${endpoint.port} · ${isZh ? '需要 MFA' : 'MFA required'}`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-orange-500 hover:bg-orange-50 hover:text-orange-800"
+      ><Lock size={13} />{isZh ? '特权 SSH' : 'Privileged SSH'}</button>}
+    </>;
+  };
+
+  const connectionColumnWidth = 224;
+
+  const renderEndpointRows = (dev: Device) => {
+    const endpoints = getAccessEndpoints(dev);
+    if (!endpoints.length) {
+      if (accessEndpointsLoading) return <span role="status" className="px-3 text-xs text-slate-400">{isZh ? '加载入口…' : 'Loading entries…'}</span>;
+      return <span className="px-3 text-xs text-slate-400">{accessEndpointsError
+        ? (isZh ? '入口状态不可用' : 'Entry state unavailable')
+        : (isZh ? '未配置接入方式' : 'No configured access method')}</span>;
     }
+
+    const windowsServiceEndpoint = (dev.platform || '').toLowerCase().includes('windows')
+      ? endpoints.find(endpoint => endpoint.protocol.toLowerCase() === 'rdp' && endpoint.enabled
+        && endpointUsesExpectedMode(endpoint) && (endpoint.normal_allowed || endpoint.privileged_allowed))
+      : undefined;
     return (
-      <div className="flex flex-nowrap items-center justify-center gap-2.5 whitespace-nowrap">
-        <button
-          type="button"
-          onClick={() => handleAccessRequest(dev, 'web', 'normal', scheme)}
-          aria-label={isZh ? `使用普通凭据打开 ${dev.hostname} 的 Web 管理页面` : `Open ${dev.hostname}'s Web management page with standard credentials`}
-          className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-[#00bceb] hover:bg-cyan-50 hover:text-[#00bceb]"
-        >
-        <Globe className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{dev.normal_username || (isZh ? '普通' : 'user')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => handleAccessRequest(dev, 'web', 'privileged', scheme)}
-          aria-label={isZh ? `使用特权凭据打开 ${dev.hostname} 的 Web 管理页面` : `Open ${dev.hostname}'s Web management page with privileged credentials`}
-          className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-orange-500 hover:bg-orange-50 hover:text-orange-600"
-        >
-        <Lock className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{dev.admin_username || (isZh ? '特权' : 'admin')}</span>
-        </button>
+      <div className="min-w-0 space-y-1">
+        {endpoints.map(endpoint => {
+          const protocol = endpoint.protocol.toLowerCase();
+          const name = isZh && endpoint.source_type === 'legacy_ssh' ? '主通道' : endpoint.name;
+          const host = endpoint.host.includes(':') ? `[${endpoint.host}]` : endpoint.host;
+          const label = `${protocol.toUpperCase()} · ${name} · ${host}:${endpoint.port}${endpoint.path || ''}`;
+          const canConnect = endpoint.enabled && endpointUsesExpectedMode(endpoint) && (endpoint.normal_allowed || endpoint.privileged_allowed);
+          const status = !endpoint.enabled ? (isZh ? '已停用' : 'Disabled') : (isZh ? '不可连接' : 'Unavailable');
+          const actions = protocol === 'ssh' ? renderSshWebActions(dev, endpoint, 'normal')
+            : protocol === 'rdp' || protocol === 'vnc' ? renderRemoteDesktopActions(dev, protocol, endpoint)
+              : protocol === 'http' || protocol === 'https' ? renderHttpWebActions(dev, endpoint) : null;
+          return (
+            <div key={endpoint.id} className="grid min-h-8 min-w-0 items-center" style={{ gridTemplateColumns: `minmax(0, 1fr) ${connectionColumnWidth}px` }}>
+              <span title={label} className="min-w-0 truncate px-3 text-[11px] font-medium text-slate-700">{label}</span>
+              <div className="flex flex-wrap items-center gap-1.5 px-3">
+                {canConnect ? actions : <span className="text-[11px] text-slate-500">{status}</span>}
+                {canConnect && protocol === 'ssh' && !endpoint.profile_id && endpoint.normal_allowed && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAccessRequest(dev, 'xshell', 'normal')}
+                    aria-label={isZh ? `使用本地 SSH 连接 ${dev.hostname}` : `Connect to ${dev.hostname} via local SSH`}
+                    title={isZh ? '使用本地终端连接' : 'Connect using the local terminal'}
+                    className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-cyan-500 hover:bg-cyan-50 hover:text-cyan-800"
+                  >
+                    <Terminal size={13} aria-hidden="true" />
+                    {isZh ? '本地 SSH' : 'Local SSH'}
+                  </button>
+                )}
+                {canConnect && protocol === 'ssh' && renderSshWebActions(dev, endpoint, 'admin')}
+                {canConnect && protocol === 'ssh' && !endpoint.profile_id && endpoint.privileged_allowed && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAccessRequest(dev, 'xshell', 'privileged')}
+                    aria-label={isZh ? `使用特权凭据通过本地终端连接 ${dev.hostname}` : `Open a local terminal for ${dev.hostname} with privileged credentials`}
+                    className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700 hover:border-orange-500 hover:bg-orange-50 hover:text-orange-700"
+                  ><Lock size={13} aria-hidden="true" />{isZh ? '本地特权' : 'Local privileged'}</button>
+                )}
+                {endpoint === windowsServiceEndpoint && renderWindowsServicesButton(dev)}
+              </div>
+            </div>
+          );
+        })}
       </div>
     );
   };
 
-  // Web SSH terminal login. The browser is only the terminal surface; the
-  // backend session still connects to the device over SSH. This must not be
-  // gated by HTTP(S) Web profiles.
-  const renderSshWebActions = (dev: Device) => (
-    <div className="flex flex-nowrap items-center justify-center gap-2.5 whitespace-nowrap">
-      <button
-        type="button"
-        onClick={() => { void requestSession(dev, 'normal'); }}
-        aria-label={isZh ? `在网页终端中以普通凭据连接 ${dev.hostname}` : `Open a browser terminal for ${dev.hostname} with standard credentials`}
-        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-[#00bceb] hover:bg-cyan-50 hover:text-[#00bceb]"
-        title={isZh ? '在网页终端中通过 SSH 登录' : 'Open a browser terminal over SSH'}
-      >
-          <Globe className="h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 truncate">{dev.normal_username || (isZh ? '普通' : 'user')}</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => { void requestSession(dev, 'admin'); }}
-        aria-label={isZh ? `在网页终端中以特权凭据连接 ${dev.hostname}` : `Open a privileged browser terminal for ${dev.hostname}`}
-        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[10px] font-black text-slate-600 transition-all hover:border-orange-500 hover:bg-orange-50 hover:text-orange-600"
-        title={isZh ? '在网页终端中通过 SSH 发起特权登录' : 'Open a privileged browser terminal over SSH'}
-      >
-          <Lock className="h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 truncate">{dev.admin_username || (isZh ? '特权' : 'admin')}</span>
-      </button>
-    </div>
-  );
-
-  // Keep the chosen method per row in the aggregate view. The selector and
-  // connection buttons occupy separate columns so the heading aligns with
-  // the control and the right-side actions can stay visible while scrolling.
-  const selectedAllAccessMethod = (dev: Device) => {
-    const methods = getAllAccessMethods(dev);
-    return methods.includes(allAccessMethods[dev.id]) ? allAccessMethods[dev.id] : methods[0];
-  };
-
-  const renderAllAccessMethod = (dev: Device) => {
-    const methods = getAllAccessMethods(dev);
-    const selectedMethod = selectedAllAccessMethod(dev);
-    if (!selectedMethod) return <span className="text-slate-300">—</span>;
-
-    return methods.length > 1 ? (
-      <select
-        aria-label={isZh ? `${dev.hostname} 登录方式` : `${dev.hostname} access method`}
-        value={selectedMethod}
-        onChange={(event) => {
-          const nextMethod = event.target.value as AllAccessMethod;
-          setAllAccessMethods((current) => ({ ...current, [dev.id]: nextMethod }));
-        }}
-        className="box-border h-[30px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-600 outline-none transition-colors focus:border-[#00bceb] focus:ring-2 focus:ring-[#00bceb]/10"
-      >
-        {methods.map((method) => (
-          <option key={method} value={method}>{getAllAccessMethodLabel(method)}</option>
-        ))}
-      </select>
-    ) : (
-      <span
-        aria-label={isZh ? `${dev.hostname} 登录方式：${getAllAccessMethodLabel(selectedMethod)}` : `${dev.hostname} access method: ${getAllAccessMethodLabel(selectedMethod)}`}
-        className="box-border inline-flex h-[30px] w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-600"
-      >
-        {selectedMethod === 'rdp' ? <Monitor className="h-3.5 w-3.5 shrink-0" /> : selectedMethod === 'http' || selectedMethod === 'https' || selectedMethod === 'ssh-web' ? <Globe className="h-3.5 w-3.5 shrink-0" /> : <Terminal className="h-3.5 w-3.5 shrink-0" />}
-        <span className="truncate">{getAllAccessMethodLabel(selectedMethod)}</span>
-      </span>
-    );
-  };
-
-  const renderAllAccessActions = (dev: Device) => {
-    switch (selectedAllAccessMethod(dev)) {
-      case 'ssh-terminal':
-        return renderTerminalActions(dev);
-      case 'ssh-web':
-        return renderSshWebActions(dev);
-      case 'rdp':
-        return renderRemoteDesktopActions(dev, 'rdp');
-      case 'vnc':
-        return renderRemoteDesktopActions(dev, 'vnc');
-      case 'http':
-        return renderHttpWebActions(dev, 'http');
-      case 'https':
-        return renderHttpWebActions(dev, 'https');
-      default:
-        return null;
-    }
-  };
-
-  // Specialized protocol views retain their legacy minimum widths; the ALL
-  // view has its own compact layout and sticky access controls.
   const renderAccessTable = () => {
-    const emptyRow = (colSpan: number) => (
-      <tr>
-        <td colSpan={colSpan} className="py-16 text-center text-sm text-slate-400">
-          {isZh ? '当前分类暂无可访问设备' : 'No accessible devices in this category'}
-        </td>
-      </tr>
-    );
-    const rows = (renderRow: (dev: Device) => React.ReactNode, colSpan: number) => (
-      currentData.length ? currentData.map(renderRow) : emptyRow(colSpan)
-    );
-
-    if (activeCategory === 'WEB') {
-      return (
-        <DataTable className="min-w-[1500px] text-left" style={{ minWidth: '1500px' }} exportConfig={{ filename: 'access-center-web', language: isZh ? 'zh' : 'en', disabled: filteredDevices.length === 0, exportData: accessExportData }}>
-          <thead>
-            <tr className="border-b border-slate-200 bg-cyan-50/40">
-              {tableHeader(isZh ? '设备名称' : 'Device')}
-              {tableHeader(isZh ? '平台' : 'Platform')}
-              {tableHeader(isZh ? '厂商' : 'Vendor')}
-              {tableHeader(isZh ? '在线状态' : 'Status')}
-              {tableHeader(isZh ? '管理 IP' : 'Management IP')}
-              {tableHeader(isZh ? '端口' : 'Port')}
-              {tableHeader(isZh ? '站点' : 'Site')}
-              {tableHeader('HTTP', 'center')}
-              {tableHeader('HTTPS', 'center')}
-              {tableHeader(isZh ? 'HTTP 登录' : 'HTTP login', 'center', true)}
-              {tableHeader(isZh ? 'HTTPS 登录' : 'HTTPS login', 'center', true)}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows((dev) => (
-              <tr key={dev.id} className="group transition-colors hover:bg-cyan-50/30">
-                {renderDeviceCells(dev)}
-                {renderFlagCell(Boolean(dev.web_http_enabled))}
-                {renderFlagCell(Boolean(dev.web_https_enabled))}
-                <td className="px-8 py-5 text-center" style={{ textAlign: 'center' }}>{renderHttpWebActions(dev, 'http')}</td>
-                <td className="px-8 py-5 text-center" style={{ textAlign: 'center' }}>{renderHttpWebActions(dev, 'https')}</td>
-              </tr>
-            ), 5)}
-          </tbody>
-        </DataTable>
+    const availability = (dev: Device) => {
+      const value = dev.availability_status || (
+        dev.status === 'online' || dev.status === 'offline' ? dev.status : 'unknown'
       );
-    }
-
-    if (activeCategory === 'RDP') {
-      return (
-        <DataTable className="min-w-[1320px] text-left" style={{ minWidth: '1320px' }} exportConfig={{ filename: 'access-center-rdp', language: isZh ? 'zh' : 'en', disabled: filteredDevices.length === 0, exportData: accessExportData }}>
-          <thead>
-            <tr className="border-b border-slate-200 bg-violet-50/40">
-              {tableHeader(isZh ? '设备名称' : 'Device')}
-              {tableHeader(isZh ? '平台' : 'Platform')}
-              {tableHeader(isZh ? '厂商' : 'Vendor')}
-              {tableHeader(isZh ? '在线状态' : 'Status')}
-              {tableHeader(isZh ? '管理 IP' : 'Management IP')}
-              {tableHeader(isZh ? '端口' : 'Port')}
-              {tableHeader(isZh ? '站点' : 'Site')}
-              {tableHeader(isZh ? '协议' : 'Protocol')}
-              {tableHeader(isZh ? 'RDP 登录' : 'RDP login', 'center', true)}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows((dev) => (
-              <tr key={dev.id} className="group transition-colors hover:bg-violet-50/30">
-                {renderDeviceCells(dev, getRemoteDesktopProfile(dev, 'rdp')?.port || dev.management_port || 22)}
-                <td className="px-8 py-5"><span className="rounded-lg bg-violet-50 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-violet-700">RDP</span></td>
-                <td className="px-8 py-5 text-center" style={{ textAlign: 'center' }}>
-                  <div className="flex flex-nowrap items-center justify-center gap-1.5 whitespace-nowrap">
-                    {renderRemoteDesktopActions(dev, 'rdp')}
-                    {(dev.platform || '').toLowerCase().includes('windows') && renderWindowsServicesButton(dev)}
-                  </div>
-                </td>
-              </tr>
-            ), 4)}
-          </tbody>
-        </DataTable>
-      );
-    }
-
-    if (activeCategory === 'VNC') {
-      return (
-        <DataTable className="min-w-[1320px] text-left" style={{ minWidth: '1320px' }} exportConfig={{ filename: 'access-center-vnc', language: isZh ? 'zh' : 'en', disabled: filteredDevices.length === 0, exportData: accessExportData }}>
-          <thead>
-            <tr className="border-b border-slate-200 bg-blue-50/40">
-              {tableHeader(isZh ? '设备名称' : 'Device')}
-              {tableHeader(isZh ? '平台' : 'Platform')}
-              {tableHeader(isZh ? '厂商' : 'Vendor')}
-              {tableHeader(isZh ? '在线状态' : 'Status')}
-              {tableHeader(isZh ? '管理 IP' : 'Management IP')}
-              {tableHeader(isZh ? '端口' : 'Port')}
-              {tableHeader(isZh ? '站点' : 'Site')}
-              {tableHeader(isZh ? '协议' : 'Protocol')}
-              {tableHeader(isZh ? 'VNC 登录' : 'VNC login', 'center', true)}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows((dev) => (
-              <tr key={dev.id} className="group transition-colors hover:bg-blue-50/30">
-                {renderDeviceCells(dev, getRemoteDesktopProfile(dev, 'vnc')?.port || dev.management_port || 22)}
-                <td className="px-8 py-5"><span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-blue-700">VNC</span></td>
-                <td className="px-8 py-5 text-center" style={{ textAlign: 'center' }}>{renderRemoteDesktopActions(dev, 'vnc')}</td>
-              </tr>
-            ), 4)}
-          </tbody>
-        </DataTable>
-      );
-    }
-
-    if (activeCategory === 'SSH') {
-      return (
-        <DataTable className="min-w-[1500px] text-left" style={{ minWidth: '1500px' }} exportConfig={{ filename: 'access-center-ssh', language: isZh ? 'zh' : 'en', disabled: filteredDevices.length === 0, exportData: accessExportData }}>
-          <thead>
-            <tr className="border-b border-slate-200 bg-emerald-50/40">
-              {tableHeader(isZh ? '设备名称' : 'Device')}
-              {tableHeader(isZh ? '平台' : 'Platform')}
-              {tableHeader(isZh ? '厂商' : 'Vendor')}
-              {tableHeader(isZh ? '在线状态' : 'Status')}
-              {tableHeader(isZh ? '管理 IP' : 'Management IP')}
-              {tableHeader(isZh ? '端口' : 'Port')}
-              {tableHeader(isZh ? '站点' : 'Site')}
-              {tableHeader(isZh ? '协议' : 'Protocol')}
-              {tableHeader(isZh ? '终端登录（本地）' : 'Terminal login', 'center', true)}
-              {tableHeader(isZh ? 'Web 终端登录' : 'Web terminal login', 'center', true)}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows((dev) => (
-              <tr key={dev.id} className="group transition-colors hover:bg-emerald-50/30">
-                {renderDeviceCells(dev)}
-                <td className="px-8 py-5"><span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-700">SSH</span></td>
-                <td className="px-8 py-5 text-center" style={{ textAlign: 'center' }}>{renderTerminalActions(dev)}</td>
-                <td className="px-8 py-5 text-center" style={{ textAlign: 'center' }}>{renderSshWebActions(dev)}</td>
-              </tr>
-            ), 5)}
-          </tbody>
-        </DataTable>
-      );
-    }
+      if (value === 'online') return { label: isZh ? '在线' : 'Online', className: 'bg-emerald-50 text-emerald-700' };
+      if (value === 'offline') return { label: isZh ? '离线' : 'Offline', className: 'bg-rose-50 text-rose-700' };
+      return { label: isZh ? '未知' : 'Unknown', className: 'bg-slate-100 text-slate-600' };
+    };
 
     return (
-      <DataTable className="access-center-all-table text-left" style={{ minWidth: '1280px', tableLayout: 'fixed' }} exportConfig={{ filename: 'access-center-all', language: isZh ? 'zh' : 'en', disabled: filteredDevices.length === 0, exportData: accessExportData }}>
+      <DataTable
+        className="w-full text-left"
+        style={{ minWidth: 860, tableLayout: 'fixed' }}
+        exportConfig={{
+          filename: 'access-center',
+          language: isZh ? 'zh' : 'en',
+          disabled: filteredDevices.length === 0,
+          exportData: accessExportData,
+        }}
+      >
         <colgroup>
-          <col style={{ width: '160px' }} />
-          <col style={{ width: '82px' }} />
-          <col style={{ width: '68px' }} />
-          <col style={{ width: '72px' }} />
-          <col style={{ width: '130px' }} />
-          <col style={{ width: '54px' }} />
-          <col style={{ width: '82px' }} />
-          <col style={{ width: '64px' }} />
-          <col style={{ width: '64px' }} />
-          <col style={{ width: '64px' }} />
-          <col style={{ width: '64px' }} />
-          <col style={{ width: '64px' }} />
-          <col style={{ width: '124px' }} />
-          <col style={{ width: '188px' }} />
+          <col style={{ width: '22%' }} />
+          <col style={{ width: '13%' }} />
+          <col style={{ width: '11%' }} />
+          <col style={{ width: '9%' }} />
+          <col />
+          <col style={{ width: connectionColumnWidth }} />
         </colgroup>
         <thead>
-          <tr className="border-b border-slate-200 bg-slate-50/70">
-            {tableHeader(isZh ? '设备名称' : 'Device')}
-            {tableHeader(isZh ? '平台' : 'Platform')}
-            {tableHeader(isZh ? '厂商' : 'Vendor')}
-            {tableHeader(isZh ? '在线状态' : 'Status')}
-            {tableHeader(isZh ? '管理 IP' : 'Management IP')}
-            {tableHeader(isZh ? '端口' : 'Port')}
-            {tableHeader(isZh ? '站点' : 'Site')}
-            {tableHeader('SSH', 'center')}
-            {tableHeader('RDP', 'center')}
-            {tableHeader('VNC', 'center')}
-            {tableHeader('HTTP', 'center')}
-            {tableHeader('HTTPS', 'center')}
-            {tableHeader(isZh ? '登录方式' : 'Access method', 'left', true)}
-            <TableActionHeader data-export="ignore" className="access-center-all-actions-header px-2 py-5 text-center" style={{ textAlign: 'center' }}>
-              {isZh ? '登录操作' : 'Connect'}
-            </TableActionHeader>
+          <tr className="border-b border-slate-200 bg-slate-50/80">
+            <th className="sticky top-0 z-10 bg-slate-50/95 px-3 py-3 text-left text-[11px] font-semibold text-slate-500">{isZh ? '设备 / IP' : 'Device / IP'}</th>
+            <th className="sticky top-0 z-10 bg-slate-50/95 px-3 py-3 text-left text-[11px] font-semibold text-slate-500">{isZh ? '角色 / 类型' : 'Role / type'}</th>
+            <th className="sticky top-0 z-10 bg-slate-50/95 px-3 py-3 text-left text-[11px] font-semibold text-slate-500">{isZh ? '站点' : 'Site'}</th>
+            <th
+              className="sticky top-0 z-10 bg-slate-50/95 px-3 py-3 text-left text-[11px] font-semibold text-slate-500"
+              title={isZh ? '设备状态不代表 SSH、RDP、VNC 或 Web 登录已成功' : 'Device status does not mean SSH, RDP, VNC, or Web login succeeded'}
+            >
+              {isZh ? '设备状态' : 'Device status'}
+            </th>
+            <th style={{ paddingInline: 12 }} className="sticky top-0 z-20 bg-slate-50/95 py-3 text-left text-[11px] font-semibold text-slate-500">
+              {isZh ? '接入入口' : 'Access entry'}
+            </th>
+            <th style={{ paddingInline: 12 }} className="sticky top-0 z-20 bg-slate-50/95 py-3 text-left text-[11px] font-semibold text-slate-500">
+              {isZh ? '连接' : 'Connect'}
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          {rows((dev) => (
-            <tr key={dev.id} className="group transition-colors hover:bg-slate-50">
-              {renderDeviceCells(dev)}
-              {renderFlagCell(getTerminalProtocol(dev) === 'SSH')}
-              {renderFlagCell(Boolean(getRemoteDesktopProfile(dev, 'rdp')))}
-              {renderFlagCell(Boolean(getRemoteDesktopProfile(dev, 'vnc')))}
-              {renderFlagCell(Boolean(dev.web_http_enabled))}
-              {renderFlagCell(Boolean(dev.web_https_enabled))}
-              <td className="access-center-all-method-cell px-2 py-3">
-                {renderAllAccessMethod(dev)}
-              </td>
-              <td className="access-center-all-actions-cell px-2 py-3">
-                {renderAllAccessActions(dev)}
+          {currentData.length ? currentData.map((dev) => {
+            const state = availability(dev);
+            const roleOrType = accessRoleLabel(dev, isZh);
+
+            return (
+              <tr key={dev.id} className="group hover:bg-slate-50">
+                <td className="px-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Server className={'h-4 w-4 shrink-0 ' + (state.label === (isZh ? '在线' : 'Online') ? 'text-emerald-600' : 'text-slate-400')} />
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-800" title={dev.hostname || dev.ip_address}>
+                      {dev.hostname || dev.ip_address || '—'}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={favoriteDeviceIds.includes(dev.id)
+                        ? (isZh ? '取消收藏 ' + dev.hostname : 'Remove ' + dev.hostname + ' from favorites')
+                        : (isZh ? '收藏 ' + dev.hostname : 'Add ' + dev.hostname + ' to favorites')}
+                      title={favoriteDeviceIds.includes(dev.id)
+                        ? (isZh ? '取消收藏' : 'Remove from favorites')
+                        : (isZh ? '加入收藏' : 'Add to favorites')}
+                      onClick={(event) => { event.stopPropagation(); onToggleFavorite?.(dev); }}
+                      className={'shrink-0 rounded p-1 ' + (favoriteDeviceIds.includes(dev.id) ? 'text-amber-500' : 'text-slate-300 hover:text-amber-500')}
+                    >
+                      <Star size={13} fill={favoriteDeviceIds.includes(dev.id) ? 'currentColor' : 'none'} />
+                    </button>
+                  </div>
+                  <div className="ml-6 truncate font-mono text-[11px] text-slate-500" title={dev.ip_address}>{dev.ip_address || '—'}</div>
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className="block truncate text-xs font-medium text-slate-700" title={roleOrType}>{roleOrType}</span>
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className="block truncate text-xs text-slate-600" title={dev.site_name || dev.site}>
+                    {dev.site_name || dev.site || (isZh ? '未分配站点' : 'Unassigned site')}
+                  </span>
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className={'inline-flex rounded-full px-2 py-1 text-[11px] font-semibold ' + state.className}>{state.label}</span>
+                </td>
+                <td colSpan={2} style={{ paddingInline: 0 }} className="bg-white py-2.5 group-hover:bg-slate-50">
+                  {renderEndpointRows(dev)}
+                </td>
+              </tr>
+            );
+          }) : (
+            <tr>
+              <td colSpan={6} className="py-12 text-center text-sm text-slate-400">
+                {isZh ? '当前筛选下没有匹配设备' : 'No devices match these filters'}
               </td>
             </tr>
-          ), 14)}
+          )}
         </tbody>
       </DataTable>
     );
   };
-
   if (autoLoginInProgress) {
     return (
       <div className="flex h-full min-h-[320px] items-center justify-center bg-slate-950 text-white">
@@ -1336,8 +1189,8 @@ export default function AccessCenterTab({
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-fg-subtle)] transition-colors group-focus-within:text-[var(--ui-accent)]" aria-hidden="true" />
               <input
                 type="search"
-                placeholder={isZh ? '搜索资产名称或 IP 地址...' : 'Search asset name or IP address...'}
-                aria-label={isZh ? '搜索资产名称或 IP 地址' : 'Search asset name or IP address'}
+                placeholder={isZh ? '搜索名称、IP、角色或站点…' : 'Search name, IP, role, or site…'}
+                aria-label={isZh ? '搜索名称、IP、角色或站点' : 'Search name, IP, role, or site'}
                 autoComplete="off"
                 className="h-10 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] pl-9 pr-3 text-sm font-medium text-[var(--ui-fg)] outline-none transition focus:border-[var(--ui-accent)] focus:ring-2 focus:ring-[var(--ui-accent)]/15"
                 value={searchQuery}
@@ -1366,24 +1219,24 @@ export default function AccessCenterTab({
       />
 
       {/* Table Section */}
-      <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
-        {(remoteDesktopProfilesLoading || remoteDesktopProfilesError) && (
+      <div className="min-h-0 flex-1 overflow-auto p-3 custom-scrollbar">
+        {(accessEndpointsLoading || accessEndpointsError) && (
           <div
-            role={remoteDesktopProfilesError ? 'alert' : 'status'}
-            aria-live={remoteDesktopProfilesError ? 'assertive' : 'polite'}
-            className={`mb-4 flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${remoteDesktopProfilesError ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-cyan-100 bg-cyan-50/60 text-cyan-800'}`}
+            role={accessEndpointsError ? 'alert' : 'status'}
+            aria-live={accessEndpointsError ? 'assertive' : 'polite'}
+            className={`mb-4 flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${accessEndpointsError ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-cyan-100 bg-cyan-50/60 text-cyan-800'}`}
           >
-            {remoteDesktopProfilesError ? <AlertCircle size={14} className="shrink-0" /> : <Loader2 size={14} className="shrink-0 animate-spin" />}
-            <span className="flex-1">{remoteDesktopProfilesError?.message || (isZh ? '正在批量加载 RDP / VNC 入口…' : 'Loading RDP / VNC entries in batches…')}</span>
-            {remoteDesktopProfilesError && remoteDesktopProfilesError.status !== 401 && remoteDesktopProfilesError.status !== 403 && (
-              <button type="button" onClick={() => setRemoteDesktopProfilesRetry(count => count + 1)} className="font-bold underline underline-offset-2">{isZh ? '重试' : 'Retry'}</button>
+            {accessEndpointsError ? <AlertCircle size={14} className="shrink-0" /> : <Loader2 size={14} className="shrink-0 animate-spin" />}
+            <span className="flex-1">{accessEndpointsError?.message || (isZh ? '正在批量加载接入入口…' : 'Loading access entries in batches…')}</span>
+            {accessEndpointsError && accessEndpointsError.status !== 401 && accessEndpointsError.status !== 403 && (
+              <button type="button" onClick={() => setAccessEndpointsRetry(count => count + 1)} className="font-bold underline underline-offset-2">{isZh ? '重试' : 'Retry'}</button>
             )}
           </div>
         )}
-        <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-5">
+        <div className="mb-3 flex flex-wrap gap-2">
           {[
             {
-              label: isZh ? '资产管理设备' : 'Asset devices',
+              label: isZh ? 'CMDB 资产' : 'CMDB assets',
               value: assetsTotal ?? '—',
               note: assetsTotalError
                 ? (isZh ? '统计暂不可用，自动重试中' : 'Summary unavailable; retrying')
@@ -1393,9 +1246,9 @@ export default function AccessCenterTab({
               icon: Server,
               tone: 'blue',
             },
-            { label: isZh ? '当前节点' : 'Current nodes', value: nodeStats.total, note: selectedTreeLabel, icon: Database, tone: 'cyan' },
-            { label: isZh ? '在线节点' : 'Online nodes', value: nodeStats.online, note: isZh ? '可直接发起访问' : 'Ready to access', icon: Activity, tone: 'emerald' },
-            { label: isZh ? '终端接入' : 'Terminal access', value: nodeStats.terminal, note: 'SSH / RDP', icon: Terminal, tone: 'violet' },
+            { label: isZh ? '工作台设备' : 'Workspace devices', value: nodeStats.total, note: selectedTreeLabel, icon: Database, tone: 'cyan' },
+            { label: isZh ? '设备在线' : 'Device online', value: nodeStats.online, note: isZh ? '不代表协议登录成功' : 'Does not confirm login', icon: Activity, tone: 'emerald' },
+            { label: isZh ? '终端入口' : 'Terminal entries', value: nodeStats.terminal, note: 'SSH / RDP / VNC', icon: Terminal, tone: 'violet' },
             { label: isZh ? 'Web 入口' : 'Web entries', value: nodeStats.web, note: 'HTTP / HTTPS', icon: Wifi, tone: 'amber' },
           ].map((item) => {
             const StatIcon = item.icon;
@@ -1409,22 +1262,27 @@ export default function AccessCenterTab({
                     ? 'border-amber-100 bg-amber-50 text-amber-600'
                     : 'border-cyan-100 bg-cyan-50 text-cyan-600';
             return (
-              <div key={item.label} className="flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md">
-                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${tone}`}>
-                  <StatIcon size={18} />
+              <div key={item.label} className="flex min-w-[155px] flex-1 items-center gap-2.5 rounded-xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+                <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${tone}`}>
+                  <StatIcon size={15} />
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">{item.label}</div>
+                  <div className="truncate text-[10px] font-semibold text-slate-500">{item.label}</div>
                   <div className="mt-0.5 flex items-baseline gap-2">
-                    <span className="text-xl font-black tabular-nums text-slate-800">{item.value}</span>
-                    <span className="truncate text-[10px] font-medium text-slate-400">{item.note}</span>
+                    <span className="text-lg font-bold tabular-nums text-slate-800">{item.value}</span>
+                    <span className="truncate text-[10px] text-slate-400">{item.note}</span>
                   </div>
                 </div>
               </div>
             );
           })}
         </div>
-        <div className={`grid min-h-[calc(100vh-250px)] grid-cols-1 gap-4 ${accessTreeCollapsed ? 'xl:grid-cols-[56px_minmax(0,1fr)]' : 'xl:grid-cols-[290px_minmax(0,1fr)]'}`}>
+        <p className="mb-2 text-[11px] text-slate-500">
+          {isZh
+            ? '资产数来自 CMDB 资产台账；列表按逻辑设备统计。在线状态、入口配置和连接成功分别显示。'
+            : 'CMDB counts physical assets; the list counts logical devices. Online state, configured entries, and connection success are separate.'}
+        </p>
+        <div className={`grid min-h-0 grid-cols-1 gap-3 ${accessTreeCollapsed ? 'xl:grid-cols-[48px_minmax(0,1fr)]' : 'xl:grid-cols-[245px_minmax(0,1fr)]'}`}>
           <aside className={`relative rounded-2xl border border-slate-200 bg-white shadow-sm ${accessTreeCollapsed ? 'p-2' : 'p-3'}`}>
             <div className={`mb-3 border-b border-slate-100 px-2 pb-3 ${accessTreeCollapsed ? 'hidden' : ''}`}>
               <div className="flex items-center gap-2.5">
@@ -1450,12 +1308,12 @@ export default function AccessCenterTab({
             >
               {accessTreeCollapsed ? <FolderTree size={15} /> : <ChevronRight size={15} className="rotate-180" />}
             </button>
-            <div className={`max-h-[calc(100vh-320px)] overflow-y-auto ${accessTreeCollapsed ? 'hidden' : ''}`}>
+            <div className={accessTreeCollapsed ? 'hidden' : ''}>
               {renderTreeNode(accessTree)}
             </div>
           </aside>
-          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-gradient-to-r from-white to-cyan-50/30 px-5 py-3.5 text-xs text-slate-500">
+          <div className="min-w-0 overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-gradient-to-r from-white to-cyan-50/30 px-3 py-2 text-xs text-slate-500">
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-50 text-cyan-600"><Database size={14} /></span>
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">{isZh ? '节点清单' : 'Node inventory'}</div>
@@ -1466,7 +1324,7 @@ export default function AccessCenterTab({
               </div>
               <span className="ml-auto tabular-nums">{totalCount} {isZh ? '台设备' : 'devices'}</span>
             </div>
-            <div className="min-h-0 overflow-auto">
+            <div className="min-h-0 overflow-visible">
               {renderAccessTable()}
             </div>
         </div>
@@ -1505,12 +1363,16 @@ export default function AccessCenterTab({
         profiles={webAccessProfiles}
         accessLevel={webAccessLevel}
         profileId={webAccessProfileId}
+        allowPrivileged={webAccessAllowPrivileged}
         reason={webAccessReason}
         requesting={webAccessRequesting}
         language={language}
         onAccessLevelChange={setWebAccessLevel}
         onProfileChange={setWebAccessProfileId}
-        onReasonChange={setWebAccessReason}
+        onReasonChange={reason => {
+          if (reason.trim() !== webAccessReason.trim()) setWebAccessRequestId(createClientRequestId('pam-web'));
+          setWebAccessReason(reason);
+        }}
         onClose={closeWebAccess}
         onSubmit={() => void requestWebAccess()}
       />
@@ -1528,9 +1390,11 @@ export default function AccessCenterTab({
         <RemoteDesktopAccessModal
           assetId={remoteDesktopTarget.device.asset_id || ''}
           hostname={remoteDesktopTarget.device.hostname}
-          ipAddress={remoteDesktopTarget.device.ip_address}
+          ipAddress={remoteDesktopTarget.profile.target_host || remoteDesktopTarget.device.ip_address}
           protocol={remoteDesktopTarget.protocol}
           profile={remoteDesktopTarget.profile}
+          allowNormal={remoteDesktopTarget.allowNormal}
+          allowPrivileged={remoteDesktopTarget.allowPrivileged}
           initialAccessLevel={remoteDesktopTarget.accessLevel}
           language={language}
           onClose={() => setRemoteDesktopTarget(null)}

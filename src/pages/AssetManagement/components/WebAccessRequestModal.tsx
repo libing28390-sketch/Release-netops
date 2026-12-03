@@ -18,6 +18,7 @@ interface WebAccessRequestModalProps {
   profiles: WebAccessProfile[];
   accessLevel: WebAccessLevel;
   profileId: string;
+  allowPrivileged: boolean;
   reason: string;
   requesting: boolean;
   language: string;
@@ -34,6 +35,7 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
   profiles,
   accessLevel,
   profileId,
+  allowPrivileged,
   reason,
   requesting,
   language,
@@ -51,6 +53,9 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
   useEscapeClose(dialogOpen && !requesting, onClose);
   useFocusTrap(dialogRef, dialogOpen, 'select');
   const zh = language === 'zh';
+  React.useEffect(() => {
+    if (!allowPrivileged && accessLevel === 'admin') onAccessLevelChange('normal');
+  }, [accessLevel, allowPrivileged, onAccessLevelChange]);
   return (
     <AnimatePresence>
       {isOpen && asset && (
@@ -98,9 +103,9 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
 
               <div>
                 <span className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-[var(--ui-fg-muted)]">{zh ? '访问类型' : 'Access type'}</span>
-                <div role="group" aria-label={zh ? '访问类型' : 'Access type'} className="grid grid-cols-2 gap-2 rounded-xl bg-[var(--ui-surface-muted)] p-1">
+                <div role="group" aria-label={zh ? '访问类型' : 'Access type'} className={`grid ${allowPrivileged ? 'grid-cols-2' : 'grid-cols-1'} gap-2 rounded-xl bg-[var(--ui-surface-muted)] p-1`}>
                   <button type="button" aria-pressed={accessLevel === 'normal'} onClick={() => onAccessLevelChange('normal')} className={`min-h-10 flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${accessLevel === 'normal' ? 'bg-[var(--ui-surface)] text-[var(--ui-accent)] shadow-sm' : 'text-[var(--ui-fg-muted)]'}`}><User size={13} />{zh ? '普通访问' : 'Normal'}</button>
-                  <button type="button" aria-pressed={accessLevel === 'admin'} onClick={() => onAccessLevelChange('admin')} className={`min-h-10 flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-warning)] ${accessLevel === 'admin' ? 'bg-[var(--ui-warning-subtle)] text-[var(--ui-warning)] shadow-sm' : 'text-[var(--ui-fg-muted)]'}`}><Shield size={13} />{zh ? '特权访问' : 'Privileged'}</button>
+                  {allowPrivileged && <button type="button" aria-pressed={accessLevel === 'admin'} onClick={() => onAccessLevelChange('admin')} className={`min-h-10 flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-warning)] ${accessLevel === 'admin' ? 'bg-[var(--ui-warning-subtle)] text-[var(--ui-warning)] shadow-sm' : 'text-[var(--ui-fg-muted)]'}`}><Shield size={13} />{zh ? '特权访问' : 'Privileged'}</button>}
                 </div>
                 <p className="mt-1.5 text-[10px] leading-4 text-[var(--ui-fg-muted)]">{zh ? '当前仅用于申请分类和审计，不限制设备网页内的具体权限。' : 'Used for request classification and audit only; page permissions are not restricted.'}</p>
               </div>
@@ -117,7 +122,7 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
 
             <div className="nx-form-dialog-footer flex justify-end gap-2 px-5 py-4">
               <button type="button" onClick={onClose} disabled={requesting} className="nx-dialog-action-secondary rounded-xl border px-4 py-2 text-xs font-semibold">{zh ? '取消' : 'Cancel'}</button>
-              <button type="button" onClick={onSubmit} disabled={requesting || !profileId} className="nx-dialog-action-primary inline-flex min-w-28 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold disabled:opacity-50">
+              <button type="button" onClick={onSubmit} disabled={requesting || !profileId || (accessLevel === 'admin' && !allowPrivileged)} className="nx-dialog-action-primary inline-flex min-w-28 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold disabled:opacity-50">
                 {requesting ? <Loader2 size={14} className="animate-spin" /> : <Globe2 size={14} />}
                 {zh ? '申请并打开' : 'Request & Open'}
               </button>

@@ -65,6 +65,7 @@ def test_disabled_local_collector_compiles_and_publishes_empty_targets(
     monkeypatch.setattr(monitoring_v1, "get_db_connection", database.get_db_connection)
     monkeypatch.setattr(monitoring_v1, "_audit", lambda *args, **kwargs: None)
     monkeypatch.setattr(monitoring_v1, "_reload_snmp_exporter_config", lambda: True)
+    monkeypatch.setattr(monitoring_v1, "_reload_vmagent_config", lambda: True)
     monkeypatch.setenv("MONITORING_ARTIFACT_ROOT", str(tmp_path))
 
     seed = database.get_db_connection()

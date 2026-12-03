@@ -147,7 +147,7 @@ describe('App shared lookup refresh', () => {
     expect(captureWrites()).toEqual(writesAfterNewSession);
   });
 
-  it('loads Dashboard hot data only there and refreshes route-specific lookup scopes', async () => {
+  it('loads legacy dashboard data only for its overview and refreshes route-specific lookups', async () => {
     vi.useFakeTimers();
     const fetchSharedLookups = vi.fn().mockResolvedValue(undefined);
     const fetchHotData = vi.fn().mockResolvedValue(undefined);
@@ -155,7 +155,7 @@ describe('App shared lookup refresh', () => {
     const setIsLoading = vi.fn();
     const initialProps = {
       isAuthenticated: true,
-      pathname: '/monitor/overview',
+      pathname: '/dashboard',
       activeTab: 'dashboard',
       automationPage: '',
       configPage: '',
@@ -175,14 +175,14 @@ describe('App shared lookup refresh', () => {
     await act(async () => { await Promise.resolve(); });
     expect(fetchSharedLookups).toHaveBeenCalledTimes(1);
     expect(fetchSharedLookups).toHaveBeenNthCalledWith(1, 'none');
-    expect(fetchHotData).toHaveBeenCalledTimes(1);
+    expect(fetchHotData).not.toHaveBeenCalled();
     expect(fetchDevicesData).toHaveBeenCalledTimes(0);
 
     await act(async () => { await Promise.resolve(); });
     rerender({ ...initialProps, pathname: '/config/templates', activeTab: 'config', configPage: 'templates' });
     expect(fetchSharedLookups).toHaveBeenCalledTimes(2);
     expect(fetchSharedLookups).toHaveBeenNthCalledWith(2, 'configuration');
-    expect(fetchHotData).toHaveBeenCalledTimes(1);
+    expect(fetchHotData).not.toHaveBeenCalled();
     expect(fetchDevicesData).toHaveBeenCalledTimes(1);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(119_999); });
@@ -191,8 +191,11 @@ describe('App shared lookup refresh', () => {
     expect(fetchSharedLookups).toHaveBeenCalledTimes(3);
     expect(fetchSharedLookups).toHaveBeenNthCalledWith(3, 'configuration');
 
+    rerender({ ...initialProps, pathname: '/overview', activeTab: 'overview' });
+    expect(fetchHotData).toHaveBeenCalledTimes(1);
+
     unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(240_000); });
-    expect(fetchSharedLookups).toHaveBeenCalledTimes(3);
+    expect(fetchSharedLookups).toHaveBeenCalledTimes(4);
   });
 });

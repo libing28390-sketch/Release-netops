@@ -7,11 +7,15 @@ export interface WebAccessProfile {
   id?: string;
   asset_id?: string;
   profile_name: string;
+  /** Optional target override. Empty values continue to use the asset management IP. */
+  target_host?: string;
   scheme: 'http' | 'https';
   port: number | string;
   path: string;
   enabled: boolean;
   credential_mode?: 'inherit_asset' | 'independent';
+  normal_allowed?: boolean;
+  privileged_allowed?: boolean;
   normal_username?: string;
   normal_password?: string;
   normal_password_set?: boolean;
@@ -32,6 +36,8 @@ export interface RemoteDesktopProfile {
   asset_id?: string;
   protocol: RemoteDesktopProtocol;
   profile_name: string;
+  /** Optional target override. Empty values continue to use the asset management IP. */
+  target_host?: string;
   port: number;
   enabled: boolean;
   normal_credential_id?: string | null;

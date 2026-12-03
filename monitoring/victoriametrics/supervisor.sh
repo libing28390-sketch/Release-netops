@@ -91,6 +91,18 @@ shutdown() {
   exit 0
 }
 
+vm_health_ready() {
+  if command -v wget >/dev/null 2>&1; then
+    wget -q -T 2 -O /dev/null http://127.0.0.1:8428/health >/dev/null 2>&1
+    return $?
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8428/health >/dev/null 2>&1
+    return $?
+  fi
+  kill -0 "$VM_PID" 2>/dev/null
+}
+
 launch_vm() {
   launch_threshold="$1"
   launch_generation="$2"
@@ -98,8 +110,20 @@ launch_vm() {
   write_state STARTING
   /victoria-metrics-prod "$@" "-storage.minFreeDiskSpaceBytes=$launch_threshold" &
   VM_PID=$!
-  sleep 1
-  if kill -0 "$VM_PID" 2>/dev/null; then
+  health_attempts=0
+  health_ok=0
+  while [ "$health_attempts" -lt 10 ]; do
+    if ! kill -0 "$VM_PID" 2>/dev/null; then
+      break
+    fi
+    if vm_health_ready; then
+      health_ok=1
+      break
+    fi
+    sleep 1
+    health_attempts=$((health_attempts + 1))
+  done
+  if [ "$health_ok" -eq 1 ] && kill -0 "$VM_PID" 2>/dev/null; then
     ACTIVE_VALUE="$launch_threshold"
     ACTIVE_GENERATION="$launch_generation"
     write_file "$ACTIVE_FILE" "$ACTIVE_VALUE"
@@ -109,14 +133,20 @@ launch_vm() {
     FAILED_GENERATION=""
     return 0
   fi
-  wait "$VM_PID" 2>/dev/null || true
-  VM_PID=""
+  error_code="PROCESS_START_FAILED"
+  if kill -0 "$VM_PID" 2>/dev/null; then
+    error_code="HEALTH_CHECK_TIMEOUT"
+    stop_vm
+  else
+    wait "$VM_PID" 2>/dev/null || true
+    VM_PID=""
+  fi
   ACTIVE_VALUE=""
   ACTIVE_GENERATION=""
   write_file "$ACTIVE_FILE" ""
   write_file "$ACTIVE_GENERATION_FILE" ""
   FAILED_GENERATION="$launch_generation"
-  write_state FAILED PROCESS_START_FAILED
+  write_state FAILED "$error_code"
   return 1
 }
 

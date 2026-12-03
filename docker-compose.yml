@@ -91,6 +91,14 @@ services:
     stop_grace_period: 30s
     expose:
       - "8003"
+      - "10051"
+      - "10052"
+    ports:
+      # Embedded zero-container Telemetry gRPC Dial-out receiver (active when
+      # RUN_SCHEDULER=1 and TELEMETRY_EMBEDDED_RECEIVER=1). Keep loopback-only
+      # by default; set TELEMETRY_GRPC_BIND_IP to a management interface before
+      # onboarding devices.
+      - "${TELEMETRY_GRPC_BIND_IP:-127.0.0.1}:${TELEMETRY_GRPC_BIND_PORT:-10051}:10051"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - NODE_ENV=production
@@ -112,7 +120,14 @@ services:
       - "NO_PROXY=${NO_PROXY:-localhost,127.0.0.1},seaweedfs,nexora-seaweedfs"
       - "no_proxy=${no_proxy:-localhost,127.0.0.1},seaweedfs,nexora-seaweedfs"
       - MONITORING_ARTIFACT_ROOT=/app/artifacts/monitoring
+      - TELEMETRY_EMBEDDED_RECEIVER=${TELEMETRY_EMBEDDED_RECEIVER:-1}
+      - TELEMETRY_TLS_ENABLED=${TELEMETRY_TLS_ENABLED:-0}
+      - TELEMETRY_GRPC_BIND=0.0.0.0:10051
+      - TELEMETRY_HEALTH_BIND=0.0.0.0:10052
+      - TELEMETRY_RECEIVER_CONFIG=/app/artifacts/monitoring/runtime/telemetry/receiver.json
+      - TELEMETRY_REMOTE_WRITE_URL=${TELEMETRY_REMOTE_WRITE_URL:-http://vmagent:8429/api/v1/import/prometheus}
       - TELEMETRY_STATUS_TOKEN_FILE=/app/data/telemetry-control/status.token
+      - TELEMETRY_STATUS_URL=http://127.0.0.1:8003/api/monitoring/telemetry/internal/status
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set to a non-default secret}
       - CREDENTIAL_ENCRYPTION_KEY=${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY must be set to a non-default secret}
       # AI settings are passed through from the existing .env contract. The
@@ -616,7 +631,7 @@ services:
   vmagent:
     image: victoriametrics/vmagent:v1.103.0
     container_name: nexora-vmagent
-    mem_limit: ${VMAGENT_MEM_LIMIT:-256m}
+    mem_limit: ${VMAGENT_MEM_LIMIT:-384m}
     cpus: "${VMAGENT_CPUS:-1.0}"
     pids_limit: 128
     environment:
@@ -639,7 +654,7 @@ services:
       - "-remoteWrite.url=http://victoriametrics:8428/api/v1/write"
       - "-remoteWrite.tmpDataPath=/var/lib/vmagent"
       # Bound retry buffering when VictoriaMetrics enters read-only mode.
-      - "-remoteWrite.maxDiskUsagePerURL=${VMAGENT_MAX_DISK_USAGE:-1GB}"
+      - "-remoteWrite.maxDiskUsagePerURL=${VMAGENT_MAX_DISK_USAGE:-4GB}"
       - "-httpListenAddr=:8429"
     volumes:
       - nexora-monitoring-artifacts:/etc/nexora-collector:ro
@@ -724,9 +739,10 @@ services:
       - TELEMETRY_HEALTH_BIND=0.0.0.0:10052
       - TELEMETRY_RECEIVER_CONFIG=/etc/nexora-collector/runtime/telemetry/receiver.json
       - TELEMETRY_REMOTE_WRITE_URL=http://telemetry-vmagent:8429/api/v1/import/prometheus
-      - TELEMETRY_SERVER_CERT_FILE=/run/telemetry-certs/server.crt
-      - TELEMETRY_SERVER_KEY_FILE=/run/telemetry-certs/server.key
-      - TELEMETRY_CLIENT_CA_FILE=/run/telemetry-certs/client-ca.crt
+      - TELEMETRY_TLS_ENABLED=${TELEMETRY_TLS_ENABLED:-0}
+      - TELEMETRY_SERVER_CERT_FILE=${TELEMETRY_SERVER_CERT_FILE:-}
+      - TELEMETRY_SERVER_KEY_FILE=${TELEMETRY_SERVER_KEY_FILE:-}
+      - TELEMETRY_CLIENT_CA_FILE=${TELEMETRY_CLIENT_CA_FILE:-}
       - TELEMETRY_STATUS_TOKEN_FILE=/run/telemetry-control/status.token
       - TELEMETRY_STATUS_URL=http://netops:8003/api/monitoring/telemetry/internal/status
       - HTTP_PROXY=

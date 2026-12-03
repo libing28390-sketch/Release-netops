@@ -377,6 +377,7 @@ def test_live_request_progresses_while_resource_handler_waits(monkeypatch):
         return {"status": "healthy"}
 
     monkeypatch.setattr(health, "_load_latest_host_resource_snapshot", slow_snapshot)
+    monkeypatch.setattr("core.rbac._get_current_user", lambda _request: {"role": "Administrator"})
     app = FastAPI()
     app.include_router(health.router, prefix="/api")
 

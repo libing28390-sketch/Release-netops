@@ -4,6 +4,7 @@ import math
 from typing import Any
 from fastapi import APIRouter, Query
 from core.config import settings
+from core.rbac import require_role
 from database import PROJECT_ROOT, get_db_connection, init_db
 from services import alert_maintenance_service
 from services import monitoring_notification_outbox_service
@@ -816,7 +817,7 @@ def health_metrics():
 
 
 @router.get("/health/resources", tags=["health"])
-def health_resources():
+def health_resources(_user=require_role("Administrator")):
     logger.debug("Health resources endpoint called")
     return _load_latest_host_resource_snapshot()
 
