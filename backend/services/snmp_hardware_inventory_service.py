@@ -1171,6 +1171,9 @@ def list_hardware_metric_rows(
     collection_version: str | None = None,
 ) -> list[dict[str, Any]]:
     """Load active sensors eligible for Prometheus export with safe device labels."""
+    from services.collection_plan_service import parse_collection_policy
+    from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
     query_started = time.perf_counter() if timings is not None else 0.0
     rows = conn.execute(
         f"""
@@ -1181,7 +1184,7 @@ def list_hardware_metric_rows(
                s.metadata_json, s.sensor_name, s.entity_name, s.group_name,
                s.rule_version, s.discovery_status, s.lifecycle_status, s.enabled,
                s.unit, s.last_value, s.last_raw_value, s.last_quality, s.last_success,
-               d.hostname, d.platform, d.vendor, d.role,
+               d.hostname, d.platform, d.vendor, d.role, d.collection_policy_json,
                d.tenant_id AS device_tenant_id, d.asset_id AS device_asset_id,
                COALESCE(NULLIF(si.site_name, ''), NULLIF(si.site_code, ''), NULLIF(d.site, ''), '') AS site_name
           FROM snmp_hardware_sensors s
@@ -1206,12 +1209,19 @@ def list_hardware_metric_rows(
     }
     decode_started = time.perf_counter() if timings is not None else 0.0
     result: list[dict[str, Any]] = []
+    optical_policies: dict[str, bool | None] = {}
     for row in rows:
         item = dict(row)
+        policy = item.pop("collection_policy_json", None)
+        device_id = str(item.get("device_id") or "")
+        if device_id not in optical_policies:
+            optical_policies[device_id] = parse_collection_policy(policy).get("snmp_optical_power")
         for db_field, (public_field, fallback) in json_fields.items():
             item[public_field] = _decode_json_field(item.get(db_field), fallback=fallback)
             item.pop(db_field, None)
-        if not is_sensor_poll_and_export_allowed(item):
+        if not is_sensor_poll_and_export_allowed(item) or not is_vrp_hardware_sensor_allowed(
+            item, platform=item.get("platform"), optical_power=optical_policies[device_id],
+        ):
             continue
         item["tenant_id"] = item.pop("tenant_id", None) or item.pop("device_tenant_id", None)
         item["asset_id"] = item.pop("asset_id", None) or item.pop("device_asset_id", None) or item.get("device_id")

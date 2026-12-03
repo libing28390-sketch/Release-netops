@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Literal, Mapping
 
 from database import get_db_connection
 from services.snmp_hardware_normalization import (
@@ -820,6 +820,7 @@ async def probe_librenms_os_hardware(
     identity: Mapping[str, Any],
     version: str = "2c",
     vrp_cpu_fallback: bool = False,
+    existing_processor_suffixes: set[str] | frozenset[str] | None = None,
     walk_func: Callable[..., Awaitable[list[tuple[str, str]]]] | None = None,
 ) -> dict[str, Any]:
     """Collect pinned LibreNMS OS-class and sensor-discovery hardware rules."""
@@ -1308,23 +1309,40 @@ async def probe_librenms_os_hardware(
                 category_result["reason"] = f"Pinned MIB symbol resolution is incomplete ({len(missing_comware_symbols[category])} symbol(s))."
             category_results.append(category_result)
     elif os_key in {"vrp", "yunshan"}:
-        # LibreNMS runs Vrp::discoverProcessors only when YAML finds no CPU.
+        # Supplement YAML processors with VRP board-level CPU entries so MPU/LPU
+        # boards filtered out by YAML skip_values are retained without duplicates.
         if os_key == "vrp":
             cpu_count = 0
+            covered_cpu_suffixes = {
+                str(item).strip()
+                for item in (existing_processor_suffixes or ())
+                if str(item).strip()
+            }
             if vrp_cpu_fallback:
                 for suffix, raw in sorted(rows.get("vrp_cpu_usage", {}).items()):
+                    if suffix in covered_cpu_suffixes:
+                        continue
                     capacity = _snmp_numeric(rows.get("vrp_mem_size", {}).get(suffix))
-                    name = str(rows.get("vrp_bom_desc", {}).get(suffix) or "").strip()
+                    bom_desc = str(rows.get("vrp_bom_desc", {}).get(suffix) or "").strip()
                     value = normalize_percentage(_snmp_numeric(raw))
                     if not _index_parts(suffix) or capacity is None or capacity == 0:
                         continue
-                    if not name or "No" in name or value is None:
+                    if not bom_desc or "No" in bom_desc or value is None:
                         continue
+                    entity_name = str(rows.get("entity_name", {}).get(suffix) or "").strip()
+                    if entity_name:
+                        name = (
+                            entity_name
+                            if entity_name.casefold().endswith("processor")
+                            else f"{entity_name} Processor"
+                        )
+                    else:
+                        name = bom_desc
                     add_sensor(
                         component_class="processor", measurement_type="cpu_usage_percent",
                         source_id=f"vrp:processor:{suffix}", oid=symbols["vrp_cpu_usage"],
                         suffix=suffix, raw_value=raw, value=value, name=name[:64],
-                        entity_name=name, group_name="processor", metadata={"window": "unknown"},
+                        entity_name=entity_name or bom_desc, group_name="processor", metadata={"window": "unknown"},
                         poll_plan={"kind": "direct", "oid": symbols["vrp_cpu_usage"], "index": suffix},
                     )
                     cpu_count += 1
@@ -1336,7 +1354,11 @@ async def probe_librenms_os_hardware(
                 cpu_detail = "The YAML rule found a processor, so the VRP fallback was not used."
             elif cpu_complete:
                 cpu_status = "success" if cpu_count else "not_found"
-                cpu_reason = "librenms_vrp_cpu" if cpu_count else "no_vrp_processors"
+                cpu_reason = (
+                    "librenms_vrp_cpu" if cpu_count
+                    else "yaml_processor_available" if covered_cpu_suffixes
+                    else "no_vrp_processors"
+                )
                 cpu_detail = "VRP processor fallback requires CPU usage, nonzero memory size, and a board description."
             else:
                 cpu_status = "partial" if cpu_count else "failed"
@@ -2697,6 +2719,7 @@ async def probe_librenms_hardware(
     identity: Mapping[str, Any],
     version: str = "2c",
     walk_func: Callable[..., Awaitable[list[tuple[str, str]]]] | None = None,
+    vrp_scope: Literal["all", "core", "optical_power"] = "all",
 ) -> dict[str, Any]:
     """Probe every structured OS rule row and retain each returned index."""
     if not verify_bundled_rule(rule) or not _pinned_hardware_definition_matches(rule):
@@ -2717,6 +2740,28 @@ async def probe_librenms_hardware(
         rows = hardware.get(section)
         if isinstance(rows, list):
             definitions.extend(dict(item) for item in rows if isinstance(item, Mapping))
+    if vrp_scope != "all":
+        from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
+        scoped_definitions = []
+        for definition in definitions:
+            measurement = _measurement_for_entry(definition)
+            if vrp_scope == "optical_power":
+                allowed = bool(measurement and measurement[0] == "optical_power")
+            else:
+                allowed = is_vrp_hardware_sensor_allowed(
+                    {
+                        "component_class": measurement[0] if measurement else definition.get("component_class"),
+                        "measurement_type": measurement[1] if measurement else None,
+                        "group_name": definition.get("group"),
+                    },
+                    platform="huawei_vrp", optical_power=False,
+                )
+            if allowed:
+                scoped_definitions.append(definition)
+        definitions = scoped_definitions
+        if not definitions:
+            return {"sensors": [], "category_results": []}
     if not definitions:
         return {
             "sensors": [],
@@ -2883,7 +2928,10 @@ async def probe_librenms_hardware(
     source_path = str(rule.get("discovery_source_path") or rule.get("source_path") or "")
     for definition_index, definition in enumerate(resolved):
         component_info = _measurement_for_entry(definition)
-        component_scope = str(definition.get("component_class") or "sensor").casefold()
+        component_scope = (
+            component_info[0] if component_info
+            else str(definition.get("component_class") or "sensor").casefold()
+        )
         scope = by_class.setdefault(
             component_scope,
             {"rows": 0, "filtered": 0, "complete": True, "supported": True, "definitions": 0},
@@ -3192,6 +3240,15 @@ async def probe_librenms_hardware(
                 scope["complete"] = False
             if not skip_supported or skipped is None:
                 scope["supported"] = False
+            # VRP defines two scales for the same bias-current OID. Keep
+            # a row only when its rule's skip conditions can be evaluated.
+            if (
+                measurement_type == "current_amperes"
+                and oid == "1.3.6.1.4.1.2011.5.25.31.1.1.3.1.7"
+                and (not skip_supported or skipped is None or not condition_complete)
+            ):
+                scope["complete"] = False
+                continue
             value: float | None
             quality = (
                 "unsupported_mapping" if not skip_supported or skipped is None
@@ -3268,6 +3325,13 @@ async def probe_librenms_hardware(
             template_values = _template_mib_values(definition, suffix, rows_by_oid)
             display, descr_unresolved = _render_librenms_index_template(definition.get("descr"), suffix, raw_value, template_values)
             librenms_index, index_unresolved = _render_librenms_index_template(definition.get("index"), suffix, raw_value, template_values)
+            if "ENTITY-MIB::entPhysicalName" in descr_unresolved:
+                # Keep suffixes such as Rx and Tx when the entity-name walk is incomplete.
+                display = re.sub(
+                    r"\{\{\s*ENTITY-MIB::entPhysicalName\s*\}\}",
+                    lambda _: entity_name,
+                    display,
+                )
             sensor_name = display or (entity_name if entity_name and not entity_name.startswith("Entity sensor ") else fallback)
             source_id = f"{rule_id}:{definition.get('source_module')}:{definition.get('source_class')}:{oid}"
             sensor_metadata = {

@@ -191,21 +191,20 @@
               "__name__": true,
               "job": true,
               "site_id": true,
-              "tenant_id": true
+              "tenant_id": true,
+              "asset_id": true
             },
             "indexByName": {
               "hostname": 0,
-              "asset_id": 1,
-              "instance": 2,
-              "site_name": 3,
-              "vendor": 4,
-              "platform": 5,
-              "role": 6,
-              "Value": 7
+              "instance": 1,
+              "site_name": 2,
+              "vendor": 3,
+              "platform": 4,
+              "role": 5,
+              "Value": 6
             },
             "renameByName": {
               "hostname": "设备名称",
-              "asset_id": "资产 ID",
               "instance": "采集目标",
               "site_name": "站点",
               "vendor": "厂商",
@@ -302,7 +301,7 @@
     },
     {
       "id": 3,
-      "title": "所选 CPU 采样窗口最高部件使用率",
+      "title": "最高 CPU 部件使用率",
       "type": "gauge",
       "datasource": {
         "type": "prometheus",
@@ -360,10 +359,10 @@
       },
       "targets": [
         {
-          "expr": "topk(1, (nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\",window=\"$cpu_window\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "topk(1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
           "instant": true,
           "refId": "A",
-          "legendFormat": "{{sensor_name}} · {{group}} · {{window}}"
+          "legendFormat": "{{sensor_name}} · {{group}}"
         }
       ]
     },
@@ -427,7 +426,7 @@
       },
       "targets": [
         {
-          "expr": "topk(1, (nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "topk(1, (nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
           "instant": true,
           "refId": "A",
           "legendFormat": "{{sensor_name}} · {{group}}"
@@ -510,7 +509,7 @@
       },
       "targets": [
         {
-          "expr": "topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"})))) or on() (topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group=~\"(?i).*(transceiver|optical).*\"})))) unless on() count((nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"})))))",
+          "expr": "topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"})))) or on() topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group=~\"(?i).*(transceiver|optical).*\"}))))",
           "refId": "A",
           "instant": true,
           "legendFormat": "{{sensor_name}} · {{group}}"
@@ -597,7 +596,7 @@
       },
       "targets": [
         {
-          "expr": "count(((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == 1) or ((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == 2)) or on() ((count((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))) > 0) * 0)",
+          "expr": "sum(((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) (max by (tenant_id, asset_id, sensor_key) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == bool 1) + ((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) (max by (tenant_id, asset_id, sensor_key) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == bool 2))",
           "refId": "A",
           "instant": true
         }
@@ -684,7 +683,7 @@
       },
       "targets": [
         {
-          "expr": "count((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == 3) or on() ((count((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))) > 0) * 0)",
+          "expr": "sum((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) (max by (tenant_id, asset_id, sensor_key) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == bool 3)",
           "refId": "A",
           "instant": true
         }
@@ -714,7 +713,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 9,
+        "w": 12,
         "x": 0,
         "y": 10
       },
@@ -751,95 +750,9 @@
       },
       "targets": [
         {
-          "expr": "topk(10, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, window) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\",window=\"$cpu_window\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
-          "legendFormat": "{{sensor_name}} · {{group}} · {{window}}",
+          "expr": "topk(10, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
-        }
-      ]
-    },
-    {
-      "id": 26,
-      "title": "超出10条的 CPU 部件数",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 3,
-        "x": 9,
-        "y": 10
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#22C55E",
-                "value": null
-              },
-              {
-                "color": "#F59E0B",
-                "value": 1
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "expr": "clamp_min((count(max by (tenant_id, asset_id, sensor_key, window) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\",window=\"$cpu_window\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))) - 10, 0)",
-          "refId": "A",
-          "instant": true
         }
       ]
     },
@@ -906,7 +819,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 12,
         "x": 0,
         "y": 18
       },
@@ -943,60 +856,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
-          "legendFormat": "{{sensor_name}} · {{group}}",
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "id": 11,
-      "title": "风扇转速走势",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 18
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "rpm",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 24,
-            "gradientMode": "opacity",
-            "showPoints": "never",
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": []
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_fan_speed_rpm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"}))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -1012,8 +872,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 12,
+        "x": 12,
         "y": 18
       },
       "fieldConfig": {
@@ -1124,7 +984,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "dBm",
+          "unit": "suffix: dBm",
           "noValue": "暂无采集数据",
           "color": {
             "mode": "palette-classic"
@@ -1133,44 +993,13 @@
             "drawStyle": "line",
             "lineInterpolation": "smooth",
             "lineWidth": 2,
-            "fillOpacity": 24,
-            "gradientMode": "opacity",
+            "fillOpacity": 0,
+            "gradientMode": "none",
             "showPoints": "never",
             "spanNulls": true
           }
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".*(接收|Rx|RX).*"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#22D3EE"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".*(发送|Tx|TX).*"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#3B82F6"
-                }
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "options": {
         "legend": {
@@ -1193,922 +1022,6 @@
       ]
     },
     {
-      "id": 902,
-      "title": "硬件部件当前读数",
-      "type": "row",
-      "collapsed": true,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 34
-      },
-      "panels": [
-        {
-          "id": 13,
-          "title": "CPU 部件当前读数",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 1
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "CPU 使用率"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "gauge",
-                      "mode": "gradient"
-                    }
-                  },
-                  {
-                    "id": "thresholds",
-                    "value": {
-                      "mode": "absolute",
-                      "steps": [
-                        {
-                          "color": "#22C55E",
-                          "value": null
-                        },
-                        {
-                          "color": "#F59E0B",
-                          "value": 70
-                        },
-                        {
-                          "color": "#F43F5E",
-                          "value": 85
-                        }
-                      ]
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "(nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\",window=\"$cpu_window\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "asset_id": true,
-                  "sensor_key": true,
-                  "source_id": true,
-                  "source_type": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "instance": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true
-                },
-                "indexByName": {
-                  "sensor_name": 0,
-                  "group": 1,
-                  "component_class": 2,
-                  "unit": 3,
-                  "window": 4,
-                  "Value": 5
-                },
-                "renameByName": {
-                  "sensor_name": "部件名称",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "unit": "单位",
-                  "window": "CPU窗口",
-                  "Value": "CPU 使用率"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "id": 14,
-          "title": "内存池当前读数",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 1
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "已用容量"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "bytes"
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "总容量"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "bytes"
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "使用率 (%)"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  },
-                  {
-                    "id": "min",
-                    "value": 0
-                  },
-                  {
-                    "id": "max",
-                    "value": 100
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "gauge",
-                      "mode": "gradient"
-                    }
-                  },
-                  {
-                    "id": "thresholds",
-                    "value": {
-                      "mode": "absolute",
-                      "steps": [
-                        {
-                          "color": "#22C55E",
-                          "value": null
-                        },
-                        {
-                          "color": "#F59E0B",
-                          "value": 75
-                        },
-                        {
-                          "color": "#F43F5E",
-                          "value": 90
-                        }
-                      ]
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "max by (tenant_id, asset_id, device_id, source_type, sensor_name, group, index, component_class) ((nexora_hw_memory_used_bytes{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            },
-            {
-              "expr": "max by (tenant_id, asset_id, device_id, source_type, sensor_name, group, index, component_class) ((nexora_hw_memory_total_bytes{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
-              "format": "table",
-              "instant": true,
-              "refId": "B"
-            },
-            {
-              "expr": "max by (tenant_id, asset_id, device_id, source_type, sensor_name, group, index, component_class) ((nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
-              "format": "table",
-              "instant": true,
-              "refId": "C"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "joinByLabels",
-              "options": {
-                "labels": [
-                  "tenant_id",
-                  "asset_id",
-                  "device_id",
-                  "source_type",
-                  "sensor_name",
-                  "group",
-                  "index",
-                  "component_class"
-                ]
-              }
-            },
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "device_id": true,
-                  "sensor_key": true,
-                  "source_type": true,
-                  "source_id": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true,
-                  "role": true,
-                  "window": true
-                },
-                "indexByName": {
-                  "asset_id": 0,
-                  "sensor_name": 1,
-                  "group": 2,
-                  "component_class": 3,
-                  "Value #A": 4,
-                  "Value #B": 5,
-                  "Value #C": 6
-                },
-                "renameByName": {
-                  "asset_id": "资产 ID",
-                  "sensor_name": "内存池",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "Value #A": "已用容量",
-                  "Value #B": "总容量",
-                  "Value #C": "使用率 (%)"
-                }
-              }
-            }
-          ],
-          "description": "分内存池展示已用空间、总容量与实时使用率，便于排查单板内存泄漏。"
-        },
-        {
-          "id": 15,
-          "title": "温度传感器明细",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 0,
-            "y": 9
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "温度"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "celsius"
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "(nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "asset_id": true,
-                  "sensor_key": true,
-                  "source_id": true,
-                  "source_type": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "instance": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true
-                },
-                "indexByName": {
-                  "sensor_name": 0,
-                  "group": 1,
-                  "component_class": 2,
-                  "unit": 3,
-                  "window": 4,
-                  "Value": 5
-                },
-                "renameByName": {
-                  "sensor_name": "部件名称",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "unit": "单位",
-                  "window": "CPU窗口",
-                  "Value": "温度"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "id": 16,
-          "title": "风扇转速当前读数",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 8,
-            "y": 9
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "转速"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "rpm"
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "(nexora_hw_fan_speed_rpm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "asset_id": true,
-                  "sensor_key": true,
-                  "source_id": true,
-                  "source_type": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "instance": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true
-                },
-                "indexByName": {
-                  "sensor_name": 0,
-                  "group": 1,
-                  "component_class": 2,
-                  "unit": 3,
-                  "window": 4,
-                  "Value": 5
-                },
-                "renameByName": {
-                  "sensor_name": "部件名称",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "unit": "单位",
-                  "window": "CPU窗口",
-                  "Value": "转速"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "id": 33,
-          "title": "风扇转速百分比当前读数",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 16,
-            "y": 9
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "转速百分比"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "(nexora_hw_fan_speed_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "asset_id": true,
-                  "sensor_key": true,
-                  "source_id": true,
-                  "source_type": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "instance": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true
-                },
-                "indexByName": {
-                  "sensor_name": 0,
-                  "group": 1,
-                  "component_class": 2,
-                  "unit": 3,
-                  "window": 4,
-                  "Value": 5
-                },
-                "renameByName": {
-                  "sensor_name": "部件名称",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "unit": "单位",
-                  "window": "CPU窗口",
-                  "Value": "转速百分比"
-                }
-              }
-            }
-          ]
-        },
-        {
-          "id": 17,
-          "title": "风扇、电源与部件状态、原始值及存在性",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 16,
-            "x": 0,
-            "y": 17
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "规范状态"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "0": {
-                            "text": "正常",
-                            "color": "#22C55E"
-                          },
-                          "1": {
-                            "text": "警告",
-                            "color": "#F59E0B"
-                          },
-                          "2": {
-                            "text": "严重",
-                            "color": "#F43F5E"
-                          },
-                          "3": {
-                            "text": "未知",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "color-text"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "明确存在性"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "0": {
-                            "text": "未安装",
-                            "color": "#F43F5E"
-                          },
-                          "1": {
-                            "text": "已安装",
-                            "color": "#22C55E"
-                          },
-                          "-1": {
-                            "text": "无法判断",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "color-text"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "max by (tenant_id, asset_id, device_id, sensor_key, sensor_name, group, index, component_class, raw_state, state_description) ((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            },
-            {
-              "expr": "(max by (tenant_id, asset_id, device_id, sensor_key, sensor_name, group, index, component_class, raw_state, state_description) ((nexora_hw_component_present{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))) or on(tenant_id, asset_id, device_id, sensor_key, sensor_name, group, index, component_class) (max by (tenant_id, asset_id, device_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))) * 0 - 1))",
-              "format": "table",
-              "instant": true,
-              "refId": "B"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "joinByLabels",
-              "options": {
-                "labels": [
-                  "tenant_id",
-                  "asset_id",
-                  "device_id",
-                  "sensor_key",
-                  "sensor_name",
-                  "group",
-                  "index",
-                  "component_class"
-                ]
-              }
-            },
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "device_id": true,
-                  "sensor_key": true,
-                  "source_type": true,
-                  "source_id": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true,
-                  "role": true,
-                  "window": true
-                },
-                "indexByName": {
-                  "asset_id": 0,
-                  "sensor_name": 1,
-                  "group": 2,
-                  "component_class": 3,
-                  "raw_state": 4,
-                  "state_description": 5,
-                  "Value #A": 6,
-                  "Value #B": 7
-                },
-                "renameByName": {
-                  "asset_id": "资产 ID",
-                  "sensor_name": "部件名称",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "raw_state": "原始状态",
-                  "state_description": "状态说明",
-                  "Value #A": "规范状态",
-                  "Value #B": "明确存在性"
-                }
-              }
-            }
-          ],
-          "description": "汇总风扇、电源等关键硬件的实时运行状态；特殊厂商状态码会保留原值以供核对。"
-        },
-        {
-          "id": 18,
-          "title": "电源功率当前读数",
-          "type": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "victoriametrics"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 16,
-            "y": 17
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "功率"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "watt"
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "cellHeight": "sm",
-            "showHeader": true,
-            "footer": {
-              "show": false
-            },
-            "enablePagination": true
-          },
-          "targets": [
-            {
-              "expr": "(nexora_hw_power_watts{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))",
-              "format": "table",
-              "instant": true,
-              "refId": "A"
-            }
-          ],
-          "transformations": [
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true,
-                  "__name__": true,
-                  "tenant_id": true,
-                  "asset_id": true,
-                  "sensor_key": true,
-                  "source_id": true,
-                  "source_type": true,
-                  "rule_version": true,
-                  "index": true,
-                  "ent_physical_index": true,
-                  "measured_entity_type": true,
-                  "measurement_type": true,
-                  "instance": true,
-                  "hostname": true,
-                  "site_name": true,
-                  "vendor": true,
-                  "platform": true
-                },
-                "indexByName": {
-                  "sensor_name": 0,
-                  "group": 1,
-                  "component_class": 2,
-                  "unit": 3,
-                  "window": 4,
-                  "Value": 5
-                },
-                "renameByName": {
-                  "sensor_name": "部件名称",
-                  "group": "分组",
-                  "component_class": "部件类别",
-                  "unit": "单位",
-                  "window": "CPU窗口",
-                  "Value": "功率"
-                }
-              }
-            }
-          ],
-          "description": "展示各电源模块当前实时输出功率（瓦特），辅助评估机框负载与冗余余量。"
-        }
-      ]
-    },
-    {
       "id": 904,
       "title": "接口诊断",
       "type": "row",
@@ -2117,7 +1030,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 34
       },
       "panels": [
         {
@@ -2444,7 +1357,7 @@
                 "properties": [
                   {
                     "id": "unit",
-                    "value": "dBm"
+                    "value": "suffix: dBm"
                   }
                 ]
               }
@@ -2475,6 +1388,7 @@
                   "__name__": true,
                   "tenant_id": true,
                   "asset_id": true,
+                  "window": true,
                   "sensor_key": true,
                   "source_id": true,
                   "source_type": true,
@@ -2494,15 +1408,13 @@
                   "group": 1,
                   "component_class": 2,
                   "unit": 3,
-                  "window": 4,
-                  "Value": 5
+                  "Value": 4
                 },
                 "renameByName": {
                   "sensor_name": "部件名称",
                   "group": "分组",
                   "component_class": "部件类别",
                   "unit": "单位",
-                  "window": "CPU窗口",
                   "Value": "光功率"
                 }
               }
@@ -2512,7 +1424,7 @@
       ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 39,
   "tags": [
     "nexora",
@@ -2618,26 +1530,6 @@
         "regex": "/.*asset_id=\"(?<value>[^\"]+)\".*device_label=\"(?<text>[^\"]+)\".*/"
       },
       {
-        "allValue": null,
-        "current": {
-          "selected": false,
-          "text": "",
-          "value": ""
-        },
-        "definition": "label_values(nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}, window)",
-        "includeAll": false,
-        "label": "CPU 采样窗口",
-        "multi": false,
-        "name": "cpu_window",
-        "options": [],
-        "query": {
-          "query": "label_values(nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}, window)",
-          "refId": "StandardVariableQuery"
-        },
-        "refresh": 1,
-        "type": "query"
-      },
-      {
         "allValue": ".*",
         "current": {
           "selected": true,
@@ -2672,14 +1564,14 @@
             "$__all"
           ]
         },
-        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\"}, sensor_name)",
+        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, sensor_name)",
         "includeAll": true,
         "label": "部件",
         "multi": true,
         "name": "sensor_name",
         "options": [],
         "query": {
-          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\"}, sensor_name)",
+          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, sensor_name)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -2696,14 +1588,14 @@
             "$__all"
           ]
         },
-        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\"}, component_class)",
+        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, component_class)",
         "includeAll": true,
         "label": "部件类别",
         "multi": false,
         "name": "component_class",
         "options": [],
         "query": {
-          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\"}, component_class)",
+          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, component_class)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,

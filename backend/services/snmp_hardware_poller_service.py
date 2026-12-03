@@ -86,6 +86,18 @@ def _is_server_asset(device: Mapping[str, Any]) -> bool:
     return asset_type == "server" or platform in _SERVER_PLATFORMS or "server" in category
 
 
+def _allows_wireless_discovery(device: Mapping[str, Any], *, os_key: str = "") -> bool:
+    """VRP is shared by switches and wireless devices; use the asset classification."""
+    platform = str(device.get("platform") or "").strip().casefold()
+    is_vrp = os_key == "vrp" if os_key else platform in {"huawei_vrp", "huawei_vrpv8"}
+    if not is_vrp:
+        return True
+    category = str(device.get("device_category") or "").strip().casefold()
+    role = str(device.get("role") or "").strip().casefold()
+    wireless_types = {"wireless_controller", "wireless_ap", "wireless_ac", "ac", "无线控制器", "无线接入点", "无线ap"}
+    return category in wireless_types or role in wireless_types
+
+
 def _version_key(value: Any) -> str:
     version = str(value or "2c").strip().casefold()
     if version in {"1", "v1"}:
@@ -601,6 +613,12 @@ def _persist_discovery(
         conn.close()
 
 
+def _vrp_optical_power_enabled(device: Mapping[str, Any]) -> bool:
+    from services.collection_plan_service import parse_collection_policy
+
+    return parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power") is True
+
+
 async def _discover_device(
     *,
     device: Mapping[str, Any],
@@ -652,6 +670,10 @@ async def _discover_device(
     sensors: list[dict[str, Any]] = []
     category_results: list[dict[str, Any]] = []
     probe_errors: list[str] = []
+    split_vrp = (
+        rule and str(rule.get("os_key") or "").strip().casefold() == "vrp"
+        and str(identity.get("status") or "").casefold() != "conflict"
+    )
     if rule and str(identity.get("status") or "").casefold() != "conflict":
         try:
             native = await probe_librenms_hardware(
@@ -661,6 +683,7 @@ async def _discover_device(
                 rule=rule,
                 identity=identity,
                 version=version,
+                **({"vrp_scope": "core"} if split_vrp else {}),
             )
             sensors.extend(native.get("sensors") or [])
             category_results.extend(native.get("category_results") or [])
@@ -678,6 +701,16 @@ async def _discover_device(
         os_key = str(rule.get("os_key") or "").strip().casefold()
         if os_key in FOCUSED_OS_ADAPTER_KEYS:
             try:
+                existing_vrp_cpu_suffixes = {
+                    suffix
+                    for sensor in sensors
+                    if sensor.get("component_class") == "processor" and sensor.get("quality") == "good"
+                    for suffix in (
+                        str((sensor.get("metadata") or {}).get("index_suffix") or "").strip()
+                        or ".".join(str(part) for part in (sensor.get("index") or ())),
+                    )
+                    if suffix
+                } if os_key == "vrp" else None
                 os_hardware = await probe_librenms_os_hardware(
                     ip,
                     community,
@@ -685,10 +718,8 @@ async def _discover_device(
                     rule=rule,
                     identity=identity,
                     version=version,
-                    vrp_cpu_fallback=os_key == "vrp" and not any(
-                        sensor.get("component_class") == "processor" and sensor.get("quality") == "good"
-                        for sensor in sensors
-                    ),
+                    vrp_cpu_fallback=os_key == "vrp",
+                    **({"existing_processor_suffixes": existing_vrp_cpu_suffixes} if os_key == "vrp" else {}),
                 )
                 sensors.extend(os_hardware.get("sensors") or [])
                 category_results.extend(os_hardware.get("category_results") or [])
@@ -706,7 +737,7 @@ async def _discover_device(
 
         from services.librenms_wireless_rule_service import WIRELESS_RULE_OS_KEYS
 
-        if str(rule.get("os_key") or "").strip().casefold() in WIRELESS_RULE_OS_KEYS:
+        if os_key in WIRELESS_RULE_OS_KEYS and _allows_wireless_discovery(device, os_key=os_key):
             try:
                 from services.librenms_wireless_rule_service import probe_librenms_wireless_hardware
 
@@ -733,8 +764,10 @@ async def _discover_device(
                 })
 
     from services import snmp_standard_hardware_service
+    from services.collection_plan_service import parse_collection_policy
 
     standard_probe = snmp_standard_hardware_service.probe_standard_mib_hardware
+    optical_disabled = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power") is False
     yaml_probe_mocked = getattr(probe_librenms_hardware, "__module__", "") != "services.snmp_hardware_probe_service"
     std_probe_mocked = getattr(standard_probe, "__module__", "") != "services.snmp_standard_hardware_service"
     has_identity = bool(sys_object_id or sys_descr or sys_name)
@@ -753,6 +786,8 @@ async def _discover_device(
                 existing_sensors=sensors,
                 identity=identity,
                 version=version,
+                **({"include_transceivers": False} if split_vrp or optical_disabled else {}),
+                **({"core_only": True} if split_vrp else {}),
             )
             sensors.extend(standard_fallback.get("sensors") or [])
             category_results.extend(standard_fallback.get("category_results") or [])
@@ -798,6 +833,35 @@ async def _discover_device(
         persisted_results = outcome.get("results") or []
     else:
         persisted_results = category_results
+
+    if split_vrp:
+        try:
+            if _vrp_optical_power_enabled(device):
+                optical = await probe_librenms_hardware(
+                    ip, community, port, rule=rule, identity=identity,
+                    version=version, vrp_scope="optical_power",
+                )
+                optical_results = optical.get("category_results") or []
+                if optical_results:
+                    optical_sensors = [
+                        sensor for sensor in optical.get("sensors") or []
+                        if is_trusted_hardware_sensor(sensor)
+                    ]
+                    if persist:
+                        optical_outcome = await asyncio.to_thread(
+                            _persist_discovery,
+                            device_id=str(device.get("id") or ""),
+                            rule=rule,
+                            sensors=optical_sensors,
+                            category_results=optical_results,
+                            observed_at=observed_at,
+                        )
+                        optical_results = optical_outcome.get("results") or []
+                    sensors.extend(optical_sensors)
+                    persisted_results = [*persisted_results, *optical_results]
+        except Exception as exc:
+            probe_errors.append(type(exc).__name__)
+            logger.warning("VRP optical power discovery failed for device %s (%s)", device.get("id"), type(exc).__name__)
     status = (
         "failed" if probe_errors and not sensors
         else "partial" if probe_errors
@@ -867,6 +931,8 @@ async def _discover_wireless_device(
     category_results: list[dict[str, Any]] = []
     probe_errors: list[str] = []
     os_key = str((rule or {}).get("os_key") or "").strip().casefold()
+    if not _allows_wireless_discovery(device, os_key=os_key):
+        return {"status": "skipped", "sensor_count": 0, "category_results": [], "sensors": []}
     if rule and str(identity.get("status") or "").casefold() != "conflict" and os_key in WIRELESS_RULE_OS_KEYS:
         try:
             wireless = await probe_librenms_wireless_hardware(
@@ -1093,6 +1159,7 @@ async def collect_device_hardware(
         wireless_only = (
             not poll_only
             and not full_discovery_due
+            and _allows_wireless_discovery(device)
             and await asyncio.to_thread(_wireless_discovery_due, device_id, now)
         )
         if full_discovery_due or wireless_only:
@@ -1137,8 +1204,13 @@ async def collect_device_hardware(
             discovery["failure_persisted"] = False
 
     if discovery_only:
+        discovery_status = (discovery or {}).get("status")
         return {
-            "status": "discovery_failed" if discovery and discovery.get("status") == "failed" else "discovered" if discovery else "idle",
+            "status": (
+                "discovery_failed" if discovery_status == "failed"
+                else "idle" if not discovery or discovery_status == "skipped"
+                else "discovered"
+            ),
             "discovery": discovery,
         }
 
@@ -1170,6 +1242,16 @@ async def collect_device_hardware(
                 if key and key not in seen_keys:
                     poll_targets.append(item)
                     seen_keys.add(key)
+        from services.collection_plan_service import parse_collection_policy
+        from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
+        optical_power = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power")
+        poll_targets = [
+            sensor for sensor in poll_targets
+            if is_vrp_hardware_sensor_allowed(
+                sensor, platform=device.get("platform"), optical_power=optical_power,
+            )
+        ]
         if poll_targets:
             from services.snmp_hardware_probe_service import poll_hardware_inventory
 

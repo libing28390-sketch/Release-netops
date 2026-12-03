@@ -213,7 +213,7 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveSystemTheme());
   const [timeRangeOverride, setTimeRangeOverride] = useState<string | null>(null);
   const dashboardDefaultTimeRange = GRAFANA_DEFAULT_TIME_RANGES[selectedDashboard] || '6h';
-  const [refreshRate, setRefreshRate] = useState('30s');
+  const [refreshRate, setRefreshRate] = useState('1m');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 

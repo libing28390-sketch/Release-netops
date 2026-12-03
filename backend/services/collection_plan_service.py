@@ -873,24 +873,27 @@ def apply_bulk_collection_plan(
             raise BulkSnapshotConflict("bulk preview is stale; create a new preview")
 
         target_template = template_id if operation == "apply" else "role_default"
-        stored_policy = json.dumps(
-            {"template": target_template, "collectors": {}},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        target_ids = [str(row["id"]) for row in rows if row.get("id")]
+        targets_by_optical_power: dict[bool | None, list[str]] = {}
+        for row in rows:
+            if not row.get("id"):
+                continue
+            optical_power = parse_collection_policy(row.get("collection_policy_json")).get("snmp_optical_power")
+            key = optical_power if isinstance(optical_power, bool) else None
+            targets_by_optical_power.setdefault(key, []).append(str(row["id"]))
         affected_count = 0
-        if target_ids:
-            # One parameterized PostgreSQL array update keeps large device-group
-            # operations within a single atomic statement/transaction.
+        for optical_power, target_ids in targets_by_optical_power.items():
+            policy = {"template": target_template, "collectors": {}}
+            if optical_power is not None:
+                policy["snmp_optical_power"] = optical_power
+            stored_policy = json.dumps(policy, ensure_ascii=False, separators=(",", ":"))
             result = conn.execute(
                 "UPDATE devices SET collection_policy_json = ? WHERE id = ANY(?)",
                 (stored_policy, target_ids),
             )
-            affected_count = int(result.rowcount)
-            if affected_count != len(target_ids):
+            if result.rowcount != len(target_ids):
                 conn.rollback()
                 raise BulkSnapshotConflict("bulk target changed; create a new preview")
+            affected_count += int(result.rowcount)
         conn.commit()
         return {
             "affected_count": affected_count,

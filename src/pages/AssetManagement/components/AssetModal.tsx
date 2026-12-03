@@ -1090,6 +1090,22 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                         <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${form.snmp_collection_enabled === false ? 'translate-x-0.5' : 'translate-x-[18px]'}`} />
                       </button>
                     </div>
+                    {isEditMode && editingAsset?.device_id && ['huawei_vrp', 'huawei_vrpv8'].includes(String(form.platform || '').toLowerCase()) && (
+                      <label className="mb-2 block text-xs font-semibold text-gray-700">
+                        {zh ? '光模块收发功率（可选）' : 'Optical Rx/Tx power (optional)'}
+                        <select
+                          value={form.snmp_optical_power_mode === 'on' ? 'on' : 'off'}
+                          onChange={event => {
+                            const mode = event.target.value === 'on' ? 'on' : 'off';
+                            setForm(f => ({ ...f, snmp_optical_power_mode: mode }));
+                          }}
+                          className="mt-1 block w-full rounded-lg border border-black/10 bg-white px-2 py-1.5"
+                        >
+                          <option value="off">{zh ? '关闭（默认）' : 'Off (default)'}</option>
+                          <option value="on">{zh ? '启用' : 'Enabled'}</option>
+                        </select>
+                      </label>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
                       <div>
                         <Field label={zh ? '团体字' : 'Community'} value={form.snmp_community} onChange={v => setForm(f => ({ ...f, snmp_community: v }))} placeholder={snmpCommunityConfigured ? (zh ? '已安全存储，留空保持不变' : 'Configured; leave empty to keep') : (zh ? '可选' : 'Optional')} />

@@ -112,7 +112,7 @@ _PUBLIC_ASSET_FIELDS = frozenset({
     'password', 'normal_password', 'admin_password', 'enable_password',
     'snmp_community',
     'snmp_port', 'management_port', 'device_category', 'function', 'zone',
-    'snmp_collection_enabled',
+    'snmp_collection_enabled', 'snmp_optical_power_mode',
     'winrm_enabled', 'winrm_port', 'winrm_auth_mode', 'winrm_tls_mode',
     'winrm_cert_fingerprint',
     'power_watts', 'device_id', 'is_managed', 'takeover_error',
@@ -359,6 +359,13 @@ def _sanitize_asset_item(item: dict) -> dict:
     source['ssh_algorithm_profile'] = normalize_ssh_algorithm_profile(
         source.get('ssh_algorithm_profile')
     )
+    if '_device_collection_policy' in source:
+        from services.collection_plan_service import parse_collection_policy
+
+        optical_power = parse_collection_policy(source['_device_collection_policy']).get('snmp_optical_power')
+        source['snmp_optical_power_mode'] = (
+            'on' if optical_power is True else 'off' if optical_power is False else 'auto'
+        )
 
     # A Vault path and credential-governance internals are deliberately not
     # represented in this allowlist, even when they are present in a joined
@@ -2244,6 +2251,7 @@ class AssetUpdate(BaseModel):
     community: Optional[str] = None
     snmp_port: Optional[int] = None
     snmp_collection_enabled: Optional[bool] = None
+    snmp_optical_power_mode: Optional[Literal['auto', 'on', 'off']] = None
     management_port: Optional[int] = None
     winrm_enabled: Optional[bool] = None
     winrm_port: Optional[int] = None
@@ -2622,6 +2630,7 @@ def list_assets(
             f'''SELECT pa.*,
                 d.id AS device_id,
                 COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled,
+                d.collection_policy_json AS _device_collection_policy,
                 s.site_name,
                 s.site_code,
                 s.tenant_id AS site_tenant_id,
@@ -3275,6 +3284,7 @@ def get_asset(asset_id: str, _user=require_role("Viewer")):
                s.site_code AS site_code,
                d.id AS device_id,
                COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled,
+               d.collection_policy_json AS _device_collection_policy,
                d.onboarding_status AS onboarding_status,
                COALESCE(NULLIF(pa.normal_username,''), d.normal_username, '') AS normal_username,
                COALESCE(NULLIF(pa.admin_username,''),  d.admin_username,  '') AS admin_username,
@@ -4013,6 +4023,28 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
             current_snmp_enabled = bool(row['snmp_collection_enabled']) if 'snmp_collection_enabled' in row.keys() else True
             if bool(body.snmp_collection_enabled) != current_snmp_enabled:
                 changed_fields.add('snmp_collection_enabled')
+
+        if body.snmp_optical_power_mode is not None:
+            from services.collection_plan_service import parse_collection_policy
+
+            linked = conn.execute(
+                'SELECT id, collection_policy_json FROM devices WHERE asset_id = ? FOR UPDATE',
+                (asset_id,),
+            ).fetchone()
+            if not linked:
+                raise HTTPException(status_code=409, detail='资产尚未关联采集设备')
+            policy = parse_collection_policy(linked['collection_policy_json'])
+            previous_policy = dict(policy)
+            if body.snmp_optical_power_mode == 'auto':
+                policy.pop('snmp_optical_power', None)
+            else:
+                policy['snmp_optical_power'] = body.snmp_optical_power_mode == 'on'
+            if policy != previous_policy:
+                conn.execute(
+                    'UPDATE devices SET collection_policy_json = ? WHERE id = ?',
+                    (json.dumps(policy, ensure_ascii=False), linked['id']),
+                )
+                changed_fields.add('snmp_optical_power_mode')
 
         placement_fields = (
             'rack_id', 'rack_position', 'rack_mount_kind', 'rack_height_u',

@@ -101,6 +101,8 @@ def _base_result(device: Mapping[str, Any], *, state: str, message: str) -> dict
 
 def _local_hardware_snapshot(device: Mapping[str, Any]) -> dict[str, Any]:
     """Build a diagnostic view from Nexora's persisted SNMP hardware inventory."""
+    from services.collection_plan_service import parse_collection_policy
+    from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
     from services.snmp_hardware_inventory_service import (
         list_hardware_capabilities,
         list_hardware_sensors,
@@ -130,10 +132,14 @@ def _local_hardware_snapshot(device: Mapping[str, Any]) -> dict[str, Any]:
     # Show only inventory discovered by the current collector version and
     # validated against the bundled LibreNMS source rules. Older inventory
     # remains stored for history but is not presented as current hardware.
+    optical_power = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power")
     sensors = [
         sensor for sensor in sensors
         if str((sensor.get("metadata") or {}).get("collection_version") or "") == DISCOVERY_VERSION
         and is_trusted_hardware_sensor(sensor)
+        and is_vrp_hardware_sensor_allowed(
+            sensor, platform=device.get("platform"), optical_power=optical_power,
+        )
     ]
     capabilities = [
         capability for capability in capabilities
@@ -141,6 +147,9 @@ def _local_hardware_snapshot(device: Mapping[str, Any]) -> dict[str, Any]:
         and str(capability.get("source_type") or "").casefold() in {
             "librenms_rule", "librenms_os_rule", "librenms_mib_rule", "nexora_snmp",
         }
+        and is_vrp_hardware_sensor_allowed(
+            capability, platform=device.get("platform"), optical_power=optical_power,
+        )
     ]
 
     now = datetime.now(timezone.utc)

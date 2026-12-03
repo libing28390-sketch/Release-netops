@@ -8,6 +8,76 @@ import pytest
 from services import snmp_hardware_poller_service as poller
 
 
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [("{}", False), ('{"snmp_optical_power": false}', False), ('{"snmp_optical_power": true}', True)],
+)
+def test_vrp_optical_power_requires_asset_opt_in(policy, expected):
+    from services.collection_plan_service import parse_collection_policy
+    from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
+    assert poller._vrp_optical_power_enabled({"collection_policy_json": policy}) is expected
+    configured = parse_collection_policy(policy).get("snmp_optical_power")
+    for component, measurement, allowed in (
+        ("optical_power", "optical_power_dbm", expected),
+        ("current", "current_amperes", False),
+        ("voltage", "voltage_volts", False),
+        ("processor", "cpu_usage_percent", True),
+        ("power_measurement", "power_watts", True),
+    ):
+        assert is_vrp_hardware_sensor_allowed(
+            {"component_class": component, "measurement_type": measurement},
+            platform="huawei_vrp", optical_power=configured,
+        ) is allowed
+
+
+@pytest.mark.parametrize(
+    ("category", "wireless_expected"),
+    [("switch", False), ("wireless_controller", True)],
+)
+def test_vrp_hardware_diagnostic_uses_asset_category_for_wireless(monkeypatch, category, wireless_expected):
+    from services import librenms_rule_service, librenms_source_policy
+    from services import librenms_wireless_rule_service, snmp_hardware_probe_service
+
+    calls = []
+
+    async def read_identity(*args):
+        return {"sys_object_id": "1.3.6.1.4.1.2011.2.23.276"}
+
+    async def resolve_rule(**kwargs):
+        return {"status": "identified"}, {"os_key": "vrp"}
+
+    async def probe_core(*args, **kwargs):
+        return {
+            "sensors": [{"component_class": "processor", "quality": "good"}],
+            "category_results": [{"component_class": "processor"}],
+        }
+
+    async def probe_os(*args, **kwargs):
+        return {}
+
+    async def probe_wireless(*args, **kwargs):
+        calls.append("wireless")
+        return {"category_results": [{"component_class": "wireless_access_point"}]}
+
+    monkeypatch.setattr(librenms_rule_service, "ensure_rules_available", lambda: None)
+    monkeypatch.setattr(poller, "_read_system_identity", read_identity)
+    monkeypatch.setattr(poller, "_resolve_identity_and_rule_live", resolve_rule)
+    monkeypatch.setattr(poller, "_vrp_optical_power_enabled", lambda _device: False)
+    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_hardware", probe_core)
+    monkeypatch.setattr(snmp_hardware_probe_service, "probe_librenms_os_hardware", probe_os)
+    monkeypatch.setattr(librenms_wireless_rule_service, "probe_librenms_wireless_hardware", probe_wireless)
+    monkeypatch.setattr(librenms_source_policy, "is_trusted_hardware_sensor", lambda _sensor: True)
+
+    result = asyncio.run(poller._discover_device(
+        device={"device_category": category, "platform": "huawei_vrp"},
+        ip="192.0.2.15", community="test-community", port=161, version="2c", persist=False,
+    ))
+
+    assert calls == (["wireless"] if wireless_expected else [])
+    assert result["sensors"][0]["component_class"] == "processor"
+
+
 def test_older_hardware_discovery_version_is_refreshed(monkeypatch) -> None:
     now = datetime.now(timezone.utc)
     monkeypatch.setattr(poller, "_latest_discovery", lambda _device_id: {
@@ -449,7 +519,11 @@ def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch, yaml_cpu_good)
 
     async def yaml_hardware(*_args, **_kwargs):
         return {
-            "sensors": [{"component_class": "processor", "quality": "good"}] if yaml_cpu_good else [],
+            "sensors": (
+                [{"component_class": "processor", "quality": "good", "metadata": {"index_suffix": "16842753"}}]
+                if yaml_cpu_good
+                else []
+            ),
             "category_results": [],
         }
 
@@ -493,7 +567,8 @@ def test_vrp_discovery_runs_pinned_os_hardware_probe(monkeypatch, yaml_cpu_good)
     assert result["status"] == "no_sensors"
     assert len(os_probe_calls) == 1
     assert os_probe_calls[0]["rule"]["os_key"] == "vrp"
-    assert os_probe_calls[0]["vrp_cpu_fallback"] is (not yaml_cpu_good)
+    assert os_probe_calls[0]["vrp_cpu_fallback"] is True
+    assert os_probe_calls[0]["existing_processor_suffixes"] == ({"16842753"} if yaml_cpu_good else set())
     assert persisted[0]["category_results"][0]["component_class"] == "memory_pool"
 
 

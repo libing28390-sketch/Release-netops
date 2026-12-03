@@ -258,6 +258,8 @@ async def probe_standard_mib_hardware(
     *,
     existing_sensors: list[dict[str, Any]],
     identity: Mapping[str, Any],
+    include_transceivers: bool = True,
+    core_only: bool = False,
     version: str = "2c",
     walk_func: Callable[..., Awaitable[list[tuple[str, str]]]] | None = None,
     get_many_func: Callable[..., Awaitable[dict[str, str | None]]] | None = None,
@@ -590,7 +592,10 @@ async def probe_standard_mib_hardware(
 
     # 4. ENTITY-SENSOR-MIB (RFC 3433) for any still-missing environment classes
     rfc_env_classes = {"temperature", "fan", "voltage", "current", "power_measurement"}
-    if rfc_env_classes - covered_classes:
+    if core_only:
+        rfc_env_classes.difference_update({"voltage", "current"})
+    missing_env_classes = rfc_env_classes - covered_classes
+    if missing_env_classes:
         rfc_oids = {
             OID_ENT_PHY_SENSOR_TYPE,
             OID_ENT_PHY_SENSOR_SCALE,
@@ -614,7 +619,7 @@ async def probe_standard_mib_hardware(
             if mapped is None:
                 continue
             component_class, measurement_type, unit = mapped
-            if component_class in covered_classes:
+            if component_class not in missing_env_classes:
                 continue
             raw_num = _float_val(raw_val)
             if raw_num is None:
@@ -627,6 +632,8 @@ async def probe_standard_mib_hardware(
                 continue
             ent_name = str(ent_names.get(suffix) or f"Entity Sensor {suffix}").strip()
             group_name = _sensor_group_for_entity(component_class, ent_name)
+            if not include_transceivers and group_name in {"transceiver", "optical"}:
+                continue
             sensors.append(_build_standard_sensor(
                 source_path="mibs/ENTITY-SENSOR-MIB",
                 mib_source_files=["mibs/ENTITY-SENSOR-MIB", "mibs/ENTITY-MIB"],

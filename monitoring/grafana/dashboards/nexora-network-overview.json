@@ -1073,7 +1073,7 @@
     },
     {
       "id": 15,
-      "title": "设备 CPU 使用率 Top10（按 window）",
+      "title": "设备 CPU 使用率 Top10",
       "type": "table",
       "datasource": {
         "type": "prometheus",
@@ -1147,16 +1147,12 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "资产 ID"
+              "options": "asset_id"
             },
             "properties": [
               {
-                "id": "custom.hideFrom",
-                "value": {
-                  "tooltip": false,
-                  "viz": true,
-                  "legend": false
-                }
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           },
@@ -1171,7 +1167,7 @@
                 "value": [
                   {
                     "title": "打开设备详情",
-                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                     "targetBlank": false
                   }
                 ]
@@ -1190,7 +1186,7 @@
       },
       "targets": [
         {
-          "expr": "topk by (window) (10, max by (tenant_id, asset_id, hostname, site_name, vendor, role, window) (nexora_hw_cpu_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
+          "expr": "topk(10, max by (tenant_id, asset_id, hostname, site_name, vendor, role) (nexora_hw_cpu_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -1234,15 +1230,13 @@
               "instance": 2,
               "ifName": 3,
               "ifDescr": 4,
-              "vendor": 3,
-              "role": 4,
+              "vendor": 2,
+              "role": 3,
               "interface_role": 7,
               "utilization_warn_pct": 8,
               "utilization_high_pct": 9,
               "utilization_critical_pct": 10,
-              "Value": 6,
-              "asset_id": 2,
-              "window": 5
+              "Value": 4
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1257,9 +1251,7 @@
               "utilization_warn_pct": "预警阈值 (%)",
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
-              "Value": "CPU 使用率 (%)",
-              "asset_id": "资产 ID",
-              "window": "CPU 窗口"
+              "Value": "CPU 使用率 (%)"
             }
           }
         }
@@ -1342,16 +1334,12 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "资产 ID"
+              "options": "asset_id"
             },
             "properties": [
               {
-                "id": "custom.hideFrom",
-                "value": {
-                  "tooltip": false,
-                  "viz": true,
-                  "legend": false
-                }
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           },
@@ -1366,7 +1354,7 @@
                 "value": [
                   {
                     "title": "打开设备详情",
-                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                     "targetBlank": false
                   }
                 ]
@@ -1431,16 +1419,15 @@
               "instance": 2,
               "ifName": 3,
               "ifDescr": 4,
-              "vendor": 3,
-              "role": 4,
+              "vendor": 2,
+              "role": 3,
               "interface_role": 7,
               "utilization_warn_pct": 8,
               "utilization_high_pct": 9,
               "utilization_critical_pct": 10,
-              "Value": 7,
-              "asset_id": 2,
-              "sensor_name": 5,
-              "group": 6
+              "Value": 6,
+              "sensor_name": 4,
+              "group": 5
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1456,7 +1443,6 @@
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
               "Value": "数值",
-              "asset_id": "资产 ID",
               "sensor_name": "部件名称",
               "group": "部件分组"
             }
@@ -1540,16 +1526,12 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "资产 ID"
+              "options": "asset_id"
             },
             "properties": [
               {
-                "id": "custom.hideFrom",
-                "value": {
-                  "tooltip": false,
-                  "viz": true,
-                  "legend": false
-                }
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           },
@@ -1564,7 +1546,7 @@
                 "value": [
                   {
                     "title": "打开设备详情",
-                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                     "targetBlank": false
                   }
                 ]
@@ -1629,16 +1611,15 @@
               "instance": 2,
               "ifName": 3,
               "ifDescr": 4,
-              "vendor": 3,
-              "role": 4,
+              "vendor": 2,
+              "role": 3,
               "interface_role": 7,
               "utilization_warn_pct": 8,
               "utilization_high_pct": 9,
               "utilization_critical_pct": 10,
-              "Value": 7,
-              "asset_id": 2,
-              "sensor_name": 5,
-              "group": 6
+              "Value": 6,
+              "sensor_name": 4,
+              "group": 5
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1654,7 +1635,6 @@
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
               "Value": "数值",
-              "asset_id": "资产 ID",
               "sensor_name": "部件名称",
               "group": "部件分组"
             }

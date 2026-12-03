@@ -158,18 +158,18 @@ def test_catalog_covers_the_complete_v2_dashboard_set(catalog):
     gauge_count = sum(panel.get("type") == "gauge" for panel in panels)
     piechart_count = sum(panel.get("type") == "piechart" for panel in panels)
     bargauge_count = sum(panel.get("type") == "bargauge" for panel in panels)
-    assert len(panels) == 273
-    assert row_count == 57
-    assert len(panels) - row_count == 216
-    assert stat_count == 84
+    assert len(panels) == 263
+    assert row_count == 56
+    assert len(panels) - row_count == 207
+    assert stat_count == 83
     assert gauge_count == 18
     assert piechart_count == 4
     assert bargauge_count == 5
     device_panels = _panels_by_id(catalog["nexora-network-device"])
     assert device_panels["32"]["type"] == "timeseries"
-    assert device_panels["33"]["type"] == "table"
-    for panel_id in ("32", "33"):
-        assert any("nexora_hw_fan_speed_percent" in target["expr"] for target in device_panels[panel_id]["targets"])
+    assert "11" not in device_panels
+    assert "902" not in device_panels
+    assert any("nexora_hw_fan_speed_percent" in target["expr"] for target in device_panels["32"]["targets"])
 
 
 def test_generated_catalog_uses_every_effective_source_field_config(
@@ -202,7 +202,7 @@ def test_all_stat_panels_render_null_and_nan_as_gray_no_data(catalog):
         for panel in iter_panels(dashboard.get("panels", []))
         if panel.get("type") == "stat"
     ]
-    assert len(stat_panels) == 84
+    assert len(stat_panels) == 83
 
     for panel in stat_panels:
         defaults = panel.get("fieldConfig", {}).get("defaults", {})
@@ -249,17 +249,13 @@ def test_if_mib_admin_status_only_maps_defined_values(catalog):
 def test_overview_hides_asset_id_and_keeps_device_name_drilldown(catalog):
     for panel_id in (15, 16, 25):
         panel = _panel(catalog, "nexora-network-overview", panel_id)
-        hidden_asset_id = _override(panel, "资产 ID")
-        assert _property(hidden_asset_id, "custom.hideFrom") == {
-            "tooltip": False,
-            "viz": True,
-            "legend": False,
-        }
+        hidden_asset_id = _override(panel, "asset_id")
+        assert _property(hidden_asset_id, "custom.hidden") is True
 
         device_name_link = _override(panel, "设备名称")
         links = _property(device_name_link, "links")
         assert len(links) == 1
-        assert "var-asset_id=${__data.fields[\"资产 ID\"]}" in links[0]["url"]
+        assert "var-asset_id=${__data.fields[\"asset_id\"]}" in links[0]["url"]
 
 
 def test_mapped_tables_use_text_colors_except_ap_state_and_have_no_duplicate_matchers(catalog):

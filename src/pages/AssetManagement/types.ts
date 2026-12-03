@@ -115,6 +115,7 @@ export interface Asset {
   snmp_port: string;
   /** Master switch for all SNMP collection initiated for this device. */
   snmp_collection_enabled?: boolean;
+  snmp_optical_power_mode?: 'auto' | 'on' | 'off';
   snmp_credential_id?: string;
   /** Vault credential name accepted by asset import; IDs remain supported via snmp_credential_id. */
   snmp_credential_name?: string;

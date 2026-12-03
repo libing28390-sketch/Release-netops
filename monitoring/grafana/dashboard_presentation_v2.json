@@ -988,7 +988,7 @@
           }
         },
         "3": {
-          "title": "所选 CPU 采样窗口最高部件使用率",
+          "title": "最高 CPU 部件使用率",
           "type": "gauge",
           "fieldConfig": {
             "defaults": {
@@ -1223,55 +1223,6 @@
             "overrides": []
           }
         },
-        "26": {
-          "title": "超出10条的 CPU 部件数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F59E0B",
-                    "value": 1
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
         "9": {
           "title": "各内存池使用率走势",
           "type": "timeseries",
@@ -1301,29 +1252,6 @@
           "fieldConfig": {
             "defaults": {
               "unit": "celsius",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 24,
-                "gradientMode": "opacity",
-                "showPoints": "never",
-                "spanNulls": true
-              }
-            },
-            "overrides": []
-          }
-        },
-        "11": {
-          "title": "风扇转速走势",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "rpm",
               "noValue": "暂无采集数据",
               "color": {
                 "mode": "palette-classic"
@@ -1392,7 +1320,7 @@
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
-              "unit": "dBm",
+              "unit": "suffix: dBm",
               "noValue": "暂无采集数据",
               "color": {
                 "mode": "palette-classic"
@@ -1401,408 +1329,13 @@
                 "drawStyle": "line",
                 "lineInterpolation": "smooth",
                 "lineWidth": 2,
-                "fillOpacity": 24,
-                "gradientMode": "opacity",
+                "fillOpacity": 0,
+                "gradientMode": "none",
                 "showPoints": "never",
                 "spanNulls": true
               }
             },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": ".*(接收|Rx|RX).*"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#22D3EE"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": ".*(发送|Tx|TX).*"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#3B82F6"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "902": {
-          "title": "硬件部件当前读数",
-          "type": "row"
-        },
-        "13": {
-          "title": "CPU 部件当前读数",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "CPU 使用率"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "gauge",
-                      "mode": "gradient"
-                    }
-                  },
-                  {
-                    "id": "thresholds",
-                    "value": {
-                      "mode": "absolute",
-                      "steps": [
-                        {
-                          "color": "#22C55E",
-                          "value": null
-                        },
-                        {
-                          "color": "#F59E0B",
-                          "value": 70
-                        },
-                        {
-                          "color": "#F43F5E",
-                          "value": 85
-                        }
-                      ]
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "14": {
-          "title": "内存池当前读数",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "已用容量"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "bytes"
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "总容量"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "bytes"
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "使用率 (%)"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  },
-                  {
-                    "id": "min",
-                    "value": 0
-                  },
-                  {
-                    "id": "max",
-                    "value": 100
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "gauge",
-                      "mode": "gradient"
-                    }
-                  },
-                  {
-                    "id": "thresholds",
-                    "value": {
-                      "mode": "absolute",
-                      "steps": [
-                        {
-                          "color": "#22C55E",
-                          "value": null
-                        },
-                        {
-                          "color": "#F59E0B",
-                          "value": 75
-                        },
-                        {
-                          "color": "#F43F5E",
-                          "value": 90
-                        }
-                      ]
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "15": {
-          "title": "温度传感器明细",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "温度"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "celsius"
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "16": {
-          "title": "风扇转速当前读数",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "转速"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "rpm"
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "33": {
-          "title": "风扇转速百分比当前读数",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "转速百分比"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "17": {
-          "title": "风扇、电源与部件状态、原始值及存在性",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "规范状态"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "0": {
-                            "text": "正常",
-                            "color": "#22C55E"
-                          },
-                          "1": {
-                            "text": "警告",
-                            "color": "#F59E0B"
-                          },
-                          "2": {
-                            "text": "严重",
-                            "color": "#F43F5E"
-                          },
-                          "3": {
-                            "text": "未知",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "color-text"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "明确存在性"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "0": {
-                            "text": "未安装",
-                            "color": "#F43F5E"
-                          },
-                          "1": {
-                            "text": "已安装",
-                            "color": "#22C55E"
-                          },
-                          "-1": {
-                            "text": "无法判断",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "color-text"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "18": {
-          "title": "电源功率当前读数",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "功率"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "watt"
-                  }
-                ]
-              }
-            ]
+            "overrides": []
           }
         },
         "904": {
@@ -1998,7 +1531,7 @@
                 "properties": [
                   {
                     "id": "unit",
-                    "value": "dBm"
+                    "value": "suffix: dBm"
                   }
                 ]
               }
@@ -2548,7 +2081,7 @@
           }
         },
         "15": {
-          "title": "设备 CPU 使用率 Top10（按 window）",
+          "title": "设备 CPU 使用率 Top10",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -2612,16 +2145,12 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "资产 ID"
+                  "options": "asset_id"
                 },
                 "properties": [
                   {
-                    "id": "custom.hideFrom",
-                    "value": {
-                      "tooltip": false,
-                      "viz": true,
-                      "legend": false
-                    }
+                    "id": "custom.hidden",
+                    "value": true
                   }
                 ]
               },
@@ -2636,7 +2165,7 @@
                     "value": [
                       {
                         "title": "打开设备详情",
-                        "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                        "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                         "targetBlank": false
                       }
                     ]
@@ -2711,16 +2240,12 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "资产 ID"
+                  "options": "asset_id"
                 },
                 "properties": [
                   {
-                    "id": "custom.hideFrom",
-                    "value": {
-                      "tooltip": false,
-                      "viz": true,
-                      "legend": false
-                    }
+                    "id": "custom.hidden",
+                    "value": true
                   }
                 ]
               },
@@ -2735,7 +2260,7 @@
                     "value": [
                       {
                         "title": "打开设备详情",
-                        "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                        "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                         "targetBlank": false
                       }
                     ]
@@ -2810,16 +2335,12 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "资产 ID"
+                  "options": "asset_id"
                 },
                 "properties": [
                   {
-                    "id": "custom.hideFrom",
-                    "value": {
-                      "tooltip": false,
-                      "viz": true,
-                      "legend": false
-                    }
+                    "id": "custom.hidden",
+                    "value": true
                   }
                 ]
               },
@@ -2834,7 +2355,7 @@
                     "value": [
                       {
                         "title": "打开设备详情",
-                        "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                        "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                         "targetBlank": false
                       }
                     ]

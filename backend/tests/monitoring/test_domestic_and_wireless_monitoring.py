@@ -695,12 +695,11 @@ def test_dashboard_device_variables_use_current_up_targets():
             assert "label_values(" not in asset_query
             assert "== 1" not in asset_query  # Keep configured assets selectable when SNMP is down.
             assert {"site", "vendor", "role"} <= variables.keys()
-            assert {
-                "cpu_window", "hardware_group", "sensor_name", "component_class",
-            } <= variables.keys()
+            assert "cpu_window" not in variables
+            assert {"hardware_group", "sensor_name", "component_class"} <= variables.keys()
             assert all(
                 'asset_id="$asset_id"' in variables[name]["query"]["query"]
-                for name in ("cpu_window", "hardware_group", "sensor_name", "component_class")
+                for name in ("hardware_group", "sensor_name", "component_class")
             )
             continue
         for variable_name, (label, regex) in network_variable_specs.items():

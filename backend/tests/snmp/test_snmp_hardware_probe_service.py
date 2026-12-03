@@ -688,6 +688,45 @@ def test_vrp_cpu_fallback_uses_board_description_and_memory_size(monkeypatch):
     assert (row["status"], row["reason_code"]) == ("success", "librenms_vrp_cpu")
 
 
+def test_vrp_cpu_supplement_retains_missing_boards_with_entity_name_without_duplicates(monkeypatch):
+    _accept_fixture_rule(monkeypatch)
+    monkeypatch.setattr(probe, "get_db_connection", lambda: None)
+    oids = {
+        "hwEntityCpuUsage": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.5",
+        "hwEntityMemSize": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.9",
+        "hwEntityBomEnDesc": "1.3.6.1.4.1.2011.5.25.31.1.1.2.1.2",
+        "hwEntityMemUsage": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7",
+        "hwEntityMemSizeMega": "1.3.6.1.4.1.2011.5.25.31.1.1.1.1.19",
+        "entPhysicalName": probe._ENTITY_NAME_OID,
+    }
+    monkeypatch.setattr(probe, "_resolve_pinned_librenms_mib_symbol",
+                        lambda _conn, _path, symbol, **_kwargs: oids[symbol])
+    walk = _walk_from({
+        oids["hwEntityCpuUsage"]: [("16842753", "12"), ("16908289", "28"), ("16973825", "10")],
+        oids["hwEntityMemSize"]: [("16842753", "4096"), ("16908289", "8192"), ("16973825", "8192")],
+        oids["hwEntityBomEnDesc"]: [
+            ("16842753", "Finished Board,LPU1"),
+            ("16908289", "Finished Board,MPU4"),
+            ("16973825", "Finished Board,MPU5"),
+        ],
+        oids["entPhysicalName"]: [
+            ("16842753", "LPU Board 1"),
+            ("16908289", "MPU Board 4"),
+            ("16973825", "MPU Board 5"),
+        ],
+    })
+    result = asyncio.run(probe.probe_librenms_os_hardware(
+        "192.0.2.80", "test-only-community", 161, rule={"os_key": "vrp"},
+        identity={"vendor": "Huawei"}, walk_func=walk,
+        vrp_cpu_fallback=True, existing_processor_suffixes={"16842753"},
+    ))
+    cpus = [sensor for sensor in result["sensors"] if sensor["component_class"] == "processor"]
+    assert [(c["index"], c["value"], c["sensor_name"]) for c in cpus] == [
+        ([16908289], 28.0, "MPU Board 4 Processor"),
+        ([16973825], 10.0, "MPU Board 5 Processor"),
+    ]
+
+
 def test_librenms_vrp_partial_memory_walk_keeps_observations_but_blocks_complete_coverage(monkeypatch):
     _accept_fixture_rule(monkeypatch)
     monkeypatch.setattr(probe, "get_db_connection", lambda: None)

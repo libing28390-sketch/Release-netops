@@ -527,8 +527,6 @@ def clean_organize_transformation(
         "utilization_critical_pct": "严重阈值 (%)",
         "Value": value_col_name,
     }
-    if keep_asset_id:
-        renames["asset_id"] = "资产 ID"
     if extra_renames:
         renames.update(extra_renames)
     index_by_name = {
@@ -545,8 +543,6 @@ def clean_organize_transformation(
         "utilization_critical_pct": 10,
         "Value": 11,
     }
-    if keep_asset_id:
-        index_by_name["asset_id"] = 2
     if extra_indices:
         index_by_name.update(extra_indices)
     excludes = {
@@ -674,11 +670,8 @@ def table_panel(
         })
     if device_detail_link:
         overrides.append({
-            "matcher": {"id": "byName", "options": "资产 ID"},
-            "properties": [{
-                "id": "custom.hideFrom",
-                "value": {"tooltip": False, "viz": True, "legend": False},
-            }],
+            "matcher": {"id": "byName", "options": "asset_id"},
+            "properties": [{"id": "custom.hidden", "value": True}],
         })
         overrides.append({
             "matcher": {"id": "byName", "options": "设备名称"},
@@ -686,7 +679,7 @@ def table_panel(
                 "id": "links",
                 "value": [{
                     "title": "打开设备详情",
-                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"资产 ID\"]}&from=${__from}&to=${__to}",
+                    "url": "/d/nexora-network-device/device-detail?var-asset_id=${__data.fields[\"asset_id\"]}&from=${__from}&to=${__to}",
                     "targetBlank": False,
                 }],
             }],
@@ -1048,7 +1041,7 @@ def build_overview_dashboard():
     memory_metric = f'nexora_hw_memory_usage_percent{{{hardware_sel}}}'
     temperature_metric = f'nexora_hw_temperature_celsius{{{hardware_sel}}}'
     cpu_expr = (
-        "max by (tenant_id, asset_id, hostname, site_name, vendor, role, window) "
+        "max by (tenant_id, asset_id, hostname, site_name, vendor, role) "
         f"({cpu_metric})"
     )
     mem_expr = hardware_metric("nexora_hw_memory_usage_percent")
@@ -1086,23 +1079,20 @@ def build_overview_dashboard():
     }
     cpu_overview_transform = clean_organize_transformation(
         "CPU 使用率 (%)",
-        extra_renames={"window": "CPU 窗口"},
         extra_indices={
-            "site_name": 0, "hostname": 1, "asset_id": 2,
-            "vendor": 3, "role": 4, "window": 5, "Value": 6,
+            "site_name": 0, "hostname": 1, "vendor": 2, "role": 3, "Value": 4,
         },
         keep_asset_id=True,
         extra_excludes=hardware_asset_excludes,
     )
     hardware_sensor_transform = clean_organize_transformation(
         extra_renames={
-            "asset_id": "资产 ID", "sensor_name": "部件名称",
+            "sensor_name": "部件名称",
             "group": "部件分组",
         },
         extra_indices={
-            "site_name": 0, "hostname": 1, "asset_id": 2,
-            "vendor": 3, "role": 4, "sensor_name": 5,
-            "group": 6, "Value": 7,
+            "site_name": 0, "hostname": 1, "vendor": 2, "role": 3,
+            "sensor_name": 4, "group": 5, "Value": 6,
         },
         keep_asset_id=True,
         extra_excludes={**hardware_asset_excludes, "window": True, "index": True},
@@ -1145,12 +1135,12 @@ def build_overview_dashboard():
             description="温度阈值因设备而异，请查看设备详情。",
         ),
         table_panel(
-            15, "设备 CPU 使用率 Top10（按 window）", f"topk by (window) (10, {cpu_expr})", 0, 14, 8, 8,
+            15, "设备 CPU 使用率 Top10", f"topk(10, {cpu_expr})", 0, 14, 8, 8,
             unit="percent",
             transformations=cpu_overview_transform,
             value_col_name="CPU 使用率 (%)",
             device_detail_link=True,
-            description="按采样窗口分别排名，不混合不同窗口。",
+            description="每台设备取当前可用的最高 CPU 读数。",
         ),
         table_panel(
             16, "内存池使用率 Top10", f"topk(10, {mem_expr})", 8, 14, 8, 8,
@@ -1222,7 +1212,7 @@ def build_overview_dashboard():
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
         "title": "01 网络总览（Network Overview）",
-        "description": "硬件概览使用 LibreNMS 规则采集后规范化的 nexora_hw_* 指标展示在线设备 CPU、内存池和温度传感器覆盖及热点排行。CPU Top10 按实际 window 分组，设备取窗口内最高处理器读数；内存池和温度按各自部件排序，不跨部件求平均。排行表点击设备名称可打开单设备详情。接口异常列表仅列出过去24小时状态有变化且当前仍为 Down 的管理启用接口；长期稳定 Down 的接口可在设备或接口详情查看。",
+        "description": "硬件概览使用 LibreNMS 规则采集后规范化的 nexora_hw_* 指标展示在线设备 CPU、内存池和温度传感器覆盖及热点排行。CPU 排行取各设备当前可用的最高读数。内存池和温度按各自部件排序。排行表点击设备名称可打开单设备详情。接口异常列表仅列出过去24小时状态有变化且当前仍为 Down 的管理启用接口；长期稳定 Down 的接口可在设备或接口详情查看。",
         "uid": "nexora-network-overview",
         "version": DASHBOARD_VERSION
     }
@@ -1258,22 +1248,42 @@ def build_device_dashboard():
             f"(nexora_hw_sensor_info{{{info_filters}{extra_filters}}})"
         )
 
-    def hardware_metric(metric, extra_info_filters="", raw_extra_filters=""):
+    def hardware_metric(metric, extra_info_filters=""):
         return (
-            f"({metric}{{asset_id=\"$asset_id\",asset_id!=\"\"{raw_extra_filters}}} "
+            f"({metric}{{asset_id=\"$asset_id\",asset_id!=\"\"}} "
             " * on(tenant_id, asset_id, sensor_key) "
             "group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) "
             f"({sensor_info(extra_info_filters)}))"
         )
 
-    cpu = hardware_metric(
-        "nexora_hw_cpu_usage_percent", raw_extra_filters=',window="$cpu_window"'
+    def hardware_summary_metric(metric, extra_info_filters="", *, with_label=True):
+        if with_label:
+            info = (
+                "max by (tenant_id, asset_id, sensor_key, sensor_name, group) "
+                f"(nexora_hw_sensor_info{{{info_filters}{extra_info_filters}}})"
+            )
+            return (
+                f"({metric}{{asset_id=\"$asset_id\",asset_id!=\"\"}} "
+                " * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) "
+                f"({info}))"
+            )
+        info = (
+            "max by (tenant_id, asset_id, sensor_key) "
+            f"(nexora_hw_sensor_info{{{info_filters}{extra_info_filters}}})"
+        )
+        return (
+            f"({metric}{{asset_id=\"$asset_id\",asset_id!=\"\"}} "
+            f" * on(tenant_id, asset_id, sensor_key) ({info}))"
+        )
+
+    cpu = (
+        "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) "
+        f"({hardware_metric('nexora_hw_cpu_usage_percent')})"
     )
     memory = hardware_metric("nexora_hw_memory_usage_percent")
     memory_used = hardware_metric("nexora_hw_memory_used_bytes")
     memory_total = hardware_metric("nexora_hw_memory_total_bytes")
     temperature = hardware_metric("nexora_hw_temperature_celsius")
-    fan_speed = hardware_metric("nexora_hw_fan_speed_rpm")
     fan_speed_percent = hardware_metric("nexora_hw_fan_speed_percent")
     component_state = hardware_metric("nexora_hw_component_state")
     component_present = hardware_metric("nexora_hw_component_present")
@@ -1285,32 +1295,30 @@ def build_device_dashboard():
     non_optical_temp = hardware_metric(
         "nexora_hw_temperature_celsius", non_optical_filter
     )
-    optical_temp = hardware_metric("nexora_hw_temperature_celsius", optical_filter)
+    non_optical_temp_summary = hardware_summary_metric(
+        "nexora_hw_temperature_celsius", non_optical_filter
+    )
+    optical_temp_summary = hardware_summary_metric(
+        "nexora_hw_temperature_celsius", optical_filter
+    )
     temperature_peak = (
-        f"topk(1, {non_optical_temp}) or on() "
-        f"(topk(1, {optical_temp}) unless on() count({non_optical_temp}))"
+        f"topk(1, {non_optical_temp_summary}) or on() topk(1, {optical_temp_summary})"
     )
-    cpu_top = f"topk(1, {cpu})"
-    memory_top = f"topk(1, {memory})"
-    cpu_sensor_count = (
-        f"count(max by (tenant_id, asset_id, sensor_key, window) ({cpu}))"
-    )
-    cpu_overflow_count = f"clamp_min(({cpu_sensor_count}) - 10, 0)"
-    abnormal_count = (
-        f"count(({component_state} == 1) or ({component_state} == 2)) "
-        f"or on() ((count({component_state}) > 0) * 0)"
-    )
-    unknown_count = (
-        f"count({component_state} == 3) "
-        f"or on() ((count({component_state}) > 0) * 0)"
-    )
+    cpu_summary = hardware_summary_metric("nexora_hw_cpu_usage_percent")
+    memory_summary = hardware_summary_metric("nexora_hw_memory_usage_percent")
+    state_scalar = hardware_summary_metric("nexora_hw_component_state", with_label=False)
+    cpu_top = f"topk(1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) ({cpu_summary}))"
+    memory_top = f"topk(1, {memory_summary})"
+    abnormal_count = f"sum(({state_scalar} == bool 1) + ({state_scalar} == bool 2))"
+    unknown_count = f"sum({state_scalar} == bool 3)"
 
-    def details_transform(value_name=None, *, keep_asset_id=False):
+    def details_transform(value_name=None):
         excludes = {
             "Time": True,
             "__name__": True,
             "tenant_id": True,
-            "asset_id": not keep_asset_id,
+            "asset_id": True,
+            "window": True,
             "sensor_key": True,
             "source_id": True,
             "source_type": True,
@@ -1330,15 +1338,13 @@ def build_device_dashboard():
             "group": "分组",
             "component_class": "部件类别",
             "unit": "单位",
-            "window": "CPU窗口",
         }
         order = {
             "sensor_name": 0,
             "group": 1,
             "component_class": 2,
             "unit": 3,
-            "window": 4,
-            "Value": 5,
+            "Value": 4,
         }
         if value_name:
             rename["Value"] = value_name
@@ -1394,13 +1400,14 @@ def build_device_dashboard():
                     "job": True,
                     "site_id": True,
                     "tenant_id": True,
+                    "asset_id": True,
                 },
                 "indexByName": {
-                    "hostname": 0, "asset_id": 1, "instance": 2, "site_name": 3,
-                    "vendor": 4, "platform": 5, "role": 6, "Value": 7,
+                    "hostname": 0, "instance": 1, "site_name": 2,
+                    "vendor": 3, "platform": 4, "role": 5, "Value": 6,
                 },
                 "renameByName": {
-                    "hostname": "设备名称", "asset_id": "资产 ID", "instance": "采集目标",
+                    "hostname": "设备名称", "instance": "采集目标",
                     "site_name": "站点", "vendor": "厂商", "platform": "系统平台",
                     "role": "角色", "Value": "SNMP 连通",
                 },
@@ -1419,7 +1426,7 @@ def build_device_dashboard():
     )
     cpu_gauge = gauge_panel(
         3,
-        "所选 CPU 采样窗口最高部件使用率",
+        "最高 CPU 部件使用率",
         cpu_top,
         4,
         3,
@@ -1432,7 +1439,7 @@ def build_device_dashboard():
         ],
         description=None,
     )
-    cpu_gauge["targets"][0]["legendFormat"] = "{{sensor_name}} · {{group}} · {{window}}"
+    cpu_gauge["targets"][0]["legendFormat"] = "{{sensor_name}} · {{group}}"
     memory_gauge = gauge_panel(
         4,
         "最高内存池使用率",
@@ -1505,15 +1512,14 @@ def build_device_dashboard():
                         "ent_physical_index": True, "measured_entity_type": True,
                         "measurement_type": True,
                         "hostname": True, "site_name": True, "vendor": True,
-                        "platform": True, "role": True, "window": True,
+                        "platform": True, "role": True, "window": True, "asset_id": True,
                     },
                     "indexByName": {
-                        "asset_id": 0, "sensor_name": 1, "group": 2,
-                        "component_class": 3, "Value #A": 4,
-                        "Value #B": 5, "Value #C": 6,
+                        "sensor_name": 0, "group": 1, "component_class": 2,
+                        "Value #A": 3, "Value #B": 4, "Value #C": 5,
                     },
                     "renameByName": {
-                        "asset_id": "资产 ID", "sensor_name": "内存池",
+                        "sensor_name": "内存池",
                         "group": "分组",
                         "component_class": "部件类别",
                         "Value #A": "已用容量", "Value #B": "总容量",
@@ -1595,16 +1601,15 @@ def build_device_dashboard():
                         "ent_physical_index": True, "measured_entity_type": True,
                         "measurement_type": True,
                         "hostname": True, "site_name": True, "vendor": True,
-                        "platform": True, "role": True, "window": True,
+                        "platform": True, "role": True, "window": True, "asset_id": True,
                     },
                     "indexByName": {
-                        "asset_id": 0, "sensor_name": 1, "group": 2,
-                        "component_class": 3, "raw_state": 4,
-                        "state_description": 5, "Value #A": 6,
-                        "Value #B": 7,
+                        "sensor_name": 0, "group": 1, "component_class": 2,
+                        "raw_state": 3, "state_description": 4, "Value #A": 5,
+                        "Value #B": 6,
                     },
                     "renameByName": {
-                        "asset_id": "资产 ID", "sensor_name": "部件名称",
+                        "sensor_name": "部件名称",
                         "group": "分组",
                         "component_class": "部件类别",
                         "raw_state": "原始状态", "state_description": "状态说明",
@@ -1649,21 +1654,12 @@ def build_device_dashboard():
         ),
         timeseries_panel(
             8, "CPU 各部件使用率走势（最多10条）", [{
-                "expr": f"topk(10, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, window) ({cpu}))",
-                "legendFormat": "{{sensor_name}} · {{group}} · {{window}}",
+                "expr": f"topk(10, {cpu})",
+                "legendFormat": "{{sensor_name}} · {{group}}",
                 "refId": "A",
             }],
-            0, 6, 9, 8, unit="percent",
+            0, 6, 12, 8, unit="percent",
             legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
-            description=None,
-        ),
-        stat_panel(
-            26, "超出10条的 CPU 部件数", cpu_overflow_count,
-            9, 6, 3, 8,
-            unit="short", thresholds=[
-                {"color": NEUTRAL_COLOR, "value": None},
-                {"color": WARNING_COLOR, "value": 1},
-            ], graph_mode="none",
             description=None,
         ),
         timeseries_panel(
@@ -1678,21 +1674,11 @@ def build_device_dashboard():
         ),
         timeseries_panel(
             10, "板卡与环境温度走势", [{
-                "expr": f"max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ({temperature})",
+                "expr": f"max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ({non_optical_temp})",
                 "legendFormat": "{{sensor_name}} · {{group}}",
                 "refId": "A",
             }],
-            0, 14, 8, 8, unit="celsius",
-            legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
-            description=None,
-        ),
-        timeseries_panel(
-            11, "风扇转速走势", [{
-                "expr": f"max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ({fan_speed})",
-                "legendFormat": "{{sensor_name}} · {{group}}",
-                "refId": "A",
-            }],
-            8, 14, 8, 8, unit="rpm",
+            0, 14, 12, 8, unit="celsius",
             legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
             description=None,
         ),
@@ -1702,7 +1688,7 @@ def build_device_dashboard():
                 "legendFormat": "{{sensor_name}} · {{group}}",
                 "refId": "A",
             }],
-            16, 14, 8, 8, unit="percent",
+            12, 14, 12, 8, unit="percent",
             legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
             description=None,
         ),
@@ -1722,41 +1708,14 @@ def build_device_dashboard():
                 "legendFormat": "{{sensor_name}} · {{group}}",
                 "refId": "A",
             }],
-            12, 22, 12, 8, unit="dBm",
+            12, 22, 12, 8, unit="suffix: dBm",
             legend_display_mode="list", legend_placement="bottom", legend_calcs=[],
             description=None,
-        ),
-        current_table(
-            13, "CPU 部件当前读数", cpu, 0, 30,
-            unit="percent", value_name="CPU 使用率",
-            description=None,
-        ),
-        memory_detail_table,
-        current_table(
-            15, "温度传感器明细", temperature, 0, 38,
-            8, unit="celsius", value_name="温度",
-            description=None,
-        ),
-        current_table(
-            16, "风扇转速当前读数", fan_speed, 8, 38, 8,
-            unit="rpm", value_name="转速",
-            description=None,
-        ),
-        current_table(
-            33, "风扇转速百分比当前读数", fan_speed_percent, 16, 38, 8,
-            unit="percent", value_name="转速百分比",
-            description=None,
-        ),
-        component_state_table,
-        current_table(
-            18, "电源功率当前读数", power, 16, 46, 8,
-            unit="watt", value_name="功率",
-            description="功率读数不代表电源状态。",
         ),
         table_panel(
             23, "设备端口实时状态清单",
             f"ifOperStatus{{{dev_sel}}} {dev_if_join}",
-            0, 54, 12, 8,
+            0, 30, 12, 8,
             transformations=clean_organize_transformation(
                 "运行状态", interface_description_label="ifAlias"
             ),
@@ -1780,7 +1739,7 @@ def build_device_dashboard():
                     "refId": "B",
                 },
             ],
-            12, 54, 12, 8, unit="bps",
+            12, 30, 12, 8, unit="bps",
             color_overrides=[
                 timeseries_color_override("byRegexp", ".*入流量$", INBOUND_COLOR),
                 timeseries_color_override("byRegexp", ".*出流量$", OUTBOUND_COLOR),
@@ -1788,8 +1747,8 @@ def build_device_dashboard():
             description=None,
         ),
         current_table(
-            28, "光模块功率当前读数（dBm）", optical_power, 0, 62, 12,
-            unit="dBm", value_name="光功率",
+            28, "光模块功率当前读数（dBm）", optical_power, 0, 38, 12,
+            unit="suffix: dBm", value_name="光功率",
             description=None,
         ),
     ]
@@ -1803,8 +1762,7 @@ def build_device_dashboard():
         [
             ("设备身份与健康摘要", 0),
             ("硬件部件趋势", 7),
-            ("硬件部件当前读数", 31),
-            ("接口诊断", 55),
+            ("接口诊断", 31),
         ],
     )
     for panel in panels:
@@ -1828,13 +1786,6 @@ def build_device_dashboard():
             regex='/.*asset_id="(?<value>[^"]+)".*device_label="(?<text>[^"]+)".*/',
         ),
         make_query_variable(
-            "cpu_window",
-            "CPU 采样窗口",
-            'label_values(nexora_hw_cpu_usage_percent{asset_id="$asset_id",asset_id!=""}, window)',
-            multi=False,
-            include_all=False,
-        ),
-        make_query_variable(
             "hardware_group",
             "部件分组",
             'label_values(nexora_hw_sensor_info{asset_id="$asset_id",asset_id!=""}, group)',
@@ -1844,14 +1795,14 @@ def build_device_dashboard():
         make_query_variable(
             "sensor_name",
             "部件",
-            'label_values(nexora_hw_sensor_info{asset_id="$asset_id",asset_id!="",group=~"$hardware_group"}, sensor_name)',
+            'label_values(nexora_hw_sensor_info{asset_id="$asset_id",asset_id!=""}, sensor_name)',
             multi=True,
             include_all=True,
         ),
         make_query_variable(
             "component_class",
             "部件类别",
-            'label_values(nexora_hw_sensor_info{asset_id="$asset_id",asset_id!="",group=~"$hardware_group",sensor_name=~"$sensor_name"}, component_class)',
+            'label_values(nexora_hw_sensor_info{asset_id="$asset_id",asset_id!=""}, component_class)',
             multi=False,
             include_all=True,
         ),
@@ -1865,7 +1816,7 @@ def build_device_dashboard():
         "id": None,
         "links": [],
         "panels": panels,
-        "refresh": "30s",
+        "refresh": "1m",
         "schemaVersion": 39,
         "tags": ["nexora", "network", "device"],
         "templating": {
@@ -4518,7 +4469,7 @@ def validate_dashboard(source_name, dashboard):
 
 NOC_COLLAPSED_ROW_TITLES = {
     "nexora-network-overview": {"近期链路状态变动"},
-    "nexora-network-device": {"硬件部件当前读数", "接口诊断"},
+    "nexora-network-device": {"接口诊断"},
     "nexora-network-interface": {"链路质量", "状态与抖动"},
     "nexora-interface-detail": {"接口状态", "CMDB 利用率阈值判断", "光模块功率（SNMP DOM）"},
     "nexora-network-wireless": {"Radio 热点", "SSID / BSS 客户端明细", "无线专网流量"},
