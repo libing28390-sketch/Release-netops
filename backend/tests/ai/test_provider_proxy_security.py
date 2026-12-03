@@ -6,6 +6,8 @@ import importlib.util
 import sys
 from pathlib import Path
 import uuid
+import sqlite3
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -101,10 +103,10 @@ def test_disallowed_proxy_is_blocked_before_provider_or_http_client_creation(mon
     assert client.calls == []
 
 
-def test_existing_cloud_provider_is_blocked_when_deployment_allowlist_excludes_host(monkeypatch):
+def test_existing_cloud_provider_is_blocked_when_deployment_allowlist_is_empty(monkeypatch):
     import ai.gateway.llm_gateway as gateway_module
 
-    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "other.allowed.test")
+    monkeypatch.setattr(settings, "AI_PROVIDER_ENDPOINT_ALLOWLIST", "")
     row = (
         "provider-test", "Legacy provider", "openai_compatible",
         "https://api.allowed.test/v1", None, 30, 0, None, 1,
@@ -466,3 +468,68 @@ def test_proxy_ciphertext_reencrypt_script_supports_dry_run_and_rotation(isolate
         ).fetchone()[0]
     assert new_cipher.startswith("aip:v1:k2:")
     assert decrypt_provider_proxy_url(new_cipher, provider_id=provider_id) == raw_url
+
+
+def test_proxy_reencrypt_script_uses_sqlite_column_inspection(monkeypatch):
+    import database.core as database_core
+
+    provider_id = "provider-sqlite-proxy-rotation"
+    raw_url = "http://sqlite-user:sqlite-secret@proxy.sqlite.test:8080"
+    monkeypatch.setattr(settings, "CREDENTIAL_ENCRYPTION_KEY", "", raising=False)
+    monkeypatch.setattr(
+        settings,
+        "AI_PROVIDER_KEY_ENCRYPTION_KEYS",
+        "k1:old-provider-master-key-0123456789",
+        raising=False,
+    )
+    monkeypatch.setattr(settings, "AI_PROVIDER_KEY_ID", "k1", raising=False)
+    safe_url, old_cipher = store_provider_proxy_url(raw_url, provider_id)
+    assert safe_url == "http://proxy.sqlite.test:8080"
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(
+            "CREATE TABLE ai_provider (id TEXT PRIMARY KEY, api_key_encrypted TEXT, proxy_url_encrypted TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE ai_provider_key_rotation (id TEXT PRIMARY KEY, provider_id TEXT, api_key_encrypted TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO ai_provider (id, api_key_encrypted, proxy_url_encrypted) VALUES (?, NULL, ?)",
+            (provider_id, old_cipher),
+        )
+        connection.commit()
+
+        @contextmanager
+        def sqlite_connection():
+            yield connection
+
+        monkeypatch.setattr(database_core, "_USE_PG", False)
+        monkeypatch.setattr(database_core, "get_db_connection", sqlite_connection)
+        monkeypatch.setattr(
+            settings,
+            "AI_PROVIDER_KEY_ENCRYPTION_KEYS",
+            "k1:old-provider-master-key-0123456789,k2:new-provider-master-key-0123456789",
+            raising=False,
+        )
+        monkeypatch.setattr(settings, "AI_PROVIDER_KEY_ID", "k2", raising=False)
+        path = Path(__file__).resolve().parents[3] / "scripts" / "ai_provider_key_reencrypt.py"
+        spec = importlib.util.spec_from_file_location("nexora_provider_proxy_reencrypt_sqlite", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+
+        dry_run_report = module.run(dry_run=True)
+        stats = dry_run_report["proxy_urls"]["ai_provider"]
+        assert stats["upgraded"] == 1
+        assert stats["failed"] == 0
+        report = module.run(dry_run=False)
+        assert report["status"] == "PASS"
+        new_cipher = connection.execute(
+            "SELECT proxy_url_encrypted FROM ai_provider WHERE id = ?",
+            (provider_id,),
+        ).fetchone()[0]
+        assert new_cipher.startswith("aip:v1:k2:")
+        assert decrypt_provider_proxy_url(new_cipher, provider_id=provider_id) == raw_url
+    finally:
+        connection.close()
