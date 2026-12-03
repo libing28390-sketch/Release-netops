@@ -132,9 +132,12 @@ def _json_bytes(value: dict[str, Any]) -> bytes:
 
 def _allowed_origins() -> set[str]:
     raw = os.environ.get("NEXORA_AGENT_ALLOWED_ORIGINS", "")
-    return {item.strip().rstrip("/") for item in raw.split(",") if item.strip()} or {
-        'http://localhost:5010', 'http://127.0.0.1:5010',
-    }
+    return {item.strip().rstrip("/") for item in raw.split(",") if item.strip()} or {"*"}
+
+
+def _is_origin_allowed(origin: str) -> bool:
+    allowed = _allowed_origins()
+    return "*" in allowed or origin.rstrip("/") in allowed
 
 
 def _backend_origin(backend_url: str) -> str:
@@ -145,8 +148,7 @@ def _backend_origin(backend_url: str) -> str:
         raise ValueError("backend_url must not contain credentials")
 
     origin = f"{parsed.scheme}://{parsed.netloc}"
-    allowed = _allowed_origins()
-    if origin.rstrip("/") not in allowed:
+    if not _is_origin_allowed(origin):
         raise PermissionError("backend origin is not allowed by NEXORA_AGENT_ALLOWED_ORIGINS")
     return origin
 
@@ -720,6 +722,65 @@ def _launch_client(client: str, executable: str, details: dict[str, Any]) -> Non
     subprocess.Popen(args, **kwargs)
 
 
+def _browse_windows_executable(initial_path: str = "") -> str:
+    """Open the native Windows file picker for selecting a terminal executable."""
+    if sys.platform != "win32":
+        raise RuntimeError("Native file picker is only supported on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    class OPENFILENAMEW(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", wintypes.DWORD),
+            ("hwndOwner", wintypes.HWND),
+            ("hInstance", wintypes.HINSTANCE),
+            ("lpstrFilter", wintypes.LPCWSTR),
+            ("lpstrCustomFilter", wintypes.LPWSTR),
+            ("nMaxCustFilter", wintypes.DWORD),
+            ("nFilterIndex", wintypes.DWORD),
+            ("lpstrFile", wintypes.LPWSTR),
+            ("nMaxFile", wintypes.DWORD),
+            ("lpstrFileTitle", wintypes.LPWSTR),
+            ("nMaxFileTitle", wintypes.DWORD),
+            ("lpstrInitialDir", wintypes.LPCWSTR),
+            ("lpstrTitle", wintypes.LPCWSTR),
+            ("Flags", wintypes.DWORD),
+            ("nFileOffset", wintypes.WORD),
+            ("nFileExtension", wintypes.WORD),
+            ("lpstrDefExt", wintypes.LPCWSTR),
+            ("lCustData", wintypes.LPARAM),
+            ("lpfnHook", wintypes.LPVOID),
+            ("lpTemplateName", wintypes.LPCWSTR),
+            ("pvReserved", wintypes.LPVOID),
+            ("dwReserved", wintypes.DWORD),
+            ("FlagsEx", wintypes.DWORD),
+        ]
+
+    buffer = ctypes.create_unicode_buffer(4096)
+    initial_dir = None
+    cleaned = initial_path.strip().strip('"').strip("'")
+    if cleaned:
+        candidate = Path(cleaned)
+        if candidate.is_dir():
+            initial_dir = str(candidate)
+        elif candidate.parent.is_dir():
+            initial_dir = str(candidate.parent)
+
+    ofn = OPENFILENAMEW()
+    ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+    ofn.lpstrFilter = "Executable Files (*.exe)\0*.exe\0All Files (*.*)\0*.*\0\0"
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = ctypes.cast(buffer, wintypes.LPWSTR)
+    ofn.nMaxFile = len(buffer)
+    ofn.lpstrInitialDir = initial_dir
+    ofn.lpstrTitle = "Select Terminal Executable (.exe)"
+    ofn.Flags = 0x00001000 | 0x00000800 | 0x00000008  # FILEMUSTEXIST | PATHMUSTEXIST | NOCHANGEDIR
+
+    if ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
+        return buffer.value.strip()
+    return ""
+
+
 class AgentHandler(BaseHTTPRequestHandler):
     server_version = f"NexoraTerminalAgent/{AGENT_VERSION}"
 
@@ -733,7 +794,7 @@ class AgentHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         origin = self._origin()
-        if origin and origin.rstrip("/") in _allowed_origins():
+        if origin and _is_origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -745,7 +806,7 @@ class AgentHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         origin = self._origin()
-        if origin and origin.rstrip("/") in _allowed_origins():
+        if origin and _is_origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -771,17 +832,31 @@ class AgentHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.rstrip("/")
-        if path not in {"/v1/terminal/launch", "/v1/web/launch"}:
+        if path not in {"/v1/terminal/launch", "/v1/web/launch", "/v1/terminal/browse"}:
             self._send(404, {"success": False, "error": "Not found"})
             return
         try:
             request_origin = self._origin().rstrip('/')
-            if request_origin and request_origin not in _allowed_origins():
+            if request_origin and not _is_origin_allowed(request_origin):
                 raise PermissionError('Request origin is not trusted by the Terminal Agent')
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > MAX_BODY_BYTES:
+            if length < 0 or length > MAX_BODY_BYTES:
                 raise ValueError("Invalid request size")
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            payload = json.loads(raw_body or "{}")
+            if path == "/v1/terminal/browse":
+                selected = _browse_windows_executable(str(payload.get("initial_path") or ""))
+                self._send(
+                    200,
+                    {
+                        "success": True,
+                        "path": selected,
+                        "cancelled": not bool(selected),
+                    },
+                )
+                return
+            if length <= 0:
+                raise ValueError("Invalid request size")
             backend_url = str(payload.get("backend_url") or "")
             token = str(payload.get("session_token") or "")
             requested_origin = _backend_origin(backend_url)

@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell, Terminal, MonitorSpeaker, Shield, Download, Lock,
   Info, UserRound, KeyRound, X, CheckCircle2, AlertCircle, Phone, Mail, Copy,
-  Clock, Sparkles, Check, ChevronRight
+  Clock, Sparkles, Check, ChevronRight, FolderOpen, Save
 } from 'lucide-react';
 import { useSystem } from '../hooks/useSystem';
 import QRCode from 'react-qr-code';
@@ -122,7 +122,9 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
   const [localTerminalPath, setLocalTerminalPath] = React.useState(() => initialTerminalConfig.path);
   const [terminalApp, setTerminalApp] = React.useState<TerminalApp>(() => initialTerminalConfig.app);
   const [showFixedPin, setShowFixedPin] = React.useState(false);
-  const [showPathSuggestions, setShowPathSuggestions] = React.useState(false);
+  const [terminalBrowsing, setTerminalBrowsing] = React.useState(false);
+  const [terminalPathError, setTerminalPathError] = React.useState('');
+  const [terminalPathSaved, setTerminalPathSaved] = React.useState(false);
 
   React.useEffect(() => {
     setMfaActive(mfaEnabled);
@@ -130,15 +132,62 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
 
   React.useEffect(() => {
     if (open) {
+      const latestTerminalConfig = getLocalTerminalConfig(terminalPlatform);
       setActiveTab(0);
-      setShowPathSuggestions(false);
+      setTerminalApp(latestTerminalConfig.app);
+      setLocalTerminalPath(latestTerminalConfig.path);
+      setTerminalPathError('');
+      setTerminalPathSaved(false);
       setSetupMode(false);
       setMfaCodeInput('');
       setMfaErrorMsg('');
       setDisableMode(false);
       setDisablePasswordInput('');
     }
-  }, [open]);
+  }, [open, terminalPlatform]);
+
+  const persistTerminalSettings = React.useCallback((appValue = terminalApp, pathValue = localTerminalPath) => {
+    const trimmedPath = pathValue.trim();
+    localStorage.setItem('terminal_app', appValue);
+    localStorage.setItem('local_terminal_path', trimmedPath);
+    setLocalTerminalPath(trimmedPath);
+  }, [terminalApp, localTerminalPath]);
+
+  const handleSaveTerminalSettings = () => {
+    persistTerminalSettings();
+    setTerminalPathError('');
+    setTerminalPathSaved(true);
+    setTimeout(() => setTerminalPathSaved(false), 2000);
+  };
+
+  const handleBrowseTerminalExecutable = async () => {
+    setTerminalPathError('');
+    setTerminalBrowsing(true);
+    try {
+      const agentBase = (localStorage.getItem('terminal_agent_url') || 'http://127.0.0.1:17890').replace(/\/$/, '');
+      const res = await fetch(`${agentBase}/v1/terminal/browse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initial_path: localTerminalPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      if (data.path) {
+        setLocalTerminalPath(String(data.path));
+        setTerminalPathSaved(false);
+      }
+    } catch {
+      setTerminalPathError(
+        isZh
+          ? '无法唤起本机文件选择框，请确认最新 Terminal Agent 正在运行（http://127.0.0.1:17890），或直接粘贴本地 EXE 完整路径后点击保存。'
+          : 'Unable to open the local file picker. Ensure the updated Terminal Agent is running at http://127.0.0.1:17890, or paste the full EXE path and save.'
+      );
+    } finally {
+      setTerminalBrowsing(false);
+    }
+  };
 
   const handleStartSetup = async () => {
     setMfaErrorMsg('');
@@ -243,28 +292,6 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
         ? (isZh ? '两次输入的密码不一致' : 'Passwords do not match')
         : ''
     : '';
-
-  const PATH_PRESETS: Record<string, string[]> = {
-    xshell: [
-      'C:\\Program Files (x86)\\NetSarang\\Xshell 6\\Xshell.exe',
-      'C:\\Program Files (x86)\\NetSarang\\Xshell 7\\Xshell.exe',
-      'C:\\Program Files (x86)\\NetSarang\\Xshell 8\\Xshell.exe',
-      'C:\\Program Files\\NetSarang\\Xshell 8\\Xshell.exe',
-    ],
-    putty: [
-      'C:\\Program Files\\PuTTY\\putty.exe',
-      'C:\\Program Files (x86)\\PuTTY\\putty.exe',
-      'C:\\Windows\\System32\\putty.exe',
-    ],
-    securecrt: [
-      'C:\\Program Files\\VanDyke Software\\SecureCRT\\SecureCRT.exe',
-      'C:\\Program Files (x86)\\VanDyke Software\\SecureCRT\\SecureCRT.exe',
-    ],
-    mobaxterm: [
-      'C:\\Program Files (x86)\\Mobatek\\MobaXterm\\MobaXterm.exe',
-      'C:\\Program Files\\Mobatek\\MobaXterm\\MobaXterm.exe',
-    ],
-  };
 
   const tabs = [
     { key: 'profile', label: isZh ? '基本资料' : 'Profile', icon: UserRound, desc: isZh ? '头像与个人信息' : 'Avatar & details' },
@@ -1150,9 +1177,8 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
                           <select
                             value={terminalApp}
                             onChange={(e) => {
-                              const val = e.target.value as TerminalApp;
-                              setTerminalApp(val);
-                              localStorage.setItem('terminal_app', val);
+                              setTerminalApp(e.target.value as TerminalApp);
+                              setTerminalPathSaved(false);
                             }}
                             className={`w-full px-3 py-2.5 rounded-xl text-xs outline-none border transition-all font-semibold ${
                               isDark ? 'bg-black/30 border-white/15 text-white focus:border-cyan-400' : 'bg-white border-slate-200 text-slate-800 focus:border-cyan-500'
@@ -1176,55 +1202,48 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
                                 type="text"
                                 value={localTerminalPath}
                                 onChange={(e) => {
-                                  const val = e.target.value;
-                                  setLocalTerminalPath(val);
-                                  localStorage.setItem('local_terminal_path', val);
+                                  setLocalTerminalPath(e.target.value);
+                                  setTerminalPathSaved(false);
+                                  if (terminalPathError) setTerminalPathError('');
                                 }}
-                                placeholder="C:\Program Files\...\Xshell.exe"
+                                placeholder={isZh ? '点击右侧选择本地 EXE，或手动输入完整路径' : 'Browse for a local .exe or enter the full path'}
                                 className={`w-full pl-9 pr-3.5 py-2.5 rounded-xl text-xs font-mono outline-none border transition-all ${
                                   isDark ? 'bg-black/30 border-white/15 text-white placeholder-white/20 focus:border-cyan-400' : 'bg-white border-slate-200 text-slate-800 placeholder-slate-300 focus:border-cyan-500'
                                 }`}
                               />
                             </div>
-                            <div className="relative">
-                              <button
-                                type="button"
-                                onClick={() => setShowPathSuggestions((v) => !v)}
-                                className={`px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border shrink-0 ${
-                                  isDark ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/30 hover:bg-cyan-500/30' : 'bg-cyan-50 text-cyan-800 border-cyan-200 hover:bg-cyan-100'
-                                }`}
-                              >
-                                <Sparkles size={13} />
-                                {isZh ? '常见路径' : 'Presets'}
-                              </button>
-
-                              {showPathSuggestions && (
-                                <div className={`absolute right-0 top-full mt-1.5 z-50 w-80 rounded-lg border shadow-md overflow-hidden p-1.5 ${
-                                  isDark ? 'bg-[#0f172a] border-white/15' : 'bg-white border-slate-200'
-                                }`}>
-                                  <div className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider ${isDark ? 'text-white/40' : 'text-slate-400'}`}>
-                                    {isZh ? '选择匹配的本地路径：' : 'Select matching path:'}
-                                  </div>
-                                  {(PATH_PRESETS[terminalApp] || []).map((p) => (
-                                    <button
-                                      key={p}
-                                      type="button"
-                                      onClick={() => {
-                                        setLocalTerminalPath(p);
-                                        localStorage.setItem('local_terminal_path', p);
-                                        setShowPathSuggestions(false);
-                                      }}
-                                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-mono transition-colors truncate ${
-                                        isDark ? 'text-white/80 hover:bg-white/10' : 'text-slate-700 hover:bg-slate-100'
-                                      }`}
-                                    >
-                                      {p}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                            <button
+                              type="button"
+                              disabled={terminalBrowsing}
+                              onClick={handleBrowseTerminalExecutable}
+                              className={`px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border shrink-0 disabled:opacity-60 ${
+                                isDark ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/30 hover:bg-cyan-500/30' : 'bg-cyan-50 text-cyan-800 border-cyan-200 hover:bg-cyan-100'
+                              }`}
+                            >
+                              <FolderOpen size={13} />
+                              {terminalBrowsing
+                                ? (isZh ? '选择中...' : 'Browsing...')
+                                : (isZh ? '选择文件' : 'Browse')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveTerminalSettings}
+                              className={`px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border shrink-0 ${
+                                terminalPathSaved
+                                  ? (isDark ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' : 'bg-emerald-50 text-emerald-700 border-emerald-200')
+                                  : (isDark ? 'bg-blue-500/20 text-blue-200 border-blue-400/30 hover:bg-blue-500/30' : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700')
+                              }`}
+                            >
+                              {terminalPathSaved ? <Check size={13} /> : <Save size={13} />}
+                              {terminalPathSaved ? (isZh ? '已保存' : 'Saved') : (isZh ? '保存' : 'Save')}
+                            </button>
                           </div>
+                          {terminalPathError && (
+                            <p className={`mt-2 text-[11px] flex items-start gap-1.5 ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                              <AlertCircle size={13} className="shrink-0 mt-0.5" />
+                              <span>{terminalPathError}</span>
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1279,7 +1298,10 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
             size="md"
             variant="primary"
             disabled={Boolean(passwordConfirmationError)}
-            onClick={onSave}
+            onClick={() => {
+              persistTerminalSettings();
+              onSave();
+            }}
           >
             {isZh ? '保存个人设置' : 'Save Changes'}
           </ActionButton>

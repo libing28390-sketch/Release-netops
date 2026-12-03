@@ -16,13 +16,14 @@ sys.modules[spec.name] = agent
 spec.loader.exec_module(agent)
 
 
-def test_agent_default_origin_policy_rejects_remote_backends(monkeypatch):
+def test_agent_default_origin_policy_allows_all_unless_restricted(monkeypatch):
     monkeypatch.delenv('NEXORA_AGENT_ALLOWED_ORIGINS', raising=False)
     assert agent._backend_origin('http://127.0.0.1:5010/dashboard') == 'http://127.0.0.1:5010'
-    with pytest.raises(PermissionError):
-        agent._backend_origin('https://attacker.example')
+    assert agent._backend_origin('http://192.168.56.1:5400/access/workspace') == 'http://192.168.56.1:5400'
     monkeypatch.setenv('NEXORA_AGENT_ALLOWED_ORIGINS', 'https://netops.example')
     assert agent._backend_origin('https://netops.example/path') == 'https://netops.example'
+    with pytest.raises(PermissionError):
+        agent._backend_origin('https://attacker.example')
 
 
 @pytest.mark.parametrize('filename', ['cmd.exe', 'powershell.exe', 'launcher.cmd', 'launcher.bat'])
