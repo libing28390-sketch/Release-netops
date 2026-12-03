@@ -18,10 +18,11 @@ RESTARTED_FILE="$RUNTIME_DIR/last-restart-at"
 DEFAULT_VALUE="${VM_MIN_FREE_DISK_SPACE_BYTES:-10737418240}"
 MIN_FREE_BYTES=536870912
 MAX_FREE_BYTES=17592186044416
+STARTUP_HEALTH_TIMEOUT_SECONDS=120
+STARTUP_RETRY_SECONDS=15
 VM_PID=""
 ACTIVE_VALUE=""
 ACTIVE_GENERATION=""
-FAILED_GENERATION=""
 
 write_file() {
   wf_target="$1"
@@ -103,6 +104,11 @@ vm_health_ready() {
   kill -0 "$VM_PID" 2>/dev/null
 }
 
+uptime_seconds() {
+  read -r uptime_value _ </proc/uptime
+  printf '%s\n' "${uptime_value%%.*}"
+}
+
 launch_vm() {
   launch_threshold="$1"
   launch_generation="$2"
@@ -110,19 +116,19 @@ launch_vm() {
   write_state STARTING
   /victoria-metrics-prod "$@" "-storage.minFreeDiskSpaceBytes=$launch_threshold" &
   VM_PID=$!
-  health_attempts=0
+  # Opening on-disk storage can delay the listener during a cold start.
+  health_deadline=$(($(uptime_seconds) + STARTUP_HEALTH_TIMEOUT_SECONDS))
   health_ok=0
   probe_error=""
-  while [ "$health_attempts" -lt 10 ]; do
-    if ! kill -0 "$VM_PID" 2>/dev/null; then
-      break
-    fi
+  while kill -0 "$VM_PID" 2>/dev/null; do
     if probe_error="$(vm_health_ready 2>&1)"; then
       health_ok=1
       break
     fi
+    if [ "$(uptime_seconds)" -ge "$health_deadline" ]; then
+      break
+    fi
     sleep 1
-    health_attempts=$((health_attempts + 1))
   done
   if [ "$health_ok" -eq 1 ] && kill -0 "$VM_PID" 2>/dev/null; then
     ACTIVE_VALUE="$launch_threshold"
@@ -131,23 +137,24 @@ launch_vm() {
     write_file "$ACTIVE_GENERATION_FILE" "$ACTIVE_GENERATION"
     write_file "$RESTARTED_FILE" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     write_state RUNNING
-    FAILED_GENERATION=""
     return 0
   fi
   error_code="PROCESS_START_FAILED"
   if kill -0 "$VM_PID" 2>/dev/null; then
     error_code="HEALTH_CHECK_TIMEOUT"
-    printf 'VictoriaMetrics startup health check failed: %s\n' "${probe_error:-no probe output}" >&2
+    printf 'VictoriaMetrics was not ready after %s seconds: %s\n' \
+      "$STARTUP_HEALTH_TIMEOUT_SECONDS" "${probe_error:-no probe output}" >&2
     stop_vm
   else
-    wait "$VM_PID" 2>/dev/null || true
+    vm_exit_status=0
+    wait "$VM_PID" 2>/dev/null || vm_exit_status=$?
+    printf 'VictoriaMetrics exited before it was ready (status %s)\n' "$vm_exit_status" >&2
     VM_PID=""
   fi
   ACTIVE_VALUE=""
   ACTIVE_GENERATION=""
   write_file "$ACTIVE_FILE" ""
   write_file "$ACTIVE_GENERATION_FILE" ""
-  FAILED_GENERATION="$launch_generation"
   write_state FAILED "$error_code"
   return 1
 }
@@ -165,12 +172,11 @@ while :; do
     write_file "$ACTIVE_FILE" ""
     write_file "$ACTIVE_GENERATION_FILE" ""
     write_state FAILED PROCESS_EXITED
-    FAILED_GENERATION=""
     sleep 5
     continue
   fi
 
-  if [ "$REQUESTED_GENERATION" != "$ACTIVE_GENERATION" ] && [ "$REQUESTED_GENERATION" != "$FAILED_GENERATION" ]; then
+  if [ "$REQUESTED_GENERATION" != "$ACTIVE_GENERATION" ]; then
     if [ -n "$VM_PID" ]; then
       write_state RESTARTING
       stop_vm
@@ -183,7 +189,11 @@ while :; do
       # Docker to recreate this container with the persisted runtime setting.
       exit 75
     fi
-    launch_vm "$REQUESTED_VALUE" "$REQUESTED_GENERATION" "$@" || true
+    if ! launch_vm "$REQUESTED_VALUE" "$REQUESTED_GENERATION" "$@"; then
+      # Retry after a transient failure even when the requested generation is unchanged.
+      sleep "$STARTUP_RETRY_SECONDS"
+      continue
+    fi
   fi
 
   sleep 1

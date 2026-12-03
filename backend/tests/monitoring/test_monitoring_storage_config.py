@@ -1,6 +1,7 @@
 """Keep monitoring retention and disk safeguards aligned across deploy inputs."""
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+SUPERVISOR = ROOT / "monitoring/victoriametrics/supervisor.sh"
 
 
 def example_values():
@@ -76,6 +78,83 @@ def test_storage_safeguards_preserve_existing_persistent_volumes():
     assert "nexora-vmagent-queue:/var/lib/vmagent" in COMPOSE["services"]["vmagent"]["volumes"]
     assert COMPOSE["services"]["victoriametrics"]["image"].endswith(":v1.103.0")
     assert COMPOSE["services"]["vmagent"]["image"].endswith(":v1.103.0")
+
+
+def run_supervisor_script(script, argument):
+    git_shell = Path(r"C:\Program Files\Git\bin\bash.exe")
+    shell = str(git_shell) if git_shell.exists() else "sh"
+    return subprocess.run(
+        [shell, "-c", script, "supervisor-test", str(argument)],
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+@pytest.mark.parametrize("ready_at, expected_state", [(14, "RUNNING"), (120, "RUNNING"), (121, "FAILED")])
+def test_victoriametrics_supervisor_waits_for_cold_storage(ready_at, expected_state):
+    functions, _ = SUPERVISOR.read_text(encoding="utf-8").split("\ntrap shutdown TERM INT", 1)
+    functions = functions.replace('/victoria-metrics-prod "$@"', 'fake_vm "$@"')
+    assert COMPOSE["services"]["victoriametrics"]["healthcheck"]["start_period"] == "120s"
+    script = functions + '''
+ready_at=$1
+fake_time=0
+fake_vm() { :; }
+kill() { return 0; }
+uptime_seconds() { printf '%s' "$fake_time"; }
+sleep() { fake_time=$((fake_time + $1)); }
+vm_health_ready() { [ "$fake_time" -ge "$ready_at" ]; }
+write_file() { :; }
+write_state() { printf '%s\\n' "$*"; }
+stop_vm() { printf 'STOPPED\\n'; }
+launch_vm "$DEFAULT_VALUE" test-generation
+'''
+    result = run_supervisor_script(script, ready_at)
+    assert result.stdout.splitlines()[0] == "STARTING"
+    if expected_state == "RUNNING":
+        assert result.returncode == 0 and result.stdout.splitlines()[-1] == "RUNNING"
+    else:
+        assert result.returncode == 1 and result.stdout.splitlines()[-2:] == ["STOPPED", "FAILED HEALTH_CHECK_TIMEOUT"]
+        assert "not ready after 120 seconds" in result.stderr
+
+
+@pytest.mark.parametrize("failure", ["HEALTH_CHECK_TIMEOUT", "PROCESS_START_FAILED"])
+def test_victoriametrics_supervisor_retries_same_generation(failure):
+    source = SUPERVISOR.read_text(encoding="utf-8").replace('/victoria-metrics-prod "$@"', 'fake_vm "$@"')
+    functions, loop = source.split("\ntrap shutdown TERM INT", 1)
+    script = functions + '''
+startup_failure=$1
+STARTUP_HEALTH_TIMEOUT_SECONDS=2
+fake_time=0
+attempt=0
+fake_vm() { :; }
+read_requested_config() {
+  REQUESTED_VALUE="$DEFAULT_VALUE"
+  REQUESTED_GENERATION=same-generation
+}
+kill() { [ "$attempt" -ne 1 ] || [ "$startup_failure" != PROCESS_START_FAILED ]; }
+uptime_seconds() { printf '%s' "$fake_time"; }
+sleep() {
+  fake_time=$((fake_time + $1))
+  if [ "$1" -gt 1 ]; then printf 'RETRY_DELAY %s\\n' "$1"; fi
+}
+vm_health_ready() { [ "$attempt" -gt 1 ]; }
+write_file() { :; }
+stop_vm() { VM_PID=""; }
+write_state() {
+  if [ "$1" = STARTING ]; then
+    attempt=$((attempt + 1))
+    printf 'STARTING %s\\n' "$launch_generation"
+  else
+    printf '%s\\n' "$*"
+  fi
+  if [ "$1" = RUNNING ]; then exit 0; fi
+}
+''' + loop
+    result = run_supervisor_script(script, failure)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "STARTING same-generation", f"FAILED {failure}", "RETRY_DELAY 15",
+        "STARTING same-generation", "RUNNING",
+    ]
 
 
 def test_storage_docs_explain_frontend_runtime_threshold_and_restart():
