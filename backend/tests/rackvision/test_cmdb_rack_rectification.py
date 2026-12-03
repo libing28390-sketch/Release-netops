@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -10,60 +9,64 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+import pytest
+from psycopg2.errors import CheckViolation
+
+from database import get_db_connection
 from database.migrations import (
     m0351_spatial_locations_foundation,
     m0352_spatial_plans_and_layouts,
     m0354_spatial_layout_facility_types,
 )
-from tests.rackvision.w1_p0_fixtures import api_request, seed_two_tenant_topology, unique_id
+from backend.tests.rackvision.w1_p0_fixtures import api_request, seed_two_tenant_topology, unique_id
 
 
-def test_item02_migration_v354_upgrade_preserves_existing_items_and_allows_new_facilities():
-    """Old SQLite DB upgraded from m0352 -> m0354 preserves existing rows and accepts battery/fire/console."""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("CREATE TABLE sites (id TEXT PRIMARY KEY, tenant_id TEXT DEFAULT 'tenant-default')")
-    conn.execute("CREATE TABLE racks (id TEXT PRIMARY KEY, site_id TEXT)")
-    conn.execute("INSERT INTO sites (id) VALUES ('s1')")
-    m0351_spatial_locations_foundation.upgrade(conn.cursor(), False)
-    m0352_spatial_plans_and_layouts.upgrade(conn.cursor(), False)
-    conn.execute(
-        "INSERT INTO locations (id, tenant_id, site_id, location_type, code, name) VALUES ('l1', 'tenant-default', 's1', 'server_room', 'RM-1', 'Room 1')"
-    )
-    conn.execute(
-        "INSERT INTO spatial_plans (id, tenant_id, site_id, location_id, plan_kind, name, width_m, depth_m) VALUES ('p1', 'tenant-default', 's1', 'l1', 'room', 'Room 1', 12, 10)"
-    )
-    conn.execute(
-        "INSERT INTO spatial_layout_items (id, plan_id, item_type, label, width_m, depth_m, height_m) VALUES ('i-old', 'p1', 'crac', 'CRAC-1', 1.0, 1.0, 2.0)"
-    )
+def test_item02_migration_v354_upgrade_preserves_existing_items_and_allows_new_facilities(isolated_db):
+    """PostgreSQL upgrade from m0352 to m0354 preserves rows and expands the facility CHECK."""
+    schema = f"spatial_migration_{unique_id('case').replace('-', '_')}"
+    with get_db_connection() as conn:
+        conn.execute(f'CREATE SCHEMA "{schema}"')
+        conn.execute(f'SET search_path TO "{schema}", public')
+        conn.execute("CREATE TABLE sites (id TEXT PRIMARY KEY, tenant_id TEXT DEFAULT 'tenant-default')")
+        conn.execute("CREATE TABLE racks (id TEXT PRIMARY KEY, site_id TEXT)")
+        conn.execute("INSERT INTO sites (id) VALUES ('s1')")
+        m0351_spatial_locations_foundation.upgrade(conn.cursor(), True)
+        m0352_spatial_plans_and_layouts.upgrade(conn.cursor(), True)
+        conn.execute(
+            "INSERT INTO locations (id, tenant_id, site_id, location_type, code, name) VALUES ('l1', 'tenant-default', 's1', 'server_room', 'RM-1', 'Room 1')"
+        )
+        conn.execute(
+            "INSERT INTO spatial_plans (id, tenant_id, site_id, location_id, plan_kind, name, width_m, depth_m) VALUES ('p1', 'tenant-default', 's1', 'l1', 'room', 'Room 1', 12, 10)"
+        )
+        conn.execute(
+            "INSERT INTO spatial_layout_items (id, plan_id, item_type, label, width_m, depth_m, height_m) VALUES ('i-old', 'p1', 'crac', 'CRAC-1', 1.0, 1.0, 2.0)"
+        )
+        conn.commit()
 
-    # Before m0354, battery/fire/console are rejected by CHECK constraint.
-    for new_type in ("battery", "fire", "console"):
-        try:
+        for new_type in ("battery", "fire", "console"):
+            conn.execute("SAVEPOINT facility_type_probe")
+            with pytest.raises(CheckViolation):
+                conn.execute(
+                    "INSERT INTO spatial_layout_items (id, plan_id, item_type, label, width_m, depth_m, height_m) VALUES (?, 'p1', ?, ?, 1.0, 1.0, 2.0)",
+                    (f"fail-{new_type}", new_type, new_type),
+                )
+            conn.execute("ROLLBACK TO SAVEPOINT facility_type_probe")
+            conn.execute("RELEASE SAVEPOINT facility_type_probe")
+
+        m0354_spatial_layout_facility_types.upgrade(conn.cursor(), True)
+        for new_type in ("battery", "fire", "console"):
             conn.execute(
                 "INSERT INTO spatial_layout_items (id, plan_id, item_type, label, width_m, depth_m, height_m) VALUES (?, 'p1', ?, ?, 1.0, 1.0, 2.0)",
-                (f"fail-{new_type}", new_type, new_type),
+                (f"ok-{new_type}", new_type, new_type.upper()),
             )
-            raise AssertionError(f"Expected CHECK failure before m0354 for {new_type}")
-        except sqlite3.IntegrityError:
-            pass
-
-    # Upgrade to m0354 and verify old row preserved + all 3 new types accepted.
-    m0354_spatial_layout_facility_types.upgrade(conn.cursor(), False)
-    for new_type in ("battery", "fire", "console"):
-        conn.execute(
-            "INSERT INTO spatial_layout_items (id, plan_id, item_type, label, width_m, depth_m, height_m) VALUES (?, 'p1', ?, ?, 1.0, 1.0, 2.0)",
-            (f"ok-{new_type}", new_type, new_type.upper()),
-        )
-    rows = conn.execute("SELECT id, item_type FROM spatial_layout_items ORDER BY id").fetchall()
-    assert {(r["id"], r["item_type"]) for r in rows} == {
-        ("i-old", "crac"),
-        ("ok-battery", "battery"),
-        ("ok-fire", "fire"),
-        ("ok-console", "console"),
-    }
-    conn.close()
+        conn.commit()
+        rows = conn.execute("SELECT id, item_type FROM spatial_layout_items ORDER BY id").fetchall()
+        assert {(row["id"], row["item_type"]) for row in rows} == {
+            ("i-old", "crac"),
+            ("ok-battery", "battery"),
+            ("ok-fire", "fire"),
+            ("ok-console", "console"),
+        }
 
 
 def test_item02_api_saves_battery_fire_console_and_reloads(isolated_db, make_user, monkeypatch):

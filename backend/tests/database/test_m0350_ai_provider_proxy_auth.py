@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 import uuid
 
 import pytest
@@ -26,56 +25,64 @@ def _clear_master_key(monkeypatch) -> None:
     monkeypatch.setenv("AI_PROVIDER_KEY_ENCRYPTION_KEYS", "")
 
 
-def test_m0350_migrates_and_retries_sqlite_safely(monkeypatch) -> None:
+def _create_legacy_provider_schema(connection) -> str:
+    schema = f"provider_proxy_{uuid.uuid4().hex}"
+    connection.execute(f'CREATE SCHEMA "{schema}"')
+    connection.execute(f'SET search_path TO "{schema}", public')
+    connection.execute("CREATE TABLE ai_provider (id TEXT PRIMARY KEY, proxy_url TEXT)")
+    return schema
+
+
+def test_m0350_migrates_and_retries_postgresql_safely(isolated_db, monkeypatch) -> None:
     _configure_master_key(monkeypatch)
     raw_url = "http://old-user:old-secret@proxy.example.test:8080/proxy?token=legacy#fragment"
-    connection = sqlite3.connect(":memory:")
-    try:
-        connection.execute("CREATE TABLE ai_provider (id TEXT PRIMARY KEY, proxy_url TEXT)")
-        connection.execute("INSERT INTO ai_provider (id, proxy_url) VALUES (?, ?)", ("provider-sqlite", raw_url))
+    with get_db_connection() as connection:
+        _create_legacy_provider_schema(connection)
+        connection.execute("INSERT INTO ai_provider (id, proxy_url) VALUES (?, ?)", ("provider-pg", raw_url))
         connection.commit()
 
-        migration.upgrade(connection.cursor(), use_pg=False)
+        migration.upgrade(connection.cursor(), use_pg=True)
         connection.commit()
         safe_url, encrypted_url = connection.execute(
             "SELECT proxy_url, proxy_url_encrypted FROM ai_provider WHERE id = ?",
-            ("provider-sqlite",),
+            ("provider-pg",),
         ).fetchone()
         assert safe_url == "http://proxy.example.test:8080"
         assert encrypted_url and raw_url not in encrypted_url
-        assert resolve_provider_proxy_url(safe_url, encrypted_url, "provider-sqlite") == raw_url
+        assert resolve_provider_proxy_url(safe_url, encrypted_url, "provider-pg") == raw_url
 
-        migration.upgrade(connection.cursor(), use_pg=False)
+        migration.upgrade(connection.cursor(), use_pg=True)
         connection.commit()
         retry_cipher = connection.execute(
             "SELECT proxy_url_encrypted FROM ai_provider WHERE id = ?",
-            ("provider-sqlite",),
+            ("provider-pg",),
         ).fetchone()[0]
         assert retry_cipher == encrypted_url
-    finally:
-        connection.close()
 
 
-def test_m0350_rolls_back_when_sqlite_proxy_cannot_be_encrypted(monkeypatch) -> None:
+def test_m0350_rolls_back_when_postgresql_proxy_cannot_be_encrypted(isolated_db, monkeypatch) -> None:
     _clear_master_key(monkeypatch)
     raw_url = "http://old-user:old-secret@proxy.example.test:8080"
-    connection = sqlite3.connect(":memory:")
-    try:
-        connection.execute("CREATE TABLE ai_provider (id TEXT PRIMARY KEY, proxy_url TEXT)")
+    with get_db_connection() as connection:
+        _create_legacy_provider_schema(connection)
         connection.execute("INSERT INTO ai_provider (id, proxy_url) VALUES (?, ?)", ("provider-no-key", raw_url))
         connection.commit()
 
-        connection.execute("BEGIN")
         with pytest.raises(ProviderProxyStorageError):
-            migration.upgrade(connection.cursor(), use_pg=False)
+            migration.upgrade(connection.cursor(), use_pg=True)
         connection.rollback()
 
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(ai_provider)").fetchall()}
+        columns = {
+            row[0]
+            for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                ("ai_provider",),
+            ).fetchall()
+        }
         stored_url = connection.execute("SELECT proxy_url FROM ai_provider WHERE id = ?", ("provider-no-key",)).fetchone()[0]
         assert "proxy_url_encrypted" not in columns
         assert stored_url == raw_url
-    finally:
-        connection.close()
 
 
 def test_m0350_migrates_provider_proxy_on_isolated_postgresql(isolated_db, monkeypatch) -> None:

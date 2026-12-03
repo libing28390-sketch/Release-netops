@@ -1115,12 +1115,8 @@ def update_rack(conn, rack_id: str, **fields) -> dict:
                 if pid and pid not in affected_plan_ids:
                     affected_plan_ids.append(pid)
         if affected_plan_ids:
-            try:
-                from database import _USE_PG
-            except Exception:
-                _USE_PG = False
-            for pid in sorted(affected_plan_ids):
-                if _USE_PG and conn.__class__.__module__.startswith(("database", "psycopg")):
+            if conn.__class__.__module__.startswith(("database", "psycopg")):
+                for pid in sorted(affected_plan_ids):
                     conn.execute("SELECT id FROM spatial_plans WHERE id = ? FOR UPDATE", (pid,))
             placeholders = ",".join("?" for _ in stale_item_ids)
             conn.execute(

@@ -34,7 +34,7 @@ class _Recorder:
         self.statements.append((statement, params))
 
 
-def test_m0358_is_postgresql_only_and_adds_endpoint_and_idempotency_schema():
+def test_m0358_adds_endpoint_and_idempotency_schema():
     cursor = _Recorder()
 
     upgrade(cursor, use_pg=True)
@@ -45,9 +45,6 @@ def test_m0358_is_postgresql_only_and_adds_endpoint_and_idempotency_schema():
     assert "DROP CONSTRAINT IF EXISTS asset_remote_desktop_profiles_asset_protocol_key" in sql
     assert "client_request_fingerprint" in sql
     assert "uq_pam_sessions_client_request" in sql
-
-    with pytest.raises(RuntimeError, match="PostgreSQL"):
-        upgrade(_Recorder(), use_pg=False)
 
 
 @pytest.mark.parametrize(

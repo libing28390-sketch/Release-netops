@@ -6,12 +6,6 @@ VERSION = 351
 NAME = "spatial_locations_foundation"
 
 
-def _add_sqlite_column_if_missing(cursor, table: str, column: str, definition: str) -> None:
-    cols = {str(row[1]) for row in cursor.execute(f"PRAGMA table_info({table})").fetchall()}
-    if column not in cols:
-        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-
-
 def upgrade(cursor, use_pg: bool) -> None:
     cursor.execute(
         """
@@ -91,20 +85,15 @@ def upgrade(cursor, use_pg: bool) -> None:
         """
     )
 
-    if use_pg:
-        cursor.execute(
-            "ALTER TABLE racks ADD COLUMN IF NOT EXISTS location_id TEXT REFERENCES locations(id) ON DELETE RESTRICT"
-        )
-        cursor.execute(
-            "ALTER TABLE racks ADD COLUMN IF NOT EXISTS mount_form TEXT NOT NULL DEFAULT 'floor_standing'"
-        )
-        cursor.execute(
-            "ALTER TABLE racks ADD COLUMN IF NOT EXISTS ip_rating TEXT NOT NULL DEFAULT ''"
-        )
-    else:
-        _add_sqlite_column_if_missing(cursor, "racks", "location_id", "TEXT")
-        _add_sqlite_column_if_missing(cursor, "racks", "mount_form", "TEXT NOT NULL DEFAULT 'floor_standing'")
-        _add_sqlite_column_if_missing(cursor, "racks", "ip_rating", "TEXT NOT NULL DEFAULT ''")
+    cursor.execute(
+        "ALTER TABLE racks ADD COLUMN IF NOT EXISTS location_id TEXT REFERENCES locations(id) ON DELETE RESTRICT"
+    )
+    cursor.execute(
+        "ALTER TABLE racks ADD COLUMN IF NOT EXISTS mount_form TEXT NOT NULL DEFAULT 'floor_standing'"
+    )
+    cursor.execute(
+        "ALTER TABLE racks ADD COLUMN IF NOT EXISTS ip_rating TEXT NOT NULL DEFAULT ''"
+    )
 
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_racks_location_id ON racks(location_id)")
 

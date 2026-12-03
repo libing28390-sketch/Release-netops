@@ -1,11 +1,12 @@
 import json
-import sqlite3
+import uuid
 from datetime import datetime, timezone
 
 import pytest
 import yaml
 
 from database.migrations.m0356_snmp_collection_timeout import upgrade as upgrade_snmp_timeouts
+from database import get_db_connection
 from services.metric_provider import ShadowMetricProvider, counter_delta
 from services.monitoring_compiler import (
     CollectionAssignmentConflict,
@@ -55,28 +56,47 @@ def _device(**overrides):
     return value
 
 
-def test_existing_snmp_plans_migrate_to_45_second_timeout_and_compile():
-    with sqlite3.connect(":memory:") as conn:
-        conn.executescript("""
-            CREATE TABLE snmp_module_variants (request_timeout_ms INTEGER, scrape_timeout_ms INTEGER, updated_at TEXT);
-            INSERT INTO snmp_module_variants VALUES (3000, 20000, '');
-            CREATE TABLE monitoring_collection_plans (id TEXT, config_json TEXT, updated_at TEXT);
-        """)
+def test_existing_snmp_plans_migrate_to_45_second_timeout_and_compile(isolated_db):
+    schema = f"snmp_timeout_{uuid.uuid4().hex}"
+    with get_db_connection() as conn:
+        conn.execute(f'CREATE SCHEMA "{schema}"')
+        conn.execute(f'SET search_path TO "{schema}", public')
+        conn.execute(
+            "CREATE TABLE snmp_module_variants ("
+            "request_timeout_ms INTEGER, scrape_timeout_ms INTEGER, updated_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE monitoring_collection_plans (id TEXT PRIMARY KEY, config_json TEXT, updated_at TEXT)"
+        )
+        conn.execute("INSERT INTO snmp_module_variants VALUES (3000, 20000, '')")
         entries = [
             {**PLANS[0]["config_json"]["modules"][0], "vendor": ["h3c"]},
             {"interval_seconds": 120, "scrape_timeout_seconds": 30},
         ]
-        conn.execute("INSERT INTO monitoring_collection_plans VALUES (?, ?, '')", ("plan-1", json.dumps({"modules": entries})))
-        upgrade_snmp_timeouts(conn.cursor(), use_pg=False)
+        conn.execute(
+            "INSERT INTO monitoring_collection_plans VALUES (?, ?, '')",
+            ("plan-1", json.dumps({"modules": entries})),
+        )
+        conn.commit()
 
-        assert conn.execute("SELECT request_timeout_ms, scrape_timeout_ms FROM snmp_module_variants").fetchone() == (45000, 45000)
-        raw_config, updated_at = conn.execute("SELECT config_json, updated_at FROM monitoring_collection_plans").fetchone()
+        upgrade_snmp_timeouts(conn.cursor(), use_pg=True)
+        conn.commit()
+
+        assert tuple(conn.execute(
+            "SELECT request_timeout_ms, scrape_timeout_ms FROM snmp_module_variants"
+        ).fetchone()) == (45000, 45000)
+        raw_config, updated_at = conn.execute(
+            "SELECT config_json, updated_at FROM monitoring_collection_plans"
+        ).fetchone()
         config = json.loads(raw_config)
         assert config["modules"][0]["interval"] == "60s"
         assert config["modules"][0]["vendor"] == ["h3c"]
         assert config["modules"][1] == {"interval_seconds": 120, "scrape_timeout": "45s"}
-        upgrade_snmp_timeouts(conn.cursor(), use_pg=False)
-        assert conn.execute("SELECT config_json, updated_at FROM monitoring_collection_plans").fetchone() == (raw_config, updated_at)
+        upgrade_snmp_timeouts(conn.cursor(), use_pg=True)
+        conn.commit()
+        assert tuple(conn.execute(
+            "SELECT config_json, updated_at FROM monitoring_collection_plans"
+        ).fetchone()) == (raw_config, updated_at)
 
     assignments = build_assignments(
         [_device()], [{**PLANS[0], "config_json": {"modules": config["modules"][:1]}}],

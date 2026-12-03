@@ -75,17 +75,11 @@ def run(*, dry_run: bool) -> dict:
             report["tables"][table] = stats
 
         proxy_stats = {"rows": 0, "current": 0, "upgraded": 0, "failed": 0, "failed_ids": []}
-        if database_core._USE_PG:
-            has_proxy_cipher_column = conn.execute(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
-                ("ai_provider", "proxy_url_encrypted"),
-            ).fetchone() is not None
-        else:
-            has_proxy_cipher_column = any(
-                str(row[1]) == "proxy_url_encrypted"
-                for row in conn.execute("PRAGMA table_info(ai_provider)").fetchall()
-            )
+        has_proxy_cipher_column = conn.execute(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
+            ("ai_provider", "proxy_url_encrypted"),
+        ).fetchone() is not None
         if has_proxy_cipher_column:
             rows = conn.execute(
                 "SELECT id, proxy_url_encrypted FROM ai_provider WHERE proxy_url_encrypted IS NOT NULL"

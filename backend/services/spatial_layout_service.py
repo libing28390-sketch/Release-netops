@@ -73,12 +73,6 @@ def _is_pg(conn) -> bool:
 def _lock_plan(conn, plan_id: str) -> None:
     if not plan_id or not _is_pg(conn):
         return
-    try:
-        from database import _USE_PG
-    except Exception:
-        _USE_PG = False
-    if not _USE_PG:
-        return
     conn.execute("SELECT id FROM spatial_plans WHERE id = ? FOR UPDATE", (plan_id,))
 
 
@@ -678,14 +672,8 @@ def _normalize_and_validate_items(
 
         if odf_frame_id is not None:
             if odf_table_exists is None:
-                if _is_pg(conn):
-                    reg = conn.execute("SELECT to_regclass('odf_frames')").fetchone()
-                    odf_table_exists = bool(reg and reg[0])
-                else:
-                    reg = conn.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' AND name='odf_frames'"
-                    ).fetchone()
-                    odf_table_exists = bool(reg)
+                reg = conn.execute("SELECT to_regclass('odf_frames')").fetchone()
+                odf_table_exists = bool(reg and reg[0])
             if odf_table_exists:
                 odf_row = conn.execute(
                     "SELECT id, site_id FROM odf_frames WHERE id = ?",

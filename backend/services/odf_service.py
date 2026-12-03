@@ -56,18 +56,7 @@ class OdfServiceError(ValueError):
         self.details = details or {}
 
 
-def _is_sqlite_conn(conn) -> bool:
-    mod = getattr(type(conn), '__module__', '') or ''
-    return mod.startswith('sqlite3')
-
-
 def _table_exists(conn, table_name: str) -> bool:
-    if _is_sqlite_conn(conn):
-        row = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ? LIMIT 1",
-            (table_name,),
-        ).fetchone()
-        return row is not None
     row = conn.execute("SELECT to_regclass(?)", (table_name,)).fetchone()
     return bool(row and row[0])
 
@@ -350,7 +339,7 @@ def _ensure_odf_tables_locked(conn) -> None:
 
 
 def _ensure_odf_port_columns(conn) -> None:
-    """Idempotently add decoupled state columns to pre-existing odf_ports tables (SQLite & PostgreSQL)."""
+    """Idempotently add decoupled state columns to pre-existing PostgreSQL tables."""
     new_columns = (
         ('allocation_state', "VARCHAR(24) NOT NULL DEFAULT ''"),
         ('fault_flag', "INTEGER NOT NULL DEFAULT 0"),
@@ -358,20 +347,15 @@ def _ensure_odf_port_columns(conn) -> None:
         ('signal_status', "VARCHAR(24) NOT NULL DEFAULT 'unmonitored'"),
     )
     existing: set[str] = set()
-    if _is_sqlite_conn(conn):
-        rows = conn.execute("PRAGMA table_info(odf_ports)").fetchall()
-        for r in rows:
-            existing.add(str(_row_to_dict(r).get('name') or '').lower())
-    else:
-        rows = conn.execute(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_name = 'odf_ports' AND table_schema = current_schema()
-            """
-        ).fetchall()
-        for r in rows:
-            existing.add(str(_row_to_dict(r).get('column_name') or '').lower())
+    rows = conn.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_name = 'odf_ports' AND table_schema = current_schema()
+        """
+    ).fetchall()
+    for r in rows:
+        existing.add(str(_row_to_dict(r).get('column_name') or '').lower())
     for col_name, col_ddl in new_columns:
         if col_name.lower() not in existing:
             conn.execute(f"ALTER TABLE odf_ports ADD COLUMN {col_name} {col_ddl}")

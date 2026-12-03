@@ -8,9 +8,6 @@ NAME = "pam_access_endpoints"
 
 
 def upgrade(cursor, use_pg: bool) -> None:
-    if not use_pg:
-        raise RuntimeError("PAM access endpoint migration requires PostgreSQL")
-
     # Existing profile rows remain in place. Empty target_host preserves the
     # legacy behavior where the endpoint inherits physical_assets.management_ip.
     cursor.execute(

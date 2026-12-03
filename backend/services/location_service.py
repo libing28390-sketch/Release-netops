@@ -68,12 +68,6 @@ def _lock_locations(conn, location_ids: list[str] | set[str] | tuple[str, ...]) 
     cleaned = sorted({str(lid or "").strip() for lid in location_ids if str(lid or "").strip()})
     if not cleaned or not _is_pg(conn):
         return
-    try:
-        from database import _USE_PG
-    except Exception:
-        _USE_PG = False
-    if not _USE_PG:
-        return
     for lid in cleaned:
         conn.execute("SELECT id FROM locations WHERE id = ? FOR UPDATE", (lid,))
 
@@ -1024,18 +1018,8 @@ def audit_rack_location_readiness(
     )
 
     total_odf_frames = 0
-    has_odf_table = False
-    try:
-        from database import _USE_PG as _db_use_pg
-    except Exception:
-        _db_use_pg = False
-    if _is_pg(conn) and _db_use_pg:
-        has_odf_table = conn.execute("SELECT to_regclass('odf_frames')").fetchone()[0] is not None
-    else:
-        has_odf_table = (
-            conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='odf_frames'").fetchone()
-            is not None
-        )
+    relation = conn.execute("SELECT to_regclass('odf_frames')").fetchone()
+    has_odf_table = bool(relation and relation[0])
     if has_odf_table:
         odf_where, odf_params, _ = _scope_rack_filter(site_id=site_id, allowed_site_ids=allowed_site_ids, alias="o")
         total_odf_frames = int(
