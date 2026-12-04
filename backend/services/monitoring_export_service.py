@@ -956,7 +956,10 @@ def fetch_outbound_report_data(
                              AND result.packets_received BETWEEN 0 AND result.packets_sent
                        ) AS measured_runs,
                        COUNT(*) FILTER (
-                           WHERE result.error_type IN ('UNKNOWN', 'SOURCE_BIND_UNSUPPORTED', 'SOURCE_FAMILY_MISMATCH')
+                           WHERE result.error_type IN (
+                               'UNKNOWN', 'SOURCE_BIND_UNSUPPORTED', 'SOURCE_FAMILY_MISMATCH',
+                               'SSRF_BLOCKED', 'NETWORK_UNREACHABLE'
+                           )
                        ) AS execution_error_count
                   FROM outbound_probe_results result
                   JOIN outbound_probe_targets configured

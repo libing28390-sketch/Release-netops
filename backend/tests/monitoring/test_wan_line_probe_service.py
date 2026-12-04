@@ -11,6 +11,22 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _verified_route_evidence(now: datetime, identity: dict[str, object]) -> dict[str, object]:
+    return {
+        "status": "verified",
+        "evidence_source": "trusted_executor",
+        "verified_at": (now - timedelta(minutes=1)).isoformat(),
+        "expires_at": (now + timedelta(minutes=5)).isoformat(),
+        "observation_id": "observation-1",
+        "observed_at": now.isoformat(),
+        "target_ip": "198.51.100.10",
+        "route_fingerprint": "route-sha256-1",
+        "egress_interface_id": "interface-a",
+        "path_direction": "bidirectional",
+        **identity,
+    }
+
+
 def _seed_line_probe_rows(*, links: tuple[str, ...] = ("link-a", "link-b")) -> None:
     from database import get_db_connection
 
@@ -18,6 +34,17 @@ def _seed_line_probe_rows(*, links: tuple[str, ...] = ("link-a", "link-b")) -> N
     conn = get_db_connection()
     try:
         for index, link_id in enumerate(links, start=1):
+            conn.execute(
+                """INSERT INTO devices
+                       (id, hostname, ip_address, site, tenant_id, role, device_category)
+                   VALUES (?, ?, ?, '', 'tenant-probe', 'edge', 'router')""",
+                (f"device-{index}", f"line-edge-{index}", f"192.0.2.{index}"),
+            )
+            conn.execute(
+                """INSERT INTO interfaces (id, device_id, interface_name, if_index, speed, oper_status)
+                   VALUES (?, ?, ?, ?, 1000000000, 'up')""",
+                (f"interface-{index}", f"device-{index}", f"Gi0/{index}", index),
+            )
             conn.execute(
                 """
                 INSERT INTO wan_links (
@@ -28,6 +55,14 @@ def _seed_line_probe_rows(*, links: tuple[str, ...] = ("link-a", "link-b")) -> N
                 ) VALUES (?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, TRUE)
                 """,
                 (link_id, f"Line {index}", f"device-{index}", f"interface-{index}", f"Gi0/{index}", index, 100_000_000, 100_000_000, now, now, "tenant-probe"),
+            )
+            conn.execute(
+                """INSERT INTO wan_link_endpoints (
+                       id, link_id, side, endpoint_type, tenant_id, site_id, device_id,
+                       interface_id, if_index, endpoint_name, counter_orientation,
+                       measurement_scope, created_at, updated_at
+                   ) VALUES (?, ?, 'A', 'managed', 'tenant-probe', '', ?, ?, ?, ?, 'normal', 'dedicated', ?, ?)""",
+                (f"endpoint-{index}", link_id, f"device-{index}", f"interface-{index}", index, f"Gi0/{index}", now, now),
             )
         conn.execute(
             """
@@ -44,10 +79,12 @@ def _seed_line_probe_rows(*, links: tuple[str, ...] = ("link-a", "link-b")) -> N
                 INSERT INTO wan_probe_bindings (
                     id, link_id, target_id, route_mode, source_ip, priority,
                     enabled, created_by, created_at, updated_at,
-                    route_evidence_json, updated_by
-                ) VALUES (?, ?, ?, 'default', '', ?, TRUE, 'test', ?, ?, ?::jsonb, 'test')
+                    route_evidence_json, updated_by, probe_scope, endpoint_side,
+                    executor_type, executor_id, endpoint_id, endpoint_version,
+                    measurement_binding_version, binding_configuration_version
+                ) VALUES (?, ?, ?, 'default', '', ?, TRUE, 'test', ?, ?, ?::jsonb, 'test', 'access_segment', 'A', 'platform', 'platform-server', ?, 1, 1, 1)
                 """,
-                (f"binding-{index}", link_id, "shared-target", index, now, now, json.dumps({"evidence_status": "insufficient_default_route"})),
+                (f"binding-{index}", link_id, "shared-target", index, now, now, json.dumps({"evidence_status": "insufficient_default_route"}), f"endpoint-{index}"),
             )
             conn.execute(
                 """
@@ -95,21 +132,24 @@ def test_verified_path_requires_every_active_identity_field():
         "executor_id": "executor-a",
         "configuration_version": 1,
         "context_version": "ctxv-a",
+        "binding_configuration_version": 2,
+        "endpoint_id": "endpoint-a",
+        "endpoint_version": 3,
+        "measurement_binding_version": 2,
+        "probe_scope": "access_segment",
+        "endpoint_side": "A",
+        "executor_type": "platform",
+        "executor_registry_version": "1",
+        "route_mode": "default",
+        "source_interface_id": "interface-a",
+        "vrf_name": "",
     }
     for missing in identity:
-        evidence = {
-            "status": "verified",
-            "verified_at": (now - timedelta(minutes=1)).isoformat(),
-            "expires_at": (now + timedelta(minutes=5)).isoformat(),
-            "evidence_ref": "route-proof-1",
-            **identity,
-        }
+        evidence = _verified_route_evidence(now, identity)
         evidence.pop(missing)
         result = line_probe._path_evidence(
             {
-                "link_id": "link-a",
-                "target_id": "target-a",
-                "configuration_version": 1,
+                **identity,
                 "route_evidence_json": json.dumps(evidence),
             },
             context_version="ctxv-a",
@@ -128,21 +168,22 @@ def test_source_ip_evidence_and_probe_result_must_match_for_sla():
         "executor_id": "executor-a",
         "configuration_version": 1,
         "context_version": "ctxv-a",
-    }
-    evidence = {
-        "status": "verified",
-        "verified_at": (now - timedelta(minutes=1)).isoformat(),
-        "expires_at": (now + timedelta(minutes=5)).isoformat(),
-        "evidence_ref": "route-proof-1",
-        "source_ip": "192.0.2.20",
-        **identity,
-    }
-    binding = {
-        "route_evidence_json": json.dumps(evidence),
-        "link_id": "link-a",
-        "target_id": "target-a",
-        "configuration_version": 1,
+        "binding_configuration_version": 2,
+        "endpoint_id": "endpoint-a",
+        "endpoint_version": 3,
+        "measurement_binding_version": 2,
+        "probe_scope": "access_segment",
+        "endpoint_side": "A",
+        "executor_type": "platform",
+        "executor_registry_version": "1",
         "route_mode": "source_ip",
+        "source_interface_id": "interface-a",
+        "vrf_name": "",
+    }
+    evidence = {**_verified_route_evidence(now, identity), "source_ip": "192.0.2.20"}
+    binding = {
+        **identity,
+        "route_evidence_json": json.dumps(evidence),
         "source_ip": "192.0.2.20",
     }
     result = line_probe._path_evidence(
@@ -191,9 +232,19 @@ def test_source_ip_evidence_and_probe_result_must_match_for_sla():
         "tenant_id": "tenant-a",
         "link_id": "link-a",
         "target_id": "target-a",
+        "binding_configuration_version": 2,
         "configuration_version": 1,
         "policy_version": 1,
         "executor_id": "executor-a",
+        "executor_type": "platform",
+        "executor_registry_version": "1",
+        "endpoint_id": "endpoint-a",
+        "endpoint_version": 3,
+        "measurement_binding_version": 2,
+        "endpoint_side": "A",
+        "probe_scope": "access_segment",
+        "source_interface_id": "interface-a",
+        "vrf_name": "",
         "target": {"id": "target-a", "probe_type": "ICMP_PING"},
         "target_name": "target-a",
         "target_host": "198.51.100.10",
@@ -208,6 +259,7 @@ def test_source_ip_evidence_and_probe_result_must_match_for_sla():
         probe_runner=lambda target, source_ip=None: {
             "success": True,
             "source_ip_used": "192.0.2.21",
+            "resolved_ip": "198.51.100.10",
             "sent_count": 1,
             "received_count": 1,
         },
@@ -222,6 +274,7 @@ def test_source_ip_evidence_and_probe_result_must_match_for_sla():
         probe_runner=lambda target, source_ip=None: {
             "success": True,
             "source_ip_used": "192.0.2.20",
+            "resolved_ip": "198.51.100.10",
             "sent_count": 1,
             "received_count": 1,
         },
@@ -230,6 +283,29 @@ def test_source_ip_evidence_and_probe_result_must_match_for_sla():
     assert good_execution["execution_status"] == "completed"
     assert good_sample["path_status"] == "verified"
     assert good_sample["sla_eligible"] is True
+
+    invalid_count_sample = line_probe._sample_record(
+        context,
+        {
+            "execution_status": "completed",
+            "success": True,
+            "result": {
+                "source_ip_used": "192.0.2.20",
+                "resolved_ip": "198.51.100.10",
+                "sent_count": 5,
+                "received_count": 6,
+                "packet_loss_percent": 40,
+                "packet_loss_source": "packet_counts",
+                "packet_loss_quality": "measured",
+            },
+        },
+        now,
+    )
+    assert invalid_count_sample["sent_count"] is None
+    assert invalid_count_sample["received_count"] is None
+    assert invalid_count_sample["packet_loss_percent"] is None
+    assert invalid_count_sample["packet_loss_source"] == "invalid_counts"
+    assert invalid_count_sample["packet_loss_quality"] == "invalid"
 
 
 def test_default_route_mode_ignores_conflicting_source_ip():
@@ -305,7 +381,15 @@ def test_non_availability_samples_are_retained_but_cannot_enter_availability_sla
     assert sample["sla_eligible"] is False
 
     availability_context = {**context, "purpose": "availability", "context_id": "ctx-availability"}
-    availability_sample = {**sample, "purpose": "availability", "context_id": "ctx-availability"}
+    availability_sample = {
+        **sample,
+        "purpose": "availability",
+        "context_id": "ctx-availability",
+        "path_status": "verified",
+        "sla_eligible": True,
+        "execution_status": "completed",
+        "success": True,
+    }
     slot = line_probe._slot_for_contexts(
         [availability_context, context],
         [availability_sample, sample],
@@ -573,3 +657,74 @@ def test_slot_bounds_are_reported_from_up_down_unknown_slots(isolated_db):
     assert sla["upper"] == round(2 / 3 * 100, 6)
     assert sla["coverage"] == round(2 / 3 * 100, 6)
     assert sla["status"] == "breached"
+
+
+def test_endpoint_snapshot_change_invalidates_existing_probe_context(isolated_db):
+    from database import get_db_connection
+
+    _seed_line_probe_rows(links=("link-a",))
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "UPDATE wan_link_endpoints SET binding_version = 2 WHERE id = ?",
+            ("endpoint-1",),
+        )
+        contexts = line_probe._load_contexts(conn, link_id="link-a", tenant_id="tenant-probe")
+    finally:
+        conn.close()
+
+    assert len(contexts) == 1
+    assert contexts[0]["path_status"] == "invalid"
+    assert contexts[0]["path_reason_code"] == "endpoint_binding_snapshot_stale"
+
+
+def test_cmdb_device_site_change_invalidates_verified_route_context(isolated_db):
+    from database import get_db_connection
+
+    _seed_line_probe_rows(links=("link-a",))
+    now = datetime.now(timezone.utc)
+    conn = get_db_connection()
+    try:
+        node = dict(conn.execute(
+            "SELECT id, capabilities_json FROM outbound_probe_nodes WHERE node_name = 'platform-server'"
+        ).fetchone())
+        capabilities = dict(node["capabilities_json"])
+        capabilities["path_verification"] = True
+        conn.execute(
+            "UPDATE outbound_probe_nodes SET capabilities_json = ?::jsonb WHERE id = ?",
+            (json.dumps(capabilities), node["id"]),
+        )
+        context = line_probe._load_contexts(conn, link_id="link-a", tenant_id="tenant-probe")[0]
+        identity = {
+            key: context[key]
+            for key in (
+                "link_id", "target_id", "executor_id", "configuration_version", "context_version",
+                "binding_configuration_version", "endpoint_id", "endpoint_version",
+                "measurement_binding_version", "probe_scope", "endpoint_side", "executor_type",
+                "executor_registry_version", "route_mode", "source_interface_id", "vrf_name",
+            )
+        }
+        evidence = _verified_route_evidence(now, identity)
+        evidence["egress_interface_id"] = "interface-1"
+        conn.execute(
+            "UPDATE wan_probe_bindings SET route_evidence_json = ?::jsonb WHERE id = ?",
+            (json.dumps(evidence), "binding-1"),
+        )
+        before_move = line_probe._load_contexts(conn, link_id="link-a", tenant_id="tenant-probe")[0]
+        conn.execute(
+            "INSERT INTO tenants (id, name) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
+            ("tenant-probe", "Probe"),
+        )
+        conn.execute(
+            "INSERT INTO sites (id, site_code, site_name, tenant_id) VALUES (?, ?, ?, ?)",
+            ("site-line-new", "SITE-LINE-NEW", "Site line new", "tenant-probe"),
+        )
+        conn.execute("UPDATE devices SET site_id = ? WHERE id = ?", ("site-line-new", "device-1"))
+        after_move = line_probe._load_contexts(conn, link_id="link-a", tenant_id="tenant-probe")[0]
+    finally:
+        conn.close()
+
+    assert before_move["path_status"] == "verified"
+    assert after_move["context_version"] != before_move["context_version"]
+    assert after_move["path_status"] == "invalid"
+    assert after_move["path_reason_code"] == "path_evidence_context_version_mismatch"

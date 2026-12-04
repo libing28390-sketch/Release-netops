@@ -99,6 +99,36 @@ def test_icmp_probe_does_not_retain_invalid_or_unexecuted_packet_counts(monkeypa
     })
     assert invalid["sent_count"] is None
     assert invalid["received_count"] is None
+    assert invalid["packet_loss_percent"] is None
+    assert invalid["packet_loss_source"] == "invalid_counts"
+    assert invalid["packet_loss_quality"] == "invalid"
+
+
+def test_icmp_summary_percentage_without_counts_is_marked_unweighted(monkeypatch):
+    monkeypatch.setattr(outbound_probe_service, "_resolve_and_validate", lambda host, port: ["203.0.113.8"])
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr(
+        "core.subprocess_utils.run_console_command",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="rtt min/avg/max/mdev = 1/2/3/0.5 ms\n0% packet loss",
+            stderr="",
+        ),
+    )
+
+    result = outbound_probe_service._probe_icmp({
+        "id": "probe-target",
+        "target_name": "summary only",
+        "host": "example.com",
+        "timeout_ms": 2000,
+        "probe_type": "ICMP_PING",
+    })
+
+    assert result["sent_count"] is None
+    assert result["received_count"] is None
+    assert result["packet_loss_percent"] == 0
+    assert result["packet_loss_source"] == "summary_percentage"
+    assert result["packet_loss_quality"] == "unweighted_legacy"
 
 
 def test_packet_counts_are_persisted_only_for_icmp_and_returned_in_target_history(isolated_db, monkeypatch):
@@ -149,6 +179,8 @@ def test_packet_counts_are_persisted_only_for_icmp_and_returned_in_target_histor
             "success": True,
             "latency_ms": 10.0,
             "packet_loss_percent": 10.0 if is_icmp else None,
+            "packet_loss_source": "packet_counts" if is_icmp else "unknown",
+            "packet_loss_quality": "measured" if is_icmp else "unknown",
             "rtt_jitter_ms": 1.0 if is_icmp else None,
             "sent_count": 10,
             "received_count": 9,
@@ -172,5 +204,7 @@ def test_packet_counts_are_persisted_only_for_icmp_and_returned_in_target_histor
     )
     assert icmp_history["latest"]["packets_sent"] == 10
     assert icmp_history["latest"]["packets_received"] == 9
+    assert icmp_history["latest"]["packet_loss_source"] == "packet_counts"
+    assert icmp_history["latest"]["packet_loss_quality"] == "measured"
     assert http_history["latest"]["packets_sent"] is None
     assert http_history["latest"]["packets_received"] is None

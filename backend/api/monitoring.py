@@ -2250,11 +2250,22 @@ class WanProbeBindingPayload(BaseModel):
     id: Optional[str] = None
     link_id: str = Field(min_length=1)
     target_id: str = Field(min_length=1)
-    purpose: Literal['availability', 'quality', 'application'] = 'availability'
-    route_mode: str = 'default'
-    source_ip: str = ''
-    priority: int = Field(default=100, ge=1, le=10000)
-    enabled: bool = True
+    purpose: Literal['availability', 'quality', 'application'] | None = None
+    route_mode: Literal['default', 'source_ip', 'source_interface', 'vrf'] | None = None
+    source_ip: str | None = None
+    priority: int | None = Field(default=None, ge=1, le=10000)
+    enabled: bool | None = None
+    probe_scope: Literal['access_segment', 'end_to_end_service', 'application'] | None = None
+    endpoint_side: Literal['A', 'Z'] | None = None
+    executor_type: Literal['platform', 'device_native', 'agent'] | None = None
+    executor_id: str | None = None
+    source_interface_id: str | None = None
+    vrf_name: str | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class WanProbeBindingUpdatePayload(WanProbeBindingPayload):
+    expected_version: int = Field(ge=1)
 
 
 class WanCapacityReviewPayload(BaseModel):
@@ -3227,8 +3238,51 @@ def export_monitoring_wan_report(report_id: str, request: Request, user=require_
 
 @router.get('/monitoring/wan-probe-bindings')
 def get_monitoring_wan_probe_bindings(link_id: str = Query(default=''), target_id: str = Query(default=''), purpose: str = Query(default=''), user=require_role('Viewer')):
+    from services.wan_circuit_service import get_wan_circuit
     from services.wan_p2_service import list_probe_bindings
-    return {'items': list_probe_bindings(link_id=link_id, target_id=target_id, purpose=purpose, **_wan_scope_kwargs(user, 'view'))}
+
+    link_filter = link_id if isinstance(link_id, str) else ''
+    target_filter = target_id if isinstance(target_id, str) else ''
+    purpose_filter = purpose if isinstance(purpose, str) else ''
+    scope = _wan_scope_kwargs(user, 'view')
+    if link_filter:
+        _enforce_wan_link_scope(
+            user,
+            get_wan_circuit(link_filter, tenant_id=_wan_tenant_filter(user)),
+            'view',
+        )
+    items = list_probe_bindings(link_id=link_filter, target_id=target_filter, purpose=purpose_filter, **scope)
+    if link_filter or not items:
+        return {'items': items}
+
+    visible_items = []
+    visibility_by_link: dict[str, bool] = {}
+    for item in items:
+        item_link_id = str(item.get('link_id') or '')
+        if item_link_id not in visibility_by_link:
+            try:
+                circuit = get_wan_circuit(item_link_id, tenant_id=_wan_tenant_filter(user))
+                _enforce_wan_link_scope(user, circuit, 'view')
+                visibility_by_link[item_link_id] = True
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                visibility_by_link[item_link_id] = False
+        if visibility_by_link[item_link_id]:
+            visible_items.append(item)
+    return {'items': visible_items}
+
+
+@router.get('/monitoring/wan-probe-capabilities')
+def get_monitoring_wan_probe_capabilities(link_id: str = Query(min_length=1), user=require_role('Viewer')):
+    from services.wan_circuit_service import get_wan_circuit
+    from services.wan_p2_service import list_probe_capabilities
+
+    _enforce_wan_link_scope(user, get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)), 'view')
+    result = list_probe_capabilities(link_id, **_wan_scope_kwargs(user, 'view'))
+    if result is None:
+        raise HTTPException(status_code=404, detail={'code': 'WAN_LINK_NOT_FOUND', 'message': 'WAN link not found'})
+    return result
 
 
 @router.post('/monitoring/wan-probe-bindings')
@@ -3251,15 +3305,31 @@ def create_monitoring_wan_probe_binding(payload: WanProbeBindingPayload, request
 
 
 @router.patch('/monitoring/wan-probe-bindings/{binding_id}')
-def update_monitoring_wan_probe_binding(binding_id: str, payload: WanProbeBindingPayload, request: Request, user=require_role('Operator')):
-    from services.wan_p2_service import upsert_probe_binding
+def update_monitoring_wan_probe_binding(binding_id: str, payload: WanProbeBindingUpdatePayload, request: Request, user=require_role('Operator')):
+    from services.wan_p2_service import list_probe_bindings, upsert_probe_binding
+    from services.wan_circuit_service import get_wan_circuit
     try:
         actor = _wan_scoped_actor(user, 'update')
-        from services.wan_circuit_service import get_wan_circuit
+        scope = _wan_scope_kwargs(user, 'update')
+        existing = list_probe_bindings(binding_id=binding_id, **scope)
+        if not existing:
+            raise HTTPException(status_code=404, detail={'code': 'WAN_BINDING_NOT_FOUND', 'message': 'WAN probe binding not found'})
+        current_link_id = str(existing[0].get('link_id') or '')
+        _enforce_wan_link_scope(
+            user,
+            get_wan_circuit(current_link_id, tenant_id=_wan_tenant_filter(user)),
+            'update',
+        )
+        if payload.link_id != current_link_id:
+            raise HTTPException(status_code=400, detail={'code': 'WAN_BINDING_LINK_IMMUTABLE', 'message': 'Probe bindings cannot be moved to another circuit'})
         _enforce_wan_link_scope(user, get_wan_circuit(payload.link_id, tenant_id=_wan_tenant_filter(user)), 'update')
         item = upsert_probe_binding(payload.model_dump(exclude_none=True), actor, binding_id=binding_id)
+    except HTTPException:
+        raise
     except ValueError as exc:
         _hide_wan_scope_denial(exc, resource='WAN probe binding')
+        if str(exc) == 'binding_version_conflict':
+            raise HTTPException(status_code=409, detail={'code': 'WAN_BINDING_VERSION_CONFLICT', 'message': 'Probe binding changed since it was loaded'}) from exc
         raise HTTPException(status_code=400, detail={'code': 'INVALID_WAN_BINDING', 'message': str(exc)}) from exc
     _outbound_audit(request, user, 'WAN_PROBE_BINDING_UPDATE', f'Updated WAN probe binding {binding_id}', target_type='wan_probe_binding', target_id=binding_id)
     return {'success': True, 'item': item}
@@ -3267,8 +3337,18 @@ def update_monitoring_wan_probe_binding(binding_id: str, payload: WanProbeBindin
 
 @router.delete('/monitoring/wan-probe-bindings/{binding_id}')
 def delete_monitoring_wan_probe_binding(binding_id: str, request: Request, user=require_role('Operator')):
-    from services.wan_p2_service import delete_probe_binding
+    from services.wan_p2_service import delete_probe_binding, list_probe_bindings
+    from services.wan_circuit_service import get_wan_circuit
     actor = _wan_scoped_actor(user, 'archive')
+    scope = _wan_scope_kwargs(user, 'archive')
+    existing = list_probe_bindings(binding_id=binding_id, **scope)
+    if not existing:
+        raise HTTPException(status_code=404, detail={'code': 'WAN_BINDING_NOT_FOUND', 'message': 'WAN probe binding not found'})
+    _enforce_wan_link_scope(
+        user,
+        get_wan_circuit(str(existing[0].get('link_id') or ''), tenant_id=_wan_tenant_filter(user)),
+        'archive',
+    )
     try:
         deleted = delete_probe_binding(binding_id, actor)
     except ValueError as exc:
@@ -3278,6 +3358,41 @@ def delete_monitoring_wan_probe_binding(binding_id: str, request: Request, user=
         raise HTTPException(status_code=404, detail={'code': 'WAN_BINDING_NOT_FOUND', 'message': 'WAN probe binding not found'})
     _outbound_audit(request, user, 'WAN_PROBE_BINDING_DELETE', f'Deleted WAN probe binding {binding_id}', target_type='wan_probe_binding', target_id=binding_id)
     return {'success': True, 'id': binding_id}
+
+
+@router.post('/monitoring/wan-probe-bindings/{binding_id}/refresh-evidence')
+def refresh_monitoring_wan_probe_evidence(binding_id: str, request: Request, user=require_role('Operator')):
+    from services.wan_circuit_service import get_wan_circuit
+    from services.wan_line_probe_service import refresh_probe_binding_evidence
+    from services.wan_p2_service import list_probe_bindings
+
+    scope = _wan_scope_kwargs(user, 'test')
+    visible = list_probe_bindings(binding_id=binding_id, tenant_id=scope['tenant_id'], site_ids=scope['site_ids'])
+    binding = next((item for item in visible if str(item.get('id') or '') == binding_id), None)
+    if not binding:
+        raise HTTPException(status_code=404, detail={'code': 'WAN_BINDING_NOT_FOUND', 'message': 'WAN probe binding not found'})
+    _enforce_wan_link_scope(
+        user,
+        get_wan_circuit(str(binding.get('link_id') or ''), tenant_id=_wan_tenant_filter(user)),
+        'test',
+    )
+    try:
+        result = refresh_probe_binding_evidence(binding_id, **scope)
+    except ValueError as exc:
+        _hide_wan_scope_denial(exc, resource='WAN probe binding')
+        raise HTTPException(status_code=409, detail={'code': 'WAN_BINDING_VERSION_CONFLICT', 'message': str(exc)}) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail={'code': 'WAN_BINDING_NOT_FOUND', 'message': 'WAN probe binding not found'})
+    _outbound_audit(
+        request,
+        user,
+        'WAN_PROBE_EVIDENCE_REFRESH',
+        f'Refreshed route evidence for WAN probe binding {binding_id}',
+        target_type='wan_probe_binding',
+        target_id=binding_id,
+        details={'evidence_status': (result.get('route_evidence') or {}).get('evidence_status')},
+    )
+    return {'success': True, 'item': result}
 
 
 @router.get('/monitoring/wan-correlations')

@@ -93,58 +93,228 @@ def upsert_probe_binding(payload: dict[str, Any], actor: dict[str, Any], binding
         raise ValueError("link_id and target_id are required")
     conn = get_db_connection()
     try:
-        link_row = conn.execute("SELECT tenant_id FROM wan_links WHERE id = ?", (link_id,)).fetchone()
+        link_row = conn.execute("SELECT id, tenant_id, site_id FROM wan_links WHERE id = ?", (link_id,)).fetchone()
+        link = dict(link_row) if link_row else None
         actor_tenant = str(actor.get("tenant_id") or "").strip()
         actor_site_ids = _actor_site_ids(actor)
         if actor_site_ids == ():
             raise ValueError("No authorized WAN resource sites")
+        existing_row = conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ? FOR UPDATE", (binding_id,)).fetchone() if binding_id else None
+        if binding_id and not existing_row:
+            raise ValueError("Probe binding does not exist")
+        existing = dict(existing_row) if existing_row else {}
+        if binding_id and str(existing.get("link_id") or "") != link_id:
+            raise ValueError("Probe binding link_id cannot be changed")
         if binding_id:
-            existing_binding = conn.execute("SELECT link_id, target_id FROM wan_probe_bindings WHERE id = ?", (binding_id,)).fetchone()
-            if existing_binding:
-                old_link = conn.execute("SELECT tenant_id, site_id FROM wan_links WHERE id = ?", (existing_binding[0],)).fetchone()
-                old_target = conn.execute("SELECT tenant_id FROM outbound_probe_targets WHERE id = ?", (existing_binding[1],)).fetchone()
-                if actor_tenant and (not old_link or str(old_link[0] or "tenant-default") != actor_tenant):
-                    raise ValueError("Existing probe binding belongs to another tenant")
-                if actor_tenant and (not old_target or str(old_target[0] or "tenant-default") != actor_tenant):
-                    raise ValueError("Existing probe target belongs to another tenant")
-                if actor_site_ids is not None and (not old_link or str(old_link[1] or "") not in actor_site_ids):
-                    raise ValueError("Existing probe binding is outside the allowed resource scope")
-        if not link_row:
+            old_link = conn.execute("SELECT tenant_id, site_id FROM wan_links WHERE id = ?", (existing.get("link_id"),)).fetchone()
+            old_target = conn.execute("SELECT tenant_id FROM outbound_probe_targets WHERE id = ?", (existing.get("target_id"),)).fetchone()
+            if actor_tenant and (not old_link or str(old_link[0] or "tenant-default") != actor_tenant):
+                raise ValueError("Existing probe binding belongs to another tenant")
+            if actor_tenant and (not old_target or str(old_target[0] or "tenant-default") != actor_tenant):
+                raise ValueError("Existing probe target belongs to another tenant")
+            if actor_site_ids is not None and (not old_link or str(old_link[1] or "") not in actor_site_ids):
+                raise ValueError("Existing probe binding is outside the allowed resource scope")
+        if not link:
             raise ValueError("WAN link does not exist")
-        if actor_tenant and str(link_row[0] or "tenant-default") != actor_tenant:
+        if actor_tenant and str(link.get("tenant_id") or "tenant-default") != actor_tenant:
             raise ValueError("WAN link belongs to another tenant")
         if actor_site_ids is not None:
-            link_site = conn.execute("SELECT site_id FROM wan_links WHERE id = ?", (link_id,)).fetchone()
-            if not link_site or str(link_site[0] or "") not in actor_site_ids:
+            if str(link.get("site_id") or "") not in actor_site_ids:
                 raise ValueError("WAN link is outside the allowed resource scope")
-        target = conn.execute("SELECT id, is_active, tenant_id, probe_type FROM outbound_probe_targets WHERE id = ?", (target_id,)).fetchone()
+        target = conn.execute("SELECT id, is_active, tenant_id, probe_type, host FROM outbound_probe_targets WHERE id = ?", (target_id,)).fetchone()
         if not target:
             raise ValueError("Probe target does not exist")
         if actor_tenant and str(target[2] or "tenant-default") != actor_tenant:
             raise ValueError("Probe target belongs to another tenant")
         if not bool(target[1]):
             raise ValueError("Probe target is disabled")
-        purpose, protocol = _validate_probe_purpose(payload.get("purpose", "availability"), target[3])
-        route_mode = str(payload.get("route_mode") or "default").strip().lower()
+        purpose, protocol = _validate_probe_purpose(payload.get("purpose") or existing.get("purpose") or "availability", target[3])
+        route_mode = str(payload.get("route_mode") or existing.get("route_mode") or "default").strip().lower()
         if route_mode not in {"default", "source_ip"}:
             raise ValueError("route_mode must be default or source_ip")
-        source_ip = str(payload.get("source_ip") or "").strip()
+        default_probe_scope = "application" if purpose == "application" else "access_segment"
+        probe_scope = str(payload.get("probe_scope") or existing.get("probe_scope") or default_probe_scope).strip().lower()
+        if probe_scope not in {"access_segment", "application"}:
+            raise ValueError("probe_scope is unsupported until a service-path executor is configured")
+        if (purpose == "application") != (probe_scope == "application"):
+            raise ValueError("application probe purpose and probe_scope must be used together")
+        endpoint_side = str(payload.get("endpoint_side") or existing.get("endpoint_side") or "A").strip().upper()
+        if endpoint_side not in {"A", "Z"}:
+            raise ValueError("endpoint_side must be A or Z")
+        endpoint_row = conn.execute(
+            """SELECT id, endpoint_type, tenant_id, site_id, device_id, interface_id, if_index,
+                      binding_version, measurement_binding_version, measurement_scope, counter_orientation
+                 FROM wan_link_endpoints WHERE link_id = ? AND side = ?""",
+            (link_id, endpoint_side),
+        ).fetchone()
+        endpoint = dict(endpoint_row) if endpoint_row else None
+        if not endpoint:
+            raise ValueError("Selected endpoint does not exist")
+        if str(endpoint.get("tenant_id") or "tenant-default") != str(link.get("tenant_id") or "tenant-default"):
+            raise ValueError("Selected endpoint belongs to another tenant")
+        if str(endpoint.get("endpoint_type") or "") != "managed":
+            raise ValueError("Probe source endpoint must be a managed device interface")
+        if not str(endpoint.get("device_id") or "").strip() or not str(endpoint.get("interface_id") or "").strip():
+            raise ValueError("Probe source endpoint must identify a managed device interface")
+        executor_type = str(payload.get("executor_type") or existing.get("executor_type") or "platform").strip().lower()
+        if executor_type != "platform":
+            raise ValueError("Selected probe executor is not implemented")
+        executor_selector = str(payload.get("executor_id") or existing.get("executor_id") or "platform-server")
+        executor_row = conn.execute(
+            """SELECT id, node_name, node_type, enabled, last_seen_at,
+                      capabilities_json, registry_version
+                 FROM outbound_probe_nodes
+                WHERE (id = ? OR node_name = ?) AND enabled IS TRUE
+                ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+                LIMIT 1""",
+            (executor_selector, executor_selector, executor_selector),
+        ).fetchone()
+        executor = dict(executor_row) if executor_row else {}
+        if not executor or str(executor.get("node_type") or "") != "platform-server":
+            raise ValueError("Selected platform probe executor is unavailable")
+        executor_seen_at = _parse(executor.get("last_seen_at"))
+        executor_age = (datetime.now(timezone.utc) - executor_seen_at).total_seconds() if executor_seen_at else None
+        if executor_age is None or not 0 <= executor_age <= 180:
+            raise ValueError("Selected platform probe executor is offline or has a stale heartbeat")
+        executor_capabilities = _json_object(executor.get("capabilities_json"))
+        allowed_probe_types = {
+            _canonical_probe_protocol(value)
+            for value in executor_capabilities.get("probe_types", [])
+            if value
+        }
+        if protocol not in allowed_probe_types:
+            raise ValueError("Selected platform probe executor does not support this target protocol")
+        allowed_route_modes = {str(value).strip().lower() for value in executor_capabilities.get("route_modes", []) if value}
+        if route_mode not in {"default", "source_ip"} or route_mode not in allowed_route_modes:
+            raise ValueError("Selected platform probe executor does not support this route mode")
+        executor_id = str(executor.get("id") or "")
+        from services.wan_circuit_service import _validate_endpoint
+
+        _validate_endpoint(
+            conn,
+            endpoint,
+            side=endpoint_side,
+            tenant_id=str(link.get("tenant_id") or "tenant-default"),
+        )
+        source_interface_value = payload.get("source_interface_id")
+        source_interface_id = str(
+            (existing.get("source_interface_id") or "") if source_interface_value is None else (source_interface_value or "")
+        ).strip()
+        if source_interface_id and source_interface_id != str(endpoint.get("interface_id") or ""):
+            raise ValueError("source_interface_id must match the selected managed endpoint")
+        vrf_value = payload.get("vrf_name")
+        vrf_name = str((existing.get("vrf_name") or "") if vrf_value is None else (vrf_value or "")).strip()
+        if vrf_name:
+            raise ValueError("VRF probing is unsupported by the active platform executor")
+        source_ip_value = payload.get("source_ip")
+        source_ip = str((existing.get("source_ip") or "") if source_ip_value is None else (source_ip_value or "")).strip()
         if route_mode == "source_ip":
             try:
                 ipaddress.ip_address(source_ip)
             except ValueError as exc:
                 raise ValueError("source_ip must be a valid IP address when route_mode is source_ip") from exc
+            if protocol == "DNS_RESOLVE":
+                try:
+                    ipaddress.ip_address(str(target[4] or "").strip())
+                except ValueError as exc:
+                    raise ValueError("source-IP binding is unsupported for hostname DNS targets") from exc
+        else:
+            source_ip = ""
         item_id = binding_id or str(payload.get("id") or f"wan-binding-{uuid.uuid4().hex}")
         now = _now()
-        before_row = conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ?", (item_id,)).fetchone()
-        route_evidence = {
-            "mode": route_mode,
+        before_row = existing_row or conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ?", (item_id,)).fetchone()
+        if before_row and not existing:
+            existing = dict(before_row)
+        priority_value = payload.get("priority")
+        priority = max(1, min(10000, int(existing.get("priority") or 100) if priority_value is None else int(priority_value)))
+        enabled_value = payload.get("enabled")
+        enabled = bool(existing.get("enabled", True) if enabled_value is None else enabled_value)
+        values = {
+            "link_id": link_id,
+            "target_id": target_id,
             "purpose": purpose,
-            "protocol": protocol,
-            "source_ip_configured": bool(source_ip),
-            "evidence_status": "source_ip_configured_unverified" if route_mode == "source_ip" else "insufficient_default_route",
+            "route_mode": route_mode,
+            "source_ip": source_ip,
+            "priority": priority,
+            "enabled": enabled,
+            "probe_scope": probe_scope,
+            "endpoint_side": endpoint_side,
+            "executor_type": executor_type,
+            "executor_id": executor_id,
+            "endpoint_id": str(endpoint.get("id") or ""),
+            "endpoint_version": int(endpoint.get("binding_version") or 1),
+            "measurement_binding_version": int(endpoint.get("measurement_binding_version") or 1),
+            "source_interface_id": source_interface_id,
+            "vrf_name": vrf_name,
         }
-        conn.execute("""INSERT INTO wan_probe_bindings (id, link_id, target_id, purpose, route_mode, source_ip, priority, enabled, created_by, created_at, updated_at, route_evidence_json, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET link_id=excluded.link_id, target_id=excluded.target_id, purpose=excluded.purpose, route_mode=excluded.route_mode, source_ip=excluded.source_ip, priority=excluded.priority, enabled=excluded.enabled, updated_at=excluded.updated_at, route_evidence_json=excluded.route_evidence_json, updated_by=excluded.updated_by""", (item_id, link_id, target_id, purpose, route_mode, source_ip, int(payload.get("priority") or 100), bool(payload.get("enabled", True)), str(actor.get("username") or actor.get("id") or ""), now, now, json.dumps(route_evidence), str(actor.get("username") or actor.get("id") or "")))
+        configuration_fields = tuple(values)
+        config_changed = before_row is None or any(existing.get(key) != values[key] for key in configuration_fields)
+        current_version = int(existing.get("binding_configuration_version") or 1)
+        expected_version = payload.get("expected_version")
+        if binding_id and expected_version in (None, ""):
+            raise ValueError("expected_version_required")
+        if expected_version not in (None, "") and int(expected_version) != current_version:
+            raise ValueError("binding_version_conflict")
+        version = current_version + 1 if before_row and config_changed else current_version
+        if not before_row:
+            version = 1
+        if config_changed:
+            route_evidence = {
+                "mode": route_mode,
+                "purpose": purpose,
+                "probe_scope": probe_scope,
+                "endpoint_side": endpoint_side,
+                "endpoint_id": endpoint["id"],
+                "endpoint_version": int(endpoint.get("binding_version") or 1),
+                "measurement_binding_version": int(endpoint.get("measurement_binding_version") or 1),
+                "binding_configuration_version": version,
+                "executor_type": executor_type,
+                "executor_id": executor_id,
+                "protocol": protocol,
+                "source_ip_configured": bool(source_ip),
+                "evidence_status": "source_ip_configured_unverified" if route_mode == "source_ip" else "insufficient_default_route",
+            }
+        else:
+            route_evidence = _json_object(existing.get("route_evidence_json"))
+        if before_row:
+            conn.execute(
+                """UPDATE wan_probe_bindings
+                      SET link_id = ?, target_id = ?, purpose = ?, route_mode = ?, source_ip = ?,
+                          priority = ?, enabled = ?, probe_scope = ?, endpoint_side = ?,
+                          executor_type = ?, executor_id = ?, endpoint_id = ?, endpoint_version = ?,
+                          measurement_binding_version = ?, source_interface_id = ?, vrf_name = ?,
+                          binding_configuration_version = ?, evidence_updated_at = CASE WHEN ? THEN NULL ELSE evidence_updated_at END,
+                          route_evidence_json = ?::jsonb,
+                          updated_at = CASE WHEN ? THEN ? ELSE updated_at END,
+                          updated_by = ?
+                    WHERE id = ?""",
+                (
+                    *[values[key] for key in configuration_fields], version, config_changed,
+                    json.dumps(route_evidence), config_changed, now,
+                    str(actor.get("username") or actor.get("id") or ""), item_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """INSERT INTO wan_probe_bindings (
+                       id, link_id, target_id, purpose, route_mode, source_ip, priority, enabled,
+                       created_by, created_at, updated_at, route_evidence_json, updated_by,
+                       probe_scope, endpoint_side, executor_type, executor_id, endpoint_id,
+                       endpoint_version, measurement_binding_version, source_interface_id,
+                       vrf_name, binding_configuration_version
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    item_id, values["link_id"], values["target_id"], values["purpose"],
+                    values["route_mode"], values["source_ip"], values["priority"], values["enabled"],
+                    str(actor.get("username") or actor.get("id") or ""), now, now,
+                    json.dumps(route_evidence), str(actor.get("username") or actor.get("id") or ""),
+                    values["probe_scope"], values["endpoint_side"], values["executor_type"],
+                    values["executor_id"], values["endpoint_id"], values["endpoint_version"],
+                    values["measurement_binding_version"], values["source_interface_id"],
+                    values["vrf_name"],
+                    version,
+                ),
+            )
         after_row = conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ?", (item_id,)).fetchone()
         conn.execute("INSERT INTO wan_probe_binding_audit (id, binding_id, action, actor_id, actor_name, before_json, after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (f"wan-binding-audit-{uuid.uuid4().hex}", item_id, "update" if before_row else "create", str(actor.get("id") or ""), str(actor.get("username") or ""), json.dumps(dict(before_row) if before_row else {}, default=str), json.dumps(dict(after_row) if after_row else {}, default=str), now))
         conn.commit()
@@ -153,7 +323,15 @@ def upsert_probe_binding(payload: dict[str, Any], actor: dict[str, Any], binding
         conn.close()
 
 
-def list_probe_bindings(link_id: str = "", target_id: str = "", *, tenant_id: str = "", site_ids: tuple[str, ...] | None = None, purpose: str = "") -> list[dict[str, Any]]:
+def list_probe_bindings(
+    link_id: str = "",
+    target_id: str = "",
+    *,
+    binding_id: str = "",
+    tenant_id: str = "",
+    site_ids: tuple[str, ...] | None = None,
+    purpose: str = "",
+) -> list[dict[str, Any]]:
     conn = get_db_connection()
     try:
         if site_ids is not None and len(site_ids) == 0:
@@ -162,6 +340,9 @@ def list_probe_bindings(link_id: str = "", target_id: str = "", *, tenant_id: st
         if link_id:
             clauses.append("b.link_id = ?")
             params.append(link_id)
+        if binding_id:
+            clauses.append("b.id = ?")
+            params.append(binding_id)
         if target_id:
             clauses.append("b.target_id = ?")
             params.append(target_id)
@@ -182,14 +363,182 @@ def list_probe_bindings(link_id: str = "", target_id: str = "", *, tenant_id: st
             params.extend(normalized)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         result = []
-        for row in conn.execute(f"""SELECT b.*, l.link_name, l.site_name, t.target_name, t.host, t.probe_type FROM wan_probe_bindings b JOIN wan_links l ON l.id = b.link_id JOIN outbound_probe_targets t ON t.id = b.target_id {where} ORDER BY l.site_name, l.link_name, b.priority""", tuple(params)).fetchall():
+        for row in conn.execute(f"""SELECT b.*, l.link_name, l.site_name, t.target_name, t.host, t.probe_type FROM wan_probe_bindings b JOIN wan_links l ON l.id = b.link_id JOIN outbound_probe_targets t ON t.id = b.target_id AND COALESCE(NULLIF(t.tenant_id, ''), 'tenant-default') = COALESCE(NULLIF(l.tenant_id, ''), 'tenant-default') {where} ORDER BY l.site_name, l.link_name, b.priority""", tuple(params)).fetchall():
             item = dict(row)
-            try:
-                item["route_evidence"] = json.loads(item.pop("route_evidence_json") or "{}")
-            except (TypeError, ValueError):
-                item["route_evidence"] = {}
+            item["route_evidence"] = _json_object(item.pop("route_evidence_json", None))
             result.append(item)
         return result
+    finally:
+        conn.close()
+
+
+def list_probe_capabilities(
+    link_id: str,
+    *,
+    tenant_id: str = "",
+    site_ids: tuple[str, ...] | None = None,
+) -> dict[str, Any] | None:
+    """Describe registered probe capabilities without claiming route proof."""
+    conn = get_db_connection()
+    try:
+        link_row = conn.execute(
+            "SELECT id, tenant_id, site_id FROM wan_links WHERE id = ?",
+            (link_id,),
+        ).fetchone()
+        if not link_row:
+            return None
+        link = dict(link_row)
+        link_tenant = str(link.get("tenant_id") or "tenant-default")
+        if tenant_id and link_tenant != tenant_id:
+            return None
+        if site_ids is not None and str(link.get("site_id") or "") not in {str(value) for value in site_ids}:
+            return None
+
+        executor_row = conn.execute(
+            """SELECT id, node_name, node_type, enabled, last_seen_at,
+                      capabilities_json, registry_version
+                 FROM outbound_probe_nodes
+                WHERE node_name = 'platform-server'
+                LIMIT 1"""
+        ).fetchone()
+        executor = dict(executor_row) if executor_row else {}
+        capabilities = _json_object(executor.get("capabilities_json"))
+        last_seen = _parse(executor.get("last_seen_at"))
+        heartbeat_limit = timedelta(seconds=180)
+        heartbeat_age = (datetime.now(timezone.utc) - last_seen).total_seconds() if last_seen else None
+        online = bool(
+            executor
+            and executor.get("enabled")
+            and heartbeat_age is not None
+            and 0 <= heartbeat_age <= heartbeat_limit.total_seconds()
+        )
+        allowed_routes = {str(value).lower() for value in capabilities.get("route_modes", []) if value}
+        route_modes = []
+        for mode, supported_reason in (
+            ("default", ""),
+            ("source_ip", "Source address binding does not verify the selected WAN path"),
+            ("source_interface", "The platform executor has no source-interface adapter"),
+            ("vrf", "The platform executor has no VRF adapter"),
+        ):
+            supported = mode in allowed_routes and mode in {"default", "source_ip"}
+            route_modes.append({
+                "mode": mode,
+                "supported": supported,
+                "reason": "" if supported else supported_reason or "The executor does not support this route mode",
+            })
+        endpoints = [dict(row) for row in conn.execute(
+            """SELECT e.id, e.side, e.endpoint_type, e.tenant_id, e.device_id, e.interface_id,
+                      e.if_index, e.site_id, e.endpoint_name, e.binding_version, e.measurement_binding_version,
+                      d.id AS cmdb_device_id, d.tenant_id AS cmdb_device_tenant_id,
+                      d.site_id AS cmdb_device_site_id_raw, d.site AS cmdb_device_site_name,
+                      es.id AS cmdb_endpoint_site_id,
+                      es.tenant_id AS cmdb_endpoint_site_tenant_id,
+                      i.id AS cmdb_interface_id, i.device_id AS cmdb_interface_device_id,
+                      i.if_index AS cmdb_if_index
+                 FROM wan_link_endpoints e
+                 LEFT JOIN devices d ON d.id = e.device_id
+                 LEFT JOIN sites es ON es.id = e.site_id
+                 LEFT JOIN interfaces i ON i.id = e.interface_id AND i.device_id = e.device_id
+                WHERE e.link_id = ? AND e.tenant_id = ?
+                ORDER BY e.side""",
+            (link_id, link_tenant),
+        ).fetchall()]
+        from services.wan_circuit_service import _site_for_device
+
+        for endpoint_option in endpoints:
+            expected_index = endpoint_option.get("if_index")
+            cmdb_index = endpoint_option.get("cmdb_if_index")
+            try:
+                index_matches = int(expected_index) > 0 and int(expected_index) == int(cmdb_index)
+            except (TypeError, ValueError):
+                index_matches = False
+            try:
+                cmdb_device_site = _site_for_device(
+                    conn,
+                    {
+                        "id": endpoint_option.get("cmdb_device_id"),
+                        "tenant_id": endpoint_option.get("cmdb_device_tenant_id"),
+                        "site_id": endpoint_option.get("cmdb_device_site_id_raw"),
+                        "site": endpoint_option.get("cmdb_device_site_name"),
+                    },
+                ) if endpoint_option.get("cmdb_device_id") else None
+                device_site_valid = bool(endpoint_option.get("cmdb_device_id"))
+            except ValueError:
+                cmdb_device_site = None
+                device_site_valid = False
+            endpoint_option["cmdb_device_site_id"] = str((cmdb_device_site or {}).get("id") or "")
+            endpoint_option["binding_valid"] = bool(
+                endpoint_option.get("endpoint_type") == "managed"
+                and str(endpoint_option.get("device_id") or "")
+                and str(endpoint_option.get("interface_id") or "")
+                and str(endpoint_option.get("tenant_id") or "tenant-default") == link_tenant
+                and str(endpoint_option.get("cmdb_device_id") or "") == str(endpoint_option.get("device_id") or "")
+                and str(endpoint_option.get("cmdb_device_tenant_id") or "tenant-default") == link_tenant
+                and device_site_valid
+                and (not endpoint_option.get("site_id") or not endpoint_option.get("cmdb_device_site_id") or str(endpoint_option.get("site_id")) == endpoint_option.get("cmdb_device_site_id"))
+                and (not endpoint_option.get("site_id") or str(endpoint_option.get("cmdb_endpoint_site_id") or "") == str(endpoint_option.get("site_id") or ""))
+                and (not endpoint_option.get("site_id") or str(endpoint_option.get("cmdb_endpoint_site_tenant_id") or "tenant-default") == link_tenant)
+                and (not endpoint_option.get("cmdb_device_site_id") or not endpoint_option.get("site_id") or str(endpoint_option.get("cmdb_device_site_id")) == str(endpoint_option.get("site_id")))
+                and str(endpoint_option.get("cmdb_interface_id") or "") == str(endpoint_option.get("interface_id") or "")
+                and str(endpoint_option.get("cmdb_interface_device_id") or "") == str(endpoint_option.get("device_id") or "")
+                and index_matches
+            )
+        has_managed_endpoint = any(
+            row.get("binding_valid")
+            for row in endpoints
+        )
+        available_probe_types = {str(value).upper() for value in capabilities.get("probe_types", []) if value}
+        access_segment_supported = bool(
+            executor and has_managed_endpoint
+            and {"ICMP_PING", "TCP_CONNECT"}.intersection(available_probe_types)
+        )
+        has_application_probe = bool({"HTTP_GET", "HTTPS_GET", "DNS_RESOLVE"}.intersection(available_probe_types))
+        application_supported = bool(executor and has_managed_endpoint and has_application_probe)
+        probe_scopes = [
+            {
+                "scope": "access_segment",
+                "supported": access_segment_supported,
+                "reason": "" if access_segment_supported else "A managed circuit endpoint and an ICMP/TCP executor are required",
+            },
+            {
+                "scope": "end_to_end_service",
+                "supported": False,
+                "reason": "Logical WAN service path execution is not configured",
+            },
+            {
+                "scope": "application",
+                "supported": application_supported,
+                "reason": "Application results remain separate from circuit availability SLA"
+                if application_supported
+                else "A managed circuit endpoint and an HTTP/DNS executor are required",
+            },
+        ]
+        path_verification = bool(capabilities.get("path_verification"))
+        path_reason = "" if path_verification else "No trusted route-observation adapter is registered"
+        return {
+            "link_id": link_id,
+            "executors": [{
+                "id": str(executor.get("id") or ""),
+                "type": "platform",
+                "label": str(executor.get("node_name") or "Platform probe service"),
+                "online": online,
+                "status": "available" if online else "offline",
+                "registry_version": str(executor.get("registry_version") or ""),
+                "supports_path_verification": path_verification,
+                "path_verification_reason": path_reason,
+                "route_modes": route_modes,
+                "probe_scopes": probe_scopes,
+                "reason": "" if online else "Platform probe executor is offline or has no fresh heartbeat",
+                "probe_types": sorted(str(value) for value in capabilities.get("probe_types", []) if value),
+            }],
+            "probe_scopes": probe_scopes,
+            "executor_types": [
+                {"type": "platform", "supported": bool(executor), "reason": "" if executor else "Platform executor is not registered"},
+                {"type": "device_native", "supported": False, "reason": "No device-native adapter is configured"},
+                {"type": "agent", "supported": False, "reason": "No distributed agent adapter is configured"},
+            ],
+            "endpoints": endpoints,
+        }
     finally:
         conn.close()
 

@@ -26,6 +26,12 @@ export interface OutboundTargetResult {
   probe_type: string;
   success: boolean;
   latency_ms?: number | null;
+  packet_loss_percent?: number | null;
+  rtt_jitter_ms?: number | null;
+  packets_sent?: number | null;
+  packets_received?: number | null;
+  packet_loss_source?: 'packet_counts' | 'summary_percentage' | 'legacy_summary' | 'invalid_counts' | 'invalid_percentage' | 'unknown' | string;
+  packet_loss_quality?: 'measured' | 'unweighted_legacy' | 'invalid' | 'unknown' | string;
   error_type?: string | null;
   error_message?: string | null;
   resolved_ip?: string | null;

@@ -12,6 +12,14 @@ def _seed_link_and_targets():
     conn = get_db_connection()
     try:
         conn.execute(
+            "INSERT INTO tenants (id, name) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
+            ("tenant-purpose", "Purpose"),
+        )
+        conn.execute(
+            "INSERT INTO sites (id, site_code, site_name, tenant_id) VALUES (?, ?, ?, ?)",
+            ("site-purpose", "SITE-PURPOSE", "site-purpose", "tenant-purpose"),
+        )
+        conn.execute(
             "INSERT INTO devices (id, hostname, ip_address, site, tenant_id, role, device_category) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("purpose-device", "purpose-edge", "192.0.2.20", "site-purpose", "tenant-purpose", "edge", "router"),
         )
@@ -25,6 +33,14 @@ def _seed_link_and_targets():
                  if_index, tenant_id, contracted_download_bps, contracted_upload_bps, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             ("purpose-link", "Purpose link", "site-purpose", "Purpose", "purpose-device", "purpose-interface", "GigabitEthernet0/0", 8, "tenant-purpose", 100_000_000, 50_000_000, now, now),
+        )
+        conn.execute(
+            """INSERT INTO wan_link_endpoints (
+                   id, link_id, side, endpoint_type, tenant_id, site_id, device_id,
+                   interface_id, if_index, endpoint_name, counter_orientation,
+                   measurement_scope, created_at, updated_at
+               ) VALUES (?, ?, 'A', 'managed', ?, ?, ?, ?, ?, ?, 'normal', 'dedicated', ?, ?)""",
+            ("purpose-endpoint-a", "purpose-link", "tenant-purpose", "site-purpose", "purpose-device", "purpose-interface", 8, "GigabitEthernet0/0", now, now),
         )
         targets = (
             ("purpose-icmp", "ICMP target", "198.51.100.1", 0, "ICMP_PING"),
@@ -81,6 +97,44 @@ def test_probe_binding_purpose_rejects_incompatible_protocols(isolated_db):
     with pytest.raises(ValueError, match="availability.*HTTPS_GET"):
         upsert_probe_binding(
             {"link_id": "purpose-link", "target_id": "purpose-http"}, _actor()
+        )
+
+
+def test_probe_binding_configuration_version_and_capabilities_are_scoped(isolated_db):
+    _seed_link_and_targets()
+    from services.wan_p2_service import list_probe_capabilities, upsert_probe_binding
+
+    binding = upsert_probe_binding(
+        {"link_id": "purpose-link", "target_id": "purpose-icmp"}, _actor()
+    )
+    assert binding["endpoint_id"] == "purpose-endpoint-a"
+    assert binding["endpoint_version"] == 1
+    assert binding["measurement_binding_version"] == 1
+
+    capabilities = list_probe_capabilities("purpose-link", tenant_id="tenant-purpose")
+    assert capabilities is not None
+    assert capabilities["executors"][0]["type"] == "platform"
+    assert capabilities["executors"][0]["probe_scopes"][0]["scope"] == "access_segment"
+    assert capabilities["endpoints"][0]["binding_valid"] is True
+
+    with pytest.raises(ValueError, match="expected_version_required"):
+        upsert_probe_binding(
+            {"link_id": "purpose-link", "target_id": "purpose-icmp", "priority": 200},
+            _actor(),
+            binding_id=binding["id"],
+        )
+
+    updated = upsert_probe_binding(
+        {"link_id": "purpose-link", "target_id": "purpose-icmp", "priority": 200, "expected_version": 1},
+        _actor(),
+        binding_id=binding["id"],
+    )
+    assert updated["binding_configuration_version"] == 2
+    with pytest.raises(ValueError, match="binding_version_conflict"):
+        upsert_probe_binding(
+            {"link_id": "purpose-link", "target_id": "purpose-icmp", "priority": 300, "expected_version": 1},
+            _actor(),
+            binding_id=binding["id"],
         )
 
 

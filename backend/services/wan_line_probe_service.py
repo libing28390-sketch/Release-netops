@@ -18,6 +18,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import threading
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
@@ -40,6 +41,11 @@ DEFAULT_SLA_POLICY: dict[str, Any] = {
 }
 
 _PROBE_PURPOSES = {"availability", "quality", "application"}
+_PURPOSE_PROTOCOLS = {
+    "availability": {"ICMP_PING", "TCP_CONNECT"},
+    "quality": {"ICMP_PING"},
+    "application": {"HTTP_GET", "HTTPS_GET", "DNS_RESOLVE"},
+}
 
 _RUN_LOCK = threading.Lock()
 
@@ -72,6 +78,18 @@ def _probe_purpose(value: Any) -> str:
 
     purpose = _text(value).lower() or "availability"
     return purpose if purpose in _PROBE_PURPOSES else "availability"
+
+
+def _canonical_probe_protocol(value: Any) -> str:
+    normalized = _text(value).upper().replace("-", "_").replace(" ", "_")
+    return {
+        "ICMP": "ICMP_PING",
+        "PING": "ICMP_PING",
+        "TCP": "TCP_CONNECT",
+        "HTTP": "HTTP_GET",
+        "HTTPS": "HTTPS_GET",
+        "DNS": "DNS_RESOLVE",
+    }.get(normalized, normalized)
 
 
 def _json_object(value: Any) -> dict[str, Any]:
@@ -118,6 +136,27 @@ def _source_ip_matches(expected: Any, actual: Any) -> bool:
         return ipaddress.ip_address(expected_text).compressed == ipaddress.ip_address(actual_text).compressed
     except ValueError:
         return False
+
+
+def _resolve_current_device_site(conn, device_id: str) -> tuple[bool, dict[str, Any] | None]:
+    if not device_id:
+        return False, None
+    row = conn.execute(
+        "SELECT id, tenant_id, site_id, site, hostname FROM devices WHERE id = ?",
+        (device_id,),
+    ).fetchone()
+    if not row:
+        return False, None
+    from services.wan_circuit_service import _site_for_device
+
+    device = dict(row)
+    try:
+        site = _site_for_device(conn, device)
+    except ValueError:
+        return False, None
+    if site and (_text(site.get("tenant_id")) or "tenant-default") != (_text(device.get("tenant_id")) or "tenant-default"):
+        return False, None
+    return True, site
 
 
 def _require_postgres() -> None:
@@ -240,19 +279,41 @@ def _path_evidence(
         "executor_id": _text(executor_id),
         "configuration_version": int(binding.get("configuration_version") or 1),
         "context_version": context_version,
+        "binding_configuration_version": int(binding.get("binding_configuration_version") or 1),
+        "endpoint_id": _text(binding.get("endpoint_id")),
+        "endpoint_version": int(binding.get("endpoint_version") or 1),
+        "measurement_binding_version": int(binding.get("measurement_binding_version") or 1),
+        "probe_scope": _text(binding.get("probe_scope") or "access_segment"),
+        "endpoint_side": _text(binding.get("endpoint_side") or "A"),
+        "executor_type": _text(binding.get("executor_type") or "platform"),
+        "executor_registry_version": _text(binding.get("executor_registry_version")),
+        "route_mode": _text(route_mode or binding.get("route_mode") or "default"),
+        "source_interface_id": _text(binding.get("source_interface_id")),
+        "vrf_name": _text(binding.get("vrf_name")),
     }
     aliases = {
         "link_id": ("link_id", "circuit_id"),
         "target_id": ("target_id", "probe_target_id"),
         "executor_id": ("executor_id", "source_executor"),
         "configuration_version": ("configuration_version", "config_version"),
-        "context_version": ("context_version", "binding_version"),
+        "context_version": ("context_version",),
+        "binding_configuration_version": ("binding_configuration_version",),
+        "endpoint_id": ("endpoint_id",),
+        "endpoint_version": ("endpoint_version",),
+        "measurement_binding_version": ("measurement_binding_version",),
+        "probe_scope": ("probe_scope",),
+        "endpoint_side": ("endpoint_side",),
+        "executor_type": ("executor_type",),
+        "executor_registry_version": ("executor_registry_version",),
+        "route_mode": ("route_mode",),
+        "source_interface_id": ("source_interface_id",),
+        "vrf_name": ("vrf_name",),
     }
     for key, expected in expected_values.items():
         present_values = [
             evidence.get(name)
             for name in aliases[key]
-            if name in evidence and evidence.get(name) not in (None, "")
+            if name in evidence
         ]
         if not present_values:
             return {
@@ -262,7 +323,11 @@ def _path_evidence(
                 "evidence": evidence,
                 "evidence_version": _evidence_version(evidence),
             }
-        if any(str(present) != str(expected) for present in present_values):
+        if expected == "":
+            mismatched = any(_text(present) for present in present_values)
+        else:
+            mismatched = any(str(present) != str(expected) for present in present_values)
+        if mismatched:
             return {
                 "status": "invalid",
                 "reason_code": f"path_evidence_{key}_mismatch",
@@ -304,24 +369,45 @@ def _path_evidence(
                 "evidence_version": _evidence_version(evidence),
             }
 
-    # A status label alone is not a proof.  Accept only a reviewable reference
-    # or a concrete route fingerprint/hop record supplied by an executor.
-    proof_fields = (
-        "evidence_ref",
-        "proof_ref",
-        "route_fingerprint",
-        "routing_table_hash",
-        "route",
-        "path",
-        "hop_chain",
-        "next_hop",
-        "gateway",
-    )
-    if not any(evidence.get(key) not in (None, "", [], {}) for key in proof_fields):
+    # A status label, free-form reference, next hop, or gateway alone is not
+    # route proof. Require an executor observation tied to the resolved target
+    # and the selected egress interface.
+    if _text(evidence.get("evidence_source")) != "trusted_executor":
+        return {
+            "status": "unverified",
+            "reason_code": "path_evidence_source_untrusted",
+            "reason": "Path evidence was not emitted by a trusted executor",
+            "evidence": evidence,
+            "evidence_version": _evidence_version(evidence),
+        }
+    target_ip = _text(evidence.get("target_ip"))
+    try:
+        ipaddress.ip_address(target_ip)
+    except ValueError:
+        target_ip = ""
+    proof_fields = ("observation_id", "route_fingerprint", "egress_interface_id", "path_direction")
+    if not target_ip or not all(_text(evidence.get(key)) for key in proof_fields):
         return {
             "status": "unverified",
             "reason_code": "path_proof_missing",
-            "reason": "Verified label has no reviewable route/path proof reference",
+            "reason": "Verified label lacks a target-bound route observation and egress identity",
+            "evidence": evidence,
+            "evidence_version": _evidence_version(evidence),
+        }
+    expected_egress = _text(binding.get("endpoint_interface_id"))
+    if expected_egress and _text(evidence.get("egress_interface_id")) != expected_egress:
+        return {
+            "status": "invalid",
+            "reason_code": "path_evidence_egress_interface_mismatch",
+            "reason": "Observed route egress does not match the selected circuit endpoint interface",
+            "evidence": evidence,
+            "evidence_version": _evidence_version(evidence),
+        }
+    if _text(evidence.get("path_direction")).lower() not in {"forward_only", "bidirectional"}:
+        return {
+            "status": "invalid",
+            "reason_code": "path_direction_invalid",
+            "reason": "Path evidence must state whether it proves forward or bidirectional forwarding",
             "evidence": evidence,
             "evidence_version": _evidence_version(evidence),
         }
@@ -330,21 +416,38 @@ def _path_evidence(
         "reason_code": "path_verified",
         "reason": "Fresh route/path evidence matches the active execution context",
         "evidence": evidence,
-            "evidence_version": _evidence_version(evidence),
+        "evidence_version": _evidence_version(evidence),
     }
 
 
-def _load_executor_id(conn) -> str:
+def _load_executor(conn, requested_id: str = "") -> dict[str, Any]:
     try:
+        selector = _text(requested_id) or "platform-server"
         row = conn.execute(
-            "SELECT id, node_name FROM outbound_probe_nodes WHERE node_name = ? AND enabled IS TRUE LIMIT 1",
-            ("platform-server",),
+            """SELECT id, node_name, node_type, enabled, last_seen_at,
+                      capabilities_json, registry_version
+                 FROM outbound_probe_nodes
+                WHERE (id = ? OR node_name = ?)
+                ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+                LIMIT 1""",
+            (selector, selector, selector),
         ).fetchone()
-        if row:
-            return _text(dict(row).get("id") if hasattr(row, "keys") else row[0]) or "platform-server"
+        if not row:
+            return {"id": "", "status": "unavailable", "capabilities": {}, "registry_version": ""}
+        item = dict(row)
+        last_seen = _parse_datetime(item.get("last_seen_at"))
+        age_seconds = (datetime.now(timezone.utc) - last_seen).total_seconds() if last_seen else None
+        item["capabilities"] = _json_object(item.get("capabilities_json"))
+        item["registry_version"] = _text(item.get("registry_version")) or "1"
+        item["status"] = (
+            "online"
+            if bool(item.get("enabled")) and age_seconds is not None and 0 <= age_seconds <= 180
+            else "offline"
+        )
+        return item
     except Exception:
-        logger.debug("Unable to resolve platform probe executor", exc_info=True)
-    return "platform-server"
+        logger.info("Unable to resolve WAN probe executor status", exc_info=True)
+        return {"id": "", "status": "unavailable", "capabilities": {}, "registry_version": ""}
 
 
 def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict[str, Any]]:
@@ -362,24 +465,80 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
                l.enabled AS link_enabled, l.link_name,
                t.target_name, t.host, t.port, t.probe_type, t.group_name, t.url,
                t.expected_status_code, t.expected_keyword, t.timeout_ms,
-               t.tenant_id AS target_tenant_id,
+               t.tenant_id AS target_tenant_id, t.updated_at AS target_updated_at,
+               e.id AS current_endpoint_id, e.endpoint_type AS endpoint_type,
+               e.tenant_id AS endpoint_tenant_id, e.device_id AS endpoint_device_id,
+               e.interface_id AS endpoint_interface_id, e.if_index AS endpoint_if_index,
+               ed.id AS endpoint_cmdb_device_id, ed.tenant_id AS endpoint_cmdb_device_tenant_id,
+               es.id AS endpoint_cmdb_site_id, es.tenant_id AS endpoint_cmdb_site_tenant_id,
+               ei.id AS endpoint_cmdb_interface_id, ei.device_id AS endpoint_cmdb_interface_device_id,
+               ei.if_index AS endpoint_cmdb_if_index,
+               e.site_id AS endpoint_site_id,
+               e.binding_version AS current_endpoint_version,
+               e.measurement_binding_version AS current_measurement_binding_version,
                p.policy_version, p.policy_json
           FROM wan_probe_bindings b
           JOIN wan_links l ON l.id = b.link_id
           JOIN outbound_probe_targets t ON t.id = b.target_id
+          LEFT JOIN wan_link_endpoints e
+            ON e.link_id = b.link_id AND e.side = b.endpoint_side AND e.tenant_id = l.tenant_id
+          LEFT JOIN devices ed ON ed.id = e.device_id
+          LEFT JOIN sites es ON es.id = e.site_id
+          LEFT JOIN interfaces ei ON ei.id = e.interface_id AND ei.device_id = e.device_id
           LEFT JOIN wan_link_sla_policies p ON p.link_id = b.link_id
          WHERE {' AND '.join(clauses)}
          ORDER BY b.link_id, b.priority, b.id
         """,
         tuple(params),
     ).fetchall()
-    executor_id = _load_executor_id(conn)
     contexts: list[dict[str, Any]] = []
+    executor_cache: dict[str, dict[str, Any]] = {}
+    endpoint_device_site_cache: dict[str, tuple[bool, dict[str, Any] | None]] = {}
     for raw in rows:
         item = dict(raw)
         target_tenant = _text(item.get("target_tenant_id")) or "tenant-default"
         link_tenant = _text(item.get("link_tenant_id")) or "tenant-default"
         policy = _json_object(item.get("policy_json"))
+        try:
+            endpoint_if_index = int(item.get("endpoint_if_index"))
+            cmdb_if_index = int(item.get("endpoint_cmdb_if_index"))
+            endpoint_index_matches = endpoint_if_index > 0 and endpoint_if_index == cmdb_if_index
+        except (TypeError, ValueError):
+            endpoint_index_matches = False
+        endpoint_device_id = _text(item.get("endpoint_device_id"))
+        if endpoint_device_id not in endpoint_device_site_cache:
+            endpoint_device_site_cache[endpoint_device_id] = _resolve_current_device_site(conn, endpoint_device_id)
+        device_site_valid, cmdb_device_site = endpoint_device_site_cache[endpoint_device_id]
+        cmdb_device_site_id = _text((cmdb_device_site or {}).get("id"))
+        cmdb_device_site_tenant_id = _text((cmdb_device_site or {}).get("tenant_id"))
+        endpoint_binding_valid = bool(
+            _text(item.get("endpoint_type")) == "managed"
+            and (_text(item.get("endpoint_tenant_id")) or "tenant-default") == link_tenant
+            and _text(item.get("endpoint_device_id"))
+            and _text(item.get("endpoint_interface_id"))
+            and _text(item.get("endpoint_cmdb_device_id")) == _text(item.get("endpoint_device_id"))
+            and (_text(item.get("endpoint_cmdb_device_tenant_id")) or "tenant-default") == link_tenant
+            and device_site_valid
+            and (not _text(item.get("endpoint_site_id")) or _text(item.get("endpoint_cmdb_site_id")) == _text(item.get("endpoint_site_id")))
+            and (not _text(item.get("endpoint_site_id")) or (_text(item.get("endpoint_cmdb_site_tenant_id")) or "tenant-default") == link_tenant)
+            and (not cmdb_device_site_id or not _text(item.get("endpoint_site_id")) or cmdb_device_site_id == _text(item.get("endpoint_site_id")))
+            and _text(item.get("endpoint_cmdb_interface_id")) == _text(item.get("endpoint_interface_id"))
+            and _text(item.get("endpoint_cmdb_interface_device_id")) == _text(item.get("endpoint_device_id"))
+            and endpoint_index_matches
+        )
+        binding_endpoint_id = _text(item.get("endpoint_id"))
+        binding_endpoint_version = int(item.get("endpoint_version") or 1)
+        binding_measurement_binding_version = int(item.get("measurement_binding_version") or 1)
+        endpoint_snapshot_matches = bool(
+            binding_endpoint_id
+            and binding_endpoint_id == _text(item.get("current_endpoint_id"))
+            and binding_endpoint_version == int(item.get("current_endpoint_version") or 1)
+            and binding_measurement_binding_version == int(item.get("current_measurement_binding_version") or 1)
+        )
+        requested_executor_id = _text(item.get("executor_id")) or "platform-server"
+        if requested_executor_id not in executor_cache:
+            executor_cache[requested_executor_id] = _load_executor(conn, requested_executor_id)
+        executor = executor_cache[requested_executor_id]
         base = {
             "link_id": _text(item.get("link_id")),
             "binding_id": _text(item.get("id")),
@@ -391,10 +550,43 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
             "policy": policy,
             "route_mode": _text(item.get("route_mode") or "default").lower(),
             "source_ip": _text(item.get("source_ip")),
-            "updated_at": _text(item.get("updated_at")),
+            "binding_configuration_version": int(item.get("binding_configuration_version") or 1),
             "route_evidence": _json_object(item.get("route_evidence_json")),
             "target_updated_at": _text(item.get("target_updated_at")),
             "purpose": _probe_purpose(item.get("purpose")),
+            "probe_scope": _text(item.get("probe_scope") or "access_segment"),
+            "endpoint_side": _text(item.get("endpoint_side") or "A").upper(),
+            "executor_type": _text(item.get("executor_type") or "platform").lower(),
+            "executor_id": _text(executor.get("id")),
+            "executor_node_type": _text(executor.get("node_type")),
+            "executor_registry_version": _text(executor.get("registry_version")),
+            "executor_status": _text(executor.get("status") or "unavailable"),
+            "executor_capabilities": dict(executor.get("capabilities") or {}),
+            "source_interface_id": _text(item.get("source_interface_id")),
+            "vrf_name": _text(item.get("vrf_name")),
+            "endpoint_id": _text(item.get("current_endpoint_id")),
+            "endpoint_type": _text(item.get("endpoint_type")),
+            "binding_endpoint_id": binding_endpoint_id,
+            "binding_endpoint_version": binding_endpoint_version,
+            "binding_measurement_binding_version": binding_measurement_binding_version,
+            "endpoint_snapshot_matches": endpoint_snapshot_matches,
+            "endpoint_tenant_id": _text(item.get("endpoint_tenant_id")),
+            "endpoint_device_id": _text(item.get("endpoint_device_id")),
+            "endpoint_interface_id": _text(item.get("endpoint_interface_id")),
+            "endpoint_if_index": item.get("endpoint_if_index"),
+            "endpoint_cmdb_device_id": _text(item.get("endpoint_cmdb_device_id")),
+            "endpoint_cmdb_device_tenant_id": _text(item.get("endpoint_cmdb_device_tenant_id")),
+            "endpoint_cmdb_device_site_id": cmdb_device_site_id,
+            "endpoint_cmdb_device_site_tenant_id": cmdb_device_site_tenant_id,
+            "endpoint_cmdb_site_id": _text(item.get("endpoint_cmdb_site_id")),
+            "endpoint_cmdb_site_tenant_id": _text(item.get("endpoint_cmdb_site_tenant_id")),
+            "endpoint_cmdb_interface_id": _text(item.get("endpoint_cmdb_interface_id")),
+            "endpoint_cmdb_interface_device_id": _text(item.get("endpoint_cmdb_interface_device_id")),
+            "endpoint_cmdb_if_index": item.get("endpoint_cmdb_if_index"),
+            "endpoint_site_id": _text(item.get("endpoint_site_id")),
+            "endpoint_binding_valid": endpoint_binding_valid,
+            "endpoint_version": int(item.get("current_endpoint_version") or 1),
+            "measurement_binding_version": int(item.get("current_measurement_binding_version") or 1),
         }
         # The active context version is derived from the current binding,
         # circuit configuration and target.  Evidence may attest to this
@@ -410,17 +602,90 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
                     "expected_status_code": item.get("expected_status_code"),
                     "expected_keyword": item.get("expected_keyword"),
                     "timeout_ms": item.get("timeout_ms"),
+                    "updated_at": base["target_updated_at"],
                 },
+                "endpoint": {
+                    "id": base["endpoint_id"],
+                    "binding_id": base["binding_endpoint_id"],
+                    "type": base["endpoint_type"],
+                    "device_id": base["endpoint_device_id"],
+                    "interface_id": base["endpoint_interface_id"],
+                    "if_index": base["endpoint_if_index"],
+                    "binding_version": base["endpoint_version"],
+                    "binding_endpoint_version": base["binding_endpoint_version"],
+                    "measurement_binding_version": base["measurement_binding_version"],
+                    "binding_measurement_binding_version": base["binding_measurement_binding_version"],
+                    "cmdb_device_id": base["endpoint_cmdb_device_id"],
+                    "cmdb_device_tenant_id": base["endpoint_cmdb_device_tenant_id"],
+                    "cmdb_interface_id": base["endpoint_cmdb_interface_id"],
+                    "cmdb_interface_device_id": base["endpoint_cmdb_interface_device_id"],
+                    "cmdb_if_index": base["endpoint_cmdb_if_index"],
+                    "binding_valid": base["endpoint_binding_valid"],
+                },
+                "probe_scope": base["probe_scope"],
+                "endpoint_side": base["endpoint_side"],
+                "executor_type": base["executor_type"],
+                "executor_id": base["executor_id"],
+                "executor_node_type": base["executor_node_type"],
+                "executor_registry_version": base["executor_registry_version"],
+                "source_interface_id": base["source_interface_id"],
+                "vrf_name": base["vrf_name"],
             },
             prefix="ctxv-",
         )
+        evidence_binding = {
+            **item,
+            **base,
+            "configuration_version": base["configuration_version"],
+        }
         path = _path_evidence(
-            item,
+            evidence_binding,
             context_version=context_version,
-            executor_id=executor_id,
+            executor_id=base["executor_id"],
             route_mode=base["route_mode"],
             source_ip=base["source_ip"],
         )
+        if not base["endpoint_id"] or base["endpoint_tenant_id"] != link_tenant:
+            path = {**path, "status": "invalid", "reason_code": "endpoint_binding_missing", "reason": "Probe binding has no current endpoint in the circuit tenant"}
+        elif base["endpoint_type"] != "managed":
+            path = {**path, "status": "unsupported", "reason_code": "endpoint_unmanaged", "reason": "The selected circuit endpoint is not managed by this system"}
+        elif not base["endpoint_device_id"] or not base["endpoint_interface_id"]:
+            path = {**path, "status": "invalid", "reason_code": "endpoint_binding_incomplete", "reason": "The selected endpoint does not identify a managed device interface"}
+        elif not base["endpoint_binding_valid"]:
+            path = {**path, "status": "invalid", "reason_code": "endpoint_cmdb_binding_stale", "reason": "The selected endpoint no longer matches the current CMDB device and interface identity"}
+        elif not base["endpoint_snapshot_matches"]:
+            path = {**path, "status": "invalid", "reason_code": "endpoint_binding_snapshot_stale", "reason": "The bound endpoint identity or measurement version changed and requires revalidation"}
+        elif base["executor_status"] != "online":
+            path = {**path, "status": "unsupported", "reason_code": "executor_unavailable", "reason": "The registered probe executor is offline or has a stale heartbeat"}
+        elif base["executor_node_type"] != "platform-server":
+            path = {**path, "status": "unsupported", "reason_code": "executor_node_type_unsupported", "reason": "The selected executor is not a platform probe server"}
+        elif base["executor_type"] != "platform":
+            path = {**path, "status": "unsupported", "reason_code": "executor_type_unsupported", "reason": "No adapter is registered for the selected executor type"}
+        elif base["probe_scope"] not in {"access_segment", "application"}:
+            path = {**path, "status": "unsupported", "reason_code": "probe_scope_unsupported", "reason": "No executor is configured for this measurement scope"}
+        elif base["source_interface_id"] and base["source_interface_id"] != base["endpoint_interface_id"]:
+            path = {**path, "status": "invalid", "reason_code": "source_interface_mismatch", "reason": "Source interface does not match the selected circuit endpoint"}
+        elif base["vrf_name"]:
+            path = {**path, "status": "unsupported", "reason_code": "vrf_adapter_unsupported", "reason": "The platform executor cannot verify a VRF route"}
+        elif base["route_mode"] not in set(base["executor_capabilities"].get("route_modes") or []):
+            path = {**path, "status": "unsupported", "reason_code": "route_mode_unsupported", "reason": "The registered executor does not support this route mode"}
+        elif not bool(base["executor_capabilities"].get("path_verification")) and path["status"] == "verified":
+            path = {**path, "status": "unverified", "reason_code": "path_observer_unavailable", "reason": "The executor can run a probe but has no trusted route-observation adapter"}
+        target_protocol = _canonical_probe_protocol(item.get("probe_type"))
+        executor_probe_types = {
+            _canonical_probe_protocol(value)
+            for value in base["executor_capabilities"].get("probe_types", [])
+            if value
+        }
+        if target_protocol not in _PURPOSE_PROTOCOLS.get(base["purpose"], set()):
+            path = {**path, "status": "invalid", "reason_code": "target_protocol_incompatible", "reason": "The current target protocol is incompatible with the configured probe purpose"}
+        elif target_protocol not in executor_probe_types:
+            path = {**path, "status": "unsupported", "reason_code": "target_protocol_unsupported", "reason": "The selected executor does not advertise support for the current target protocol"}
+        elif base["route_mode"] == "source_ip" and target_protocol == "DNS_RESOLVE":
+            try:
+                ipaddress.ip_address(_text(item.get("host")))
+            except ValueError:
+                path = {**path, "status": "unsupported", "reason_code": "source_ip_dns_hostname_unsupported", "reason": "Source-IP binding is unsupported for hostname DNS targets"}
         if base["route_mode"] == "source_ip" and not base["source_ip"]:
             path = {
                 "status": "invalid",
@@ -443,7 +708,7 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
             **base,
             "context_id": context_id,
             "context_version": context_version,
-            "executor_id": executor_id,
+            "executor_id": base["executor_id"],
             "path_status": path["status"],
             "path_reason_code": path["reason_code"],
             "path_reason": path["reason"],
@@ -462,17 +727,262 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
                 path_reason="Probe target and circuit belong to different tenants",
             )
         contexts.append(context)
+
+    availability_boundaries: dict[str, set[tuple[str, str]]] = {}
+    for context in contexts:
+        if _probe_purpose(context.get("purpose")) == "availability":
+            availability_boundaries.setdefault(str(context.get("link_id") or ""), set()).add(
+                (str(context.get("probe_scope") or ""), str(context.get("endpoint_side") or ""))
+            )
+    mixed_links = {link for link, boundaries in availability_boundaries.items() if len(boundaries) > 1}
+    for context in contexts:
+        if str(context.get("link_id") or "") in mixed_links and _probe_purpose(context.get("purpose")) == "availability":
+            context.update(
+                path_status="unsupported",
+                path_reason_code="mixed_measurement_boundary",
+                path_reason="Availability probes for one circuit must use one endpoint and measurement scope",
+            )
     return contexts
+
+
+def _platform_path_observer(context: dict[str, Any]) -> dict[str, Any]:
+    """Fail closed until a platform route-observation adapter is configured."""
+    del context
+    return {
+        "status": "unsupported",
+        "reason_code": "path_observer_unavailable",
+        "reason": "The platform executor can run probes but cannot observe a trusted WAN route",
+    }
+
+
+def _build_route_evidence(
+    context: dict[str, Any],
+    observation: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Normalize a trusted executor observation and validate its identity."""
+    current = now or _now()
+    status = _text(observation.get("status") or "unverified").lower()
+    observation_time = _parse_datetime(observation.get("observed_at"))
+    capabilities = context.get("executor_capabilities")
+    if not isinstance(capabilities, dict) or not bool(capabilities.get("path_verification")):
+        if status not in {"invalid", "unsupported"}:
+            status = "unsupported"
+            observation = {
+                **observation,
+                "reason_code": "path_observer_unavailable",
+                "reason": "The registered executor does not advertise trusted route observation",
+            }
+    elif status == "verified":
+        if observation_time is None:
+            status = "unverified"
+            observation = {
+                **observation,
+                "reason_code": "path_observation_time_missing",
+                "reason": "The route observer did not provide an observation timestamp",
+            }
+        elif observation_time > current:
+            status = "invalid"
+            observation = {
+                **observation,
+                "reason_code": "path_observation_time_in_future",
+                "reason": "The route observation timestamp is in the future",
+            }
+        elif current - observation_time > timedelta(seconds=max(60, DEFAULT_CADENCE_SECONDS * 2)):
+            status = "unverified"
+            observation = {
+                **observation,
+                "reason_code": "path_observation_stale",
+                "reason": "The route observation is older than the accepted freshness window",
+            }
+    evidence = {
+        "evidence_status": status,
+        "evidence_source": "trusted_executor",
+        "observation_id": _text(observation.get("observation_id")),
+        "observed_at": _now_iso(observation_time) if observation_time else _text(observation.get("observed_at")),
+        "verified_at": _now_iso(observation_time) if status == "verified" and observation_time else "",
+        "expires_at": _now_iso(observation_time + timedelta(seconds=max(60, DEFAULT_CADENCE_SECONDS * 2))) if status == "verified" and observation_time else "",
+        "target_ip": _text(observation.get("target_ip")),
+        "route_fingerprint": _text(observation.get("route_fingerprint")),
+        "egress_interface_id": _text(observation.get("egress_interface_id")),
+        "path_direction": _text(observation.get("path_direction")),
+        "route_mode": context.get("route_mode") or "default",
+        "source_ip": _text(observation.get("source_ip")),
+        "source_interface_id": _text(context.get("source_interface_id")),
+        "vrf_name": _text(context.get("vrf_name")),
+        "link_id": context.get("link_id"),
+        "target_id": context.get("target_id"),
+        "executor_id": context.get("executor_id"),
+        "configuration_version": context.get("configuration_version"),
+        "binding_configuration_version": context.get("binding_configuration_version"),
+        "context_version": context.get("context_version"),
+        "endpoint_id": context.get("endpoint_id"),
+        "endpoint_version": context.get("endpoint_version"),
+        "measurement_binding_version": context.get("measurement_binding_version"),
+        "probe_scope": context.get("probe_scope"),
+        "endpoint_side": context.get("endpoint_side"),
+        "executor_type": context.get("executor_type"),
+        "executor_registry_version": context.get("executor_registry_version"),
+    }
+    checked = _path_evidence(
+        {**context, "route_evidence_json": evidence},
+        context_version=str(context.get("context_version") or ""),
+        executor_id=str(context.get("executor_id") or ""),
+        route_mode=str(context.get("route_mode") or "default"),
+        source_ip=str(context.get("source_ip") or ""),
+        now=current,
+    )
+    evidence["evidence_status"] = checked["status"]
+    observer_reason_code = _text(observation.get("reason_code"))
+    observer_reason = _text(observation.get("reason"))
+    if checked["status"] in {"unsupported", "unverified", "invalid"} and observer_reason_code and status != "verified":
+        evidence["reason_code"] = observer_reason_code
+        evidence["reason"] = observer_reason or checked["reason"]
+    else:
+        evidence["reason_code"] = checked["reason_code"]
+        evidence["reason"] = checked["reason"]
+    evidence["evidence_version"] = checked["evidence_version"]
+    return evidence
+
+
+def refresh_probe_binding_evidence(
+    binding_id: str,
+    *,
+    tenant_id: str | None = None,
+    site_ids: tuple[str, ...] | None = None,
+    path_observer: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Refresh path evidence through a server-owned observer, never request data."""
+    _require_postgres()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """SELECT b.link_id, b.binding_configuration_version, l.tenant_id, l.site_id
+                 FROM wan_probe_bindings b JOIN wan_links l ON l.id = b.link_id
+                WHERE b.id = ?""",
+            (binding_id,),
+        ).fetchone()
+        if not row:
+            return None
+        binding = dict(row)
+        effective_tenant = _text(binding.get("tenant_id")) or "tenant-default"
+        if tenant_id and effective_tenant != tenant_id:
+            return None
+        if site_ids is not None and str(binding.get("site_id") or "") not in {str(value) for value in site_ids}:
+            return None
+        contexts = _load_contexts(conn, link_id=str(binding["link_id"]), tenant_id=effective_tenant)
+        context = next((item for item in contexts if str(item.get("binding_id")) == binding_id), None)
+        if not context:
+            evidence = {
+                "evidence_status": "unverified",
+                "reason_code": "probe_context_unavailable",
+                "reason": "The binding is disabled or has no current supported probe context",
+                "binding_id": binding_id,
+            }
+        else:
+            observer = path_observer or _platform_path_observer
+            capabilities = context.get("executor_capabilities")
+            path_status = _text(context.get("path_status"))
+            path_reason_code = _text(context.get("path_reason_code"))
+            invalid_context = path_status == "invalid" and not path_reason_code.startswith("path_evidence_")
+            unsupported_context = path_status == "unsupported" and path_reason_code != "path_capability_unsupported"
+            if invalid_context or unsupported_context:
+                observation = {
+                    "status": path_status,
+                    "reason_code": path_reason_code or "probe_context_invalid",
+                    "reason": _text(context.get("path_reason")) or "The current probe context cannot verify this route",
+                }
+            elif context.get("executor_status") != "online" or not isinstance(capabilities, dict) or not capabilities.get("path_verification"):
+                observation = {
+                    "status": "unsupported",
+                    "reason_code": "path_observer_unavailable",
+                    "reason": "The registered executor does not advertise trusted route observation",
+                }
+            else:
+                try:
+                    observation = observer(context)
+                    if not isinstance(observation, dict):
+                        raise TypeError("path observer must return a mapping")
+                except Exception as exc:
+                    logger.info("WAN route observation failed for binding %s (%s)", binding_id, type(exc).__name__)
+                    observation = {
+                        "status": "unverified",
+                        "reason_code": "path_observation_failed",
+                        "reason": "The configured route observer did not return a usable observation",
+                    }
+            evidence = _build_route_evidence(context, observation)
+
+        now = _now_iso()
+        before = conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ? FOR UPDATE", (binding_id,)).fetchone()
+        if not before:
+            return None
+        updated = conn.execute(
+            """UPDATE wan_probe_bindings
+                  SET route_evidence_json = ?::jsonb, evidence_updated_at = ?
+                WHERE id = ? AND binding_configuration_version = ?""",
+            (
+                _json_dump(evidence), now, binding_id,
+                int(binding.get("binding_configuration_version") or 1),
+            ),
+        )
+        if getattr(updated, "rowcount", 1) == 0:
+            conn.rollback()
+            raise ValueError("binding_version_conflict")
+        after = conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ?", (binding_id,)).fetchone()
+        conn.execute(
+            """INSERT INTO wan_probe_binding_audit
+                   (id, binding_id, action, actor_id, actor_name, before_json, after_json, created_at)
+               VALUES (?, ?, 'evidence_refresh', '', 'probe-scheduler', ?, ?, ?)""",
+            (
+                f"wan-binding-audit-{uuid.uuid4().hex}", binding_id,
+                json.dumps(dict(before), default=str), json.dumps(dict(after), default=str), now,
+            ),
+        )
+        conn.commit()
+        return {
+            "binding_id": binding_id,
+            "configuration_version": int(binding.get("binding_configuration_version") or 1),
+            "evidence_updated_at": now,
+            "route_evidence": evidence,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _coerce_count(value: Any) -> int | None:
     if value in (None, ""):
         return None
+    if isinstance(value, bool):
+        return None
     try:
-        parsed = int(value)
+        if isinstance(value, str):
+            normalized = value.strip()
+            if not normalized.isdecimal():
+                return None
+            parsed = int(normalized)
+        else:
+            parsed = int(value)
+            if value != parsed:
+                return None
     except (TypeError, ValueError):
         return None
-    return max(0, parsed)
+    return parsed if parsed >= 0 else None
+
+
+def _coerce_packet_loss(value: Any) -> float | None:
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or not 0 <= parsed <= 100:
+        return None
+    return round(parsed, 2)
 
 
 def _execute_context(
@@ -501,6 +1011,29 @@ def _execute_context(
             "error_message": context["path_reason"],
             "result": {},
         }
+    if context.get("executor_status") in {"offline", "unavailable"}:
+        return {
+            "execution_status": "skipped",
+            "success": None,
+            "started_at": started,
+            "finished_at": _now_iso(),
+            "error_type": "EXECUTOR_UNAVAILABLE",
+            "error_message": "The registered probe executor is offline or has a stale heartbeat",
+            "result": {},
+        }
+    capabilities = context.get("executor_capabilities")
+    if isinstance(capabilities, dict):
+        allowed_route_modes = {str(value).lower() for value in capabilities.get("route_modes", []) if value}
+        if context.get("route_mode") not in allowed_route_modes:
+            return {
+                "execution_status": "unsupported",
+                "success": None,
+                "started_at": started,
+                "finished_at": _now_iso(),
+                "error_type": "ROUTE_MODE_UNSUPPORTED",
+                "error_message": "The selected executor does not support this route mode",
+                "result": {},
+            }
     try:
         runner = probe_runner or outbound_probe_service._probe_target
         # A configured source address is meaningful only for an explicit
@@ -535,9 +1068,19 @@ def _execute_context(
                 "error_message": _text(result.get("error_message") or "Probe path execution is unsupported"),
                 "result": result,
             }
+        if not isinstance(result.get("success"), bool):
+            return {
+                "execution_status": "internal_error",
+                "success": None,
+                "started_at": started,
+                "finished_at": _now_iso(),
+                "error_type": "PROBE_RESULT_INCOMPLETE",
+                "error_message": "Probe executor did not return an explicit boolean success value",
+                "result": result,
+            }
         return {
             "execution_status": "completed",
-            "success": bool(result.get("success")),
+            "success": result["success"],
             "started_at": started,
             "finished_at": _now_iso(),
             "error_type": _text(result.get("error_type")),
@@ -558,20 +1101,72 @@ def _execute_context(
 
 def _sample_record(context: dict[str, Any], execution: dict[str, Any], scheduled_at: datetime) -> dict[str, Any]:
     result = execution.get("result") or {}
-    sent = _coerce_count(result.get("sent_count", result.get("packets_sent")))
-    received = _coerce_count(result.get("received_count", result.get("packets_received")))
+    sent_raw = result.get("sent_count", result.get("packets_sent"))
+    received_raw = result.get("received_count", result.get("packets_received"))
+    counts_present = sent_raw not in (None, "") or received_raw not in (None, "")
+    sent = _coerce_count(sent_raw)
+    received = _coerce_count(received_raw)
+    packet_loss = _coerce_packet_loss(result.get("packet_loss_percent"))
+    packet_loss_source = _text(result.get("packet_loss_source") or "unknown")
+    packet_loss_quality = _text(result.get("packet_loss_quality") or "unknown")
+    target_protocol = _canonical_probe_protocol(context["target"].get("probe_type"))
+    valid_counts = sent is not None and received is not None and sent > 0 and received <= sent
+    if target_protocol != "ICMP_PING":
+        sent = received = packet_loss = None
+        packet_loss_source = "unknown"
+        packet_loss_quality = "unknown"
+    elif valid_counts:
+        packet_loss = round((sent - received) / sent * 100, 2)
+        packet_loss_source = "packet_counts"
+        packet_loss_quality = "measured"
+    elif counts_present or packet_loss_source == "packet_counts" or packet_loss_quality == "measured":
+        sent = received = packet_loss = None
+        packet_loss_source = "invalid_counts"
+        packet_loss_quality = "invalid"
+    elif packet_loss_quality == "invalid" or packet_loss_source.startswith("invalid"):
+        sent = received = packet_loss = None
+        packet_loss_source = packet_loss_source if packet_loss_source.startswith("invalid") else "invalid_percentage"
+        packet_loss_quality = "invalid"
+    elif result.get("packet_loss_percent") not in (None, "") and packet_loss is None:
+        packet_loss_source = "invalid_percentage"
+        packet_loss_quality = "invalid"
+    elif packet_loss is not None:
+        packet_loss_source = "summary_percentage"
+        packet_loss_quality = "unweighted_legacy"
+    else:
+        sent = received = None
+        packet_loss = None
+        packet_loss_source = "unknown"
+        packet_loss_quality = "unknown"
     success = execution.get("success") if execution.get("execution_status") == "completed" else None
     source_binding_mismatch = False
     if context.get("route_mode") == "source_ip":
         source_binding_mismatch = not _source_ip_matches(context.get("source_ip"), result.get("source_ip_used"))
     path_status = "invalid" if source_binding_mismatch else context["path_status"]
+    path_evidence = _json_object(context.get("path_evidence"))
+    resolved_ip = _text(result.get("resolved_ip"))
+    evidence_target_ip = _text(path_evidence.get("target_ip"))
+    target_resolution_mismatch = bool(
+        path_status == "verified" and (not resolved_ip or evidence_target_ip != resolved_ip)
+    )
+    if target_resolution_mismatch:
+        path_status = "invalid"
+    forward_only = _text(path_evidence.get("path_direction")).lower() == "forward_only"
     sla_eligible = bool(
         _probe_purpose(context.get("purpose")) == "availability"
         and
         path_status == "verified"
         and execution.get("execution_status") == "completed"
+        and isinstance(success, bool)
         and not source_binding_mismatch
+        and not forward_only
     )
+    target_address_family = "unknown"
+    if resolved_ip:
+        try:
+            target_address_family = "ipv6" if ipaddress.ip_address(resolved_ip).version == 6 else "ipv4"
+        except ValueError:
+            target_address_family = "invalid"
     sample_id = _digest(
         {"context_id": context["context_id"], "scheduled_at": _now_iso(scheduled_at)},
         prefix="wanprobe-",
@@ -585,14 +1180,25 @@ def _sample_record(context: dict[str, Any], execution: dict[str, Any], scheduled
         "context_id": context["context_id"],
         "context_version": context["context_version"],
         "configuration_version": context["configuration_version"],
+        "binding_configuration_version": context.get("binding_configuration_version", 1),
         "policy_version": context["policy_version"],
         "executor_id": context["executor_id"],
+        "executor_type": context.get("executor_type", "platform"),
+        "executor_registry_version": context.get("executor_registry_version", "1"),
+        "endpoint_id": context.get("endpoint_id", ""),
+        "endpoint_version": context.get("endpoint_version", 1),
+        "measurement_binding_version": context.get("measurement_binding_version", 1),
+        "endpoint_side": context.get("endpoint_side", "A"),
+        "probe_scope": context.get("probe_scope", "access_segment"),
+        "source_interface_id": context.get("source_interface_id", ""),
+        "vrf_name": context.get("vrf_name", ""),
+        "target_address_family": target_address_family,
         "protocol": _text(context["target"].get("probe_type") or "TCP_CONNECT").upper(),
         "route_mode": context["route_mode"],
         "source_ip": context["source_ip"],
         "path_status": path_status,
         "evidence_version": context["evidence_version"],
-        "path_evidence": context["path_evidence"],
+        "path_evidence": path_evidence,
         "target_name": context["target_name"],
         "target_host": context["target_host"],
         "scheduled_at": _now_iso(scheduled_at),
@@ -604,79 +1210,48 @@ def _sample_record(context: dict[str, Any], execution: dict[str, Any], scheduled
         "latency_ms": result.get("latency_ms"),
         "sent_count": sent,
         "received_count": received,
-        "packet_loss_percent": result.get("packet_loss_percent"),
+        "packet_loss_percent": packet_loss,
         "rtt_jitter_ms": result.get("rtt_jitter_ms"),
         "error_type": _text(
             "SOURCE_BINDING_UNCONFIRMED"
             if source_binding_mismatch
+            else "TARGET_ROUTE_MISMATCH"
+            if target_resolution_mismatch
             else execution.get("error_type") or result.get("error_type")
         ),
         "error_message": _text(
             "Probe result did not confirm the configured source address"
             if source_binding_mismatch
+            else "Probe resolved target did not match the trusted route observation"
+            if target_resolution_mismatch
             else execution.get("error_message") or result.get("error_message")
         ),
-        "resolved_ip": _text(result.get("resolved_ip")),
+        "resolved_ip": resolved_ip,
+        "packet_loss_source": packet_loss_source,
+        "packet_loss_quality": packet_loss_quality,
         "result_json": result,
     }
 
 
 def _persist_sample(conn, sample: dict[str, Any]) -> None:
+    values = dict(sample)
+    values["path_evidence"] = _json_dump(values.get("path_evidence") or {})
+    values["result_json"] = _json_dump(values.get("result_json") or {})
+    columns = list(values)
+    placeholders = ", ".join(
+        "?::jsonb" if column in {"path_evidence", "result_json"} else "?"
+        for column in columns
+    )
+    updates = ", ".join(
+        f"{column} = EXCLUDED.{column}"
+        for column in columns
+        if column not in {"id", "tenant_id", "link_id", "context_id", "scheduled_at"}
+    )
     conn.execute(
-        """
-        INSERT INTO wan_line_probe_samples (
-            id, tenant_id, link_id, target_id, purpose, context_id, context_version,
-            configuration_version, policy_version, executor_id, protocol,
-            route_mode, source_ip, path_status, evidence_version, path_evidence,
-            target_name, target_host, scheduled_at, started_at, finished_at,
-            execution_status, success, sla_eligible, latency_ms, sent_count,
-            received_count, packet_loss_percent, rtt_jitter_ms, error_type,
-            error_message, resolved_ip, result_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
-        ON CONFLICT (context_id, scheduled_at) DO UPDATE SET
-            id = EXCLUDED.id,
-            context_version = EXCLUDED.context_version,
-            configuration_version = EXCLUDED.configuration_version,
-            policy_version = EXCLUDED.policy_version,
-            purpose = EXCLUDED.purpose,
-            executor_id = EXCLUDED.executor_id,
-            protocol = EXCLUDED.protocol,
-            route_mode = EXCLUDED.route_mode,
-            source_ip = EXCLUDED.source_ip,
-            path_status = EXCLUDED.path_status,
-            evidence_version = EXCLUDED.evidence_version,
-            path_evidence = EXCLUDED.path_evidence,
-            target_name = EXCLUDED.target_name,
-            target_host = EXCLUDED.target_host,
-            started_at = EXCLUDED.started_at,
-            finished_at = EXCLUDED.finished_at,
-            execution_status = EXCLUDED.execution_status,
-            success = EXCLUDED.success,
-            sla_eligible = EXCLUDED.sla_eligible,
-            latency_ms = EXCLUDED.latency_ms,
-            sent_count = EXCLUDED.sent_count,
-            received_count = EXCLUDED.received_count,
-            packet_loss_percent = EXCLUDED.packet_loss_percent,
-            rtt_jitter_ms = EXCLUDED.rtt_jitter_ms,
-            error_type = EXCLUDED.error_type,
-            error_message = EXCLUDED.error_message,
-            resolved_ip = EXCLUDED.resolved_ip,
-            result_json = EXCLUDED.result_json
-        """,
-        (
-            sample["id"], sample["tenant_id"], sample["link_id"], sample["target_id"],
-            sample["purpose"], sample["context_id"], sample["context_version"], sample["configuration_version"],
-            sample["policy_version"], sample["executor_id"], sample["protocol"],
-            sample["route_mode"], sample["source_ip"], sample["path_status"],
-            sample["evidence_version"], _json_dump(sample["path_evidence"]),
-            sample["target_name"], sample["target_host"], sample["scheduled_at"],
-            sample["started_at"], sample["finished_at"], sample["execution_status"],
-            sample["success"], sample["sla_eligible"], sample["latency_ms"],
-            sample["sent_count"], sample["received_count"], sample["packet_loss_percent"],
-            sample["rtt_jitter_ms"], sample["error_type"], sample["error_message"],
-            sample["resolved_ip"], _json_dump(sample["result_json"]),
-        ),
+        f"""INSERT INTO wan_line_probe_samples ({', '.join(columns)})
+             VALUES ({placeholders})
+             ON CONFLICT (context_id, scheduled_at) DO UPDATE SET {updates}""",
+        tuple(values[column] for column in columns),
     )
 
 
@@ -700,10 +1275,13 @@ def _slot_for_contexts(
         rule = "any_success"
     sample_by_context = {str(item["context_id"]): item for item in samples}
     expected = len(contexts)
-    verified = [item for item in samples if item.get("path_status") == "verified"]
+    verified = [
+        item for item in samples
+        if item.get("path_status") == "verified" and item.get("sla_eligible") is True
+    ]
     executable = [
         item for item in verified
-        if item.get("execution_status") == "completed" and item.get("success") is not None
+        if item.get("execution_status") == "completed" and isinstance(item.get("success"), bool)
     ]
     status = "unknown"
     reason_code = "path_evidence_unavailable"
@@ -725,6 +1303,9 @@ def _slot_for_contexts(
     elif len(verified) == expected:
         reason_code = "probe_execution_incomplete"
         reason = "Path evidence is valid but one or more contexts did not complete"
+    elif any(item.get("path_status") == "verified" and item.get("sla_eligible") is not True for item in samples):
+        reason_code = "path_evidence_not_sla_eligible"
+        reason = "The observation does not prove the configured availability path"
     elif any(item.get("path_status") == "unsupported" for item in samples):
         reason_code = "path_evidence_unsupported"
         reason = "The configured executor cannot verify at least one circuit path"
