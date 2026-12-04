@@ -92,6 +92,16 @@ def _format_bps(bps: int | float | None) -> str:
     return f"{bps:.0f} bps"
 
 
+def _format_pps(value: int | float | None) -> str:
+    if value is None:
+        return "—"
+    if value == 0:
+        return "0.00"
+    if 0 < abs(value) < 0.01:
+        return "<0.01"
+    return f"{value:.2f}"
+
+
 def _new_report_metric_resolver() -> ReportMetricResolver:
     return ReportMetricResolver()
 
@@ -99,10 +109,15 @@ def _new_report_metric_resolver() -> ReportMetricResolver:
 INTERFACE_REPORT_METRICS = (
     MetricQuerySpec("in_bps", "ifHCInOctets", "rate", "5m", "5m", 2, 8.0, minimum_value=0),
     MetricQuerySpec("out_bps", "ifHCOutOctets", "rate", "5m", "5m", 2, 8.0, minimum_value=0),
-    MetricQuerySpec("in_errors", "ifInErrors", "rate", "5m", "5m", 2, minimum_value=0),
-    MetricQuerySpec("out_errors", "ifOutErrors", "rate", "5m", "5m", 2, minimum_value=0),
-    MetricQuerySpec("in_discards", "ifInDiscards", "rate", "5m", "5m", 2, minimum_value=0),
-    MetricQuerySpec("out_discards", "ifOutDiscards", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("in_error_rate_pps", "ifInErrors", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("out_error_rate_pps", "ifOutErrors", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("in_discard_rate_pps", "ifInDiscards", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("out_discard_rate_pps", "ifOutDiscards", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("in_errors_5m", "ifInErrors", "increase", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("out_errors_5m", "ifOutErrors", "increase", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("in_discards_5m", "ifInDiscards", "increase", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("out_discards_5m", "ifOutDiscards", "increase", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("admin_status", "ifAdminStatus", "last", "1h", "1h", 1, minimum_value=1, maximum_value=3),
     MetricQuerySpec("oper_status", "ifOperStatus", "last", "1h", "1h", 1, minimum_value=1, maximum_value=7),
 )
 
@@ -155,6 +170,32 @@ def _metric_value(result, *, current_only: bool = True) -> float | None:
     return result.value
 
 
+def _normalize_interface_status(raw: Any, *, administrative: bool) -> str | None:
+    numeric = {
+        1: "UP",
+        2: "DOWN",
+        3: "TESTING",
+    }
+    if not administrative:
+        numeric.update({4: "UNKNOWN", 5: "DORMANT", 6: "NOT_PRESENT", 7: "LOWER_LAYER_DOWN"})
+    if raw is None:
+        return None
+    text = str(raw).strip().upper().replace("-", "_").replace(" ", "_")
+    try:
+        code = float(text)
+        if code.is_integer():
+            return numeric.get(int(code))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    allowed = set(numeric.values())
+    return text if text in allowed else None
+
+
+def _sum_available(values) -> float | None:
+    available = [value for value in values if value is not None]
+    return sum(available) if available else None
+
+
 def _combined_quality(results) -> str:
     qualities = [result.quality for result in results if result is not None]
     if not qualities or all(quality == MetricQuality.NO_DATA for quality in qualities):
@@ -194,7 +235,7 @@ def _style_worksheet(ws: Any, headers: list[str], rows: list[list[Any]], *, alig
     ws.freeze_panes = "A2"
 
     # Header Row
-    ws.append(headers)
+    ws.append([_safe_export_cell(value) for value in headers])
     ws.row_dimensions[1].height = 26
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(row=1, column=col_idx)
@@ -205,7 +246,7 @@ def _style_worksheet(ws: Any, headers: list[str], rows: list[list[Any]], *, alig
 
     # Data Rows
     for row_idx, row_data in enumerate(rows, start=2):
-        ws.append(row_data)
+        ws.append([_safe_export_cell(value) for value in row_data])
         ws.row_dimensions[row_idx].height = 20
         is_zebra = (row_idx % 2 == 0)
         for col_idx, val in enumerate(row_data, start=1):
@@ -233,6 +274,27 @@ def _style_worksheet(ws: Any, headers: list[str], rows: list[list[Any]], *, alig
             if char_len > max_len:
                 max_len = char_len
         ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
+
+
+def _safe_export_cell(value: Any) -> Any:
+    """Prevent spreadsheet formula execution while preserving numeric cells."""
+    if not isinstance(value, str):
+        return value
+    candidate = value.lstrip(" \t\r\n")
+    if candidate[:1] in {"=", "+", "-", "@", "\t", "\r", "\n"}:
+        return "'" + value
+    return value
+
+
+def _csv_write_rows(writer: Any, rows: list[list[Any]]) -> None:
+    writer.writerows([[_safe_export_cell(value) for value in row] for row in rows])
+
+
+def _sort_display_number(value: Any) -> float:
+    try:
+        return float(str(value).replace("%", "").replace("<", "").strip())
+    except (TypeError, ValueError):
+        return -1.0
 
 
 def fetch_interfaces_report_data(
@@ -288,26 +350,22 @@ def fetch_interfaces_report_data(
         site = r["site_name"] or "默认站点"
         ifname = r["interface_name"] or "--"
         desc = r["description"] or ""
-        admin = str(r["admin_status"] or "").strip().upper()
-        oper = str(r["oper_status"] or "").strip().upper()
 
         identity = identities[row_index]
         metric_results = resolved_metrics[identity]
 
-        if not oper or oper in ("UNKNOWN", "--", "-", "NONE"):
-            oper_value = _metric_value(metric_results["oper_status"])
-            oper = {
-                1: "UP",
-                2: "DOWN",
-                3: "TESTING",
-                4: "UNKNOWN",
-                5: "DORMANT",
-                6: "NOT_PRESENT",
-                7: "LOWER_LAYER_DOWN",
-            }.get(int(oper_value), "UNKNOWN") if oper_value is not None else "UNKNOWN"
-
-        if not admin or admin in ("UNKNOWN", "--", "-", "NONE"):
-            admin = oper if oper in ("UP", "DOWN") else "UNKNOWN"
+        db_admin = _normalize_interface_status(r["admin_status"], administrative=True)
+        db_oper = _normalize_interface_status(r["oper_status"], administrative=False)
+        vm_admin = _normalize_interface_status(
+            _metric_value(metric_results["admin_status"]), administrative=True
+        )
+        vm_oper = _normalize_interface_status(
+            _metric_value(metric_results["oper_status"]), administrative=False
+        )
+        admin = vm_admin or db_admin or "UNKNOWN"
+        oper = vm_oper or db_oper or "UNKNOWN"
+        admin_status_source = "victoriametrics" if vm_admin else "cmdb_last_known" if db_admin else "unknown"
+        oper_status_source = "victoriametrics" if vm_oper else "cmdb_last_known" if db_oper else "unknown"
 
         try:
             speed = int(r["speed"]) if r["speed"] is not None else None
@@ -331,29 +389,66 @@ def fetch_interfaces_report_data(
         out_pct = round((out_bps / speed) * 100, 2) if out_bps is not None and speed is not None else None
         utilization_values = [value for value in (in_pct, out_pct) if value is not None]
         utilization_quality = _combined_quality((in_bps_result, out_bps_result))
-        if speed is None and utilization_values:
+        if speed is None and (in_bps is not None or out_bps is not None):
             utilization_quality = MetricQuality.PARTIAL.value
-        max_pct = (
-            max(utilization_values)
-            if utilization_quality == MetricQuality.CURRENT.value and len(utilization_values) == 2
-            else None
-        )
+        elif len(utilization_values) == 1:
+            utilization_quality = MetricQuality.PARTIAL.value
+        max_pct = max(utilization_values) if utilization_values else None
 
-        in_err_result = metric_results["in_errors"]
-        out_err_result = metric_results["out_errors"]
-        in_disc_result = metric_results["in_discards"]
-        out_disc_result = metric_results["out_discards"]
+        in_err_result = metric_results["in_error_rate_pps"]
+        out_err_result = metric_results["out_error_rate_pps"]
+        in_disc_result = metric_results["in_discard_rate_pps"]
+        out_disc_result = metric_results["out_discard_rate_pps"]
         in_err = _metric_value(in_err_result)
         out_err = _metric_value(out_err_result)
         in_disc = _metric_value(in_disc_result)
         out_disc = _metric_value(out_disc_result)
+        error_rate_quality = _combined_quality((in_err_result, out_err_result))
+        discard_rate_quality = _combined_quality((in_disc_result, out_disc_result))
+        error_rate_pps = _sum_available((in_err, out_err))
+        discard_rate_pps = _sum_available((in_disc, out_disc))
         error_quality = _combined_quality((in_err_result, out_err_result, in_disc_result, out_disc_result))
-        error_values = [value for value in (in_err, out_err, in_disc, out_disc) if value is not None]
-        total_err = sum(error_values) if error_quality == MetricQuality.CURRENT.value else None
-        sample_quality = _combined_quality(tuple(metric_results.values()))
-        sample_time = None
-        if in_bps_result.sampled_at and out_bps_result.sampled_at and utilization_quality == MetricQuality.CURRENT.value:
-            sample_time = min(in_bps_result.sampled_at, out_bps_result.sampled_at).isoformat()
+        total_err = (
+            error_rate_pps + discard_rate_pps
+            if error_rate_quality == MetricQuality.CURRENT.value
+            and discard_rate_quality == MetricQuality.CURRENT.value
+            else None
+        )
+
+        in_err_5m_result = metric_results["in_errors_5m"]
+        out_err_5m_result = metric_results["out_errors_5m"]
+        in_disc_5m_result = metric_results["in_discards_5m"]
+        out_disc_5m_result = metric_results["out_discards_5m"]
+        in_err_5m = _metric_value(in_err_5m_result)
+        out_err_5m = _metric_value(out_err_5m_result)
+        in_disc_5m = _metric_value(in_disc_5m_result)
+        out_disc_5m = _metric_value(out_disc_5m_result)
+        errors_5m_quality = _combined_quality((in_err_5m_result, out_err_5m_result))
+        discards_5m_quality = _combined_quality((in_disc_5m_result, out_disc_5m_result))
+        errors_5m = _sum_available((in_err_5m, out_err_5m))
+        discards_5m = _sum_available((in_disc_5m, out_disc_5m))
+
+        core_results = (
+            in_bps_result,
+            out_bps_result,
+            in_err_result,
+            out_err_result,
+            in_disc_result,
+            out_disc_result,
+        )
+        sample_quality = _combined_quality(core_results)
+        if speed is None and sample_quality == MetricQuality.CURRENT.value:
+            sample_quality = MetricQuality.PARTIAL.value
+        core_sample_times = [
+            result.sampled_at for result in core_results
+            if result.quality == MetricQuality.CURRENT and result.sampled_at is not None
+        ]
+        sample_time = min(core_sample_times).isoformat() if core_sample_times else None
+        complete_sample = (
+            sample_quality == MetricQuality.CURRENT.value
+            and speed is not None
+            and len(utilization_values) == 2
+        )
         (
             metric_quality,
             metric_sample_times,
@@ -374,19 +469,32 @@ def fetch_interfaces_report_data(
         elif max_pct is None and (in_bps is not None or out_bps is not None) and speed is None:
             level = "UTILIZATION_UNAVAILABLE"
             advice = "接口流量样本可用，但端口带宽未知，无法计算利用率"
+        elif max_pct is not None and utilization_quality != MetricQuality.CURRENT.value:
+            level = "PARTIAL_DATA"
+            advice = "仅部分方向或样本可用，不能据此判定接口整体正常"
         elif max_pct is None:
-            level = "NO_DATA"
-            advice = "当前没有有效接口遥测样本，请检查采集状态"
+            level = utilization_quality.upper()
+            advice = {
+                "stale": "接口流量样本已过期，暂不作正常结论",
+                "error": "接口遥测查询失败，暂不作正常结论",
+                "ambiguous": "接口遥测身份有冲突，暂不作正常结论",
+            }.get(utilization_quality, "当前没有有效接口遥测样本，请检查采集状态")
         else:
             level = "NORMAL"
             advice = "负荷正常"
 
-        health = (
-            "不可用" if error_quality != MetricQuality.CURRENT.value
-            else "异常/物理链路" if total_err is not None and total_err > 10
-            else "偶发错包" if total_err is not None and total_err > 0
-            else "健康正常"
-        )
+        if error_rate_quality != MetricQuality.CURRENT.value or discard_rate_quality != MetricQuality.CURRENT.value:
+            health = "UNKNOWN"
+        elif error_rate_pps is not None and error_rate_pps > 10:
+            health = "ERROR_RATE_HIGH"
+        elif error_rate_pps is not None and error_rate_pps > 0 and discard_rate_pps is not None and discard_rate_pps > 0:
+            health = "ERRORS_AND_DISCARDS_PRESENT"
+        elif error_rate_pps is not None and error_rate_pps > 0:
+            health = "ERRORS_PRESENT"
+        elif discard_rate_pps is not None and discard_rate_pps > 0:
+            health = "DISCARDS_PRESENT"
+        else:
+            health = "NO_ERRORS_OR_DISCARDS"
 
         item = {
             "id": str(r["id"] or f"{hostname}-{ifname}"),
@@ -414,18 +522,39 @@ def fetch_interfaces_report_data(
             "in_discards": in_disc,
             "out_discards": out_disc,
             "total_errors": total_err,
+            "in_error_rate_pps": in_err,
+            "out_error_rate_pps": out_err,
+            "error_rate_pps": error_rate_pps,
+            "in_discard_rate_pps": in_disc,
+            "out_discard_rate_pps": out_disc,
+            "discard_rate_pps": discard_rate_pps,
+            "errors_5m": errors_5m,
+            "discards_5m": discards_5m,
+            "error_ratio_pct": None,
+            "discard_ratio_pct": None,
+            "errors_5m_quality": errors_5m_quality,
+            "discards_5m_quality": discards_5m_quality,
             "health_status": health,
             "alert_level": level,
             "advice": advice,
             "sample_quality": sample_quality,
             "sample_time": sample_time,
+            "complete_sample": complete_sample,
             "metric_quality": metric_quality,
             "metric_sample_times": metric_sample_times,
             "metric_reason_codes": metric_reasons,
             "metric_interval_seconds": metric_intervals,
             "metric_interval_source": metric_interval_sources,
             "utilization_quality": utilization_quality,
+            "error_rate_quality": error_rate_quality,
+            "discard_rate_quality": discard_rate_quality,
             "error_quality": error_quality,
+            "admin_status_source": admin_status_source,
+            "oper_status_source": oper_status_source,
+            "status_sample_times": {
+                "admin_status": metric_sample_times.get("admin_status"),
+                "oper_status": metric_sample_times.get("oper_status"),
+            },
             "queried_at": resolver.evaluated_at.isoformat(),
         }
         all_items.append(item)
@@ -478,25 +607,48 @@ def fetch_interfaces_report_data(
     high_util_cnt = sum(1 for x in filtered if x["max_util"] is not None and x["max_util"] >= 70.0)
     critical_cnt = sum(1 for x in filtered if x["max_util"] is not None and x["max_util"] >= 85.0)
     err_cnt = sum(1 for x in filtered if x["total_errors"] is not None and x["total_errors"] > 0)
-    available_util = [x["max_util"] for x in filtered if x["max_util"] is not None]
+    available_util = [
+        x["max_util"] for x in filtered
+        if x["max_util"] is not None and x["complete_sample"]
+    ]
+    eligible_interfaces = len(filtered)
+    complete_interfaces = sum(1 for x in filtered if x["complete_sample"])
+    partial_interfaces = sum(1 for x in filtered if x["sample_quality"] == "partial")
+    stale_interfaces = sum(
+        1 for x in filtered
+        if x["sample_quality"] == "stale"
+        or "stale" in x["metric_quality"].values()
+    )
+    unknown_interfaces = sum(
+        1 for x in filtered if x["sample_quality"] in {"no_data", "ambiguous"}
+    )
+    error_interfaces = sum(1 for x in filtered if x["sample_quality"] == "error")
     avg_util = round(sum(available_util) / len(available_util), 2) if available_util else None
 
     return {
         "report_type": "interfaces",
         "summary": {
             "total_interfaces": len(filtered),
+            "eligible_interfaces": eligible_interfaces,
+            "complete_interfaces": complete_interfaces,
+            "partial_interfaces": partial_interfaces,
+            "stale_interfaces": stale_interfaces,
+            "unknown_interfaces": unknown_interfaces,
+            "error_interfaces": error_interfaces,
+            "utilization_coverage_pct": (
+                round(complete_interfaces / eligible_interfaces * 100, 2)
+                if eligible_interfaces else None
+            ),
             "up_interfaces": up_cnt,
             "down_interfaces": down_cnt,
-            "unknown_interfaces": unknown_cnt,
+            "unknown_oper_status_interfaces": unknown_cnt,
             "high_util_count": high_util_cnt,
             "critical_util_count": critical_cnt,
             "error_interfaces_count": err_cnt,
             "avg_utilization": avg_util,
             "no_data_interfaces": sum(1 for x in filtered if x["sample_quality"] == "no_data"),
-            "partial_interfaces": sum(1 for x in filtered if x["sample_quality"] == "partial"),
-            "stale_interfaces": sum(1 for x in filtered if x["sample_quality"] == "stale"),
             "ambiguous_interfaces": sum(1 for x in filtered if x["sample_quality"] == "ambiguous"),
-            "metric_error_interfaces": sum(1 for x in filtered if x["sample_quality"] == "error"),
+            "metric_error_interfaces": error_interfaces,
         },
         "options": {
             "vendors": sorted(list(vendors_set)),
@@ -556,9 +708,14 @@ def fetch_devices_report_data(
         ip = r["ip_address"] or "--"
         vendor = r["vendor"] or "Other"
         platform = r["platform"] or "--"
-        role = r["role"] or "Access"
+        role = r["role"] or "unknown"
         site = r["site_name"] or "默认站点"
-        status = str(r["status"] or "unknown").upper()
+        raw_status = str(r["status"] or "").strip().upper()
+        status = (
+            "ONLINE" if raw_status in {"ONLINE", "UP", "ACTIVE", "RUNNING"}
+            else "OFFLINE" if raw_status in {"OFFLINE", "DOWN", "INACTIVE"}
+            else "UNKNOWN"
+        )
 
         if vendor:
             vendors_set.add(vendor)
@@ -594,21 +751,33 @@ def fetch_devices_report_data(
             metric_interval_sources,
         ) = _metric_metadata(metric_results)
 
-        if sample_quality == "no_data":
-            risk = "NO_DATA"
-            advice = "当前没有有效资源样本，请检查设备采集状态"
-        elif (cpu_live is not None and cpu_live >= 85.0) or (mem_live is not None and mem_live >= 90.0):
+        if (cpu_live is not None and cpu_live >= 85.0) or (mem_live is not None and mem_live >= 90.0):
             risk = "CRITICAL"
             advice = "立即排查路由抖动、异常进程或内存泄露"
         elif (cpu_live is not None and cpu_live >= 70.0) or (mem_live is not None and mem_live >= 75.0):
             risk = "WARNING"
             advice = "负荷偏高，排查是否有大流量洪泛或周期脚本"
+        elif status == "OFFLINE":
+            risk = "DEVICE_OFFLINE"
+            advice = "设备当前离线，不使用历史资源样本判定正常"
+        elif status == "UNKNOWN":
+            risk = "UNKNOWN"
+            advice = "设备在线状态未知，暂不作正常结论"
         elif sample_quality == "partial":
             risk = "PARTIAL_DATA"
             advice = "资源样本不完整，请检查 CPU 和内存采集状态"
         elif sample_quality == "current":
             risk = "NORMAL"
             advice = "运行平稳"
+        elif sample_quality == "stale":
+            risk = "STALE_DATA"
+            advice = "资源样本已过期，暂不作正常结论"
+        elif sample_quality in {"error", "ambiguous"}:
+            risk = sample_quality.upper()
+            advice = "资源遥测查询失败或身份不明确，暂不作正常结论"
+        elif sample_quality == "no_data":
+            risk = "NO_DATA"
+            advice = "当前没有有效资源样本，请检查设备采集状态"
         else:
             risk = "UNKNOWN"
             advice = "当前没有可用于风险评估的资源样本"
@@ -622,6 +791,8 @@ def fetch_devices_report_data(
             "role": role,
             "site_name": site,
             "status": status,
+            "status_source": "cmdb_last_known" if status != "UNKNOWN" else "unknown",
+            "status_sample_time": None,
             "cpu_usage": round(cpu, 1) if cpu is not None else None,
             "memory_usage": round(mem, 1) if mem is not None else None,
             "temperature": round(temp, 1) if temp is not None else None,
@@ -680,13 +851,21 @@ def fetch_devices_report_data(
         ]
 
     online_cnt = sum(1 for x in filtered if x["status"] == "ONLINE")
-    offline_cnt = sum(1 for x in filtered if x["status"] != "ONLINE")
+    offline_cnt = sum(1 for x in filtered if x["status"] == "OFFLINE")
+    unknown_status_cnt = sum(1 for x in filtered if x["status"] == "UNKNOWN")
     current_cpu = [x["cpu_usage"] for x in filtered if x["metric_sources"]["cpu_usage"] == "victoriametrics"]
     current_mem = [x["memory_usage"] for x in filtered if x["metric_sources"]["memory_usage"] == "victoriametrics"]
     high_cpu_cnt = sum(1 for value in current_cpu if value is not None and value >= 70.0)
     high_mem_cnt = sum(1 for value in current_mem if value is not None and value >= 75.0)
     avg_cpu = round(sum(current_cpu) / len(current_cpu), 1) if current_cpu else None
     avg_mem = round(sum(current_mem) / len(current_mem), 1) if current_mem else None
+    eligible_resource_devices = len(filtered)
+    complete_resource_devices = sum(1 for x in filtered if x["sample_quality"] == "current")
+    risk_confirmed_devices = sum(1 for x in filtered if x["risk_level"] in {"WARNING", "CRITICAL"})
+    unassessable_devices = sum(
+        1 for x in filtered
+        if x["risk_level"] in {"NO_DATA", "STALE_DATA", "PARTIAL_DATA", "UNKNOWN", "ERROR", "AMBIGUOUS"}
+    )
 
     return {
         "report_type": "devices",
@@ -694,6 +873,15 @@ def fetch_devices_report_data(
             "total_devices": len(filtered),
             "online_devices": online_cnt,
             "offline_devices": offline_cnt,
+            "unknown_status_devices": unknown_status_cnt,
+            "eligible_resource_devices": eligible_resource_devices,
+            "complete_resource_devices": complete_resource_devices,
+            "resource_coverage_pct": (
+                round(complete_resource_devices / eligible_resource_devices * 100, 2)
+                if eligible_resource_devices else None
+            ),
+            "risk_confirmed_devices": risk_confirmed_devices,
+            "unassessable_devices": unassessable_devices,
             "high_cpu_count": high_cpu_cnt,
             "high_mem_count": high_mem_cnt,
             "avg_cpu": avg_cpu,
@@ -726,10 +914,11 @@ def fetch_outbound_report_data(
     site_scope = filters.get("site_ids")
     group_scope = filters.get("device_group_ids")
     scope_restricted = site_scope is not None or group_scope is not None
-    recent_cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    evaluated_at = datetime.now(timezone.utc)
+    recent_cutoff = (evaluated_at - timedelta(hours=1)).isoformat()
     where_conditions: list[str] = []
     if tenant_id:
-        where_conditions.append("COALESCE(t.tenant_id, 'tenant-default') = ?")
+        where_conditions.append("COALESCE(NULLIF(t.tenant_id, ''), 'tenant-default') = ?")
     if scope_restricted:
         # Outbound probe targets are global records with no device/site/group
         # relation. A restricted asset grant cannot safely authorize them.
@@ -747,25 +936,50 @@ def fetch_outbound_report_data(
             f"""
             WITH latest AS (
                 SELECT DISTINCT ON (target_id)
-                       target_id, sampled_at, success, latency_ms, error_type
+                       target_id, probe_type, sampled_at, success, latency_ms, error_type
                   FROM outbound_probe_results
                  ORDER BY target_id, sampled_at DESC, id DESC
             ), recent AS (
-                SELECT target_id, COUNT(*) AS sample_count,
-                       SUM(CASE WHEN success IS TRUE THEN 1 ELSE 0 END) AS success_count
-                  FROM outbound_probe_results
-                 WHERE sampled_at >= ?
-                 GROUP BY target_id
+                SELECT result.target_id, result.probe_type,
+                       COUNT(*) AS attempts,
+                       COUNT(*) FILTER (WHERE result.success IS TRUE) AS successes,
+                       SUM(result.packets_sent) FILTER (
+                           WHERE result.packets_sent > 0
+                             AND result.packets_received BETWEEN 0 AND result.packets_sent
+                       ) AS packets_sent,
+                       SUM(result.packets_received) FILTER (
+                           WHERE result.packets_sent > 0
+                             AND result.packets_received BETWEEN 0 AND result.packets_sent
+                       ) AS packets_received,
+                       COUNT(*) FILTER (
+                           WHERE result.packets_sent > 0
+                             AND result.packets_received BETWEEN 0 AND result.packets_sent
+                       ) AS measured_runs,
+                       COUNT(*) FILTER (
+                           WHERE result.error_type IN ('UNKNOWN', 'SOURCE_BIND_UNSUPPORTED', 'SOURCE_FAMILY_MISMATCH')
+                       ) AS execution_error_count
+                  FROM outbound_probe_results result
+                  JOIN outbound_probe_targets configured
+                    ON configured.id = result.target_id
+                   AND UPPER(configured.probe_type) = UPPER(result.probe_type)
+                 WHERE result.sampled_at >= ?
+                 GROUP BY result.target_id, result.probe_type
             )
             SELECT t.id, t.target_name AS name, t.probe_type AS target_type,
                    t.host AS target, COALESCE(t.group_name, '默认分组') AS isp,
                    COALESCE(t.enabled, t.is_active, FALSE) AS is_active,
+                   latest.probe_type AS latest_probe_type,
                    latest.sampled_at, latest.success, latest.latency_ms,
-                   latest.error_type, COALESCE(recent.sample_count, 0) AS sample_count,
-                   COALESCE(recent.success_count, 0) AS success_count
+                   latest.error_type,
+                   COALESCE(recent.attempts, 0) AS attempts,
+                   COALESCE(recent.successes, 0) AS successes,
+                   COALESCE(recent.packets_sent, 0) AS packets_sent,
+                   COALESCE(recent.packets_received, 0) AS packets_received,
+                   COALESCE(recent.measured_runs, 0) AS measured_runs,
+                   COALESCE(recent.execution_error_count, 0) AS execution_error_count
               FROM outbound_probe_targets t
               LEFT JOIN latest ON latest.target_id = t.id
-              LEFT JOIN recent ON recent.target_id = t.id
+              LEFT JOIN recent ON recent.target_id = t.id AND UPPER(recent.probe_type) = UPPER(t.probe_type)
               {where}
              ORDER BY t.target_name
             """,
@@ -775,7 +989,7 @@ def fetch_outbound_report_data(
         if should_close:
             conn.close()
 
-    now = datetime.now(timezone.utc)
+    now = evaluated_at
     now_str = now.strftime("%Y-%m-%d %H:%M:%S UTC")
     stale_after_seconds = 300
     all_items: list[dict[str, Any]] = []
@@ -795,20 +1009,49 @@ def fetch_outbound_report_data(
             except (TypeError, ValueError):
                 parsed_at = None
         active = bool(item.get("is_active"))
-        is_stale = parsed_at is None or (now - parsed_at.astimezone(timezone.utc)).total_seconds() > stale_after_seconds
-        sample_count = int(item.get("sample_count") or 0)
-        success_count = int(item.get("success_count") or 0)
-        packet_loss = round((sample_count - success_count) / sample_count * 100, 2) if sample_count else None
-        latency = float(item["latency_ms"]) if item.get("success") and item.get("latency_ms") is not None else None
+        target_type = str(item.get("target_type") or "ICMP_PING").upper()
+        latest_type_matches = str(item.get("latest_probe_type") or "").upper() == target_type
+        if not latest_type_matches:
+            parsed_at = None
+        age_seconds = (now - parsed_at.astimezone(timezone.utc)).total_seconds() if parsed_at else None
+        is_future = age_seconds is not None and age_seconds < -5
+        is_stale = parsed_at is None or (age_seconds is not None and age_seconds > stale_after_seconds)
+        attempts = int(item.get("attempts") or 0)
+        successes = int(item.get("successes") or 0)
+        failures = max(0, attempts - successes)
+        try:
+            packets_sent = int(item.get("packets_sent") or 0)
+            packets_received = int(item.get("packets_received") or 0)
+            measured_runs = int(item.get("measured_runs") or 0)
+        except (TypeError, ValueError, OverflowError):
+            packets_sent = packets_received = measured_runs = 0
+        if packets_sent <= 0 or packets_received < 0 or packets_received > packets_sent:
+            packets_sent = packets_received = measured_runs = 0
+        is_icmp = target_type in {"ICMP", "ICMP_PING", "PING"}
+        packet_loss = (
+            round((packets_sent - packets_received) / packets_sent * 100, 2)
+            if is_icmp and packets_sent > 0 else None
+        )
+        probe_failure_pct = round(failures / attempts * 100, 2) if attempts else None
+        latency = (
+            float(item["latency_ms"])
+            if latest_type_matches and item.get("success") and item.get("latency_ms") is not None
+            else None
+        )
+        protocol_change = not latest_type_matches and item.get("latest_probe_type") is not None
 
         if not active:
             status, sample_quality, grade = "DISABLED", "disabled", "已禁用"
+        elif is_future:
+            status, sample_quality, grade = "ERROR", "error", "采样时间异常"
+        elif protocol_change:
+            status, sample_quality, grade = "NO_DATA", "no_data", "协议已变化，当前协议无样本"
         elif parsed_at is None:
             status, sample_quality, grade = "NO_DATA", "no_data", "无采样"
         elif is_stale:
             status, sample_quality, grade = "STALE", "stale", "采样过期"
         elif not bool(item.get("success")):
-            status, sample_quality, grade = "DEGRADED", "failed", "探测失败"
+            status, sample_quality, grade = "DEGRADED", "current", "探测失败"
         else:
             status, sample_quality, grade = "NORMAL", "current", "采样成功"
 
@@ -817,19 +1060,35 @@ def fetch_outbound_report_data(
         all_items.append({
             "id": str(item.get("id") or name),
             "name": str(name),
-            "target_type": str(item.get("target_type") or "ICMP").upper(),
+            "target_type": target_type,
             "target": item.get("target") or "—",
             "isp": str(isp),
             "is_active": active,
             "active_str": "启用" if active else "禁用",
             "latency_ms": latency,
             "packet_loss": packet_loss,
+            "probe_failure_pct": probe_failure_pct,
+            "attempt_count": attempts,
+            "attempts": attempts,
+            "success_count": successes,
+            "probe_failure_count": failures,
+            "packets_sent": packets_sent if is_icmp and packets_sent > 0 else None,
+            "packets_received": packets_received if is_icmp and packets_sent > 0 else None,
+            "measured_runs": measured_runs if is_icmp else 0,
+            "execution_error_count": int(item.get("execution_error_count") or 0),
             "health_grade": grade,
             "status": status,
+            "probe_status": (
+                "SUCCESS" if bool(item.get("success")) else "FAILED"
+            ) if latest_type_matches and parsed_at else status,
             "sample_quality": sample_quality,
+            "probe_success": bool(item.get("success")) if latest_type_matches and parsed_at else None,
             "sample_time": parsed_at.astimezone(timezone.utc).isoformat() if parsed_at else None,
             "error_type": item.get("error_type"),
-            "recent_sample_count": sample_count,
+            "recent_sample_count": attempts,
+            "window_start": recent_cutoff,
+            "window_end": evaluated_at.isoformat(),
+            "queried_at": evaluated_at.isoformat(),
         })
 
     # Filtering
@@ -853,12 +1112,18 @@ def fetch_outbound_report_data(
 
     active_cnt = sum(1 for x in filtered if x["is_active"])
     measured_latency = [x["latency_ms"] for x in filtered if x["latency_ms"] is not None and x["sample_quality"] == "current"]
-    measured_loss = [
-        x["packet_loss"] for x in filtered
-        if x["packet_loss"] is not None and x["sample_quality"] in {"current", "failed"}
-    ]
+    total_attempts = sum(x["attempt_count"] for x in filtered)
+    total_successes = sum(x["success_count"] for x in filtered)
+    total_sent = sum(x["packets_sent"] or 0 for x in filtered)
+    total_received = sum(x["packets_received"] or 0 for x in filtered)
+    measured_runs = sum(x["measured_runs"] for x in filtered)
+    execution_error_count = sum(x["execution_error_count"] for x in filtered)
     avg_lat = round(sum(measured_latency) / len(measured_latency), 1) if measured_latency else None
-    avg_loss = round(sum(measured_loss) / len(measured_loss), 2) if measured_loss else None
+    avg_loss = round((total_sent - total_received) / total_sent * 100, 2) if total_sent > 0 else None
+    avg_probe_failure_pct = (
+        round((total_attempts - total_successes) / total_attempts * 100, 2)
+        if total_attempts else None
+    )
 
     return {
         "report_type": "outbound",
@@ -867,9 +1132,22 @@ def fetch_outbound_report_data(
             "active_probes": active_cnt,
             "avg_latency_ms": avg_lat,
             "avg_packet_loss": avg_loss,
+            "avg_probe_failure_pct": avg_probe_failure_pct,
+            "attempts": total_attempts,
+            "successes": total_successes,
+            "probe_failures": max(0, total_attempts - total_successes),
+            "packets_sent": total_sent,
+            "packets_received": total_received,
+            "measured_runs": measured_runs,
+            "execution_error_count": execution_error_count,
             "no_data_probes": sum(1 for x in filtered if x["sample_quality"] == "no_data"),
             "stale_probes": sum(1 for x in filtered if x["sample_quality"] == "stale"),
-            "failed_probes": sum(1 for x in filtered if x["sample_quality"] == "failed"),
+            "failed_probes": sum(1 for x in filtered if x["status"] == "DEGRADED"),
+            "unknown_probes": sum(1 for x in filtered if x["sample_quality"] in {"no_data", "error"}),
+            "resource_coverage_pct": (
+                round(sum(1 for x in filtered if x["sample_quality"] == "current") / active_cnt * 100, 2)
+                if active_cnt else None
+            ),
         },
         "options": {
             "isps": sorted(list(isps_set)),
@@ -877,6 +1155,9 @@ def fetch_outbound_report_data(
         },
         "items": filtered,
         "total": len(filtered),
+        "window_start": recent_cutoff,
+        "window_end": evaluated_at.isoformat(),
+        "queried_at": evaluated_at.isoformat(),
         "generated_at": now_str,
     }
 
@@ -893,20 +1174,21 @@ def generate_interfaces_report(
     now_str = data["generated_at"]
     date_slug = datetime.now().strftime("%Y%m%d_%H%M")
 
-    s1_headers = ["设备名称", "管理 IP", "厂商", "角色", "站点", "接口名称", "接口描述", "管理状态", "运行状态", "物理速率", "采样时间"]
+    s1_headers = ["设备名称", "管理 IP", "厂商", "角色", "站点", "接口名称", "接口描述", "管理状态", "运行状态", "物理速率", "利用率质量", "管理状态来源", "运行状态来源", "采样时间", "查询时间"]
     s1_rows = []
-    s2_headers = ["设备名称", "接口名称", "管理 IP", "端口速率", "入向速率", "出向速率", "入向利用率", "出向利用率", "综合最大利用率", "采样时间"]
+    s2_headers = ["设备名称", "接口名称", "管理 IP", "端口速率", "入向速率", "出向速率", "入向利用率", "出向利用率", "已观测最大利用率", "利用率质量", "采样时间", "查询时间"]
     s2_rows = []
-    s3_headers = ["设备名称", "接口名称", "管理 IP", "端口速率", "综合利用率", "预警等级", "建议处置措施", "采样时间"]
+    s3_headers = ["设备名称", "接口名称", "管理 IP", "端口速率", "已观测最大利用率", "利用率质量", "预警等级", "建议处置措施", "采样时间", "查询时间"]
     s3_rows = []
-    s4_headers = ["设备名称", "接口名称", "管理 IP", "入向错包率 (pps)", "出向错包率 (pps)", "入向丢弃率 (pps)", "出向丢弃率 (pps)", "健康状态", "采样时间"]
+    s4_headers = ["设备名称", "接口名称", "管理 IP", "入向错误率 (pps)", "出向错误率 (pps)", "入向丢弃率 (pps)", "出向丢弃率 (pps)", "双向错误率 (pps)", "双向丢弃率 (pps)", "错误增量估计 (5m)", "丢弃增量估计 (5m)", "错误质量", "丢弃质量", "错误/丢弃状态", "采样时间", "查询时间"]
     s4_rows = []
 
     for item in items:
         s1_rows.append([
             item["hostname"], item["ip_address"], item["vendor"], item["role"], item["site_name"],
             item["interface_name"], item["description"], item["admin_status"], item["oper_status"],
-            item["speed_str"], item["sample_time"] or "—"
+            item["speed_str"], item["utilization_quality"], item["admin_status_source"],
+            item["oper_status_source"], item["sample_time"] or "—", item["queried_at"]
         ])
         s2_rows.append([
             item["hostname"], item["interface_name"], item["ip_address"], item["speed_str"],
@@ -914,63 +1196,76 @@ def generate_interfaces_report(
             f"{item['in_util']:.2f}%" if item["in_util"] is not None else "—",
             f"{item['out_util']:.2f}%" if item["out_util"] is not None else "—",
             f"{item['max_util']:.2f}%" if item["max_util"] is not None else "—",
-            item["sample_time"] or "—"
+            item["utilization_quality"], item["sample_time"] or "—", item["queried_at"]
         ])
         if item["max_util"] is not None and item["max_util"] >= 50.0:
             s3_rows.append([
                 item["hostname"], item["interface_name"], item["ip_address"], item["speed_str"],
-                f"{item['max_util']:.2f}%", item["alert_level"], item["advice"], item["sample_time"] or "—"
+                f"{item['max_util']:.2f}%", item["utilization_quality"], item["alert_level"],
+                item["advice"], item["sample_time"] or "—", item["queried_at"]
             ])
         s4_rows.append([
             item["hostname"], item["interface_name"], item["ip_address"],
-            f"{item['in_errors']:.2f}" if item["in_errors"] is not None else "—",
-            f"{item['out_errors']:.2f}" if item["out_errors"] is not None else "—",
-            f"{item['in_discards']:.2f}" if item["in_discards"] is not None else "—",
-            f"{item['out_discards']:.2f}" if item["out_discards"] is not None else "—",
-            item["health_status"], item["sample_time"] or "—"
+            _format_pps(item["in_error_rate_pps"]),
+            _format_pps(item["out_error_rate_pps"]),
+            _format_pps(item["in_discard_rate_pps"]),
+            _format_pps(item["out_discard_rate_pps"]),
+            _format_pps(item["error_rate_pps"]),
+            _format_pps(item["discard_rate_pps"]),
+            f"{item['errors_5m']:.2f}" if item["errors_5m"] is not None else "—",
+            f"{item['discards_5m']:.2f}" if item["discards_5m"] is not None else "—",
+            item["error_rate_quality"], item["discard_rate_quality"], item["health_status"],
+            item["sample_time"] or "—", item["queried_at"]
         ])
 
     if not s3_rows:
-        if all(item["max_util"] is None for item in items):
-            s3_rows.append(["无有效接口采样", "—", "—", "—", "—", "NO_DATA", "无法评估接口利用率", "—"])
+        if not items:
+            s3_rows.append(["筛选后无接口记录", "—", "—", "—", "—", "unknown", "无匹配记录", "—", "—", now_str])
+        elif not any(item["max_util"] is not None for item in items):
+            s3_rows.append(["无有效利用率样本", "—", "—", "—", "—", "no_data", "不可评估", "当前没有可用方向与端口带宽", "—", now_str])
         else:
-            s3_rows.append(["全网接口运行良好", "--", "--", "--", "< 50.0%", "NORMAL 正常", "全网未发现超负荷高利用率接口", now_str])
+            complete = data["summary"]["complete_interfaces"]
+            eligible = data["summary"]["eligible_interfaces"]
+            s3_rows.append(["已观测方向未达预警阈值", "—", "—", "—", "< 50.0%", "partial/current", "无已确认高利用率", f"完整覆盖 {complete}/{eligible}；部分观测不代表整体正常", "—", now_str])
 
-    s2_rows.sort(key=lambda r: float(r[8].replace("%", "")) if r[8] != "—" else -1, reverse=True)
-    s4_rows.sort(key=lambda r: sum(float(value) for value in r[3:7] if value != "—"), reverse=True)
+    s2_rows.sort(key=lambda row: _sort_display_number(row[8]), reverse=True)
+    s4_rows.sort(key=lambda row: sum(_sort_display_number(value) for value in row[3:9]), reverse=True)
 
     if format_type.lower() == "csv":
         out = io.StringIO()
-        out.write("\ufeff")
         writer = csv.writer(out)
         writer.writerow(["# Nexora 网络接口综合监控报表"])
         writer.writerow([])
         writer.writerow(["## 工作表 1: 流量与利用率统计"])
         writer.writerow(s2_headers)
-        writer.writerows(s2_rows)
+        _csv_write_rows(writer, s2_rows)
         writer.writerow([])
         writer.writerow(["## 工作表 2: 接口清单与状态"])
         writer.writerow(s1_headers)
-        writer.writerows(s1_rows)
+        _csv_write_rows(writer, s1_rows)
         writer.writerow([])
         writer.writerow(["## 工作表 3: 高利用率预警接口"])
         writer.writerow(s3_headers)
-        writer.writerows(s3_rows)
+        _csv_write_rows(writer, s3_rows)
+        writer.writerow([])
+        writer.writerow(["## 工作表 4: 接口错误与丢弃排行"])
+        writer.writerow(s4_headers)
+        _csv_write_rows(writer, s4_rows)
         return out.getvalue().encode("utf-8-sig"), f"nexora_interfaces_{date_slug}.csv", "text/csv; charset=utf-8"
 
     wb = openpyxl.Workbook()
     ws1 = wb.active
     ws1.title = "接口清单与状态"
-    _style_worksheet(ws1, s1_headers, s1_rows, align_specs=["center", "center", "center", "center", "center", "left", "left", "center", "center", "right", "center"])
+    _style_worksheet(ws1, s1_headers, s1_rows, align_specs=["center", "center", "center", "center", "center", "left", "left", "center", "center", "right", "center", "center", "center", "center", "center"])
 
     ws2 = wb.create_sheet(title="流量与利用率统计")
-    _style_worksheet(ws2, s2_headers, s2_rows, align_specs=["center", "left", "center", "right", "right", "right", "right", "right", "right", "center"])
+    _style_worksheet(ws2, s2_headers, s2_rows, align_specs=["center", "left", "center", "right", "right", "right", "right", "right", "right", "center", "center", "center"])
 
     ws3 = wb.create_sheet(title="高利用率预警接口")
-    _style_worksheet(ws3, s3_headers, s3_rows, align_specs=["center", "left", "center", "right", "right", "center", "left", "center"])
+    _style_worksheet(ws3, s3_headers, s3_rows, align_specs=["center", "left", "center", "right", "right", "center", "center", "left", "center", "center"])
 
     ws4 = wb.create_sheet(title="接口错误与丢弃排行")
-    _style_worksheet(ws4, s4_headers, s4_rows, align_specs=["center", "left", "center", "right", "right", "right", "right", "center", "center"])
+    _style_worksheet(ws4, s4_headers, s4_rows, align_specs=["center", "left", "center", "right", "right", "right", "right", "right", "right", "right", "right", "center", "center", "center", "center", "center"])
 
     out_bio = io.BytesIO()
     wb.save(out_bio)
@@ -990,51 +1285,64 @@ def generate_devices_report(
     now_str = data["generated_at"]
     date_slug = datetime.now().strftime("%Y%m%d_%H%M")
 
-    s1_headers = ["设备名称", "管理 IP", "厂商", "平台", "设备角色", "所属站点", "在线状态", "CPU 使用率", "内存利用率", "温度 (°C)", "采样时间"]
+    s1_headers = ["设备名称", "管理 IP", "厂商", "平台", "设备角色", "所属站点", "在线状态", "状态来源", "资源风险", "资源样本质量", "CPU 使用率", "CPU质量", "内存利用率", "内存质量", "温度 (°C)", "温度质量", "采样时间", "查询时间"]
     s1_rows = []
-    s2_headers = ["设备名称", "管理 IP", "厂商", "指标类型", "当前数值", "预警等级", "建议措施", "采样时间"]
+    s2_headers = ["设备名称", "管理 IP", "厂商", "指标类型", "当前数值", "预警等级", "建议措施", "样本质量", "采样时间", "查询时间"]
     s2_rows = []
 
     for item in items:
         s1_rows.append([
             item["hostname"], item["ip_address"], item["vendor"], item["platform"], item["role"],
-            item["site_name"], item["status"], f"{item['cpu_usage']:.1f}%" if item["cpu_usage"] is not None else "—",
+            item["site_name"], item["status"], item["status_source"], item["risk_level"], item["sample_quality"],
+            f"{item['cpu_usage']:.1f}%" if item["cpu_usage"] is not None else "—",
+            item["metric_quality"].get("cpu_usage", "unknown"),
             f"{item['memory_usage']:.1f}%" if item["memory_usage"] is not None else "—",
-            item["temperature_str"], item["sample_time"] or "—"
+            item["metric_quality"].get("memory_usage", "unknown"),
+            item["temperature_str"], item["metric_quality"].get("temperature", "unknown"),
+            item["sample_time"] or "—", item["queried_at"]
         ])
         if item["metric_sources"]["cpu_usage"] == "victoriametrics" and item["cpu_usage"] is not None and item["cpu_usage"] >= 70.0:
             lvl = "CRITICAL 严重" if item["cpu_usage"] >= 85.0 else "WARNING 预警"
-            s2_rows.append([item["hostname"], item["ip_address"], item["vendor"], "CPU 负荷过高", f"{item['cpu_usage']:.1f}%", lvl, item["advice"], item["sample_time"] or "—"])
+            s2_rows.append([item["hostname"], item["ip_address"], item["vendor"], "CPU 负荷过高", f"{item['cpu_usage']:.1f}%", lvl, item["advice"], item["metric_quality"].get("cpu_usage", "unknown"), item["metric_sample_times"].get("cpu_usage") or "—", item["queried_at"]])
         if item["metric_sources"]["memory_usage"] == "victoriametrics" and item["memory_usage"] is not None and item["memory_usage"] >= 75.0:
             lvl = "CRITICAL 严重" if item["memory_usage"] >= 90.0 else "WARNING 预警"
-            s2_rows.append([item["hostname"], item["ip_address"], item["vendor"], "内存使用过高", f"{item['memory_usage']:.1f}%", lvl, item["advice"], item["sample_time"] or "—"])
+            s2_rows.append([item["hostname"], item["ip_address"], item["vendor"], "内存使用过高", f"{item['memory_usage']:.1f}%", lvl, item["advice"], item["metric_quality"].get("memory_usage", "unknown"), item["metric_sample_times"].get("memory_usage") or "—", item["queried_at"]])
 
     if not s2_rows:
-        if all(item["sample_quality"] in {"no_data", "stale"} for item in items):
-            s2_rows.append(["无有效资源采样", "—", "—", "不可评估", "—", "NO_DATA", "当前没有有效 VM 采样", "—"])
+        if not items:
+            s2_rows.append(["筛选后无设备记录", "—", "—", "不可评估", "—", "UNKNOWN", "无匹配记录", "unknown", "—", now_str])
+        elif data["summary"]["complete_resource_devices"] == 0:
+            complete = data["summary"]["complete_resource_devices"]
+            eligible = data["summary"]["eligible_resource_devices"]
+            s2_rows.append(["无完整资源样本", "—", "—", "不可评估", "—", "NO_DATA", f"完整覆盖 {complete}/{eligible}；当前没有完整 CPU/内存样本", "partial/no_data/stale", "—", now_str])
         else:
-            s2_rows.append(["全网设备健康", "--", "--", "全局正常", "正常", "NORMAL 正常", "全网未发现 CPU/内存高负荷设备", now_str])
+            complete = data["summary"]["complete_resource_devices"]
+            eligible = data["summary"]["eligible_resource_devices"]
+            s2_rows.append(["已评估资源样本未发现高负荷", "—", "—", "已评估样本", "—", "NO_CONFIRMED_HIGH_LOAD", f"完整覆盖 {complete}/{eligible}；不代表全部设备健康", "current/partial", "—", now_str])
 
-    s1_rows.sort(key=lambda r: float(r[7].replace("%", "")) if r[7] != "—" else -1, reverse=True)
+    s1_rows.sort(key=lambda row: _sort_display_number(row[10]), reverse=True)
 
     if format_type.lower() == "csv":
         out = io.StringIO()
-        out.write("\ufeff")
         writer = csv.writer(out)
         writer.writerow(["# Nexora 网络设备运行与资源报表"])
         writer.writerow([])
         writer.writerow(["## 设备资源负荷清单"])
         writer.writerow(s1_headers)
-        writer.writerows(s1_rows)
+        _csv_write_rows(writer, s1_rows)
+        writer.writerow([])
+        writer.writerow(["## 高负荷告警设备"])
+        writer.writerow(s2_headers)
+        _csv_write_rows(writer, s2_rows)
         return out.getvalue().encode("utf-8-sig"), f"nexora_devices_{date_slug}.csv", "text/csv; charset=utf-8"
 
     wb = openpyxl.Workbook()
     ws1 = wb.active
     ws1.title = "设备运行与资源清单"
-    _style_worksheet(ws1, s1_headers, s1_rows, align_specs=["center", "center", "center", "center", "center", "center", "center", "right", "right", "right", "center"])
+    _style_worksheet(ws1, s1_headers, s1_rows, align_specs=["center", "center", "center", "center", "center", "center", "center", "center", "center", "center", "right", "center", "right", "center", "right", "center", "center", "center"])
 
     ws2 = wb.create_sheet(title="高负荷告警设备")
-    _style_worksheet(ws2, s2_headers, s2_rows, align_specs=["center", "center", "center", "center", "right", "center", "left", "center"])
+    _style_worksheet(ws2, s2_headers, s2_rows, align_specs=["center", "center", "center", "center", "right", "center", "left", "center", "center", "center"])
 
     out_bio = io.BytesIO()
     wb.save(out_bio)
@@ -1054,31 +1362,35 @@ def generate_outbound_report(
     now_str = data["generated_at"]
     date_slug = datetime.now().strftime("%Y%m%d_%H%M")
 
-    s1_headers = ["探针目标名称", "目标类型", "探测地址/IP", "所属运营商", "探针激活状态", "实时延迟 (ms)", "丢包率 (%)", "链路状态", "采样时间"]
+    s1_headers = ["探针目标名称", "协议", "探测地址/IP", "所属运营商", "探针激活状态", "当前目标探测状态", "最新成功延迟 (ms)", "真实ICMP加权丢包率 (%)", "尝试失败率 (%)", "尝试成功数", "总尝试数", "ICMP已测运行数", "发送包数", "接收包数", "执行错误数", "样本质量", "窗口起始", "窗口结束", "最新采样时间"]
     s1_rows = []
 
     for item in items:
         s1_rows.append([
             item["name"], item["target_type"], item["target"], item["isp"], item["active_str"],
-            f"{item['latency_ms']:.1f} ms" if item["latency_ms"] is not None else "—",
-            f"{item['packet_loss']:.1f}%" if item["packet_loss"] is not None else "—",
-            item["status"], item["sample_time"] or "—"
+            item["status"], f"{item['latency_ms']:.1f} ms" if item["latency_ms"] is not None else "—",
+            f"{item['packet_loss']:.2f}%" if item["packet_loss"] is not None else "—",
+            f"{item['probe_failure_pct']:.2f}%" if item["probe_failure_pct"] is not None else "—",
+            item["success_count"], item["attempt_count"], item["measured_runs"],
+            item["packets_sent"] if item["packets_sent"] is not None else "—",
+            item["packets_received"] if item["packets_received"] is not None else "—",
+            item["execution_error_count"], item["sample_quality"], item["window_start"],
+            item["window_end"], item["sample_time"] or "—",
         ])
 
     if format_type.lower() == "csv":
         out = io.StringIO()
-        out.write("\ufeff")
         writer = csv.writer(out)
         writer.writerow(["# Nexora 互联网出口与 WAN 链路运行报表"])
         writer.writerow([])
         writer.writerow(s1_headers)
-        writer.writerows(s1_rows)
+        _csv_write_rows(writer, s1_rows)
         return out.getvalue().encode("utf-8-sig"), f"nexora_outbound_{date_slug}.csv", "text/csv; charset=utf-8"
 
     wb = openpyxl.Workbook()
     ws1 = wb.active
-    ws1.title = "出口链路与探针状态"
-    _style_worksheet(ws1, s1_headers, s1_rows, align_specs=["left", "center", "center", "center", "center", "right", "right", "center", "center"])
+    ws1.title = "出口目标与探针状态"
+    _style_worksheet(ws1, s1_headers, s1_rows, align_specs=["left", "center", "center", "center", "center", "center", "right", "right", "right", "right", "right", "right", "right", "right", "right", "center", "center", "center", "center"])
 
     out_bio = io.BytesIO()
     wb.save(out_bio)

@@ -385,6 +385,18 @@ def test_scoped_metric_query_preserves_tenant_and_asset_labels_in_each_selector(
     assert "hostname" not in query
 
 
+def test_increase_query_keeps_authorized_selector_and_five_minute_window():
+    increase_spec = MetricQuerySpec("errors_5m", "ifInErrors", "increase", "5m", "5m", 2)
+    query = _resolver(FakeProvider())._build_query(
+        tenant_id="tenant-a",
+        asset_ids=["asset-a"],
+        asset_label="asset_id",
+        specs=[increase_spec],
+    )
+
+    assert 'increase(ifInErrors{tenant_id="tenant-a",asset_id="asset-a"}[5m])' in query
+
+
 @pytest.mark.parametrize("bad_identity", [MetricIdentity("", "asset-a"), MetricIdentity("tenant-a", "")])
 def test_incomplete_identity_is_unverified_without_query(bad_identity):
     provider = FakeProvider()

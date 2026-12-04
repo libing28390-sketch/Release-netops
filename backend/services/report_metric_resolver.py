@@ -282,6 +282,8 @@ class ReportMetricResolver:
                 )
             if spec.kind == "rate":
                 value_query = f"rate({selector}[{spec.value_window}]) * {spec.multiplier:g}"
+            elif spec.kind == "increase":
+                value_query = f"increase({selector}[{spec.value_window}])"
             elif spec.kind == "last":
                 value_query = f"last_over_time({selector}[{spec.value_window}])"
             else:

@@ -141,9 +141,23 @@ def test_monitoring_and_alert_routes_apply_site_and_device_group_scope(
     report = _request("GET", "/api/monitoring/reports/data?report_type=devices", token=headers_token)
     assert report.status_code == 200, report.text
     assert {item["id"] for item in report.json()["items"]} == {devices["group"], devices["site"]}
+    assert report.json()["schema_version"] == 2
+    assert report.json()["scope_restricted"] is True
+    assert report.json()["empty_scope"] is False
+    assert report.json()["no_matching_records"] is False
     outbound_report = _request("GET", "/api/monitoring/reports/data?report_type=outbound", token=headers_token)
     assert outbound_report.status_code == 200, outbound_report.text
     assert outbound_report.json()["items"] == []
+    assert outbound_report.json()["empty_scope"] is False
+    assert outbound_report.json()["no_matching_records"] is True
+    assert outbound_report.json()["data_source_status"] == "no_matching_records"
+
+    invalid_report = _request(
+        "GET",
+        "/api/monitoring/reports/data?report_type=unsupported",
+        token=headers_token,
+    )
+    assert invalid_report.status_code == 422
 
     visible_trend = _request(
         "GET",

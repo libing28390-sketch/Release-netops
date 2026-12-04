@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import PageHero from '../components/PageHero';
 import Pagination from '../components/Pagination';
-import { buildMonitoringReportExportData } from './monitoringReportExport';
+import { buildMonitoringReportExportData, formatPps, toNullableNumber } from './monitoringReportExport';
 
 interface MonitoringReportsPageProps {
   language: 'zh' | 'en';
@@ -66,12 +66,6 @@ const INITIAL_FILTERS: ReportFilterState = {
 
 const UNAVAILABLE_VALUE = '—';
 
-const toNullableNumber = (value: unknown): number | null => {
-  if (value === null || value === undefined || value === '') return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
-};
-
 const formatMetric = (value: unknown, suffix = '', decimals = 1): string => {
   const number = toNullableNumber(value);
   return number === null ? UNAVAILABLE_VALUE : `${number.toFixed(decimals)}${suffix}`;
@@ -82,6 +76,48 @@ const formatSampleTime = (value: unknown, language: 'zh' | 'en'): string => {
   const timestamp = new Date(value);
   if (Number.isNaN(timestamp.getTime())) return value;
   return timestamp.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US');
+};
+
+const normalizedQuality = (value: unknown, fallback = 'UNKNOWN'): string => {
+  const quality = String(value || fallback).trim().toUpperCase();
+  return quality || fallback;
+};
+
+const qualityClassName = (quality: string): string => {
+  switch (quality) {
+    case 'CURRENT':
+    case 'GOOD':
+      return 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300';
+    case 'PARTIAL':
+    case 'PARTIAL_DATA':
+    case 'STALE':
+      return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300';
+    case 'NO_DATA':
+    case 'ERROR':
+    case 'AMBIGUOUS':
+    case 'FAILED':
+      return 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300';
+    default:
+      return 'border-slate-200 bg-slate-50 text-slate-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300';
+  }
+};
+
+const qualityLabel = (quality: string, language: 'zh' | 'en'): string => {
+  const labels: Record<string, [string, string]> = {
+    CURRENT: ['当前有效', 'Current'],
+    GOOD: ['当前有效', 'Current'],
+    PARTIAL: ['部分数据', 'Partial'],
+    PARTIAL_DATA: ['部分数据', 'Partial'],
+    STALE: ['样本过期', 'Stale'],
+    NO_DATA: ['无样本', 'No data'],
+    AMBIGUOUS: ['身份冲突', 'Ambiguous'],
+    ERROR: ['查询错误', 'Error'],
+    FAILED: ['探测失败', 'Probe failed'],
+    DISABLED: ['已禁用', 'Disabled'],
+    UNKNOWN: ['未知', 'Unknown'],
+  };
+  const localized = labels[quality];
+  return localized ? localized[language === 'zh' ? 0 : 1] : quality;
 };
 
 export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ language }) => {
@@ -111,7 +147,9 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
   // Loading & Data State
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [reportData, setReportData] = useState<any>(null);
+  const [reportDataStale, setReportDataStale] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [exportErrorMessage, setExportErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -119,6 +157,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
   const [showFullExportMenu, setShowFullExportMenu] = useState(false);
   const reportRequestSequenceRef = useRef(0);
   const reportAbortControllerRef = useRef<AbortController | null>(null);
+  const reportDataRef = useRef<any>(null);
+  const reportDataRequestKeyRef = useRef<string | null>(null);
+  const currentReportRequestKey = `${activeTab}:${JSON.stringify(filters)}`;
+  const currentReportData = reportDataRequestKeyRef.current === currentReportRequestKey ? reportData : null;
 
   // Table Sorting & Pagination State
   const [sortKey, setSortKey] = useState<string>('');
@@ -146,8 +188,16 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
     const controller = new AbortController();
     reportAbortControllerRef.current = controller;
     const requestSequence = ++reportRequestSequenceRef.current;
-    setLoading(true);
-    setReportData(null);
+    const requestKey = `${activeTab}:${JSON.stringify(filters)}`;
+    const sameQuery = reportDataRequestKeyRef.current === requestKey && reportDataRef.current !== null;
+    if (!sameQuery) {
+      reportDataRef.current = null;
+      reportDataRequestKeyRef.current = null;
+      setReportData(null);
+      setReportDataStale(false);
+    }
+    setLoading(!sameQuery);
+    setRefreshing(sameQuery);
     setErrorMessage(null);
 
     try {
@@ -183,20 +233,40 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
           : res.status === 401
             ? (zh ? '登录状态已失效，请重新登录' : 'Your session has expired. Please sign in again.')
             : `Failed to load report data (HTTP ${res.status})`;
-        throw new Error(message);
+        const error = new Error(message) as Error & { status?: number };
+        error.status = res.status;
+        throw error;
       }
 
       const data = await res.json();
       if (requestSequence !== reportRequestSequenceRef.current) return;
+      if (!data || !Array.isArray(data.items) || typeof data.summary !== 'object' || data.summary === null) {
+        throw new Error(zh ? '服务端返回的报表结构无效' : 'The report response has an invalid shape');
+      }
+      reportDataRef.current = data;
+      reportDataRequestKeyRef.current = requestKey;
       setReportData(data);
+      setReportDataStale(false);
       setCurrentPage(1); // reset to page 1 on new query
     } catch (err: any) {
       if (requestSequence !== reportRequestSequenceRef.current || err?.name === 'AbortError') return;
-      setReportData(null);
+      if (err?.status === 401 || err?.status === 403) {
+        reportDataRef.current = null;
+        reportDataRequestKeyRef.current = null;
+        setReportData(null);
+        setReportDataStale(false);
+      } else if (reportDataRequestKeyRef.current === requestKey && reportDataRef.current !== null) {
+        setReportDataStale(true);
+      } else {
+        reportDataRef.current = null;
+        reportDataRequestKeyRef.current = null;
+        setReportData(null);
+      }
       setErrorMessage(err?.message || (zh ? '获取报表数据异常' : 'Error loading report data'));
     } finally {
       if (requestSequence === reportRequestSequenceRef.current) {
         setLoading(false);
+        setRefreshing(false);
         reportAbortControllerRef.current = null;
       }
     }
@@ -294,7 +364,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
   // Processed Items (Sorted & Paginated)
   const items = useMemo(() => {
-    const rawItems: any[] = reportData?.items || [];
+    const rawItems: any[] = currentReportData?.items || [];
     if (!sortKey) return rawItems;
 
     return [...rawItems].sort((a, b) => {
@@ -312,7 +382,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
       }
       return sortOrder === 'asc' ? valA - valB : valB - valA;
     });
-  }, [reportData?.items, sortKey, sortOrder]);
+  }, [currentReportData?.items, sortKey, sortOrder]);
 
   const paginatedItems = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -320,14 +390,15 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
   }, [items, currentPage, pageSize]);
 
   const reportExportData = useMemo(
-    () => buildMonitoringReportExportData(items, activeTab, language),
-    [items, activeTab, language],
+    () => buildMonitoringReportExportData(items, activeTab, language, currentReportData?.summary || {}),
+    [items, activeTab, language, currentReportData?.summary],
   );
 
   // Options from backend
-  const options = reportData?.options || { vendors: [], sites: [], roles: [], isps: [] };
-  const summary = reportData?.summary || {};
-  const summaryHasNoData = String(summary.sample_quality || '').toUpperCase() === 'NO_DATA';
+  const options = currentReportData?.options || { vendors: [], sites: [], roles: [], isps: [] };
+  const summary = currentReportData?.summary || {};
+  const summaryQuality = normalizedQuality(currentReportData?.data_source_status || summary.sample_quality, 'UNKNOWN');
+  const summaryHasNoData = summaryQuality === 'NO_DATA' || summaryQuality === 'ERROR';
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50 dark:bg-zinc-950">
@@ -354,10 +425,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
             <button
               type="button"
               onClick={() => void fetchData()}
-              disabled={loading}
+              disabled={loading || refreshing}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
             >
-              <RefreshCw size={13} className={loading ? 'animate-spin text-cyan-600' : ''} />
+              <RefreshCw size={13} className={loading || refreshing ? 'animate-spin text-cyan-600' : ''} />
               <span>{zh ? '刷新数据' : 'Refresh'}</span>
             </button>
           </div>
@@ -392,6 +463,16 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
             >
               ✕
             </button>
+          </div>
+        )}
+        {reportDataStale && currentReportData && (
+          <div role="status" className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300">
+            <AlertTriangle size={17} className="shrink-0" />
+            <span>
+              {zh
+                ? `刷新失败，当前显示上次成功结果（查询时间：${formatSampleTime(currentReportData.queried_at, language)}），样本可能已过期。`
+                : `Refresh failed. Showing the last successful result (queried ${formatSampleTime(currentReportData.queried_at, language)}); samples may be stale.`}
+            </span>
           </div>
         )}
         {exportErrorMessage && (
@@ -472,7 +553,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
         {/* Top KPI Metrics Cards */}
         {activeTab === 'interfaces' && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="rounded-2xl border border-slate-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900 p-4 shadow-2xs">
               <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">
                 {zh ? '接口总数' : 'Total Ports'}
@@ -493,7 +574,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                 {summary.up_interfaces ?? '--'}
               </div>
               <div className="text-[11px] text-emerald-600/70 mt-0.5">
-                {summary.down_interfaces == null ? (zh ? '采样数据不可用' : 'Sample unavailable') : summary.down_interfaces > 0 ? `${summary.down_interfaces} DOWN` : (zh ? '无异常离线端口' : 'All UP')}
+                {summary.unknown_oper_status_interfaces > 0
+                  ? `${summary.unknown_oper_status_interfaces} ${zh ? '运行状态未知' : 'oper status unknown'}`
+                  : summary.down_interfaces == null ? (zh ? '状态数据不可用' : 'Status unavailable')
+                    : summary.down_interfaces > 0 ? `${summary.down_interfaces} DOWN` : (zh ? '已知状态端口无 DOWN' : 'No known DOWN ports')}
               </div>
             </div>
 
@@ -511,13 +595,25 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
             <div className="rounded-2xl border border-rose-500/20 dark:border-rose-500/20 bg-rose-50/40 dark:bg-rose-950/20 p-4 shadow-2xs">
               <div className="text-[11px] font-bold text-rose-700 dark:text-rose-400">
-                {zh ? '物理错包/丢包端口' : 'Error / Discard Ports'}
+                {zh ? '错误 / 丢弃异常端口' : 'Error / Discard Ports'}
               </div>
               <div className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1">
                 {summary.error_interfaces_count ?? UNAVAILABLE_VALUE}
               </div>
               <div className="text-[11px] text-rose-600/70 mt-0.5">
-                {summary.error_interfaces_count == null ? (zh ? '计数数据不可用' : 'Count unavailable') : summary.error_interfaces_count > 0 ? (zh ? '需排查光模块与线缆' : 'Check optic cables') : (zh ? '物理层健康' : 'Normal')}
+                {summary.error_interfaces_count == null ? (zh ? '速率数据不可用' : 'Rate data unavailable') : summary.error_interfaces_count > 0 ? (zh ? '当前样本中出现错误或丢弃' : 'Errors or discards in measured samples') : (zh ? '当前有效样本中未见错误' : 'No errors in measured samples')}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-violet-500/20 dark:border-violet-500/20 bg-violet-50/40 dark:bg-violet-950/20 p-4 shadow-2xs">
+              <div className="text-[11px] font-bold text-violet-700 dark:text-violet-400">{zh ? '完整样本覆盖率' : 'Complete sample coverage'}</div>
+              <div className="text-2xl font-black text-violet-600 dark:text-violet-400 mt-1">
+                {toNullableNumber(summary.eligible_interfaces) === null || toNullableNumber(summary.eligible_interfaces) === 0 || toNullableNumber(summary.complete_interfaces) === null
+                  ? UNAVAILABLE_VALUE
+                  : `${((toNullableNumber(summary.complete_interfaces)! / toNullableNumber(summary.eligible_interfaces)!) * 100).toFixed(1)}%`}
+              </div>
+              <div className="text-[11px] text-violet-600/70 mt-0.5">
+                {`${summary.complete_interfaces ?? UNAVAILABLE_VALUE}/${summary.eligible_interfaces ?? UNAVAILABLE_VALUE} ${zh ? '接口' : 'interfaces'} · ${summary.partial_interfaces ?? 0} ${zh ? '部分' : 'partial'} · ${summary.stale_interfaces ?? 0} ${zh ? '过期' : 'stale'} · ${summary.unknown_interfaces ?? 0} ${zh ? '质量未知' : 'quality unknown'}`}
               </div>
             </div>
 
@@ -531,14 +627,14 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               <div className="text-[11px] text-cyan-600/70 mt-0.5">
                 {summaryHasNoData
                   ? (zh ? 'NO_DATA · 无有效采样' : 'NO_DATA · No valid sample')
-                  : `${zh ? '基于 5m 时序均值' : '5m sliding rate'} · ${formatSampleTime(summary.sample_time, language)}`}
+                  : `${zh ? '完整样本数' : 'Complete samples'}: ${summary.complete_interfaces ?? UNAVAILABLE_VALUE} · ${formatSampleTime(summary.sample_time, language)}`}
               </div>
             </div>
           </div>
         )}
 
         {activeTab === 'devices' && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <div className="rounded-2xl border border-slate-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900 p-4 shadow-2xs">
               <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">{zh ? '纳管设备总数' : 'Total Devices'}</div>
               <div className="text-2xl font-black text-slate-900 dark:text-zinc-100 mt-1">{summary.total_devices ?? '--'}</div>
@@ -549,7 +645,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">{zh ? '在线运行设备' : 'Online Devices'}</div>
               <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{summary.online_devices ?? '--'}</div>
               <div className="text-[11px] text-emerald-600/70 mt-0.5">
-                {summary.offline_devices == null ? (zh ? '状态数据不可用' : 'Status unavailable') : summary.offline_devices > 0 ? `${summary.offline_devices} ${zh ? '离线' : 'offline'}` : (zh ? '全员在线' : '100% Online')}
+                {summary.unknown_devices > 0
+                  ? `${summary.offline_devices ?? 0} ${zh ? '离线' : 'offline'} · ${summary.unknown_devices} ${zh ? '未知' : 'unknown'}`
+                  : summary.offline_devices == null ? (zh ? '状态数据不可用' : 'Status unavailable')
+                    : summary.offline_devices > 0 ? `${summary.offline_devices} ${zh ? '离线' : 'offline'}` : (zh ? '已知状态设备无离线' : 'No known offline devices')}
               </div>
             </div>
 
@@ -566,11 +665,21 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               <div className="text-[11px] text-rose-600/70 mt-0.5">{zh ? '平均内存' : 'Avg Mem'}: {formatMetric(summary.avg_mem, '%')}</div>
               <div className="text-[10px] text-slate-400 mt-1">{String(summary.sample_quality || UNAVAILABLE_VALUE).toUpperCase()} · {formatSampleTime(summary.sample_time, language)}</div>
             </div>
+
+            <div className="rounded-2xl border border-violet-500/20 dark:border-violet-500/20 bg-violet-50/40 dark:bg-violet-950/20 p-4 shadow-2xs">
+              <div className="text-[11px] font-bold text-violet-700 dark:text-violet-400">{zh ? '资源完整覆盖率' : 'Resource coverage'}</div>
+              <div className="text-2xl font-black text-violet-600 dark:text-violet-400 mt-1">
+                {toNullableNumber(summary.resource_coverage_pct) === null ? UNAVAILABLE_VALUE : `${toNullableNumber(summary.resource_coverage_pct)!.toFixed(1)}%`}
+              </div>
+              <div className="text-[11px] text-violet-600/70 mt-0.5">
+                {`${summary.complete_resource_devices ?? UNAVAILABLE_VALUE}/${summary.eligible_resource_devices ?? UNAVAILABLE_VALUE} ${zh ? '设备' : 'devices'} · ${summary.risk_confirmed ?? 0} ${zh ? '风险已确认' : 'risk confirmed'} · ${summary.unassessable ?? 0} ${zh ? '不可评估' : 'unassessable'}`}
+              </div>
+            </div>
           </div>
         )}
 
         {activeTab === 'outbound' && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
             <div className="rounded-2xl border border-slate-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900 p-4 shadow-2xs">
               <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">{zh ? '探测目标总数' : 'Total Probes'}</div>
               <div className="text-2xl font-black text-slate-900 dark:text-zinc-100 mt-1">{summary.total_probes ?? '--'}</div>
@@ -584,15 +693,31 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
             </div>
 
             <div className="rounded-2xl border border-cyan-500/20 dark:border-cyan-500/20 bg-cyan-50/40 dark:bg-cyan-950/20 p-4 shadow-2xs">
-              <div className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400">{zh ? '平均网络延迟' : 'Avg Latency'}</div>
+              <div className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400">{zh ? '平均探测时延' : 'Avg probe latency'}</div>
               <div className="text-2xl font-black text-cyan-600 dark:text-cyan-400 mt-1">{formatMetric(summary.avg_latency_ms, ' ms')}</div>
-              <div className="text-[11px] text-cyan-600/70 mt-0.5">{zh ? '出口公网响应' : 'WAN RTT'}</div>
+              <div className="text-[11px] text-cyan-600/70 mt-0.5">{zh ? '成功探测样本均值' : 'Successful probe samples'}</div>
             </div>
 
             <div className="rounded-2xl border border-blue-500/20 dark:border-blue-500/20 bg-blue-50/40 dark:bg-blue-950/20 p-4 shadow-2xs">
               <div className="text-[11px] font-bold text-blue-700 dark:text-blue-400">{zh ? '平均丢包率' : 'Avg Packet Loss'}</div>
               <div className="text-2xl font-black text-blue-600 dark:text-blue-400 mt-1">{formatMetric(summary.avg_packet_loss, '%')}</div>
-              <div className="text-[11px] text-blue-600/70 mt-0.5">{zh ? '链路传输平稳' : 'Smooth Loss'}</div>
+              <div className="text-[11px] text-blue-600/70 mt-0.5">
+                {zh ? '按实际包数加权' : 'Weighted by measured packets'} · {summary.packets_received ?? UNAVAILABLE_VALUE}/{summary.packets_sent ?? UNAVAILABLE_VALUE} {zh ? '收/发' : 'received/sent'}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-amber-500/20 dark:border-amber-500/20 bg-amber-50/40 dark:bg-amber-950/20 p-4 shadow-2xs">
+              <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400">{zh ? '探测失败率' : 'Probe failure rate'}</div>
+              <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1">{formatMetric(summary.avg_probe_failure_pct, '%')}</div>
+              <div className="text-[11px] text-amber-600/70 mt-0.5">{summary.execution_error_count ?? UNAVAILABLE_VALUE} {zh ? '次执行错误' : 'execution errors'}</div>
+            </div>
+
+            <div className="rounded-2xl border border-violet-500/20 dark:border-violet-500/20 bg-violet-50/40 dark:bg-violet-950/20 p-4 shadow-2xs">
+              <div className="text-[11px] font-bold text-violet-700 dark:text-violet-400">{zh ? '目标样本覆盖率' : 'Probe sample coverage'}</div>
+              <div className="text-2xl font-black text-violet-600 dark:text-violet-400 mt-1">{formatMetric(summary.resource_coverage_pct, '%')}</div>
+              <div className="text-[11px] text-violet-600/70 mt-0.5">
+                {`${summary.measured_runs ?? UNAVAILABLE_VALUE} ${zh ? '组已测运行' : 'measured runs'} · ${summary.unknown_probes ?? UNAVAILABLE_VALUE} ${zh ? '未知目标' : 'unknown probes'}`}
+              </div>
             </div>
           </div>
         )}
@@ -642,6 +767,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                 <option value="all">{zh ? '全部在线状态' : 'All Online Status'}</option>
                 <option value="ONLINE">{zh ? '🟢 在线 (Online)' : '🟢 Online'}</option>
                 <option value="OFFLINE">{zh ? '🔴 离线 (Offline)' : '🔴 Offline'}</option>
+                <option value="UNKNOWN">{zh ? '⚪ 状态未知' : '⚪ Unknown'}</option>
               </select>
             )}
 
@@ -764,7 +890,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                       onChange={(e) => setFilters({ ...filters, hasErrors: e.target.checked })}
                       className="rounded text-cyan-600 focus:ring-cyan-500"
                     />
-                    <span>{zh ? '仅显示存在物理错包/丢包的端口' : 'Only ports with CRC/discards'}</span>
+                    <span>{zh ? '仅显示错误或丢弃速率大于零的端口' : 'Only ports with measured errors or discards'}</span>
                   </label>
                 )}
 
@@ -837,12 +963,12 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-2 text-center">
                 <Filter size={32} className="text-slate-300 dark:text-zinc-700 stroke-1" />
                 <div className="text-sm font-bold text-slate-700 dark:text-zinc-300">
-                  {reportData?.scope_restricted
+                  {currentReportData?.scope_restricted
                     ? (zh ? '当前授权范围内没有匹配记录' : 'No matching records in your authorized scope')
                     : (zh ? '未检索到匹配的监控数据' : 'No matching records found')}
                 </div>
                 <p className="text-xs text-slate-400 max-w-sm">
-                  {reportData?.scope_restricted
+                  {currentReportData?.scope_restricted
                     ? (zh ? '结果仅包含当前账号可访问的站点和设备组。' : 'Results are limited to sites and device groups available to your account.')
                     : (zh
                       ? '请尝试调整搜索关键词、扩大厂商/站点筛选范围或清空筛选条件'
@@ -894,9 +1020,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                             )}
                           </div>
                         </th>
+                        <th className="py-3 px-3">{zh ? '接口描述' : 'Description'}</th>
+                        <th className="py-3 px-3 text-center">{zh ? '管理状态' : 'Admin status'}</th>
                         <th className="py-3 px-3 text-center">{zh ? '运行状态' : 'Oper Status'}</th>
                         <th className="py-3 px-3 text-right">{zh ? '物理速率' : 'Speed'}</th>
-                        <th className="py-3 px-3">{zh ? '接口描述' : 'Description'}</th>
                         <th className="py-3 px-3 text-right">{zh ? '入方向流量' : 'Inbound traffic'}</th>
                         <th className="py-3 px-3 text-right">{zh ? '出方向流量' : 'Outbound traffic'}</th>
                         <th
@@ -912,7 +1039,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                             )}
                           </div>
                         </th>
-                        <th className="py-3 px-3 text-center">{zh ? '错误包' : 'Errors'}</th>
+                        <th className="py-3 px-3 text-center">{zh ? '错误 / 丢弃速率' : 'Errors / discards'}</th>
                         <th className="py-3 px-3">{zh ? '预警等级' : 'Alert level'}</th>
                         <th className="py-3 px-3">{zh ? '处置建议' : 'Advice'}</th>
                         <th className="py-3 px-3">{zh ? '采样质量' : 'Sample quality'}</th>
@@ -968,7 +1095,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           </div>
                         </th>
                         <th className="py-3 px-3 text-right">{zh ? '运行温度' : 'Temp'}</th>
-                        <th className="py-3 px-4">{zh ? '风险等级' : 'Risk level'}</th>
+                        <th className="py-3 px-4">{zh ? '资源风险' : 'Resource risk'}</th>
                         <th className="py-3 px-4">{zh ? '评估建议' : 'Assessment advice'}</th>
                         <th className="py-3 px-3">{zh ? '采样质量' : 'Sample quality'}</th>
                         <th className="py-3 px-4">{zh ? '采样时间' : 'Sample time'}</th>
@@ -982,9 +1109,17 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                         <th className="py-3 px-3">{zh ? '探测地址' : 'Target address'}</th>
                         <th className="py-3 px-3">{zh ? '协议类型' : 'Protocol'}</th>
                         <th className="py-3 px-3 text-center">{zh ? '启用状态' : 'Active'}</th>
-                        <th className="py-3 px-3 text-right">{zh ? '实时延迟 (ms)' : 'Latency'}</th>
-                        <th className="py-3 px-3 text-right">{zh ? '丢包率 (%)' : 'Loss'}</th>
-                        <th className="py-3 px-4">{zh ? '链路综合健康' : 'Health Rating'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '目标延迟 (ms)' : 'Probe latency'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? 'ICMP 实测丢包率' : 'Measured ICMP loss'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '探测失败率' : 'Probe failure rate'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '探测次数' : 'Attempts'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '已测次数' : 'Measured runs'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '发送包数' : 'Packets sent'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '接收包数' : 'Packets received'}</th>
+                        <th className="py-3 px-3 text-right">{zh ? '执行错误' : 'Execution errors'}</th>
+                        <th className="py-3 px-3">{zh ? '采样质量' : 'Sample quality'}</th>
+                        <th className="py-3 px-4">{zh ? '目标探测状态' : 'Probe status'}</th>
+                        <th className="py-3 px-3">{zh ? '最新探测结果' : 'Latest probe result'}</th>
                       </>
                     )}
                   </tr>
@@ -995,11 +1130,14 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                   {activeTab === 'interfaces' &&
                     paginatedItems.map((item: any, idx: number) => {
                       const maxUtil = toNullableNumber(item.max_util);
-                      const sampleQuality = String(item.sample_quality || '').toUpperCase();
-                      const noValidSample = sampleQuality === 'NO_DATA' || String(item.risk_level || '').toUpperCase() === 'NO_DATA';
+                      const sampleQuality = normalizedQuality(item.sample_quality);
+                      const utilizationQuality = normalizedQuality(item.utilization_quality, sampleQuality);
                       const isHigh = maxUtil !== null && maxUtil >= 70.0;
                       const isCritical = maxUtil !== null && maxUtil >= 85.0;
-                      const hasErr = item.total_errors !== null && item.total_errors !== undefined && item.total_errors > 0;
+                      const errorRate = toNullableNumber(item.error_rate_pps);
+                      const discardRate = toNullableNumber(item.discard_rate_pps);
+                      const errors5m = toNullableNumber(item.errors_5m);
+                      const discards5m = toNullableNumber(item.discards_5m);
 
                       return (
                         <tr
@@ -1023,6 +1161,12 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 {item.description}
                               </div>
                             )}
+                          </td>
+
+                          <td className="py-3 px-3 text-center">
+                            <span className="rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-zinc-300">
+                              {item.admin_status || 'UNKNOWN'}
+                            </span>
                           </td>
 
                           {/* Oper Status */}
@@ -1067,12 +1211,17 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                               >
                                 {maxUtil === null ? UNAVAILABLE_VALUE : `${maxUtil.toFixed(1)}%`}
                               </span>
+                              <span className="mt-0.5 block text-[9px] font-medium text-slate-400">
+                                {qualityLabel(utilizationQuality, language)}
+                              </span>
                             </div>
                             {/* Visual Progress Bar */}
                             <div className="mt-1 h-1.5 w-24 ml-auto rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
                               <div
                                 className={`h-full rounded-full transition-all ${
-                                  isCritical
+                                  maxUtil === null
+                                    ? 'bg-slate-300 dark:bg-zinc-700'
+                                    : isCritical
                                     ? 'bg-rose-500'
                                     : isHigh
                                     ? 'bg-amber-500'
@@ -1087,25 +1236,28 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
                           {/* Errors / Discards */}
                           <td className="py-3 px-3 text-center font-mono">
-                            {hasErr ? (
-                              <span className="inline-flex items-center gap-1 rounded bg-rose-100 dark:bg-rose-950/60 px-1.5 py-0.5 text-[11px] font-bold text-rose-700 dark:text-rose-400">
-                                <AlertTriangle size={11} />
-                                <span>{item.total_errors.toFixed(0)}</span>
+                            <span className={errorRate !== null && errorRate > 0 ? 'font-bold text-rose-700 dark:text-rose-400' : 'text-slate-600 dark:text-zinc-300'}>
+                              E {formatPps(errorRate)}
+                            </span>
+                            <span className="block text-slate-500 dark:text-zinc-400">D {formatPps(discardRate)}</span>
+                            {(errors5m !== null || discards5m !== null) && (
+                              <span className="block text-[9px] text-slate-400">
+                                5m E {errors5m === null ? UNAVAILABLE_VALUE : errors5m.toFixed(0)} / D {discards5m === null ? UNAVAILABLE_VALUE : discards5m.toFixed(0)}
                               </span>
-                            ) : item.total_errors === null || item.total_errors === undefined ? (
-                              <span className="text-slate-400 text-[11px]">{UNAVAILABLE_VALUE}</span>
-                            ) : (
-                              <span className="text-slate-400 text-[11px]">0</span>
                             )}
                           </td>
 
                           <td className="py-3 px-3 text-[10px] font-bold">
-                            {noValidSample ? <span className="text-slate-500">NO_DATA</span> : item.alert_level === 'CRITICAL'
+                            {maxUtil === null ? <span className="text-slate-500">{zh ? '未评估' : 'NOT ASSESSED'}</span> : item.alert_level === 'CRITICAL'
                               ? <span className="text-rose-700 dark:text-rose-300">{zh ? '严重' : 'Critical'}</span>
                               : item.alert_level === 'WARNING' ? <span className="text-amber-700 dark:text-amber-300">{zh ? '预警' : 'Warning'}</span> : '—'}
                           </td>
-                          <td className="py-3 px-3 text-[11px] text-slate-500 dark:text-zinc-400">{noValidSample ? (zh ? '无有效采样，暂不可评估' : 'No valid sample; assessment unavailable') : item.advice}</td>
-                          <td className="py-3 px-3 text-[10px] text-slate-400">{sampleQuality || (noValidSample ? 'NO_DATA' : (zh ? '采样质量未知' : 'Sample quality unknown'))}</td>
+                          <td className="py-3 px-3 text-[11px] text-slate-500 dark:text-zinc-400">{maxUtil === null ? (zh ? '利用率暂不可评估' : 'Utilization not assessed') : item.advice}</td>
+                          <td className="py-3 px-3 text-[10px] text-slate-400">
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(sampleQuality)}`} title={Object.values(item.metric_reason_codes || {}).join(', ')}>
+                              {qualityLabel(sampleQuality, language)}
+                            </span>
+                          </td>
                           <td className="py-3 px-4 text-[10px] text-slate-400" title={item.sample_time || ''}>{formatSampleTime(item.sample_time, language)}</td>
                         </tr>
                       );
@@ -1115,8 +1267,14 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                     paginatedItems.map((item: any, idx: number) => {
                       const cpu = toNullableNumber(item.cpu_usage);
                       const mem = toNullableNumber(item.memory_usage);
-                      const sampleQuality = String(item.sample_quality || '').toUpperCase();
-                      const noValidSample = sampleQuality === 'NO_DATA' || String(item.risk_level || '').toUpperCase() === 'NO_DATA' || (cpu === null && mem === null);
+                      const sampleQuality = normalizedQuality(item.sample_quality);
+                      const cpuQuality = normalizedQuality(item.metric_quality?.cpu_usage, sampleQuality);
+                      const memoryQuality = normalizedQuality(item.metric_quality?.memory_usage, sampleQuality);
+                      const temperatureQuality = normalizedQuality(item.metric_quality?.temperature, sampleQuality);
+                      const resourceMetricsMissing = cpu === null && mem === null;
+                      const riskLevel = normalizedQuality(item.risk_level, 'UNKNOWN');
+                      const displayedRisk = resourceMetricsMissing && riskLevel === 'NORMAL' ? 'UNKNOWN' : riskLevel;
+                      const notAssessed = resourceMetricsMissing || ['NO_DATA', 'STALE', 'ERROR', 'AMBIGUOUS', 'UNKNOWN'].includes(displayedRisk);
 
                       return (
                         <tr
@@ -1156,6 +1314,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 {formatMetric(cpu, '%')}
                               </span>
                             </div>
+                            <span className="mt-0.5 block text-[9px] text-slate-400">{qualityLabel(cpuQuality, language)}</span>
                             <div className="mt-1 h-1.5 w-20 ml-auto rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
                               <div
                                 className={`h-full rounded-full ${
@@ -1173,6 +1332,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 {formatMetric(mem, '%')}
                               </span>
                             </div>
+                            <span className="mt-0.5 block text-[9px] text-slate-400">{qualityLabel(memoryQuality, language)}</span>
                             <div className="mt-1 h-1.5 w-20 ml-auto rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
                               <div
                                 className={`h-full rounded-full ${
@@ -1185,45 +1345,69 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
                           <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-zinc-400">
                             {item.temperature_str ?? UNAVAILABLE_VALUE}
+                            <span className="mt-0.5 block text-[9px] text-slate-400">{qualityLabel(temperatureQuality, language)}</span>
                           </td>
 
-                          <td className="py-3 px-3 text-[10px] font-bold">{noValidSample ? 'NO_DATA' : (item.risk_level || (zh ? '正常' : 'Normal'))}</td>
-                          <td className="py-3 px-4 text-[11px] text-slate-500 dark:text-zinc-400">{noValidSample ? (zh ? '无有效采样，暂不可评估' : 'No valid sample; assessment unavailable') : item.advice}</td>
-                          <td className="py-3 px-3 text-[10px] text-slate-400">{sampleQuality || (noValidSample ? 'NO_DATA' : (zh ? '采样质量未知' : 'Sample quality unknown'))}</td>
+                          <td className="py-3 px-3 text-[10px] font-bold">{notAssessed ? (displayedRisk === 'NO_DATA' ? 'NO_DATA' : qualityLabel(displayedRisk, language)) : displayedRisk}</td>
+                          <td className="py-3 px-4 text-[11px] text-slate-500 dark:text-zinc-400">{notAssessed ? (zh ? '资源样本不完整或设备状态不可评估' : 'Resource samples are incomplete or status is unknown') : item.advice}</td>
+                          <td className="py-3 px-3 text-[10px] text-slate-400">
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(sampleQuality)}`} title={Object.values(item.metric_reason_codes || {}).join(', ')}>
+                              {qualityLabel(sampleQuality, language)}
+                            </span>
+                          </td>
                           <td className="py-3 px-4 text-[10px] text-slate-400" title={item.sample_time || ''}>{formatSampleTime(item.sample_time, language)}</td>
                         </tr>
                       );
                     })}
 
                   {activeTab === 'outbound' &&
-                    paginatedItems.map((item: any, idx: number) => (
-                      <tr
-                        key={item.id || idx}
-                        className="hover:bg-cyan-50/30 dark:hover:bg-cyan-950/20 transition-colors text-slate-700 dark:text-zinc-200"
-                      >
-                        <td className="py-3 px-4 font-bold text-slate-900 dark:text-zinc-100">{item.name}</td>
-                        <td className="py-3 px-3 font-medium text-slate-700 dark:text-zinc-300">{item.isp}</td>
-                        <td className="py-3 px-3 font-mono text-cyan-700 dark:text-cyan-400">{item.target}</td>
-                        <td className="py-3 px-3">{item.target_type}</td>
-                        <td className="py-3 px-3 text-center">
-                          <span className="rounded-full bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                            {item.active_str}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono font-bold text-emerald-600">
-                          {formatMetric(item.latency_ms, ' ms')}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-zinc-400">
-                          {formatMetric(item.packet_loss, '%')}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                            <CheckCircle2 size={12} />
-                            <span>{item.health_grade ?? UNAVAILABLE_VALUE}</span>
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    paginatedItems.map((item: any, idx: number) => {
+                      const quality = normalizedQuality(item.sample_quality);
+                      const enabled = !['disabled', 'false', '0'].includes(String(item.active_str || '').toLowerCase());
+                      const status = item.status || 'UNKNOWN';
+                      const latestProbeResult = item.probe_status || 'UNKNOWN';
+                      return (
+                        <tr
+                          key={item.id || idx}
+                          className="hover:bg-cyan-50/30 dark:hover:bg-cyan-950/20 transition-colors text-slate-700 dark:text-zinc-200"
+                        >
+                          <td className="py-3 px-4 font-bold text-slate-900 dark:text-zinc-100">{item.name}</td>
+                          <td className="py-3 px-3 font-medium text-slate-700 dark:text-zinc-300">{item.isp}</td>
+                          <td className="py-3 px-3 font-mono text-cyan-700 dark:text-cyan-400">{item.target}</td>
+                          <td className="py-3 px-3">{item.target_type}</td>
+                          <td className="py-3 px-3 text-center">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${enabled ? 'border-slate-200 bg-slate-50 text-slate-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' : 'border-slate-300 bg-slate-100 text-slate-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400'}`}>
+                              {item.active_str || (zh ? '未知' : 'Unknown')}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono">
+                            {formatMetric(item.latency_ms, ' ms')}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-zinc-400">
+                            {formatMetric(item.packet_loss, '%')}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-zinc-400">
+                            {formatMetric(item.probe_failure_pct, '%')}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono">{formatMetric(item.attempts ?? item.attempt_count, '', 0)}</td>
+                          <td className="py-3 px-3 text-right font-mono">{formatMetric(item.measured_runs, '', 0)}</td>
+                          <td className="py-3 px-3 text-right font-mono">{formatMetric(item.packets_sent, '', 0)}</td>
+                          <td className="py-3 px-3 text-right font-mono">{formatMetric(item.packets_received, '', 0)}</td>
+                          <td className="py-3 px-3 text-right font-mono">{formatMetric(item.execution_error_count, '', 0)}</td>
+                          <td className="py-3 px-3 text-[10px]">
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(quality)}`}>
+                              {qualityLabel(quality, language)}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${qualityClassName(normalizedQuality(status))}`}>
+                              {status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-[10px] text-slate-500 dark:text-zinc-400">{latestProbeResult}</td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </DataTable>
             )}

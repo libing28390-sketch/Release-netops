@@ -320,6 +320,23 @@ def _report_scope_filters(user: Any) -> dict[str, Any]:
     }
 
 
+def _validated_report_scope_filters(user: Any) -> dict[str, Any]:
+    scope = _report_scope_filters(user)
+    required = {"tenant_id", "site_ids", "device_group_ids"}
+    if not isinstance(scope, dict) or not required.issubset(scope):
+        raise HTTPException(status_code=403, detail="Report authorization scope is unavailable")
+    return {key: scope[key] for key in required}
+
+
+def _report_scope_is_restricted(scope: Mapping[str, Any]) -> bool:
+    return any(scope.get(key) is not None for key in ("tenant_id", "site_ids", "device_group_ids"))
+
+
+def _report_scope_is_empty(scope: Mapping[str, Any]) -> bool:
+    bounded_scopes = [scope.get(key) for key in ("site_ids", "device_group_ids") if scope.get(key) is not None]
+    return bool(bounded_scopes) and not any(tuple(values or ()) for values in bounded_scopes)
+
+
 def _assert_asset_visible(asset_id: str, user: Any) -> dict[str, Any]:
     conn = get_db_connection()
     try:
@@ -3084,8 +3101,11 @@ def get_monitoring_report_data(
     target_type: str | None = Query(default=None),
     _user=require_role("Viewer"),
 ):
+    if report_type not in {"interfaces", "devices", "outbound"}:
+        raise HTTPException(status_code=422, detail="Unsupported monitoring report type")
+    scope_filters = _validated_report_scope_filters(_user)
     filters = {
-        **_report_scope_filters(_user),
+        **scope_filters,
         "keyword": keyword,
         "vendor": vendor,
         "site": site,
@@ -3103,9 +3123,38 @@ def get_monitoring_report_data(
         result = fetch_outbound_report_data(filters=filters)
     else:
         result = fetch_interfaces_report_data(filters=filters)
-    result["scope_restricted"] = (
-        filters["site_ids"] is not None or filters["device_group_ids"] is not None
+    summary = result.get("summary") or {}
+    items = result.get("items") or []
+    scope_restricted = _report_scope_is_restricted(scope_filters)
+    empty_scope = scope_restricted and _report_scope_is_empty(scope_filters)
+    total = result.get("total", summary.get("total_interfaces", summary.get("total_devices", summary.get("total_probes", 0))))
+    qualities = [str(item.get("sample_quality") or "unknown").lower() for item in items]
+    has_metric_error = any(
+        quality == "error"
+        or any(str(value).lower() == "error" for value in (item.get("metric_quality") or {}).values())
+        for item, quality in zip(items, qualities)
     )
+    if empty_scope:
+        data_source_status = "empty_scope"
+    elif not total:
+        data_source_status = "no_matching_records"
+    elif qualities and all(quality == "no_data" for quality in qualities):
+        data_source_status = "no_data"
+    elif qualities and all(quality == "stale" for quality in qualities):
+        data_source_status = "stale"
+    elif has_metric_error and not any(quality == "current" for quality in qualities):
+        data_source_status = "error"
+    elif any(quality != "current" for quality in qualities):
+        data_source_status = "partial"
+    else:
+        data_source_status = "current"
+    result["schema_version"] = 2
+    result["queried_at"] = result.get("queried_at") or result.get("generated_at")
+    result["scope_restricted"] = scope_restricted
+    result["empty_scope"] = empty_scope
+    result["no_matching_records"] = bool(not empty_scope and not total)
+    result["telemetry_error"] = has_metric_error
+    result["data_source_status"] = data_source_status
     return result
 
 
@@ -3122,7 +3171,7 @@ def export_interfaces_report(
     _user=require_role("Viewer"),
 ):
     filters = {
-        **_report_scope_filters(_user),
+        **_validated_report_scope_filters(_user),
         "keyword": keyword,
         "vendor": vendor,
         "site": site,
@@ -3151,7 +3200,7 @@ def export_devices_report(
     _user=require_role("Viewer"),
 ):
     filters = {
-        **_report_scope_filters(_user),
+        **_validated_report_scope_filters(_user),
         "keyword": keyword,
         "vendor": vendor,
         "site": site,
@@ -3176,7 +3225,7 @@ def export_outbound_report(
     _user=require_role("Viewer"),
 ):
     filters = {
-        **_report_scope_filters(_user),
+        **_validated_report_scope_filters(_user),
         "keyword": keyword,
         "isp": isp,
         "target_type": target_type,

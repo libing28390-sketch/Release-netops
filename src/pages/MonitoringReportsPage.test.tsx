@@ -124,7 +124,7 @@ describe('MonitoringReportsPage requests', () => {
     });
 
     expect(await screen.findByText('latest-vm')).toBeTruthy();
-    expect(screen.getAllByText('NO_DATA').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('No data').length).toBeGreaterThan(0);
     expect(screen.getAllByText('—').length).toBeGreaterThan(0);
 
     await act(async () => {
@@ -151,6 +151,129 @@ describe('MonitoringReportsPage requests', () => {
     expect(await screen.findByText('You do not have permission to view monitoring reports')).toBeTruthy();
   });
 
+  it('clears cached rows when a refresh is denied by the server', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response({
+        items: [{ id: 'private-row', hostname: 'authorized-core', max_util: 20, sample_quality: 'CURRENT' }],
+        summary: { total_interfaces: 1 },
+      }))
+      .mockResolvedValueOnce(response({ detail: 'forbidden' }, 403));
+
+    render(
+      <MemoryRouter initialEntries={['/monitor/reports/interfaces']}>
+        <MonitoringReportsPage language="en" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('authorized-core')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByText('You do not have permission to view monitoring reports')).toBeTruthy();
+    expect(screen.queryByText('authorized-core')).toBeNull();
+  });
+
+  it('keeps the last successful same-query data visible after a refresh error and marks it stale', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response({
+        items: [{ id: 'cached-interface', hostname: 'cached-core', interface_name: 'Gi0/1', max_util: 20, sample_quality: 'CURRENT' }],
+        summary: { total_interfaces: 1 },
+      }))
+      .mockResolvedValueOnce(response({ detail: 'temporary failure' }, 503));
+
+    render(
+      <MemoryRouter initialEntries={['/monitor/reports/interfaces']}>
+        <MonitoringReportsPage language="en" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('cached-core')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByText(/Refresh failed\. Showing the last successful result/)).toBeTruthy();
+    expect(screen.getByText('cached-core')).toBeTruthy();
+  });
+
+  it('renders interface zero as measured and keeps error and discard rates separate', async () => {
+    vi.mocked(fetch).mockResolvedValue(response({
+      items: [{
+        id: 'partial-port', hostname: 'partial-core', interface_name: 'Gi0/2', oper_status: 'UNKNOWN', admin_status: 'UP',
+        max_util: 0, in_bps: 0, out_bps: null, error_rate_pps: 0, discard_rate_pps: null,
+        utilization_quality: 'PARTIAL', error_rate_quality: 'CURRENT', discard_rate_quality: 'NO_DATA',
+        sample_quality: 'PARTIAL', alert_level: 'NORMAL',
+      }],
+      summary: {
+        total_interfaces: 1, eligible_interfaces: 1, complete_interfaces: 0, partial_interfaces: 1,
+        unknown_interfaces: 8, unknown_oper_status_interfaces: 1,
+      },
+    }));
+
+    render(
+      <MemoryRouter initialEntries={['/monitor/reports/interfaces']}>
+        <MonitoringReportsPage language="en" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('partial-core')).toBeTruthy();
+    expect(screen.getAllByText('0.0%').length).toBeGreaterThan(0);
+    expect(screen.getByText('E 0.00 pps')).toBeTruthy();
+    expect(screen.getByText('D —')).toBeTruthy();
+    expect(screen.getAllByText('Partial').length).toBeGreaterThan(0);
+    expect(screen.getByText('1 oper status unknown')).toBeTruthy();
+    expect(screen.getByText(/8 quality unknown/)).toBeTruthy();
+    expect(screen.queryByText('All UP')).toBeNull();
+  });
+
+  it('shows device CPU quality independently and does not turn partial data into normal', async () => {
+    vi.mocked(fetch).mockResolvedValue(response({
+      items: [{
+        id: 'partial-device', hostname: 'partial-sw', status: 'ONLINE', cpu_usage: 0, memory_usage: null,
+        temperature_str: '35 C', risk_level: 'PARTIAL_DATA', sample_quality: 'PARTIAL',
+        metric_quality: { cpu_usage: 'CURRENT', memory_usage: 'NO_DATA', temperature: 'STALE' },
+      }],
+      summary: { total_devices: 1, complete_resource_devices: 0, eligible_resource_devices: 1, resource_coverage_pct: 0 },
+    }));
+
+    render(
+      <MemoryRouter initialEntries={['/monitor/reports/devices']}>
+        <MonitoringReportsPage language="en" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('partial-sw')).toBeTruthy();
+    expect(screen.getAllByText('0.0%').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Current').length).toBeGreaterThan(0);
+    expect(screen.getByText('PARTIAL_DATA')).toBeTruthy();
+    expect(screen.queryByText('Normal')).toBeNull();
+  });
+
+  it('separates measured ICMP loss from probe failure and never labels the target as a healthy link', async () => {
+    vi.mocked(fetch).mockResolvedValue(response({
+      items: [{
+        id: 'probe-1', name: 'WAN Probe', target_type: 'icmp', active_str: 'Enabled', latency_ms: null,
+        packet_loss: null, probe_failure_pct: 5, attempts: 20, measured_runs: 10, packets_sent: 100,
+        packets_received: 99, execution_error_count: 2, status: 'STALE', probe_status: 'SUCCESS', sample_quality: 'STALE',
+      }],
+      summary: { total_probes: 1, avg_packet_loss: null, avg_probe_failure_pct: 5, measured_runs: 10, packets_sent: 100, packets_received: 99, execution_error_count: 2, resource_coverage_pct: 50 },
+    }));
+
+    render(
+      <MemoryRouter initialEntries={['/monitor/reports/outbound']}>
+        <MonitoringReportsPage language="en" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('WAN Probe')).toBeTruthy();
+    expect(screen.getByText('Measured ICMP loss')).toBeTruthy();
+    expect(screen.getAllByText('Probe failure rate').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('5.0%').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Stale').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('100').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('99').length).toBeGreaterThan(0);
+    expect(screen.getByText('SUCCESS')).toBeTruthy();
+    expect(screen.getAllByText('50.0%').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Healthy')).toBeNull();
+  });
+
   it('shows missing interface samples as unavailable rather than zero or normal', async () => {
     vi.mocked(fetch).mockResolvedValue(response({
       items: [{
@@ -173,7 +296,7 @@ describe('MonitoringReportsPage requests', () => {
     );
 
     expect(await screen.findByText('no-sample-device')).toBeTruthy();
-    expect(screen.getAllByText('NO_DATA').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('No data').length).toBeGreaterThan(0);
     expect(screen.queryByText('0.0%')).toBeNull();
     expect(screen.queryByText('Normal')).toBeNull();
     expect(screen.queryByText('All UP')).toBeNull();

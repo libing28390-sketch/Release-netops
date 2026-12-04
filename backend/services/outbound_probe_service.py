@@ -325,6 +325,25 @@ def _parse_icmp_counts(output: str) -> tuple[int | None, int | None]:
     return None, None
 
 
+def _validated_icmp_count_pair(sent: object, received: object) -> tuple[int | None, int | None]:
+    """Return only a complete, physically possible echo count pair."""
+    if (
+        not isinstance(sent, int)
+        or isinstance(sent, bool)
+        or not isinstance(received, int)
+        or isinstance(received, bool)
+        or sent <= 0
+        or received < 0
+        or received > sent
+    ):
+        return None, None
+    return sent, received
+
+
+def _validated_icmp_counts(output: str) -> tuple[int | None, int | None]:
+    return _validated_icmp_count_pair(*_parse_icmp_counts(output))
+
+
 def _socket_family_for_address(address: str) -> int:
     return socket.AF_INET6 if ":" in str(address) else socket.AF_INET
 
@@ -406,11 +425,11 @@ def _probe_icmp(target: dict, *, source_ip: str | None = None) -> dict:
         proc = run_console_command(cmd, timeout=timeout_ms / 1000 + 1)
         output = f"{getattr(proc, 'stdout', '')}\n{getattr(proc, 'stderr', '')}"
         average_rtt, packet_loss, jitter = _parse_icmp_quality(output)
-        sent_count, received_count = _parse_icmp_counts(output)
+        sent_count, received_count = _validated_icmp_counts(output)
         result["sent_count"] = sent_count
         result["received_count"] = received_count
-        if sent_count is not None and received_count is not None and sent_count > 0:
-            packet_loss = round((sent_count - min(received_count, sent_count)) / sent_count * 100, 2)
+        if sent_count is not None and received_count is not None:
+            packet_loss = round((sent_count - received_count) / sent_count * 100, 2)
         result["packet_loss_percent"] = packet_loss
         result["rtt_jitter_ms"] = jitter
         if proc.returncode == 0:
@@ -1152,17 +1171,24 @@ def run_outbound_probe_once(*, include_egress_ip: bool = False) -> dict:
              egress_info.get("public_ip_source", "unknown"), bool(egress_info.get("public_ip_verified"))),
         )
         for result in results:
+            packets_sent, packets_received = (None, None)
+            if str(result.get("probe_type") or "").upper() == "ICMP_PING":
+                packets_sent, packets_received = _validated_icmp_count_pair(
+                    result.get("sent_count"),
+                    result.get("received_count"),
+                )
             conn.execute(
                 """
                 INSERT INTO outbound_probe_results (
                     id, run_id, target_id, target_name, group_name, probe_type, sampled_at,
-                    success, latency_ms, packet_loss_percent, rtt_jitter_ms, error_type, error_message,
+                    success, latency_ms, packet_loss_percent, rtt_jitter_ms,
+                    packets_sent, packets_received, error_type, error_message,
                     resolved_ip, http_status, dns_answers_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (str(uuid.uuid4()), run_id, result["target_id"], result["target_name"], result["group"], result["probe_type"],
                  finished_at, bool(result["success"]), result["latency_ms"], result["packet_loss_percent"],
-                 result["rtt_jitter_ms"], result["error_type"],
+                 result["rtt_jitter_ms"], packets_sent, packets_received, result["error_type"],
                  result["error_message"], result["resolved_ip"], result["http_status"], json.dumps(result["dns_answers"][:8])),
             )
         # Preserve the existing aggregate table for older consumers.
@@ -1693,6 +1719,7 @@ def get_outbound_target_history(*, target_id: str, history_hours: int = 24, star
                 SELECT result.id, result.run_id, result.target_id, result.target_name, result.group_name,
                        result.probe_type, result.sampled_at, result.success, result.latency_ms,
                        result.packet_loss_percent, result.rtt_jitter_ms,
+                       result.packets_sent, result.packets_received,
                        result.error_type, result.error_message, result.resolved_ip, result.http_status,
                        result.dns_answers_json, run.status AS run_status, run.public_ip
                 FROM outbound_probe_results AS result
@@ -1716,6 +1743,7 @@ def get_outbound_target_history(*, target_id: str, history_hours: int = 24, star
                 SELECT result.id, result.run_id, result.target_id, result.target_name, result.group_name,
                        result.probe_type, result.sampled_at, result.success, result.latency_ms,
                        result.packet_loss_percent, result.rtt_jitter_ms,
+                       result.packets_sent, result.packets_received,
                        result.error_type, result.error_message, result.resolved_ip, result.http_status,
                        result.dns_answers_json, run.status AS run_status, run.public_ip
                 FROM outbound_probe_results AS result
@@ -1741,6 +1769,9 @@ def get_outbound_target_history(*, target_id: str, history_hours: int = 24, star
             for quality_field in ("packet_loss_percent", "rtt_jitter_ms"):
                 if item.get(quality_field) is not None:
                     item[quality_field] = float(item[quality_field])
+            for count_field in ("packets_sent", "packets_received"):
+                if item.get(count_field) is not None:
+                    item[count_field] = int(item[count_field])
             try:
                 item["dns_answers"] = json.loads(item.pop("dns_answers_json", "[]") or "[]")
             except (TypeError, ValueError):
