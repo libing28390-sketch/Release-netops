@@ -14,6 +14,8 @@ from services.monitoring_export_service import (
 )
 from services import monitoring_export_service
 
+_QUERY_VM_INSTANT_SAFE = monitoring_export_service._query_vm_instant_safe
+
 
 class DummyCursor:
     def __init__(self, data):
@@ -173,6 +175,114 @@ def test_fetch_interfaces_report_data_with_filters():
     res_kw = fetch_interfaces_report_data(conn=conn, filters={"keyword": "Server"})
     assert res_kw["summary"]["total_interfaces"] == 1
     assert res_kw["items"][0]["description"] == "Server Farm"
+
+
+def _interface_metric_map(values, sample_time="2026-12-04T00:00:00+00:00"):
+    result = monitoring_export_service._InstantMetricMap()
+    for key, value in values.items():
+        result[key] = value
+        result.sample_times[key] = sample_time
+    return result
+
+
+def _export_interface(interface_id, if_index, interface_name):
+    return {
+        "id": interface_id,
+        "device_id": "dev-1",
+        "telemetry_asset_id": "asset-1",
+        "if_index": if_index,
+        "interface_name": interface_name,
+        "description": "",
+        "admin_status": "UP",
+        "oper_status": "UP",
+        "speed": 1_000_000_000,
+        "mac_address": "",
+        "hostname": "SW-CORE-01",
+        "ip_address": "192.0.2.1",
+        "vendor": "Example",
+        "role": "switch",
+        "site_name": "Site A",
+    }
+
+
+def test_interface_report_hostname_fallback_counts_devices_not_interface_rows(monkeypatch):
+    by_query = {
+        "rate(ifHCInOctets[5m]) * 8": _interface_metric_map({
+            "hostname:SW-CORE-01:ifindex:7": 100.0,
+            "hostname:SW-CORE-01:ifindex:8": 200.0,
+        }),
+        "rate(ifHCOutOctets[5m]) * 8": _interface_metric_map({}),
+        "rate(ifInErrors[5m])": _interface_metric_map({}),
+        "rate(ifOutErrors[5m])": _interface_metric_map({}),
+        "rate(ifInDiscards[5m])": _interface_metric_map({}),
+        "rate(ifOutDiscards[5m])": _interface_metric_map({}),
+        "ifOperStatus": _interface_metric_map({}),
+    }
+    monkeypatch.setattr(
+        monitoring_export_service,
+        "_query_vm_instant_safe",
+        lambda query: by_query[query],
+    )
+
+    result = fetch_interfaces_report_data(
+        conn=DummyConnection([
+            _export_interface("if-7", 7, "GigabitEthernet0/7"),
+            _export_interface("if-8", 8, "GigabitEthernet0/8"),
+        ])
+    )
+
+    assert [row["in_bps"] for row in result["items"]] == [100.0, 200.0]
+    assert all(row["sample_quality"] == "current" for row in result["items"])
+
+
+def test_vm_interface_metric_key_uses_newest_renamed_series_independent_of_result_order(monkeypatch):
+    older = {
+        "metric": {
+            "asset_id": "asset-1",
+            "tenant_id": "tenant-a",
+            "hostname": "SW-OLD",
+            "ifIndex": "7",
+            "ifName": "GigabitEthernet0/7",
+        },
+        "value": ["1799999940", "100"],
+    }
+    newer = {
+        "metric": {
+            "asset_id": "asset-1",
+            "tenant_id": "tenant-a",
+            "hostname": "SW-CORE-01",
+            "ifIndex": "7",
+            "ifName": "TenGigabitEthernet0/7",
+        },
+        "value": ["1800000000", "200"],
+    }
+
+    class FakeVictoriaMetrics:
+        def __init__(self, timeout_seconds):
+            assert timeout_seconds == 1.0
+
+        def _request(self, path, params):
+            assert path == "/api/v1/query"
+            assert params == {"query": "synthetic interface query"}
+            return {"data": {"result": self.result_items}}
+
+    def run(items):
+        class OrderedFakeVictoriaMetrics(FakeVictoriaMetrics):
+            result_items = items
+
+        monkeypatch.setattr(
+            monitoring_export_service,
+            "VictoriaMetricsMetricProvider",
+            OrderedFakeVictoriaMetrics,
+        )
+        return _QUERY_VM_INSTANT_SAFE("synthetic interface query")
+
+    forward = run([older, newer])
+    reverse = run([newer, older])
+    interface_key = "asset:asset-1:ifindex:7"
+
+    assert forward[interface_key] == reverse[interface_key] == 200.0
+    assert forward.sample_times[interface_key] == reverse.sample_times[interface_key]
 
 
 def test_fetch_devices_and_outbound_data():

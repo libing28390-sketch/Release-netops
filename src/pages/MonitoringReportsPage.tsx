@@ -837,12 +837,16 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               <div className="flex flex-col items-center justify-center py-20 text-slate-400 gap-2 text-center">
                 <Filter size={32} className="text-slate-300 dark:text-zinc-700 stroke-1" />
                 <div className="text-sm font-bold text-slate-700 dark:text-zinc-300">
-                  {zh ? '未检索到匹配的监控数据' : 'No matching records found'}
+                  {reportData?.scope_restricted
+                    ? (zh ? '当前授权范围内没有匹配记录' : 'No matching records in your authorized scope')
+                    : (zh ? '未检索到匹配的监控数据' : 'No matching records found')}
                 </div>
                 <p className="text-xs text-slate-400 max-w-sm">
-                  {zh
-                    ? '请尝试调整搜索关键词、扩大厂商/站点筛选范围或清空筛选条件'
-                    : 'Try modifying search keywords or clearing advanced filter options'}
+                  {reportData?.scope_restricted
+                    ? (zh ? '结果仅包含当前账号可访问的站点和设备组。' : 'Results are limited to sites and device groups available to your account.')
+                    : (zh
+                      ? '请尝试调整搜索关键词、扩大厂商/站点筛选范围或清空筛选条件'
+                      : 'Try modifying search keywords or clearing advanced filter options')}
                 </p>
                 {activeAdvancedFilterCount > 0 || filters.keyword ? (
                   <button
@@ -992,10 +996,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                     paginatedItems.map((item: any, idx: number) => {
                       const maxUtil = toNullableNumber(item.max_util);
                       const sampleQuality = String(item.sample_quality || '').toUpperCase();
-                      const noValidSample = sampleQuality === 'NO_DATA' || String(item.risk_level || '').toUpperCase() === 'NO_DATA' || maxUtil === null;
+                      const noValidSample = sampleQuality === 'NO_DATA' || String(item.risk_level || '').toUpperCase() === 'NO_DATA';
                       const isHigh = maxUtil !== null && maxUtil >= 70.0;
                       const isCritical = maxUtil !== null && maxUtil >= 85.0;
-                      const hasErr = (item.total_errors || 0) > 0;
+                      const hasErr = item.total_errors !== null && item.total_errors !== undefined && item.total_errors > 0;
 
                       return (
                         <tr
@@ -1028,9 +1032,14 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                 <span>UP</span>
                               </span>
-                            ) : (
+                            ) : item.oper_status === 'DOWN' ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 dark:bg-rose-950/70 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-400">
                                 <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                                <span>DOWN</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-zinc-300">
+                                <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
                                 <span>{item.oper_status}</span>
                               </span>
                             )}
@@ -1083,6 +1092,8 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 <AlertTriangle size={11} />
                                 <span>{item.total_errors.toFixed(0)}</span>
                               </span>
+                            ) : item.total_errors === null || item.total_errors === undefined ? (
+                              <span className="text-slate-400 text-[11px]">{UNAVAILABLE_VALUE}</span>
                             ) : (
                               <span className="text-slate-400 text-[11px]">0</span>
                             )}
@@ -1125,9 +1136,14 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                                 <span>ONLINE</span>
                               </span>
-                            ) : (
+                            ) : ['OFFLINE', 'DOWN', 'UNREACHABLE'].includes(String(item.status).toUpperCase()) ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 dark:bg-rose-950/70 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-400">
                                 <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                                <span>{item.status}</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-zinc-300">
+                                <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
                                 <span>{item.status}</span>
                               </span>
                             )}

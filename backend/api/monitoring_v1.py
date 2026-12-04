@@ -3098,10 +3098,15 @@ def get_monitoring_report_data(
         "target_type": target_type,
     }
     if report_type == "devices":
-        return fetch_devices_report_data(filters=filters)
+        result = fetch_devices_report_data(filters=filters)
     elif report_type == "outbound":
-        return fetch_outbound_report_data(filters=filters)
-    return fetch_interfaces_report_data(filters=filters)
+        result = fetch_outbound_report_data(filters=filters)
+    else:
+        result = fetch_interfaces_report_data(filters=filters)
+    result["scope_restricted"] = (
+        filters["site_ids"] is not None or filters["device_group_ids"] is not None
+    )
+    return result
 
 
 @router.get("/export/interfaces")

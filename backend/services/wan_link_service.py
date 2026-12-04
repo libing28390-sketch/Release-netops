@@ -106,8 +106,12 @@ def _required_samples(duration_sec: int, interval_sec: int) -> int:
     return max(1, math.ceil(max(0, duration_sec) / max(1, interval_sec)))
 
 
-_WAN_DEVICE_ROLES = ("core", "edge", "border", "gateway", "router", "firewall", "sd-wan")
-_WAN_DEVICE_CATEGORIES = ("router", "firewall", "gateway", "edge", "security-gateway", "sd-wan")
+_WAN_DEVICE_ROLES = (
+    "core", "distribution", "access", "edge", "border", "gateway", "router", "firewall", "sd-wan",
+)
+_WAN_DEVICE_CATEGORIES = (
+    "network", "router", "firewall", "gateway", "edge", "security-gateway", "sd-wan",
+)
 
 
 def _normalize_interface_name(value: Any) -> str:

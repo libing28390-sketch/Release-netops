@@ -98,6 +98,55 @@ class _InstantMetricMap(dict[str, float]):
     def __init__(self) -> None:
         super().__init__()
         self.sample_times: dict[str, str] = {}
+        self._candidate_sample_times: dict[str, str | None] = {}
+        self._ambiguous_keys: set[str] = set()
+
+    def set_latest_sample(self, key: str, value: float, sample_time: str | None) -> None:
+        """Keep the newest indexed interface sample, failing closed on ties.
+
+        Old and renamed time series can share the stable asset/ifIndex key in
+        VictoriaMetrics. Result order is unspecified, so index-key collisions
+        must be resolved by sample timestamp rather than last-write wins.
+        """
+        previous_time = self._candidate_sample_times.get(key)
+        if key in self._ambiguous_keys:
+            if previous_time is not None and sample_time is not None and sample_time > previous_time:
+                self._ambiguous_keys.discard(key)
+                self[key] = value
+                self._candidate_sample_times[key] = sample_time
+                self.sample_times[key] = sample_time
+            return
+
+        if key not in self:
+            self[key] = value
+            self._candidate_sample_times[key] = sample_time
+            if sample_time is not None:
+                self.sample_times[key] = sample_time
+            return
+
+        previous_value = self[key]
+        if previous_time is None:
+            if sample_time is None:
+                if value != previous_value:
+                    self.pop(key, None)
+                    self.sample_times.pop(key, None)
+                    self._ambiguous_keys.add(key)
+            else:
+                self[key] = value
+                self._candidate_sample_times[key] = sample_time
+                self.sample_times[key] = sample_time
+            return
+
+        if sample_time is None or sample_time < previous_time:
+            return
+        if sample_time > previous_time:
+            self[key] = value
+            self._candidate_sample_times[key] = sample_time
+            self.sample_times[key] = sample_time
+        elif value != previous_value:
+            self.pop(key, None)
+            self.sample_times.pop(key, None)
+            self._ambiguous_keys.add(key)
 
 
 def _query_vm_instant_safe(query: str) -> _InstantMetricMap:
@@ -136,9 +185,12 @@ def _query_vm_instant_safe(query: str) -> _InstantMetricMap:
                 if if_name:
                     keys.append(f"hostname:{h}:ifname:{if_name.casefold()}")
             for key in keys:
-                mapping[key] = val
-                if sample_time:
-                    mapping.sample_times[key] = sample_time
+                if ":ifindex:" in key:
+                    mapping.set_latest_sample(key, val, sample_time)
+                else:
+                    mapping[key] = val
+                    if sample_time:
+                        mapping.sample_times[key] = sample_time
         return mapping
     except Exception as exc:
         logger.debug("VictoriaMetrics instant query skipped or unavailable: %s", exc)
@@ -207,7 +259,8 @@ def fetch_interfaces_report_data(
         scope_filter, scope_params = _report_scope_filter(filters, device_alias="d")
         where = f"WHERE {scope_filter}" if scope_filter else ""
         query = f"""
-            SELECT i.id, i.device_id, i.if_index, i.interface_name, i.description, i.admin_status,
+            SELECT i.id, i.device_id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS telemetry_asset_id,
+                   i.if_index, i.interface_name, i.description, i.admin_status,
                    i.oper_status, i.speed, i.mac_address,
                    d.hostname, d.ip_address, d.vendor, d.role,
                    COALESCE(s.site_name, d.site, '默认站点') as site_name
@@ -232,6 +285,13 @@ def fetch_interfaces_report_data(
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
+    hostname_devices: dict[str, set[str]] = {}
+    for row in rows:
+        row_hostname = str(row["hostname"] or "").strip()
+        row_device_id = str(row["device_id"] or "").strip()
+        if row_hostname and row_device_id:
+            hostname_devices.setdefault(row_hostname, set()).add(row_device_id)
+
     all_items: list[dict[str, Any]] = []
     vendors_set: set[str] = set()
     sites_set: set[str] = set()
@@ -248,30 +308,53 @@ def fetch_interfaces_report_data(
         admin = str(r["admin_status"] or "").strip().upper()
         oper = str(r["oper_status"] or "").strip().upper()
 
-        # If oper is unknown or empty, infer from VictoriaMetrics ifOperStatus or admin_status
+        device_id = str(r["device_id"] or "").strip()
+        try:
+            telemetry_asset_id = str(r["telemetry_asset_id"] or device_id).strip()
+        except (KeyError, IndexError):
+            telemetry_asset_id = device_id
+        try:
+            interface_index = str(r["if_index"] or "").strip()
+        except (KeyError, IndexError):
+            interface_index = ""
+        asset_ids = list(dict.fromkeys(value for value in (telemetry_asset_id, device_id) if value))
+        interface_keys = [
+            f"asset:{asset_id}:ifindex:{interface_index}"
+            for asset_id in asset_ids
+            if interface_index
+        ]
+        interface_keys.extend(
+            f"asset:{asset_id}:ifname:{ifname.casefold()}"
+            for asset_id in asset_ids
+        )
+        if len(hostname_devices.get(hostname, ())) == 1:
+            if interface_index:
+                interface_keys.append(f"hostname:{hostname}:ifindex:{interface_index}")
+            interface_keys.append(f"hostname:{hostname}:ifname:{ifname.casefold()}")
+
+        # Admin status describes configuration, not whether the link is operational.
         if not oper or oper in ("UNKNOWN", "--", "-", "NONE"):
-            try:
-                interface_index = str(r["if_index"] or "").strip()
-            except (KeyError, IndexError):
-                interface_index = ""
-            lookup_keys = (
-                [f"asset:{r['device_id']}:ifindex:{interface_index}"] if interface_index else []
-            )
-            lookup_keys.append(f"asset:{r['device_id']}:ifname:{ifname.casefold()}")
-            vm_oper_val = next((if_oper_map[k] for k in lookup_keys if k in if_oper_map), None)
+            vm_oper_val = next((if_oper_map[k] for k in interface_keys if k in if_oper_map), None)
             if vm_oper_val is not None:
-                oper = "UP" if int(vm_oper_val) == 1 else "DOWN"
-            elif admin in ("DOWN", "ADM", "ADMINISTRATIVELY DOWN", "DISABLED"):
-                oper = "DOWN"
-            elif admin == "UP":
-                oper = "UP"
+                vm_oper_status = int(vm_oper_val)
+                if vm_oper_status == 1:
+                    oper = "UP"
+                elif vm_oper_status == 2:
+                    oper = "DOWN"
+                else:
+                    oper = "UNKNOWN"
             else:
                 oper = "UNKNOWN"
 
         if not admin or admin in ("UNKNOWN", "--", "-", "NONE"):
             admin = oper if oper in ("UP", "DOWN") else "UNKNOWN"
 
-        speed = int(r["speed"]) if r["speed"] and str(r["speed"]).isdigit() else 1_000_000_000
+        try:
+            speed = int(r["speed"]) if r["speed"] is not None else None
+        except (TypeError, ValueError, OverflowError):
+            speed = None
+        if speed is not None and speed <= 0:
+            speed = None
 
         if vendor:
             vendors_set.add(vendor)
@@ -280,22 +363,13 @@ def fetch_interfaces_report_data(
         if role:
             roles_set.add(role)
 
-        asset_id = str(r["device_id"] or "")
-        try:
-            if_index = str(r["if_index"] or "").strip()
-        except (KeyError, IndexError):
-            if_index = ""
-        interface_keys = [f"asset:{asset_id}:ifindex:{if_index}"] if asset_id and if_index else []
-        if asset_id:
-            interface_keys.append(f"asset:{asset_id}:ifname:{ifname.casefold()}")
-
         def metric_value(metric_map: _InstantMetricMap) -> float | None:
             return next((metric_map[key] for key in interface_keys if key in metric_map), None)
 
         in_bps = metric_value(in_bps_map)
         out_bps = metric_value(out_bps_map)
-        in_pct = round((in_bps / speed) * 100, 2) if in_bps is not None and speed > 0 else None
-        out_pct = round((out_bps / speed) * 100, 2) if out_bps is not None and speed > 0 else None
+        in_pct = round((in_bps / speed) * 100, 2) if in_bps is not None and speed is not None else None
+        out_pct = round((out_bps / speed) * 100, 2) if out_bps is not None and speed is not None else None
         utilization_values = [value for value in (in_pct, out_pct) if value is not None]
         max_pct = max(utilization_values) if utilization_values else None
 
@@ -323,6 +397,9 @@ def fetch_interfaces_report_data(
         elif max_pct is not None and max_pct >= 50.0:
             level = "NOTICE"
             advice = "利用率偏高，保持例行业务监控"
+        elif max_pct is None and (in_bps is not None or out_bps is not None) and speed is None:
+            level = "UTILIZATION_UNAVAILABLE"
+            advice = "接口流量样本可用，但端口带宽未知，无法计算利用率"
         elif max_pct is None:
             level = "NO_DATA"
             advice = "当前没有有效接口遥测样本，请检查采集状态"
@@ -331,7 +408,7 @@ def fetch_interfaces_report_data(
             advice = "负荷正常"
 
         health = (
-            "不可用" if total_err is None and max_pct is None
+            "不可用" if total_err is None
             else "异常/物理链路" if total_err is not None and total_err > 10
             else "偶发错包" if total_err is not None and total_err > 0
             else "健康正常"
@@ -461,7 +538,8 @@ def fetch_devices_report_data(
         scope_filter, scope_params = _report_scope_filter(filters, device_alias="d")
         where = f"WHERE {scope_filter}" if scope_filter else ""
         query = f"""
-            SELECT d.id, d.hostname, d.ip_address, d.vendor, d.platform, d.role, d.status,
+            SELECT d.id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS telemetry_asset_id,
+                   d.hostname, d.ip_address, d.vendor, d.platform, d.role, d.status,
                    COALESCE(s.site_name, d.site, '默认站点') as site_name
               FROM devices d
               LEFT JOIN sites s ON d.site_id = s.id
@@ -497,7 +575,7 @@ def fetch_devices_report_data(
         platform = r["platform"] or "--"
         role = r["role"] or "Access"
         site = r["site_name"] or "默认站点"
-        status = (r["status"] or "online").upper()
+        status = str(r["status"] or "unknown").upper()
 
         if vendor:
             vendors_set.add(vendor)
@@ -506,12 +584,22 @@ def fetch_devices_report_data(
         if role:
             roles_set.add(role)
 
-        asset_key = f"asset:{r['id']}"
+        device_id = str(r["id"] or "").strip()
+        try:
+            telemetry_asset_id = str(r["telemetry_asset_id"] or device_id).strip()
+        except (KeyError, IndexError):
+            telemetry_asset_id = device_id
+        asset_keys = list(dict.fromkeys(
+            f"asset:{asset_id}"
+            for asset_id in (telemetry_asset_id, device_id)
+            if asset_id
+        ))
         legacy_host_key = f"hostname:{h}" if hostname_counts.get(h) == 1 else ""
 
         def current_value(metric_map: _InstantMetricMap) -> float | None:
-            if asset_key in metric_map:
-                return metric_map[asset_key]
+            for asset_key in asset_keys:
+                if asset_key in metric_map:
+                    return metric_map[asset_key]
             return metric_map.get(legacy_host_key) if legacy_host_key else None
 
         cpu_live = current_value(cpu_map)
@@ -529,7 +617,7 @@ def fetch_devices_report_data(
         sample_times = [
             getattr(metric_map, 'sample_times', {})[key]
             for metric_map in (cpu_map, mem_map, temp_map)
-            for key in (asset_key, legacy_host_key)
+            for key in (*asset_keys, legacy_host_key)
             if key and key in getattr(metric_map, 'sample_times', {})
         ]
         sample_time = max(sample_times) if sample_times else None
@@ -544,9 +632,15 @@ def fetch_devices_report_data(
         elif (cpu_live is not None and cpu_live >= 70.0) or (mem_live is not None and mem_live >= 75.0):
             risk = "WARNING"
             advice = "负荷偏高，排查是否有大流量洪泛或周期脚本"
-        else:
+        elif sample_quality == "partial":
+            risk = "PARTIAL_DATA"
+            advice = "资源样本不完整，请检查 CPU 和内存采集状态"
+        elif sample_quality == "current":
             risk = "NORMAL"
             advice = "运行平稳"
+        else:
+            risk = "UNKNOWN"
+            advice = "当前没有可用于风险评估的资源样本"
 
         all_items.append({
             "id": str(r["id"] or h),
@@ -779,7 +873,10 @@ def fetch_outbound_report_data(
 
     active_cnt = sum(1 for x in filtered if x["is_active"])
     measured_latency = [x["latency_ms"] for x in filtered if x["latency_ms"] is not None and x["sample_quality"] == "current"]
-    measured_loss = [x["packet_loss"] for x in filtered if x["packet_loss"] is not None and x["sample_quality"] == "current"]
+    measured_loss = [
+        x["packet_loss"] for x in filtered
+        if x["packet_loss"] is not None and x["sample_quality"] in {"current", "failed"}
+    ]
     avg_lat = round(sum(measured_latency) / len(measured_latency), 1) if measured_latency else None
     avg_loss = round(sum(measured_loss) / len(measured_loss), 2) if measured_loss else None
 
