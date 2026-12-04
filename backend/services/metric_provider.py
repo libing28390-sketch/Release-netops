@@ -11,6 +11,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote, urlencode, urlparse, urlunparse
@@ -141,10 +142,63 @@ def _uses_normalized_external_metric(metric_key: str) -> bool:
     )
 
 
-def normalized_hardware_metric_query(metric_key: str, *, asset_id: str | None = None) -> str:
+def _promql_string(value: str) -> str:
+    return json.dumps(str(value), ensure_ascii=True)
+
+
+def _asset_matcher(asset_ids: Sequence[str], *, label: str = "asset_id") -> str:
+    if label not in {"asset_id", "nexora_asset_id"}:
+        raise ValueError("Unsupported telemetry asset label")
+    values = sorted({str(value).strip() for value in asset_ids if str(value).strip()})
+    if not values:
+        raise ValueError("Telemetry asset scope must not be empty")
+    if len(values) == 1:
+        return f"{label}={_promql_string(values[0])}"
+    pattern = "^(?:" + "|".join(re.escape(value) for value in values) + ")$"
+    return f"{label}=~{_promql_string(pattern)}"
+
+
+def build_scoped_metric_selector(
+    metric_name: str,
+    *,
+    tenant_id: str,
+    asset_ids: Sequence[str],
+    asset_label: str = "asset_id",
+) -> str:
+    """Build a selector scoped to server-authorized tenant and asset IDs."""
+    if not isinstance(metric_name, str) or not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", metric_name):
+        raise ValueError("Unsupported metric name")
+    normalized_tenant = str(tenant_id or "").strip()
+    if not normalized_tenant:
+        raise ValueError("Telemetry tenant scope must not be empty")
+    return (
+        f"{metric_name}{{tenant_id={_promql_string(normalized_tenant)},"
+        f"{_asset_matcher(asset_ids, label=asset_label)}}}"
+    )
+
+
+def normalized_hardware_metric_query(
+    metric_key: str,
+    *,
+    asset_id: str | None = None,
+    tenant_id: str | None = None,
+    asset_ids: Sequence[str] | None = None,
+    asset_label: str = "asset_id",
+) -> str:
     metric_name = CANONICAL_PROMQL.get(metric_key, metric_key)
     if not isinstance(metric_name, str) or not re.fullmatch(r"nexora_hw_[A-Za-z0-9_]+", metric_name):
         raise ValueError("Unsupported normalized hardware metric")
+    if tenant_id is not None or asset_ids is not None:
+        if tenant_id is None or asset_ids is None:
+            raise ValueError("Tenant and asset scopes must be supplied together")
+        selector = build_scoped_metric_selector(
+            metric_name,
+            tenant_id=tenant_id,
+            asset_ids=asset_ids,
+            asset_label=asset_label,
+        )
+        return f"{selector[:-1]},{LIBRENMS_HARDWARE_SOURCE_MATCHER}}}"
+
     matchers: list[str] = []
     if asset_id:
         escaped_asset_id = str(asset_id).replace("\\", "\\\\").replace('"', '\\"')
@@ -383,6 +437,19 @@ def extract_instant_metric_value(result_data: Any) -> float | None:
     return round(max(values), 1)
 
 
+@dataclass(frozen=True)
+class InstantVectorSample:
+    labels: Mapping[str, str]
+    evaluated_at: datetime
+    value: float
+
+
+class MetricQueryError(ValueError):
+    def __init__(self, reason_code: str):
+        self.reason_code = reason_code
+        super().__init__(reason_code)
+
+
 class VictoriaMetricsMetricProvider(MetricProvider):
     """Query VictoriaMetrics through its internal HTTP API."""
 
@@ -444,11 +511,17 @@ class VictoriaMetricsMetricProvider(MetricProvider):
             }
 
         clean_params = {k: v for k, v in params.items() if v is not None}
+        encoded_params = urlencode(clean_params)
+        use_post = len(encoded_params) > 6000
         if not self._custom_opener:
             client = _get_vm_http_client(self.base_url, self.timeout_seconds)
             if client is not None:
                 try:
-                    response = client.get(path, params=clean_params)
+                    response = (
+                        client.post(path, data=clean_params)
+                        if use_post
+                        else client.get(path, params=clean_params)
+                    )
                     response.raise_for_status()
                     payload = response.json()
                     if not isinstance(payload, dict):
@@ -465,8 +538,13 @@ class VictoriaMetricsMetricProvider(MetricProvider):
                     logger.warning("VictoriaMetrics query failed: %s", exc)
                     return {"status": "error", "errorType": type(exc).__name__, "error": str(exc), "data": []}
 
-        url = f"{self.base_url}{path}?{urlencode(clean_params)}"
-        request = Request(url, headers={"Accept": "application/json", "User-Agent": "nexora-monitoring/1"}, method="GET")
+        url = f"{self.base_url}{path}"
+        headers = {"Accept": "application/json", "User-Agent": "nexora-monitoring/1"}
+        if use_post:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            request = Request(url, data=encoded_params.encode("utf-8"), headers=headers, method="POST")
+        else:
+            request = Request(f"{url}?{encoded_params}", headers=headers, method="GET")
         try:
             with self.opener(request, timeout=self.timeout_seconds) as response:
                 body = response.read()
@@ -480,6 +558,60 @@ class VictoriaMetricsMetricProvider(MetricProvider):
                 self._record_unreachable()
             logger.warning("VictoriaMetrics query failed: %s", exc)
             return {"status": "error", "errorType": type(exc).__name__, "error": str(exc), "data": []}
+
+    def query_instant(
+        self,
+        query: str,
+        *,
+        evaluated_at: datetime,
+    ) -> list[InstantVectorSample]:
+        """Return a validated instant vector evaluated at one fixed UTC time."""
+        if not isinstance(query, str) or not query.strip():
+            raise MetricQueryError("INVALID_QUERY")
+        if evaluated_at.tzinfo is None:
+            raise MetricQueryError("EVALUATION_TIME_MUST_BE_TIMEZONE_AWARE")
+
+        expected_time = evaluated_at.astimezone(timezone.utc)
+        payload = self._request(
+            "/api/v1/query",
+            {"query": query, "time": expected_time.timestamp()},
+        )
+        if payload.get("status") != "success":
+            raise MetricQueryError("VICTORIAMETRICS_QUERY_FAILED")
+
+        data = payload.get("data")
+        if not isinstance(data, dict) or data.get("resultType") != "vector":
+            raise MetricQueryError("INVALID_INSTANT_VECTOR_RESPONSE")
+        result = data.get("result")
+        if not isinstance(result, list):
+            raise MetricQueryError("INVALID_INSTANT_VECTOR_RESPONSE")
+
+        samples: list[InstantVectorSample] = []
+        for item in result:
+            if not isinstance(item, dict):
+                raise MetricQueryError("INVALID_INSTANT_VECTOR_SAMPLE")
+            labels = item.get("metric")
+            value_pair = item.get("value")
+            if not isinstance(labels, dict) or not isinstance(value_pair, (list, tuple)) or len(value_pair) != 2:
+                raise MetricQueryError("INVALID_INSTANT_VECTOR_SAMPLE")
+            try:
+                query_timestamp = float(value_pair[0])
+                value = float(value_pair[1])
+                sample_evaluated_at = datetime.fromtimestamp(query_timestamp, tz=timezone.utc)
+            except (TypeError, ValueError, OverflowError, OSError) as exc:
+                raise MetricQueryError("INVALID_INSTANT_VECTOR_SAMPLE") from exc
+            if abs((sample_evaluated_at - expected_time).total_seconds()) > 0.01:
+                raise MetricQueryError("INSTANT_QUERY_TIME_MISMATCH")
+            if not all(isinstance(key, str) and isinstance(label, str) for key, label in labels.items()):
+                raise MetricQueryError("INVALID_INSTANT_VECTOR_LABELS")
+            samples.append(
+                InstantVectorSample(
+                    labels=dict(labels),
+                    evaluated_at=sample_evaluated_at,
+                    value=value,
+                )
+            )
+        return samples
 
     @staticmethod
     def _selector(query: str, asset_id: str | None) -> str:

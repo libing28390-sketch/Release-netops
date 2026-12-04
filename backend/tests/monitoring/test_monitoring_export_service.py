@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+from datetime import datetime, timezone
+
 import openpyxl
 import pytest
 
@@ -13,8 +15,9 @@ from services.monitoring_export_service import (
     fetch_outbound_report_data,
 )
 from services import monitoring_export_service
+from services.report_metric_resolver import MetricQuality, MetricResult
 
-_QUERY_VM_INSTANT_SAFE = monitoring_export_service._query_vm_instant_safe
+FIXED_EVALUATED_AT = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 
 
 class DummyCursor:
@@ -41,13 +44,50 @@ class DummyConnection:
 
 @pytest.fixture(autouse=True)
 def disable_external_metric_queries(monkeypatch):
-    monkeypatch.setattr(monitoring_export_service, "_query_vm_instant_safe", lambda _query: {})
+    monkeypatch.setattr(
+        monitoring_export_service,
+        "_new_report_metric_resolver",
+        lambda: _StaticMetricResolver({}),
+    )
+
+
+class _StaticMetricResolver:
+    def __init__(self, values):
+        self.values = values
+        self.evaluated_at = FIXED_EVALUATED_AT
+
+    def resolve(self, identities, specs):
+        output = {}
+        for identity in set(identities):
+            output[identity] = {}
+            for spec in specs:
+                value = self.values.get(spec.key)
+                quality = MetricQuality.CURRENT if value is not None else MetricQuality.NO_DATA
+                output[identity][spec.key] = MetricResult(
+                    value=value,
+                    quality=quality,
+                    sampled_at=FIXED_EVALUATED_AT if value is not None else None,
+                    queried_at=FIXED_EVALUATED_AT,
+                    reason_code="" if value is not None else "STABLE_ID_NOT_FOUND",
+                )
+        return output
+
+
+def _use_metric_values(monkeypatch, values):
+    monkeypatch.setattr(
+        monitoring_export_service,
+        "_new_report_metric_resolver",
+        lambda: _StaticMetricResolver(values),
+    )
 
 
 MOCK_INTERFACES = [
     {
         "id": "if-1",
         "device_id": "dev-1",
+        "telemetry_asset_id": "asset-1",
+        "tenant_id": "tenant-a",
+        "if_index": 1,
         "interface_name": "GigabitEthernet0/1",
         "description": "Uplink to Core",
         "admin_status": "UP",
@@ -63,6 +103,9 @@ MOCK_INTERFACES = [
     {
         "id": "if-2",
         "device_id": "dev-1",
+        "telemetry_asset_id": "asset-1",
+        "tenant_id": "tenant-a",
+        "if_index": 2,
         "interface_name": "GigabitEthernet0/2",
         "description": "Server Farm",
         "admin_status": "UP",
@@ -80,6 +123,8 @@ MOCK_INTERFACES = [
 MOCK_DEVICES = [
     {
         "id": "dev-1",
+        "telemetry_asset_id": "asset-1",
+        "tenant_id": "tenant-a",
         "hostname": "SW-CORE-01",
         "ip_address": "192.168.1.1",
         "vendor": "huawei",
@@ -177,19 +222,12 @@ def test_fetch_interfaces_report_data_with_filters():
     assert res_kw["items"][0]["description"] == "Server Farm"
 
 
-def _interface_metric_map(values, sample_time="2026-12-04T00:00:00+00:00"):
-    result = monitoring_export_service._InstantMetricMap()
-    for key, value in values.items():
-        result[key] = value
-        result.sample_times[key] = sample_time
-    return result
-
-
 def _export_interface(interface_id, if_index, interface_name):
     return {
         "id": interface_id,
         "device_id": "dev-1",
         "telemetry_asset_id": "asset-1",
+        "tenant_id": "tenant-a",
         "if_index": if_index,
         "interface_name": interface_name,
         "description": "",
@@ -205,25 +243,7 @@ def _export_interface(interface_id, if_index, interface_name):
     }
 
 
-def test_interface_report_hostname_fallback_counts_devices_not_interface_rows(monkeypatch):
-    by_query = {
-        "rate(ifHCInOctets[5m]) * 8": _interface_metric_map({
-            "hostname:SW-CORE-01:ifindex:7": 100.0,
-            "hostname:SW-CORE-01:ifindex:8": 200.0,
-        }),
-        "rate(ifHCOutOctets[5m]) * 8": _interface_metric_map({}),
-        "rate(ifInErrors[5m])": _interface_metric_map({}),
-        "rate(ifOutErrors[5m])": _interface_metric_map({}),
-        "rate(ifInDiscards[5m])": _interface_metric_map({}),
-        "rate(ifOutDiscards[5m])": _interface_metric_map({}),
-        "ifOperStatus": _interface_metric_map({}),
-    }
-    monkeypatch.setattr(
-        monitoring_export_service,
-        "_query_vm_instant_safe",
-        lambda query: by_query[query],
-    )
-
+def test_interface_report_uses_the_authorized_stable_identity_not_hostname_fallback():
     result = fetch_interfaces_report_data(
         conn=DummyConnection([
             _export_interface("if-7", 7, "GigabitEthernet0/7"),
@@ -231,58 +251,9 @@ def test_interface_report_hostname_fallback_counts_devices_not_interface_rows(mo
         ])
     )
 
-    assert [row["in_bps"] for row in result["items"]] == [100.0, 200.0]
-    assert all(row["sample_quality"] == "current" for row in result["items"])
-
-
-def test_vm_interface_metric_key_uses_newest_renamed_series_independent_of_result_order(monkeypatch):
-    older = {
-        "metric": {
-            "asset_id": "asset-1",
-            "tenant_id": "tenant-a",
-            "hostname": "SW-OLD",
-            "ifIndex": "7",
-            "ifName": "GigabitEthernet0/7",
-        },
-        "value": ["1799999940", "100"],
-    }
-    newer = {
-        "metric": {
-            "asset_id": "asset-1",
-            "tenant_id": "tenant-a",
-            "hostname": "SW-CORE-01",
-            "ifIndex": "7",
-            "ifName": "TenGigabitEthernet0/7",
-        },
-        "value": ["1800000000", "200"],
-    }
-
-    class FakeVictoriaMetrics:
-        def __init__(self, timeout_seconds):
-            assert timeout_seconds == 1.0
-
-        def _request(self, path, params):
-            assert path == "/api/v1/query"
-            assert params == {"query": "synthetic interface query"}
-            return {"data": {"result": self.result_items}}
-
-    def run(items):
-        class OrderedFakeVictoriaMetrics(FakeVictoriaMetrics):
-            result_items = items
-
-        monkeypatch.setattr(
-            monitoring_export_service,
-            "VictoriaMetricsMetricProvider",
-            OrderedFakeVictoriaMetrics,
-        )
-        return _QUERY_VM_INSTANT_SAFE("synthetic interface query")
-
-    forward = run([older, newer])
-    reverse = run([newer, older])
-    interface_key = "asset:asset-1:ifindex:7"
-
-    assert forward[interface_key] == reverse[interface_key] == 200.0
-    assert forward.sample_times[interface_key] == reverse.sample_times[interface_key]
+    assert [row["in_bps"] for row in result["items"]] == [None, None]
+    assert all(row["sample_quality"] == "no_data" for row in result["items"])
+    assert all(row["metric_reason_codes"]["in_bps"] == "STABLE_ID_NOT_FOUND" for row in result["items"])
 
 
 def test_fetch_devices_and_outbound_data():
@@ -298,21 +269,8 @@ def test_fetch_devices_and_outbound_data():
     assert res_out["items"][0]["isp"] == "中国电信"
 
 
-def test_fetch_devices_report_reads_normalized_hardware_metrics_only(monkeypatch):
-    queries = []
-    source_matcher = 'source_type=~"librenms_rule|librenms_os_rule|librenms_mib_rule"'
-    values_by_family = {
-        f'nexora_hw_cpu_usage_percent{{{source_matcher}}}': {"asset:dev-1": 36.2},
-        f'nexora_hw_memory_usage_percent{{{source_matcher}}}': {"asset:dev-1": 43.1},
-        f'nexora_hw_temperature_celsius{{{source_matcher}}}': {"asset:dev-1": 37.5},
-    }
-
-    def query_metric(query):
-        queries.append(query)
-        return values_by_family[query]
-
-    monkeypatch.setattr(monitoring_export_service, "_query_vm_instant_safe", query_metric)
-
+def test_fetch_devices_report_reads_only_resolved_live_metrics(monkeypatch):
+    _use_metric_values(monkeypatch, {"cpu_usage": 36.2, "memory_usage": 43.1, "temperature": 37.5})
     class RecordingConnection(DummyConnection):
         def __init__(self, table_data=None):
             super().__init__(table_data)
@@ -326,11 +284,6 @@ def test_fetch_devices_report_reads_normalized_hardware_metrics_only(monkeypatch
     result = fetch_devices_report_data(conn=connection)
 
     item = result["items"][0]
-    assert queries == [
-        f'nexora_hw_cpu_usage_percent{{{source_matcher}}}',
-        f'nexora_hw_memory_usage_percent{{{source_matcher}}}',
-        f'nexora_hw_temperature_celsius{{{source_matcher}}}',
-    ]
     assert "d.cpu_usage" not in connection.statements[0]
     assert "d.memory_usage" not in connection.statements[0]
     assert "d.temp" not in connection.statements[0]
@@ -343,26 +296,18 @@ def test_fetch_devices_report_reads_normalized_hardware_metrics_only(monkeypatch
         "memory_usage": "victoriametrics",
         "temperature": "victoriametrics",
     }
+    assert item["metric_interval_seconds"] == {
+        "cpu_usage": 60,
+        "memory_usage": 60,
+        "temperature": 60,
+    }
+    assert set(item["metric_interval_source"].values()) == {"default"}
 
 
-def test_fetch_devices_report_does_not_fallback_to_device_hardware_snapshot(monkeypatch):
-    queries = []
-    source_matcher = 'source_type=~"librenms_rule|librenms_os_rule|librenms_mib_rule"'
-
-    def no_hardware_samples(query):
-        queries.append(query)
-        return {}
-
-    monkeypatch.setattr(monitoring_export_service, "_query_vm_instant_safe", no_hardware_samples)
-
+def test_fetch_devices_report_does_not_fallback_to_device_hardware_snapshot():
     result = fetch_devices_report_data(conn=DummyConnection(MOCK_DEVICES))
     item = result["items"][0]
 
-    assert queries == [
-        f'nexora_hw_cpu_usage_percent{{{source_matcher}}}',
-        f'nexora_hw_memory_usage_percent{{{source_matcher}}}',
-        f'nexora_hw_temperature_celsius{{{source_matcher}}}',
-    ]
     assert item["cpu_usage"] is None
     assert item["memory_usage"] is None
     assert item["temperature"] is None

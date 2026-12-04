@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import csv
 import io
-import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -21,11 +20,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from database import get_db_connection
-from services.metric_provider import VictoriaMetricsMetricProvider, normalized_hardware_metric_query
 from services.rack_scope_service import RackScope, device_scope_predicate
-
-logger = logging.getLogger(__name__)
-
+from services.report_metric_resolver import MetricIdentity, MetricQuality, MetricQuerySpec, ReportMetricResolver
 
 def _report_scope_filter(filters: dict[str, Any], *, device_alias: str = "d") -> tuple[str, tuple[Any, ...]]:
     tenant_id = str(filters.get("tenant_id") or "").strip() or None
@@ -44,7 +40,9 @@ def _report_scope_filter(filters: dict[str, Any], *, device_alias: str = "d") ->
     clauses = [predicate] if predicate else []
     values = list(params)
     if tenant_id:
-        clauses.append(f"COALESCE({device_alias}.tenant_id, 'tenant-default') = ?")
+        clauses.append(
+            f"COALESCE(NULLIF({device_alias}.tenant_id, ''), 'tenant-default') = ?"
+        )
         values.append(tenant_id)
     return " AND ".join(clauses), tuple(values)
 
@@ -94,107 +92,100 @@ def _format_bps(bps: int | float | None) -> str:
     return f"{bps:.0f} bps"
 
 
-class _InstantMetricMap(dict[str, float]):
-    def __init__(self) -> None:
-        super().__init__()
-        self.sample_times: dict[str, str] = {}
-        self._candidate_sample_times: dict[str, str | None] = {}
-        self._ambiguous_keys: set[str] = set()
-
-    def set_latest_sample(self, key: str, value: float, sample_time: str | None) -> None:
-        """Keep the newest indexed interface sample, failing closed on ties.
-
-        Old and renamed time series can share the stable asset/ifIndex key in
-        VictoriaMetrics. Result order is unspecified, so index-key collisions
-        must be resolved by sample timestamp rather than last-write wins.
-        """
-        previous_time = self._candidate_sample_times.get(key)
-        if key in self._ambiguous_keys:
-            if previous_time is not None and sample_time is not None and sample_time > previous_time:
-                self._ambiguous_keys.discard(key)
-                self[key] = value
-                self._candidate_sample_times[key] = sample_time
-                self.sample_times[key] = sample_time
-            return
-
-        if key not in self:
-            self[key] = value
-            self._candidate_sample_times[key] = sample_time
-            if sample_time is not None:
-                self.sample_times[key] = sample_time
-            return
-
-        previous_value = self[key]
-        if previous_time is None:
-            if sample_time is None:
-                if value != previous_value:
-                    self.pop(key, None)
-                    self.sample_times.pop(key, None)
-                    self._ambiguous_keys.add(key)
-            else:
-                self[key] = value
-                self._candidate_sample_times[key] = sample_time
-                self.sample_times[key] = sample_time
-            return
-
-        if sample_time is None or sample_time < previous_time:
-            return
-        if sample_time > previous_time:
-            self[key] = value
-            self._candidate_sample_times[key] = sample_time
-            self.sample_times[key] = sample_time
-        elif value != previous_value:
-            self.pop(key, None)
-            self.sample_times.pop(key, None)
-            self._ambiguous_keys.add(key)
+def _new_report_metric_resolver() -> ReportMetricResolver:
+    return ReportMetricResolver()
 
 
-def _query_vm_instant_safe(query: str) -> _InstantMetricMap:
-    """Execute PromQL instant query against VictoriaMetrics, return {key: value} mapping."""
-    mapping = _InstantMetricMap()
+INTERFACE_REPORT_METRICS = (
+    MetricQuerySpec("in_bps", "ifHCInOctets", "rate", "5m", "5m", 2, 8.0, minimum_value=0),
+    MetricQuerySpec("out_bps", "ifHCOutOctets", "rate", "5m", "5m", 2, 8.0, minimum_value=0),
+    MetricQuerySpec("in_errors", "ifInErrors", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("out_errors", "ifOutErrors", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("in_discards", "ifInDiscards", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("out_discards", "ifOutDiscards", "rate", "5m", "5m", 2, minimum_value=0),
+    MetricQuerySpec("oper_status", "ifOperStatus", "last", "1h", "1h", 1, minimum_value=1, maximum_value=7),
+)
+
+DEVICE_REPORT_METRICS = (
+    MetricQuerySpec(
+        "cpu_usage", "cpu_usage_percent", "last", "1h", "1h", 1,
+        normalized_hardware=True, minimum_value=0, maximum_value=100,
+    ),
+    MetricQuerySpec(
+        "memory_usage", "memory_usage_percent", "last", "1h", "1h", 1,
+        normalized_hardware=True, minimum_value=0, maximum_value=100,
+    ),
+    MetricQuerySpec(
+        "temperature", "temperature_celsius", "last", "1h", "1h", 1,
+        normalized_hardware=True,
+    ),
+)
+
+
+def _identity_from_row(row: Any, *, device_id_key: str, if_index_key: str | None = None) -> MetricIdentity:
     try:
-        vm = VictoriaMetricsMetricProvider(timeout_seconds=1.0)
-        res = vm._request("/api/v1/query", {"query": query})
-        result_items = res.get("data", {}).get("result", [])
-        for item in result_items:
-            metric = item.get("metric", {})
-            value_pair = item.get("value", [])
-            if len(value_pair) <= 1:
-                continue
-            val = float(value_pair[1])
-            sample_time = None
-            try:
-                sample_time = datetime.fromtimestamp(float(value_pair[0]), tz=timezone.utc).isoformat()
-            except (TypeError, ValueError, OverflowError, OSError):
-                pass
-            h = metric.get("hostname") or metric.get("instance", "")
-            asset_id = str(metric.get("asset_id") or metric.get("nexora_asset_id") or "").strip()
-            if_index = str(metric.get("ifIndex") or "").strip()
-            if_name = str(metric.get("ifName") or metric.get("ifname") or "").strip()
-            keys: list[str] = []
-            if asset_id:
-                keys.append(f"asset:{asset_id}")
-                if if_index:
-                    keys.append(f"asset:{asset_id}:ifindex:{if_index}")
-                if if_name:
-                    keys.append(f"asset:{asset_id}:ifname:{if_name.casefold()}")
-            if h:
-                keys.append(f"hostname:{h}")
-                if if_index:
-                    keys.append(f"hostname:{h}:ifindex:{if_index}")
-                if if_name:
-                    keys.append(f"hostname:{h}:ifname:{if_name.casefold()}")
-            for key in keys:
-                if ":ifindex:" in key:
-                    mapping.set_latest_sample(key, val, sample_time)
-                else:
-                    mapping[key] = val
-                    if sample_time:
-                        mapping.sample_times[key] = sample_time
-        return mapping
-    except Exception as exc:
-        logger.debug("VictoriaMetrics instant query skipped or unavailable: %s", exc)
-        return {}
+        tenant_id = str(row["tenant_id"] or "").strip() or "tenant-default"
+    except (KeyError, IndexError):
+        tenant_id = "tenant-default"
+    try:
+        asset_id = str(row["telemetry_asset_id"] or "").strip()
+    except (KeyError, IndexError):
+        asset_id = ""
+    if not asset_id:
+        try:
+            asset_id = str(row[device_id_key] or "").strip()
+        except (KeyError, IndexError):
+            asset_id = ""
+    if_index = None
+    if if_index_key:
+        try:
+            raw_index = row[if_index_key]
+        except (KeyError, IndexError):
+            raw_index = None
+        if raw_index not in (None, ""):
+            if_index = str(raw_index).strip()
+    return MetricIdentity(tenant_id, asset_id, if_index)
+
+
+def _metric_value(result, *, current_only: bool = True) -> float | None:
+    if result is None:
+        return None
+    if current_only and result.quality != MetricQuality.CURRENT:
+        return None
+    return result.value
+
+
+def _combined_quality(results) -> str:
+    qualities = [result.quality for result in results if result is not None]
+    if not qualities or all(quality == MetricQuality.NO_DATA for quality in qualities):
+        return MetricQuality.NO_DATA.value
+    if any(quality == MetricQuality.ERROR for quality in qualities):
+        return MetricQuality.ERROR.value
+    if any(quality == MetricQuality.AMBIGUOUS for quality in qualities):
+        return MetricQuality.AMBIGUOUS.value
+    if all(quality == MetricQuality.CURRENT for quality in qualities):
+        return MetricQuality.CURRENT.value
+    if any(quality == MetricQuality.CURRENT for quality in qualities):
+        return MetricQuality.PARTIAL.value
+    if any(quality == MetricQuality.PARTIAL for quality in qualities):
+        return MetricQuality.PARTIAL.value
+    if any(quality == MetricQuality.STALE for quality in qualities):
+        return MetricQuality.STALE.value
+    return MetricQuality.NO_DATA.value
+
+
+def _metric_metadata(
+    results: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, str | None], dict[str, str], dict[str, int], dict[str, str]]:
+    quality = {key: result.quality.value for key, result in results.items()}
+    sampled_at = {
+        key: result.sampled_at.isoformat() if result.sampled_at is not None else None
+        for key, result in results.items()
+    }
+    reasons = {key: result.reason_code for key, result in results.items() if result.reason_code}
+    intervals = {key: result.interval_seconds for key, result in results.items()}
+    interval_sources = {key: result.interval_source for key, result in results.items()}
+    return quality, sampled_at, reasons, intervals, interval_sources
 
 
 def _style_worksheet(ws: Any, headers: list[str], rows: list[list[Any]], *, align_specs: list[str] | None = None) -> None:
@@ -260,6 +251,7 @@ def fetch_interfaces_report_data(
         where = f"WHERE {scope_filter}" if scope_filter else ""
         query = f"""
             SELECT i.id, i.device_id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS telemetry_asset_id,
+                   COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') AS tenant_id,
                    i.if_index, i.interface_name, i.description, i.admin_status,
                    i.oper_status, i.speed, i.mac_address,
                    d.hostname, d.ip_address, d.vendor, d.role,
@@ -275,29 +267,20 @@ def fetch_interfaces_report_data(
         if should_close:
             conn.close()
 
-    in_bps_map = _query_vm_instant_safe("rate(ifHCInOctets[5m]) * 8")
-    out_bps_map = _query_vm_instant_safe("rate(ifHCOutOctets[5m]) * 8")
-    in_err_map = _query_vm_instant_safe("rate(ifInErrors[5m])")
-    out_err_map = _query_vm_instant_safe("rate(ifOutErrors[5m])")
-    in_disc_map = _query_vm_instant_safe("rate(ifInDiscards[5m])")
-    out_disc_map = _query_vm_instant_safe("rate(ifOutDiscards[5m])")
-    if_oper_map = _query_vm_instant_safe("ifOperStatus")
-
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-    hostname_devices: dict[str, set[str]] = {}
-    for row in rows:
-        row_hostname = str(row["hostname"] or "").strip()
-        row_device_id = str(row["device_id"] or "").strip()
-        if row_hostname and row_device_id:
-            hostname_devices.setdefault(row_hostname, set()).add(row_device_id)
+    resolver = _new_report_metric_resolver()
+    identities = [
+        _identity_from_row(row, device_id_key="device_id", if_index_key="if_index")
+        for row in rows
+    ]
+    resolved_metrics = resolver.resolve(identities, INTERFACE_REPORT_METRICS)
+    now_str = resolver.evaluated_at.strftime("%Y-%m-%d %H:%M:%S UTC")
 
     all_items: list[dict[str, Any]] = []
     vendors_set: set[str] = set()
     sites_set: set[str] = set()
     roles_set: set[str] = set()
 
-    for r in rows:
+    for row_index, r in enumerate(rows):
         hostname = r["hostname"] or "Unknown"
         ip = r["ip_address"] or "--"
         vendor = r["vendor"] or "Other"
@@ -308,43 +291,20 @@ def fetch_interfaces_report_data(
         admin = str(r["admin_status"] or "").strip().upper()
         oper = str(r["oper_status"] or "").strip().upper()
 
-        device_id = str(r["device_id"] or "").strip()
-        try:
-            telemetry_asset_id = str(r["telemetry_asset_id"] or device_id).strip()
-        except (KeyError, IndexError):
-            telemetry_asset_id = device_id
-        try:
-            interface_index = str(r["if_index"] or "").strip()
-        except (KeyError, IndexError):
-            interface_index = ""
-        asset_ids = list(dict.fromkeys(value for value in (telemetry_asset_id, device_id) if value))
-        interface_keys = [
-            f"asset:{asset_id}:ifindex:{interface_index}"
-            for asset_id in asset_ids
-            if interface_index
-        ]
-        interface_keys.extend(
-            f"asset:{asset_id}:ifname:{ifname.casefold()}"
-            for asset_id in asset_ids
-        )
-        if len(hostname_devices.get(hostname, ())) == 1:
-            if interface_index:
-                interface_keys.append(f"hostname:{hostname}:ifindex:{interface_index}")
-            interface_keys.append(f"hostname:{hostname}:ifname:{ifname.casefold()}")
+        identity = identities[row_index]
+        metric_results = resolved_metrics[identity]
 
-        # Admin status describes configuration, not whether the link is operational.
         if not oper or oper in ("UNKNOWN", "--", "-", "NONE"):
-            vm_oper_val = next((if_oper_map[k] for k in interface_keys if k in if_oper_map), None)
-            if vm_oper_val is not None:
-                vm_oper_status = int(vm_oper_val)
-                if vm_oper_status == 1:
-                    oper = "UP"
-                elif vm_oper_status == 2:
-                    oper = "DOWN"
-                else:
-                    oper = "UNKNOWN"
-            else:
-                oper = "UNKNOWN"
+            oper_value = _metric_value(metric_results["oper_status"])
+            oper = {
+                1: "UP",
+                2: "DOWN",
+                3: "TESTING",
+                4: "UNKNOWN",
+                5: "DORMANT",
+                6: "NOT_PRESENT",
+                7: "LOWER_LAYER_DOWN",
+            }.get(int(oper_value), "UNKNOWN") if oper_value is not None else "UNKNOWN"
 
         if not admin or admin in ("UNKNOWN", "--", "-", "NONE"):
             admin = oper if oper in ("UP", "DOWN") else "UNKNOWN"
@@ -363,30 +323,44 @@ def fetch_interfaces_report_data(
         if role:
             roles_set.add(role)
 
-        def metric_value(metric_map: _InstantMetricMap) -> float | None:
-            return next((metric_map[key] for key in interface_keys if key in metric_map), None)
-
-        in_bps = metric_value(in_bps_map)
-        out_bps = metric_value(out_bps_map)
+        in_bps_result = metric_results["in_bps"]
+        out_bps_result = metric_results["out_bps"]
+        in_bps = _metric_value(in_bps_result)
+        out_bps = _metric_value(out_bps_result)
         in_pct = round((in_bps / speed) * 100, 2) if in_bps is not None and speed is not None else None
         out_pct = round((out_bps / speed) * 100, 2) if out_bps is not None and speed is not None else None
         utilization_values = [value for value in (in_pct, out_pct) if value is not None]
-        max_pct = max(utilization_values) if utilization_values else None
+        utilization_quality = _combined_quality((in_bps_result, out_bps_result))
+        if speed is None and utilization_values:
+            utilization_quality = MetricQuality.PARTIAL.value
+        max_pct = (
+            max(utilization_values)
+            if utilization_quality == MetricQuality.CURRENT.value and len(utilization_values) == 2
+            else None
+        )
 
-        in_err = metric_value(in_err_map)
-        out_err = metric_value(out_err_map)
-        in_disc = metric_value(in_disc_map)
-        out_disc = metric_value(out_disc_map)
+        in_err_result = metric_results["in_errors"]
+        out_err_result = metric_results["out_errors"]
+        in_disc_result = metric_results["in_discards"]
+        out_disc_result = metric_results["out_discards"]
+        in_err = _metric_value(in_err_result)
+        out_err = _metric_value(out_err_result)
+        in_disc = _metric_value(in_disc_result)
+        out_disc = _metric_value(out_disc_result)
+        error_quality = _combined_quality((in_err_result, out_err_result, in_disc_result, out_disc_result))
         error_values = [value for value in (in_err, out_err, in_disc, out_disc) if value is not None]
-        total_err = sum(error_values) if error_values else None
-        measured_at = [
-            getattr(metric_map, 'sample_times', {}).get(key)
-            for metric_map in (in_bps_map, out_bps_map, in_err_map, out_err_map, in_disc_map, out_disc_map)
-            for key in interface_keys
-            if key in getattr(metric_map, 'sample_times', {})
-        ]
-        sample_time = max(measured_at) if measured_at else None
-        sample_quality = "current" if sample_time else "no_data"
+        total_err = sum(error_values) if error_quality == MetricQuality.CURRENT.value else None
+        sample_quality = _combined_quality(tuple(metric_results.values()))
+        sample_time = None
+        if in_bps_result.sampled_at and out_bps_result.sampled_at and utilization_quality == MetricQuality.CURRENT.value:
+            sample_time = min(in_bps_result.sampled_at, out_bps_result.sampled_at).isoformat()
+        (
+            metric_quality,
+            metric_sample_times,
+            metric_reasons,
+            metric_intervals,
+            metric_interval_sources,
+        ) = _metric_metadata(metric_results)
 
         if max_pct is not None and max_pct >= 85.0:
             level = "CRITICAL"
@@ -408,7 +382,7 @@ def fetch_interfaces_report_data(
             advice = "负荷正常"
 
         health = (
-            "不可用" if total_err is None
+            "不可用" if error_quality != MetricQuality.CURRENT.value
             else "异常/物理链路" if total_err is not None and total_err > 10
             else "偶发错包" if total_err is not None and total_err > 0
             else "健康正常"
@@ -445,6 +419,14 @@ def fetch_interfaces_report_data(
             "advice": advice,
             "sample_quality": sample_quality,
             "sample_time": sample_time,
+            "metric_quality": metric_quality,
+            "metric_sample_times": metric_sample_times,
+            "metric_reason_codes": metric_reasons,
+            "metric_interval_seconds": metric_intervals,
+            "metric_interval_source": metric_interval_sources,
+            "utilization_quality": utilization_quality,
+            "error_quality": error_quality,
+            "queried_at": resolver.evaluated_at.isoformat(),
         }
         all_items.append(item)
 
@@ -511,6 +493,10 @@ def fetch_interfaces_report_data(
             "error_interfaces_count": err_cnt,
             "avg_utilization": avg_util,
             "no_data_interfaces": sum(1 for x in filtered if x["sample_quality"] == "no_data"),
+            "partial_interfaces": sum(1 for x in filtered if x["sample_quality"] == "partial"),
+            "stale_interfaces": sum(1 for x in filtered if x["sample_quality"] == "stale"),
+            "ambiguous_interfaces": sum(1 for x in filtered if x["sample_quality"] == "ambiguous"),
+            "metric_error_interfaces": sum(1 for x in filtered if x["sample_quality"] == "error"),
         },
         "options": {
             "vendors": sorted(list(vendors_set)),
@@ -539,6 +525,7 @@ def fetch_devices_report_data(
         where = f"WHERE {scope_filter}" if scope_filter else ""
         query = f"""
             SELECT d.id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS telemetry_asset_id,
+                   COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') AS tenant_id,
                    d.hostname, d.ip_address, d.vendor, d.platform, d.role, d.status,
                    COALESCE(s.site_name, d.site, '默认站点') as site_name
               FROM devices d
@@ -551,24 +538,20 @@ def fetch_devices_report_data(
         if should_close:
             conn.close()
 
-    cpu_map = _query_vm_instant_safe(normalized_hardware_metric_query("cpu_usage_percent"))
-    mem_map = _query_vm_instant_safe(normalized_hardware_metric_query("memory_usage_percent"))
-    temp_map = _query_vm_instant_safe(normalized_hardware_metric_query("temperature_celsius"))
-
-    hostname_counts: dict[str, int] = {}
-    for row in rows:
-        hostname_key = str(row["hostname"] or "").strip()
-        if hostname_key:
-            hostname_counts[hostname_key] = hostname_counts.get(hostname_key, 0) + 1
-
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    resolver = _new_report_metric_resolver()
+    identities = [
+        _identity_from_row(row, device_id_key="id")
+        for row in rows
+    ]
+    resolved_metrics = resolver.resolve(identities, DEVICE_REPORT_METRICS)
+    now_str = resolver.evaluated_at.strftime("%Y-%m-%d %H:%M:%S UTC")
 
     all_items: list[dict[str, Any]] = []
     vendors_set: set[str] = set()
     sites_set: set[str] = set()
     roles_set: set[str] = set()
 
-    for r in rows:
+    for row_index, r in enumerate(rows):
         h = r["hostname"] or "Unknown"
         ip = r["ip_address"] or "--"
         vendor = r["vendor"] or "Other"
@@ -585,43 +568,31 @@ def fetch_devices_report_data(
             roles_set.add(role)
 
         device_id = str(r["id"] or "").strip()
-        try:
-            telemetry_asset_id = str(r["telemetry_asset_id"] or device_id).strip()
-        except (KeyError, IndexError):
-            telemetry_asset_id = device_id
-        asset_keys = list(dict.fromkeys(
-            f"asset:{asset_id}"
-            for asset_id in (telemetry_asset_id, device_id)
-            if asset_id
-        ))
-        legacy_host_key = f"hostname:{h}" if hostname_counts.get(h) == 1 else ""
-
-        def current_value(metric_map: _InstantMetricMap) -> float | None:
-            for asset_key in asset_keys:
-                if asset_key in metric_map:
-                    return metric_map[asset_key]
-            return metric_map.get(legacy_host_key) if legacy_host_key else None
-
-        cpu_live = current_value(cpu_map)
-        mem_live = current_value(mem_map)
-        temp_live = current_value(temp_map)
+        metric_results = resolved_metrics[identities[row_index]]
+        cpu_result = metric_results["cpu_usage"]
+        mem_result = metric_results["memory_usage"]
+        temp_result = metric_results["temperature"]
+        cpu_live = _metric_value(cpu_result)
+        mem_live = _metric_value(mem_result)
+        temp_live = _metric_value(temp_result)
         cpu = cpu_live
         mem = mem_live
         temp = temp_live
-        live_values = [value for value in (cpu_live, mem_live) if value is not None]
-        sample_quality = (
-            "current" if cpu_live is not None and mem_live is not None
-            else "partial" if live_values
-            else "no_data"
+        sample_quality = _combined_quality((cpu_result, mem_result))
+        sample_times = [result.sampled_at for result in (cpu_result, mem_result) if result.sampled_at is not None]
+        sample_time = (
+            min(sample_times).isoformat()
+            if sample_quality == MetricQuality.CURRENT.value and len(sample_times) == 2
+            else None
         )
-        sample_times = [
-            getattr(metric_map, 'sample_times', {})[key]
-            for metric_map in (cpu_map, mem_map, temp_map)
-            for key in (*asset_keys, legacy_host_key)
-            if key and key in getattr(metric_map, 'sample_times', {})
-        ]
-        sample_time = max(sample_times) if sample_times else None
         temp_str = f"{temp:.1f} °C" if temp is not None else "--"
+        (
+            metric_quality,
+            metric_sample_times,
+            metric_reasons,
+            metric_intervals,
+            metric_interval_sources,
+        ) = _metric_metadata(metric_results)
 
         if sample_quality == "no_data":
             risk = "NO_DATA"
@@ -659,6 +630,12 @@ def fetch_devices_report_data(
             "advice": advice,
             "sample_quality": sample_quality,
             "sample_time": sample_time,
+            "metric_quality": metric_quality,
+            "metric_sample_times": metric_sample_times,
+            "metric_reason_codes": metric_reasons,
+            "metric_interval_seconds": metric_intervals,
+            "metric_interval_source": metric_interval_sources,
+            "queried_at": resolver.evaluated_at.isoformat(),
             "metric_sources": {
                 "cpu_usage": "victoriametrics" if cpu_live is not None else "none",
                 "memory_usage": "victoriametrics" if mem_live is not None else "none",
@@ -723,6 +700,9 @@ def fetch_devices_report_data(
             "avg_mem": avg_mem,
             "no_data_devices": sum(1 for x in filtered if x["sample_quality"] == "no_data"),
             "stale_devices": sum(1 for x in filtered if x["sample_quality"] == "stale"),
+            "partial_devices": sum(1 for x in filtered if x["sample_quality"] == "partial"),
+            "ambiguous_devices": sum(1 for x in filtered if x["sample_quality"] == "ambiguous"),
+            "metric_error_devices": sum(1 for x in filtered if x["sample_quality"] == "error"),
         },
         "options": {
             "vendors": sorted(list(vendors_set)),
