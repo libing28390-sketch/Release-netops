@@ -26,7 +26,11 @@ def test_refresh_wan_device_interfaces_uses_scoped_options_and_returns_fresh_por
     option_calls = []
     audit_calls = []
 
-    monkeypatch.setattr(monitoring, "_wan_effective_scope", lambda _user, action: (option_calls.append(("scope", action)) or scope))
+    monkeypatch.setattr(
+        monitoring,
+        "_wan_authorized_device_scope_context",
+        lambda _user, action: (option_calls.append(("scope", action)) or ("tenant-a", (scope, scope), scope)),
+    )
     monkeypatch.setattr(
         wan_circuit_service,
         "list_wan_link_options_scoped",
@@ -54,7 +58,7 @@ def test_refresh_wan_device_interfaces_hides_devices_outside_effective_scope(mon
     from services import interface_collection_service, wan_circuit_service
 
     scope = SimpleNamespace(tenant_id="tenant-a", site_ids=("site-a",))
-    monkeypatch.setattr(monitoring, "_wan_effective_scope", lambda *_args: scope)
+    monkeypatch.setattr(monitoring, "_wan_authorized_device_scope_context", lambda *_args: ("tenant-a", (scope, scope), scope))
     monkeypatch.setattr(wan_circuit_service, "list_wan_link_options_scoped", lambda **_kwargs: {"devices": [], "interfaces": []})
     monkeypatch.setattr(interface_collection_service, "refresh_snmp_interface_inventory", lambda _device_id: pytest.fail("out-of-scope device must not be polled"))
 
@@ -72,7 +76,7 @@ def test_refresh_wan_device_interfaces_returns_safe_snmp_error(monkeypatch) -> N
 
     scope = SimpleNamespace(tenant_id="tenant-a", site_ids=("site-a",))
     device = {"id": "device-a", "site_id": "site-a", "hostname": "edge-a"}
-    monkeypatch.setattr(monitoring, "_wan_effective_scope", lambda *_args: scope)
+    monkeypatch.setattr(monitoring, "_wan_authorized_device_scope_context", lambda *_args: ("tenant-a", (scope, scope), scope))
     monkeypatch.setattr(wan_circuit_service, "list_wan_link_options_scoped", lambda **_kwargs: {"devices": [device], "interfaces": []})
 
     def fail_snmp(_device_id):

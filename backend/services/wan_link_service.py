@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from database import _USE_PG, get_db_connection
+from services.rack_scope_service import RackScope, device_scope_predicate
 from services.snmp_counter_service import calculate_counter_delta
 
 
@@ -106,9 +107,12 @@ def _required_samples(duration_sec: int, interval_sec: int) -> int:
     return max(1, math.ceil(max(0, duration_sec) / max(1, interval_sec)))
 
 
-_WAN_DEVICE_ROLES = (
+_WAN_RECOMMENDED_ROLES = (
     "core", "distribution", "access", "edge", "border", "gateway", "router", "firewall", "sd-wan",
+    "wan_edge", "internet_edge", "ce", "pe", "cpe", "dc_edge", "sdwan_edge", "security_edge", "cloud_gateway",
 )
+# Kept as an import-compatible alias; roles now only affect recommendation order.
+_WAN_DEVICE_ROLES = _WAN_RECOMMENDED_ROLES
 _WAN_DEVICE_CATEGORIES = (
     "network", "router", "firewall", "gateway", "edge", "security-gateway", "sd-wan",
 )
@@ -588,78 +592,270 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
         conn.close()
 
 
-def list_wan_link_options(*, site_id: str = "", device_id: str = "", tenant_id: str = "", site_ids: tuple[str, ...] | None = None) -> dict[str, Any]:
+def list_wan_link_options(
+    *,
+    site_id: str = "",
+    device_id: str = "",
+    tenant_id: str = "",
+    site_ids: tuple[str, ...] | None = None,
+    mode: str = "legacy",
+    page: int = 1,
+    page_size: int = 50,
+    keyword: str = "",
+    service_type: str = "unknown",
+    recommended_only: bool = False,
+    device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict[str, Any]:
+    """Return server-scoped site, device, or single-device interface options.
+
+    ``legacy`` retains the historical all-in-one payload for old callers.
+    New callers should use the segmented modes so a device search never loads
+    interfaces for every visible device.
+    """
+    normalized_mode = str(mode or "legacy").strip().lower()
+    if normalized_mode not in {"legacy", "sites", "devices", "interfaces"}:
+        raise ValueError("mode must be legacy, sites, devices or interfaces")
+    try:
+        page = int(page)
+        page_size = int(page_size)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("page and page_size must be integers") from exc
+    if page < 1 or page_size < 1 or page_size > 100:
+        raise ValueError("page must be positive and page_size must be between 1 and 100")
+    if normalized_mode == "interfaces" and not str(device_id or "").strip():
+        raise ValueError("device_id is required for interfaces mode")
+
+    normalized_tenant = str(tenant_id or "").strip()
+    scopes = tuple(device_scopes) if device_scopes is not None else None
+    if scopes is not None and not scopes:
+        return _empty_wan_options(normalized_mode, page, page_size)
+    if scopes is not None:
+        if any(not isinstance(scope, RackScope) for scope in scopes):
+            raise ValueError("device_scopes must contain server-derived RackScope values")
+        scoped_tenants = {str(scope.tenant_id).strip() for scope in scopes if scope.tenant_id}
+        if len(scoped_tenants) > 1 or (normalized_tenant and scoped_tenants and normalized_tenant not in scoped_tenants):
+            return _empty_wan_options(normalized_mode, page, page_size)
+        if not normalized_tenant and scoped_tenants:
+            normalized_tenant = next(iter(scoped_tenants))
+
+    normalized_site_ids = None
+    if site_ids is not None:
+        normalized_site_ids = tuple(sorted({str(value).strip() for value in site_ids if str(value).strip()}))
+        if not normalized_site_ids:
+            return _empty_wan_options(normalized_mode, page, page_size)
+    if normalized_mode == "sites":
+        device_id = ""
+
+    device_clauses: list[str] = []
+    device_params: list[Any] = []
+    if normalized_tenant:
+        device_clauses.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
+        device_params.append(normalized_tenant)
+    if scopes is not None:
+        for scope in scopes:
+            predicate, params = device_scope_predicate(scope, device_alias="d")
+            if predicate:
+                device_clauses.append(predicate)
+                device_params.extend(params)
+    if normalized_site_ids is not None:
+        placeholders = ",".join("?" for _ in normalized_site_ids)
+        device_clauses.append(
+            f"COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) IN ({placeholders})"
+        )
+        device_params.extend(normalized_site_ids)
+    if site_id:
+        device_clauses.append("COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) = ?")
+        device_params.append(str(site_id).strip())
+    if device_id:
+        device_clauses.append("d.id = ?")
+        device_params.append(str(device_id).strip())
+
+    search = str(keyword or "").strip()
+    if search:
+        # Use ! as the LIKE escape so % and _ in operator input stay literal.
+        escaped_search = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        search_pattern = f"%{escaped_search.lower()}%"
+        device_clauses.append(
+            "(LOWER(COALESCE(d.hostname, '')) LIKE ? ESCAPE '!' "
+            "OR LOWER(COALESCE(d.ip_address, '')) LIKE ? ESCAPE '!')"
+        )
+        device_params.extend((search_pattern, search_pattern))
+
+    where_sql = f"WHERE {' AND '.join(device_clauses)}" if device_clauses else ""
+    tenant_join = (
+        "COALESCE(NULLIF(s.tenant_id, ''), 'tenant-default') = "
+        "COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default')"
+    )
+    site_join = (
+        "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
+        f"AND {tenant_join}"
+    )
+    has_interface_sql = (
+        "EXISTS (SELECT 1 FROM interfaces wi WHERE wi.device_id = d.id "
+        "AND wi.if_index IS NOT NULL AND wi.if_index > 0)"
+    )
+    existing_binding_sql = (
+        "EXISTS (SELECT 1 FROM wan_link_endpoints e WHERE e.device_id = d.id "
+        "AND COALESCE(NULLIF(e.tenant_id, ''), 'tenant-default') = "
+        "COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default'))"
+    )
+    category_recommendations = _WAN_DEVICE_CATEGORIES
+    generic_roles = _WAN_RECOMMENDED_ROLES
+    type_roles = {
+        "dia": ("internet_edge", "wan_edge", "edge", "gateway"),
+        "broadband": ("internet_edge", "wan_edge", "edge", "gateway"),
+        "mpls_l3vpn": ("ce", "pe", "cpe", "wan_edge"),
+        "mpls_l2vpn": ("ce", "pe", "cpe", "wan_edge"),
+        "ethernet_private": ("ce", "pe", "wan_edge", "dc_edge"),
+        "cloud_private": ("cloud_gateway", "wan_edge", "dc_edge"),
+    }
+    relevant_roles = type_roles.get(str(service_type or "unknown").strip().lower(), ())
+
+    def placeholders(values: tuple[str, ...]) -> str:
+        return ",".join("?" for _ in values) or "NULL"
+
+    if recommended_only:
+        recommended_clause = (
+            f"({existing_binding_sql} OR LOWER(COALESCE(d.role, '')) IN ({placeholders(generic_roles)}) "
+            f"OR LOWER(COALESCE(d.device_category, '')) IN ({placeholders(category_recommendations)}))"
+        )
+        device_clauses.append(recommended_clause)
+        device_params.extend((*generic_roles, *category_recommendations))
+        where_sql = f"WHERE {' AND '.join(device_clauses)}"
+
+    rank_cases: list[str] = [f"WHEN {existing_binding_sql} THEN 0"]
+    rank_params: list[str] = []
+    if relevant_roles:
+        rank_cases.append(f"WHEN LOWER(COALESCE(d.role, '')) IN ({placeholders(relevant_roles)}) THEN 1")
+        rank_params.extend(relevant_roles)
+    rank_cases.append(
+        f"WHEN LOWER(COALESCE(d.role, '')) IN ({placeholders(generic_roles)}) "
+        f"OR LOWER(COALESCE(d.device_category, '')) IN ({placeholders(category_recommendations)}) THEN 2"
+    )
+    rank_params.extend((*generic_roles, *category_recommendations))
+    rank_sql = "CASE " + " ".join(rank_cases) + " ELSE 3 END"
+    device_select = f"""SELECT d.id, d.hostname, d.ip_address, d.platform,
+                       d.role, d.device_category,
+                       COALESCE(NULLIF(d.site_id, ''), s.id) AS site_id,
+                       COALESCE(s.site_name, NULLIF(d.site, '')) AS site_name,
+                       {has_interface_sql} AS has_monitorable_interfaces,
+                       {existing_binding_sql} AS has_wan_binding,
+                       {rank_sql} AS recommendation_rank
+                  FROM devices d {site_join}
+                 {where_sql}"""
+    order_sql = (
+        "ORDER BY recommendation_rank, d.hostname, d.id"
+        if normalized_mode == "devices"
+        else "ORDER BY d.hostname, d.ip_address, d.id"
+    )
+    site_where_sql = (
+        f"{where_sql} AND s.id IS NOT NULL" if where_sql else "WHERE s.id IS NOT NULL"
+    )
+    site_query = f"""SELECT DISTINCT s.id, s.site_name, s.site_code, s.timezone
+                       FROM devices d {site_join}
+                     {site_where_sql}
+                   ORDER BY s.site_name, s.id"""
+
     conn = get_db_connection()
     try:
-        if site_ids is not None and len(site_ids) == 0:
-            return {"devices": [], "interfaces": [], "sites": []}
-        device_clauses, device_params = [], []
-        if tenant_id:
-            device_clauses.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
-            device_params.append(tenant_id)
-        if site_ids is not None:
-            normalized_site_ids = tuple(str(value).strip() for value in site_ids if str(value).strip())
-            if not normalized_site_ids:
-                return {"devices": [], "interfaces": [], "sites": []}
-            device_clauses.append("COALESCE(NULLIF(d.site_id, ''), s.id, NULLIF(d.site, '')) IN (" + ",".join("?" for _ in normalized_site_ids) + ")")
-            device_params.extend(normalized_site_ids)
-        if site_id:
-            # Devices historically stored the site relation in either `site_id`
-            # or the legacy `site` column. Resolve both forms by stable site ID;
-            # never compare the ID to the display name.
-            device_clauses.append("(d.site_id = ? OR d.site = ? OR s.id = ?)")
-            device_params.extend([site_id, site_id, site_id])
-        if device_id:
-            device_clauses.append("d.id = ?")
-            device_params.append(device_id)
-        device_clauses.append(
-            "(LOWER(COALESCE(d.role, '')) IN ({roles}) OR LOWER(COALESCE(d.device_category, '')) IN ({categories}))".format(
-                roles=','.join('?' for _ in _WAN_DEVICE_ROLES),
-                categories=','.join('?' for _ in _WAN_DEVICE_CATEGORIES),
-            )
-        )
-        device_params.extend([*_WAN_DEVICE_ROLES, *_WAN_DEVICE_CATEGORIES])
-        device_where = f"WHERE {' AND '.join(device_clauses)}" if device_clauses else ""
+        if normalized_mode == "sites":
+            sites = [dict(row) for row in conn.execute(
+                site_query,
+                tuple(device_params),
+            ).fetchall()]
+            return {"devices": [], "interfaces": [], "sites": sites, "total": len(sites), "mode": "sites"}
+
+        device_params_with_rank = [*rank_params, *device_params]
+        if normalized_mode == "devices":
+            total = int(conn.execute(
+                f"SELECT COUNT(*) FROM devices d {site_join} {where_sql}",
+                tuple(device_params),
+            ).fetchone()[0])
+            offset = (page - 1) * page_size
+            devices = [dict(row) for row in conn.execute(
+                f"{device_select} {order_sql} LIMIT ? OFFSET ?",
+                tuple([*device_params_with_rank, page_size, offset]),
+            ).fetchall()]
+            for device in devices:
+                device["has_monitorable_interfaces"] = bool(device.get("has_monitorable_interfaces"))
+                device["has_wan_binding"] = bool(device.get("has_wan_binding"))
+                role = str(device.get("role") or "").strip().lower()
+                category = str(device.get("device_category") or "").strip().lower()
+                if device["has_wan_binding"]:
+                    device["recommendation_reason"] = "already_bound"
+                elif role in relevant_roles:
+                    device["recommendation_reason"] = "service_role"
+                elif role in generic_roles or category in category_recommendations:
+                    device["recommendation_reason"] = "recommended_role_or_category"
+                else:
+                    device["recommendation_reason"] = "authorized_manual_selection"
+                device["recommended"] = int(device.get("recommendation_rank") or 0) < 3
+            return {
+                "sites": [], "devices": devices, "interfaces": [], "mode": "devices",
+                "page": page, "page_size": page_size, "total": total,
+                "has_more": page * page_size < total,
+            }
+
         devices = [dict(row) for row in conn.execute(
-            f"""SELECT d.id, d.hostname, d.ip_address, d.platform,
-                       d.role, d.device_category,
-                       COALESCE(NULLIF(d.site_id, ''), s.id, NULLIF(d.site, '')) AS site_id,
-                       COALESCE(s.site_name, NULLIF(d.site, '')) AS site_name
-                  FROM devices d
-             LEFT JOIN sites s
-                    ON s.id = NULLIF(d.site_id, '')
-                    OR s.id = NULLIF(d.site, '')
-                    OR s.site_name = NULLIF(d.site, '')
-                {device_where}
-              ORDER BY d.hostname, d.ip_address""",
+            f"{device_select} {order_sql}", tuple(device_params_with_rank),
+        ).fetchall()]
+        if normalized_mode == "interfaces" and not devices:
+            raise ValueError("device is outside the authorized scope or does not exist")
+        allowed_device_ids = [str(device.get("id")) for device in devices if device.get("id")]
+        interface_rows: list[dict[str, Any]] = []
+        interface_total = 0
+        if allowed_device_ids:
+            interface_clauses = [
+                "device_id IN (" + ",".join("?" for _ in allowed_device_ids) + ")",
+                "if_index IS NOT NULL AND if_index > 0",
+            ]
+            interface_params: list[Any] = list(allowed_device_ids)
+            if search:
+                escaped_search = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                search_pattern = f"%{escaped_search.lower()}%"
+                interface_clauses.append(
+                    "(LOWER(COALESCE(interface_name, '')) LIKE ? ESCAPE '!' "
+                    "OR LOWER(COALESCE(description, '')) LIKE ? ESCAPE '!')"
+                )
+                interface_params.extend((search_pattern, search_pattern))
+            interface_where = " WHERE " + " AND ".join(interface_clauses)
+            raw_interfaces = [dict(row) for row in conn.execute(
+                "SELECT id, device_id, interface_name, if_index, description, speed, oper_status "
+                f"FROM interfaces{interface_where} ORDER BY device_id, interface_name, id",
+                tuple(interface_params),
+            ).fetchall()]
+            deduplicated = _deduplicate_interface_options(raw_interfaces)
+            interface_total = len(deduplicated)
+            if normalized_mode == "interfaces":
+                start = (page - 1) * page_size
+                interface_rows = deduplicated[start:start + page_size]
+            else:
+                interface_rows = deduplicated
+        interfaces = interface_rows
+
+        sites = [dict(row) for row in conn.execute(
+            site_query,
             tuple(device_params),
         ).fetchall()]
-        allowed_device_ids = [str(device.get("id")) for device in devices if device.get("id")]
-        if allowed_device_ids:
-            interface_rows = [dict(row) for row in conn.execute(
-                "SELECT id, device_id, interface_name, if_index, description, speed, oper_status FROM interfaces WHERE device_id IN (" + ",".join("?" for _ in allowed_device_ids) + ") AND if_index IS NOT NULL AND if_index > 0 ORDER BY device_id, interface_name",
-                tuple(allowed_device_ids),
-            ).fetchall()]
-        else:
-            interface_rows = []
-        interfaces = _deduplicate_interface_options(interface_rows)
-        site_clauses: list[str] = []
-        site_params: list[Any] = []
-        if tenant_id:
-            site_clauses.append("COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?")
-            site_params.append(tenant_id)
-        if site_ids is not None:
-            normalized_site_ids = tuple(str(value).strip() for value in site_ids if str(value).strip())
-            site_clauses.append("id IN (" + ",".join("?" for _ in normalized_site_ids) + ")")
-            site_params.extend(normalized_site_ids)
-        elif site_id:
-            site_clauses.append("id = ?")
-            site_params.append(site_id)
-        site_where = "WHERE " + " AND ".join(site_clauses) if site_clauses else ""
-        sites = [dict(row) for row in conn.execute(f"SELECT id, site_name, site_code, timezone FROM sites {site_where} ORDER BY site_name", tuple(site_params)).fetchall()]
-        return {"devices": devices, "interfaces": interfaces, "sites": sites}
+        result = {"devices": devices, "interfaces": interfaces, "sites": sites}
+        if normalized_mode == "interfaces":
+            result.update({
+                "mode": "interfaces", "device": devices[0], "page": page,
+                "page_size": page_size, "total": interface_total,
+                "has_more": page * page_size < interface_total,
+            })
+        return result
     finally:
         conn.close()
+
+
+def _empty_wan_options(mode: str, page: int, page_size: int) -> dict[str, Any]:
+    result: dict[str, Any] = {"devices": [], "interfaces": [], "sites": []}
+    if mode != "legacy":
+        result.update({"mode": mode, "total": 0, "page": page, "page_size": page_size, "has_more": False})
+        if mode == "interfaces":
+            result["device"] = None
+    return result
 
 
 def list_wan_links(*, page: int = 1, page_size: int = 20, site_id: str = "", provider: str = "", health_status: str = "", link_role: str = "", group_id: str = "", keyword: str = "", tenant_id: str = "", site_ids: tuple[str, ...] | None = None) -> dict[str, Any]:

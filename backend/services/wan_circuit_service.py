@@ -14,6 +14,7 @@ from typing import Any
 
 from database import get_db_connection
 from services.audit_service import log_audit_event
+from services.rack_scope_service import RackScope, device_scope_predicate
 from services.wan_link_service import _apply_contract_utilization, _ensure_alert_rules, _measurement_scope, _num, _row_dict
 
 
@@ -64,10 +65,28 @@ def _contract_bps(payload: dict[str, Any], direction: str) -> int:
 def _site_for_device(conn, device: dict[str, Any]) -> dict[str, Any] | None:
     site_id = _text(device.get("site_id"))
     site_name = _text(device.get("site"))
+    tenant_id = _text(device.get("tenant_id")) or "tenant-default"
     if site_id:
-        return _row_dict(conn.execute("SELECT id, site_name, timezone, tenant_id FROM sites WHERE id = ?", (site_id,)).fetchone())
+        site = _row_dict(conn.execute(
+            "SELECT id, site_name, timezone, tenant_id FROM sites WHERE id = ? AND COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?",
+            (site_id, tenant_id),
+        ).fetchone())
+        if not site:
+            raise ValueError("Device site does not exist in its tenant")
+        return site
     if site_name:
-        return _row_dict(conn.execute("SELECT id, site_name, timezone, tenant_id FROM sites WHERE id = ? OR site_name = ? LIMIT 1", (site_name, site_name)).fetchone())
+        rows = conn.execute(
+            "SELECT id, site_name, timezone, tenant_id FROM sites WHERE id = ? AND COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?",
+            (site_name, tenant_id),
+        ).fetchall()
+        if not rows:
+            rows = conn.execute(
+                "SELECT id, site_name, timezone, tenant_id FROM sites WHERE site_name = ? AND COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ? ORDER BY id LIMIT 2",
+                (site_name, tenant_id),
+            ).fetchall()
+        if len(rows) > 1:
+            raise ValueError("Device legacy site name is ambiguous within its tenant")
+        return _row_dict(rows[0]) if rows else None
     return None
 
 
@@ -83,7 +102,58 @@ def _validate_site(conn, site_id: str, tenant_id: str) -> dict[str, Any] | None:
     return site
 
 
-def _validate_endpoint(conn, endpoint: dict[str, Any], *, side: str, tenant_id: str) -> dict[str, Any]:
+def _device_in_allowed_scopes(
+    conn,
+    *,
+    device_id: str,
+    tenant_id: str,
+    allowed_device_scopes: tuple[RackScope, ...] | None,
+) -> bool:
+    if allowed_device_scopes is None:
+        return True
+    if not allowed_device_scopes:
+        return False
+    for scope in allowed_device_scopes:
+        if scope.tenant_id and scope.tenant_id != tenant_id:
+            return False
+        predicate, params = device_scope_predicate(scope, device_alias="d")
+        if not predicate:
+            continue
+        clauses = ["d.id = ?", "COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?", predicate]
+        query_params = (device_id, tenant_id, *params)
+        row = conn.execute(
+            f"SELECT 1 FROM devices d WHERE {' AND '.join(clauses)} LIMIT 1",
+            query_params,
+        ).fetchone()
+        if not row:
+            return False
+    return True
+
+
+def _site_in_allowed_scopes(site_id: str, tenant_id: str, scopes: tuple[RackScope, ...] | None) -> bool:
+    if scopes is None:
+        return True
+    if not scopes:
+        return False
+    for scope in scopes:
+        if scope.tenant_id and scope.tenant_id != tenant_id:
+            return False
+        if scope.site_ids is not None and site_id not in scope.site_ids:
+            return False
+        if scope.site_ids is None and scope.device_group_ids is not None:
+            # An unmanaged peer cannot be proven to belong to a device-group grant.
+            return False
+    return True
+
+
+def _validate_endpoint(
+    conn,
+    endpoint: dict[str, Any],
+    *,
+    side: str,
+    tenant_id: str,
+    allowed_device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict[str, Any]:
     endpoint_type = _text(endpoint.get("endpoint_type") or "managed").lower()
     if endpoint_type not in {"managed", "unmanaged"}:
         raise ValueError("endpoint_type must be managed or unmanaged")
@@ -115,6 +185,13 @@ def _validate_endpoint(conn, endpoint: dict[str, Any], *, side: str, tenant_id: 
         device_tenant = _text(device.get("tenant_id")) or "tenant-default"
         if device_tenant != tenant_id:
             raise ValueError(f"{side} endpoint device belongs to another tenant")
+        if not _device_in_allowed_scopes(
+            conn,
+            device_id=device_id,
+            tenant_id=tenant_id,
+            allowed_device_scopes=allowed_device_scopes,
+        ):
+            raise ValueError(f"{side} endpoint device is outside the allowed resource scope")
         interface = _row_dict(conn.execute("SELECT id, device_id, interface_name, if_index FROM interfaces WHERE id = ? AND device_id = ?", (interface_id, device_id)).fetchone())
         if not interface:
             raise ValueError(f"{side} endpoint interface does not belong to selected device")
@@ -124,17 +201,25 @@ def _validate_endpoint(conn, endpoint: dict[str, Any], *, side: str, tenant_id: 
         if if_index not in (None, "") and int(if_index) != int(canonical_if_index):
             raise ValueError(f"{side} endpoint ifIndex does not match CMDB")
         if_index = int(canonical_if_index)
-        device_site_id = _text(device.get("site_id"))
+        device_site = _site_for_device(conn, device)
+        device_site_id = _text((device_site or {}).get("id"))
         if site_id and device_site_id and site_id != device_site_id:
             raise ValueError(f"{side} endpoint device does not belong to selected site")
-        if not site_id:
-            device_site = _site_for_device(conn, device)
+        if site_id and not device_site_id and not _site_in_allowed_scopes(site_id, tenant_id, allowed_device_scopes):
+            raise ValueError(f"{side} endpoint site is outside the allowed resource scope")
+        if device_site_id:
+            site_id = device_site_id
+            site = device_site
+        elif not site_id:
             site_id = _text((device_site or {}).get("id"))
             site = device_site
         if site and (_text(site.get("tenant_id")) or "tenant-default") != tenant_id:
             raise ValueError(f"{side} endpoint site belongs to another tenant")
-    elif device_id or interface_id or if_index not in (None, ""):
-        raise ValueError(f"{side} unmanaged endpoint cannot contain a CMDB interface")
+    else:
+        if device_id or interface_id or if_index not in (None, ""):
+            raise ValueError(f"{side} unmanaged endpoint cannot contain a CMDB interface")
+        if site_id and not _site_in_allowed_scopes(site_id, tenant_id, allowed_device_scopes):
+            raise ValueError(f"{side} endpoint site is outside the allowed resource scope")
     return {
         "side": side,
         "endpoint_type": endpoint_type,
@@ -343,7 +428,14 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
     return _apply_contract_utilization(item)
 
 
-def save_wan_circuit(payload: dict, *, tenant_id: str, actor_id: str, link_id: str | None = None) -> dict:
+def save_wan_circuit(
+    payload: dict,
+    *,
+    tenant_id: str,
+    actor_id: str,
+    link_id: str | None = None,
+    allowed_device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict:
     """Create or update a circuit, atomically persisting A/Z and contract history."""
     conn = get_db_connection()
     now = _now()
@@ -377,7 +469,16 @@ def save_wan_circuit(payload: dict, *, tenant_id: str, actor_id: str, link_id: s
         effective_tenant = requested_tenant or trusted_a_tenant
         if existing and _text(existing.get("tenant_id")) != effective_tenant:
             raise ValueError("WAN circuit belongs to another tenant")
-        endpoints = [_validate_endpoint(conn, by_side[side], side=side, tenant_id=effective_tenant) for side in ("A", "Z")]
+        endpoints = [
+            _validate_endpoint(
+                conn,
+                by_side[side],
+                side=side,
+                tenant_id=effective_tenant,
+                allowed_device_scopes=allowed_device_scopes,
+            )
+            for side in ("A", "Z")
+        ]
         a_endpoint = endpoints[0]
         previous_a_endpoint = _row_dict(conn.execute(
             "SELECT * FROM wan_link_endpoints WHERE link_id = ? AND side = 'A' FOR UPDATE",
@@ -394,7 +495,17 @@ def save_wan_circuit(payload: dict, *, tenant_id: str, actor_id: str, link_id: s
             if expected not in (None, "") and int(expected) != int(existing.get("configuration_version") or 1):
                 raise ValueError("configuration_version_conflict")
         version = int(existing.get("configuration_version") or 0) + 1 if existing else 1
-        site_id = _text(payload.get("site_id") or a_endpoint.get("site_id"))
+        requested_site_id = _text(payload.get("site_id"))
+        endpoint_site_id = _text(a_endpoint.get("site_id"))
+        if requested_site_id and endpoint_site_id and requested_site_id != endpoint_site_id:
+            raise ValueError("WAN circuit site_id must match the actual A endpoint site")
+        if requested_site_id and not endpoint_site_id and not _site_in_allowed_scopes(
+            requested_site_id,
+            effective_tenant,
+            allowed_device_scopes,
+        ):
+            raise ValueError("WAN circuit site is outside the allowed resource scope")
+        site_id = requested_site_id or endpoint_site_id
         site = _validate_site(conn, site_id, effective_tenant) if site_id else None
         down_bps = _contract_bps(payload, "download")
         up_bps = _contract_bps(payload, "upload")
@@ -468,7 +579,85 @@ def save_wan_circuit(payload: dict, *, tenant_id: str, actor_id: str, link_id: s
         conn.close()
 
 
-def list_wan_circuits(*, tenant_id: str | None, page: int, page_size: int, keyword: str = "", site_id: str = "", site_ids: tuple[str, ...] | None = None, provider: str = "", health_status: str = "", link_role: str = "", group_id: str = "") -> dict:
+def _endpoint_scope_exclusion(scopes: tuple[RackScope, ...] | None) -> tuple[str, tuple[Any, ...]]:
+    if scopes is None:
+        return "", ()
+    if not scopes:
+        return "1 = 0", ()
+    if all(scope.tenant_id is None and scope.site_ids is None and scope.device_group_ids is None for scope in scopes):
+        return "", ()
+
+    device_clauses = ["scoped_device.id = e.device_id"]
+    device_params: list[Any] = []
+    tenant_mismatches: list[str] = []
+    mismatch_params: list[Any] = []
+    for scope in scopes:
+        if scope.tenant_id:
+            device_clauses.append("COALESCE(NULLIF(scoped_device.tenant_id, ''), 'tenant-default') = ?")
+            device_params.append(scope.tenant_id)
+            tenant_mismatches.append("COALESCE(NULLIF(e.tenant_id, ''), 'tenant-default') <> ?")
+            mismatch_params.append(scope.tenant_id)
+        predicate, params = device_scope_predicate(scope, device_alias="scoped_device")
+        if predicate:
+            device_clauses.append(predicate)
+            device_params.extend(params)
+    device_access = " AND ".join(device_clauses)
+
+    unmanaged_site_conditions: list[str] = []
+    unmanaged_site_params: list[Any] = []
+    for scope in scopes:
+        if scope.site_ids is None and scope.device_group_ids is None:
+            continue
+        if scope.site_ids:
+            site_ids = tuple(_text(value) for value in scope.site_ids if _text(value))
+            if site_ids:
+                unmanaged_site_conditions.append("e.site_id IN (" + ",".join("?" for _ in site_ids) + ")")
+                unmanaged_site_params.extend(site_ids)
+            else:
+                unmanaged_site_conditions.append("1 = 0")
+        else:
+            # A device-group grant cannot prove visibility of an unmanaged peer.
+            unmanaged_site_conditions.append("1 = 0")
+    unmanaged_site_access = " AND ".join(unmanaged_site_conditions) if unmanaged_site_conditions else "1 = 1"
+
+    denied: list[str] = []
+    params: list[Any] = []
+    if tenant_mismatches:
+        denied.append("(" + " OR ".join(tenant_mismatches) + ")")
+        params.extend(mismatch_params)
+    denied.append(
+        "(COALESCE(e.endpoint_type, CASE WHEN e.device_id IS NULL THEN 'unmanaged' ELSE 'managed' END) = 'managed' "
+        "AND NOT EXISTS (SELECT 1 FROM devices scoped_device WHERE " + device_access + "))"
+    )
+    params.extend(device_params)
+    if unmanaged_site_conditions:
+        denied.append(
+            "(COALESCE(e.endpoint_type, CASE WHEN e.device_id IS NULL THEN 'unmanaged' ELSE 'managed' END) = 'unmanaged' "
+            "AND e.site_id IS NOT NULL AND NOT (" + unmanaged_site_access + "))"
+        )
+        params.extend(unmanaged_site_params)
+    return (
+        "NOT EXISTS (SELECT 1 FROM wan_link_endpoints e WHERE e.link_id = l.id AND ("
+        + " OR ".join(denied)
+        + "))",
+        tuple(params),
+    )
+
+
+def list_wan_circuits(
+    *,
+    tenant_id: str | None,
+    page: int,
+    page_size: int,
+    keyword: str = "",
+    site_id: str = "",
+    site_ids: tuple[str, ...] | None = None,
+    provider: str = "",
+    health_status: str = "",
+    link_role: str = "",
+    group_id: str = "",
+    allowed_device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict:
     conn = get_db_connection()
     try:
         page = max(1, int(page))
@@ -507,6 +696,10 @@ def list_wan_circuits(*, tenant_id: str | None, page: int, page_size: int, keywo
             token = f"%{keyword}%"
             clauses.append("(l.link_name LIKE ? OR l.provider LIKE ? OR l.circuit_number LIKE ? OR l.site_name LIKE ?)")
             params.extend([token] * 4)
+        endpoint_scope_sql, endpoint_scope_params = _endpoint_scope_exclusion(allowed_device_scopes)
+        if endpoint_scope_sql:
+            clauses.append(endpoint_scope_sql)
+            params.extend(endpoint_scope_params)
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         total = int(conn.execute(f"SELECT COUNT(*) FROM wan_links l {where}", tuple(params)).fetchone()[0])
         rows = conn.execute(
@@ -561,11 +754,36 @@ def get_wan_circuit(link_id: str, *, tenant_id: str | None) -> dict | None:
         conn.close()
 
 
-def list_wan_link_options_scoped(*, tenant_id: str = "", site_id: str = "", site_ids: tuple[str, ...] | None = None, device_id: str = "") -> dict[str, Any]:
+def list_wan_link_options_scoped(
+    *,
+    tenant_id: str = "",
+    site_id: str = "",
+    site_ids: tuple[str, ...] | None = None,
+    device_id: str = "",
+    mode: str = "legacy",
+    page: int = 1,
+    page_size: int = 50,
+    keyword: str = "",
+    service_type: str = "unknown",
+    recommended_only: bool = False,
+    device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict[str, Any]:
     """Return CMDB options after applying the same tenant/resource scope as circuits."""
     from services.wan_link_service import list_wan_link_options
 
-    return list_wan_link_options(tenant_id=tenant_id, site_id=site_id, site_ids=site_ids, device_id=device_id)
+    return list_wan_link_options(
+        tenant_id=tenant_id,
+        site_id=site_id,
+        site_ids=site_ids,
+        device_id=device_id,
+        mode=mode,
+        page=page,
+        page_size=page_size,
+        keyword=keyword,
+        service_type=service_type,
+        recommended_only=recommended_only,
+        device_scopes=device_scopes,
+    )
 
 
 def upsert_wan_circuit_sla_policy(link_id: str, payload: dict, *, tenant_id: str, actor_id: str) -> dict:
@@ -655,7 +873,15 @@ def get_wan_circuit_sla(link_id: str, *, tenant_id: str | None, window: str = "2
         conn.close()
 
 
-def replace_wan_circuit_endpoints(link_id: str, endpoints: list[dict], *, expected_version: int, tenant_id: str, actor_id: str) -> dict:
+def replace_wan_circuit_endpoints(
+    link_id: str,
+    endpoints: list[dict],
+    *,
+    expected_version: int,
+    tenant_id: str,
+    actor_id: str,
+    allowed_device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict:
     """Replace both A/Z endpoints with an optimistic configuration update."""
     conn = get_db_connection()
     now = _now()
@@ -673,7 +899,16 @@ def replace_wan_circuit_endpoints(link_id: str, endpoints: list[dict], *, expect
         by_side = {_text(item.get("side")).upper(): item for item in endpoints if isinstance(item, dict)}
         if set(by_side) != {"A", "Z"}:
             raise ValueError("endpoints must contain exactly one A and one Z endpoint")
-        validated = [_validate_endpoint(conn, by_side[side], side=side, tenant_id=effective_tenant) for side in ("A", "Z")]
+        validated = [
+            _validate_endpoint(
+                conn,
+                by_side[side],
+                side=side,
+                tenant_id=effective_tenant,
+                allowed_device_scopes=allowed_device_scopes,
+            )
+            for side in ("A", "Z")
+        ]
         a_endpoint = validated[0]
         next_version = int(link.get("configuration_version") or 1) + 1
         conn.execute(

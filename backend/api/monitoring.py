@@ -2455,6 +2455,67 @@ def _wan_effective_scope(user: dict, action: str = 'view'):
         conn.close()
 
 
+def _wan_authorized_device_scope_context(user: dict, action: str = 'view') -> tuple[str, tuple[RackScope, ...], RackScope]:
+    """Intersect WAN permissions with the caller's asset/device visibility."""
+    if not resource_action_allowed(user, 'wan_link', action):
+        enforce_resource_scope(user, 'wan_link', action)
+    conn = get_db_connection()
+    try:
+        wan_scope = allowed_resource_scope(conn, user, 'wan_link', action)
+        asset_scope = _monitoring_scope(conn, user)
+    finally:
+        conn.close()
+    tenants = {
+        str(scope.tenant_id).strip()
+        for scope in (wan_scope, asset_scope)
+        if scope.tenant_id
+    }
+    if len(tenants) > 1:
+        raise HTTPException(status_code=403, detail={
+            'code': 'WAN_ASSET_SCOPE_MISMATCH',
+            'message': 'WAN and device authorization scopes do not agree',
+        })
+    tenant_id = next(iter(tenants), _wan_tenant_filter(user) or '')
+    return tenant_id, (wan_scope, asset_scope), wan_scope
+
+
+def _wan_endpoint_visible_to_scope(
+    endpoint: dict[str, Any],
+    *,
+    tenant_id: str,
+    device_scopes: tuple[RackScope, ...],
+    wan_scope: RackScope,
+) -> bool:
+    endpoint_type = str(endpoint.get('endpoint_type') or ('managed' if endpoint.get('device_id') else 'unmanaged')).lower()
+    if endpoint_type == 'managed':
+        device_id = str(endpoint.get('device_id') or '').strip()
+        if not device_id:
+            return False
+        from services.wan_circuit_service import list_wan_link_options_scoped
+        options = list_wan_link_options_scoped(
+            tenant_id=tenant_id,
+            site_ids=wan_scope.site_ids,
+            device_scopes=device_scopes,
+            mode='devices',
+            device_id=device_id,
+            page=1,
+            page_size=1,
+        )
+        return any(str(item.get('id') or '') == device_id for item in options.get('devices', []))
+
+    site_id = str(endpoint.get('site_id') or '').strip()
+    if not site_id:
+        return True
+    for scope in device_scopes:
+        if scope.tenant_id and scope.tenant_id != tenant_id:
+            return False
+        if scope.site_ids is not None and site_id not in scope.site_ids:
+            return False
+        if scope.site_ids is None and scope.device_group_ids is not None:
+            return False
+    return True
+
+
 def _enforce_wan_link_scope(user: dict, item: dict | None, action: str = 'view') -> dict:
     """Hide cross-tenant/site links as not found while preserving action denial."""
     if not item:
@@ -2468,6 +2529,27 @@ def _enforce_wan_link_scope(user: dict, item: dict | None, action: str = 'view')
         raise HTTPException(status_code=404, detail={'code': 'WAN_LINK_NOT_FOUND', 'message': 'WAN link not found'})
     if scope.site_ids is not None and site_id not in scope.site_ids:
         raise HTTPException(status_code=404, detail={'code': 'WAN_LINK_NOT_FOUND', 'message': 'WAN link not found'})
+    endpoints = item.get('endpoints')
+    if not isinstance(endpoints, list) or not endpoints:
+        legacy_device_id = str(item.get('device_id') or '').strip()
+        endpoints = ([{
+            'side': 'A',
+            'endpoint_type': 'managed',
+            'device_id': legacy_device_id,
+            'site_id': site_id,
+        }] if legacy_device_id else [])
+    if endpoints:
+        scoped_tenant, device_scopes, wan_scope = _wan_authorized_device_scope_context(user, action)
+        if any(
+            not _wan_endpoint_visible_to_scope(
+                endpoint,
+                tenant_id=scoped_tenant or tenant_id,
+                device_scopes=device_scopes,
+                wan_scope=wan_scope,
+            )
+            for endpoint in endpoints
+        ):
+            raise HTTPException(status_code=404, detail={'code': 'WAN_LINK_NOT_FOUND', 'message': 'WAN link not found'})
     return item
 
 
@@ -2537,17 +2619,37 @@ def _hide_wan_scope_denial(exc: ValueError, *, resource: str = 'WAN resource') -
 
 
 @router.get('/monitoring/wan-options')
-def get_monitoring_wan_options(site_id: str = Query(default=''), device_id: str = Query(default=''), user=require_role("Viewer")):
+def get_monitoring_wan_options(
+    site_id: str = Query(default=''),
+    device_id: str = Query(default=''),
+    mode: Literal['legacy', 'sites', 'devices', 'interfaces'] = Query(default='legacy'),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    keyword: str = Query(default='', max_length=160),
+    service_type: str = Query(default='unknown', max_length=64),
+    recommended_only: bool = Query(default=False),
+    user=require_role("Viewer"),
+):
     from services.wan_circuit_service import list_wan_link_options_scoped
-    scope = _wan_effective_scope(user, 'view')
-    if site_id and scope.site_ids is not None and site_id not in scope.site_ids:
-        raise HTTPException(status_code=404, detail={'code': 'WAN_OPTIONS_NOT_FOUND', 'message': 'Monitoring options not found'})
-    return list_wan_link_options_scoped(
-        site_id=site_id,
-        device_id=device_id,
-        tenant_id=scope.tenant_id,
-        site_ids=scope.site_ids,
-    )
+    tenant_id, device_scopes, wan_scope = _wan_authorized_device_scope_context(user, 'view')
+    try:
+        return list_wan_link_options_scoped(
+            site_id=site_id,
+            device_id=device_id,
+            tenant_id=tenant_id,
+            site_ids=wan_scope.site_ids,
+            device_scopes=device_scopes,
+            mode=mode,
+            page=page,
+            page_size=page_size,
+            keyword=keyword,
+            service_type=service_type,
+            recommended_only=recommended_only,
+        )
+    except ValueError as exc:
+        if 'scope' in str(exc).lower() or 'not found' in str(exc).lower():
+            raise HTTPException(status_code=404, detail={'code': 'WAN_OPTIONS_NOT_FOUND', 'message': 'Monitoring options not found'}) from exc
+        raise HTTPException(status_code=422, detail={'code': 'INVALID_WAN_OPTIONS', 'message': str(exc)}) from exc
 
 
 @router.post('/monitoring/wan-options/devices/{device_id}/interfaces/refresh')
@@ -2561,10 +2663,11 @@ def refresh_monitoring_wan_device_interfaces(
     from services.interface_collection_service import InterfaceInventorySyncError, refresh_snmp_interface_inventory
     from services.wan_circuit_service import list_wan_link_options_scoped
 
-    scope = _wan_effective_scope(user, action)
+    tenant_id, device_scopes, wan_scope = _wan_authorized_device_scope_context(user, action)
     scoped_options = list_wan_link_options_scoped(
-        tenant_id=scope.tenant_id or _wan_tenant_filter(user) or '',
-        site_ids=scope.site_ids,
+        tenant_id=tenant_id,
+        site_ids=wan_scope.site_ids,
+        device_scopes=device_scopes,
         device_id=device_id,
     )
     device = next((item for item in scoped_options.get('devices', []) if str(item.get('id') or '') == device_id), None)
@@ -2580,8 +2683,9 @@ def refresh_monitoring_wan_device_interfaces(
         raise HTTPException(status_code=404, detail='Device not found') from exc
 
     refreshed_options = list_wan_link_options_scoped(
-        tenant_id=scope.tenant_id or _wan_tenant_filter(user) or '',
-        site_ids=scope.site_ids,
+        tenant_id=tenant_id,
+        site_ids=wan_scope.site_ids,
+        device_scopes=device_scopes,
         device_id=device_id,
     )
     interfaces = refreshed_options.get('interfaces', [])
@@ -2608,12 +2712,13 @@ def get_monitoring_wan_circuit_summary(
     user=require_role('Viewer'),
 ):
     from services.wan_circuit_service import list_wan_circuits
-    scope = _wan_effective_scope(user, 'view')
+    tenant_id, device_scopes, scope = _wan_authorized_device_scope_context(user, 'view')
     if site_id and scope.site_ids is not None and site_id not in scope.site_ids:
         raise HTTPException(status_code=404, detail={'code': 'WAN_LINK_NOT_FOUND', 'message': 'WAN link not found'})
     result = list_wan_circuits(
-        tenant_id=scope.tenant_id,
+        tenant_id=tenant_id or None,
         site_ids=scope.site_ids,
+        allowed_device_scopes=device_scopes,
         page=1,
         page_size=1,
         keyword=keyword,
@@ -2636,12 +2741,13 @@ def get_monitoring_wan_links(
 ):
     from services.wan_circuit_service import list_wan_circuits
     try:
-        scope = _wan_effective_scope(user, 'view')
+        tenant_id, device_scopes, scope = _wan_authorized_device_scope_context(user, 'view')
         if site_id and scope.site_ids is not None and site_id not in scope.site_ids:
             return {'items': [], 'total': 0, 'page': page, 'page_size': page_size, 'summary': {}}
         return list_wan_circuits(
-            tenant_id=scope.tenant_id,
+            tenant_id=tenant_id or None,
             site_ids=scope.site_ids,
+            allowed_device_scopes=device_scopes,
             page=page,
             page_size=page_size,
             site_id=site_id,
@@ -2723,14 +2829,16 @@ def update_monitoring_wan_circuit_endpoints(
     user=require_role('Operator'),
 ):
     from services.wan_circuit_service import get_wan_circuit, replace_wan_circuit_endpoints
+    tenant_id, device_scopes, _wan_scope = _wan_authorized_device_scope_context(user, 'update')
     _enforce_wan_link_scope(user, get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)), 'update')
     try:
         item = replace_wan_circuit_endpoints(
             link_id,
             [endpoint.model_dump(exclude_none=True) for endpoint in payload.endpoints],
             expected_version=payload.expected_version,
-            tenant_id=_wan_tenant_filter(user),
+            tenant_id=tenant_id,
             actor_id=_wan_actor_id(user),
+            allowed_device_scopes=device_scopes,
         )
     except ValueError as exc:
         _hide_wan_scope_denial(exc, resource='WAN link')
@@ -2781,16 +2889,30 @@ def archive_monitoring_wan_circuit(link_id: str, request: Request, user=require_
 def test_monitoring_wan_link_configuration(payload: WanLinkPayload, request: Request, user=require_role('Operator')):
     """Read-only pre-save test for a selected device/interface binding."""
     from services.wan_link_service import test_wan_link_configuration
-    conn = get_db_connection()
-    try:
-        _assert_monitoring_device_visible(conn, payload.device_id, user)
-    finally:
-        conn.close()
+    from services.wan_circuit_service import list_wan_link_options_scoped
+
+    tenant_id, device_scopes, wan_scope = _wan_authorized_device_scope_context(user, 'create')
+    scoped_options = list_wan_link_options_scoped(
+        tenant_id=tenant_id,
+        site_ids=wan_scope.site_ids,
+        device_scopes=device_scopes,
+        device_id=payload.device_id,
+    )
+    device = next(
+        (item for item in scoped_options.get('devices', []) if str(item.get('id') or '') == payload.device_id),
+        None,
+    )
+    if not device:
+        raise HTTPException(status_code=404, detail='Device not found')
+    if not any(str(item.get('id') or '') == payload.interface_id for item in scoped_options.get('interfaces', [])):
+        raise HTTPException(status_code=404, detail='Interface not found')
+    if payload.site_id and device.get('site_id') and payload.site_id != device.get('site_id'):
+        raise HTTPException(status_code=422, detail={'code': 'WAN_ENDPOINT_SITE_MISMATCH', 'message': 'Selected device does not belong to the selected site'})
     enforce_resource_scope(
         user,
         'wan_link',
         'test',
-        tenant_id=_wan_tenant_filter(user),
+        tenant_id=tenant_id,
         site_id=payload.site_id or None,
     )
     result = asyncio.run(test_wan_link_configuration(payload.model_dump(exclude_none=True)))
@@ -2805,18 +2927,20 @@ def create_monitoring_wan_link(
     user=require_role("Operator"),
 ):
     from services.wan_circuit_service import save_wan_circuit
+    tenant_id, device_scopes, _wan_scope = _wan_authorized_device_scope_context(user, 'create')
     enforce_resource_scope(
         user,
         'wan_link',
         'create',
-        tenant_id=_wan_tenant_filter(user),
+        tenant_id=tenant_id,
         site_id=payload.site_id or None,
     )
     try:
         item = save_wan_circuit(
             _wan_circuit_payload(payload),
-            tenant_id=_wan_tenant_filter(user) or '',
+            tenant_id=tenant_id,
             actor_id=_wan_actor_id(user),
+            allowed_device_scopes=device_scopes,
         )
     except ValueError as exc:
         _hide_wan_scope_denial(exc, resource='WAN link')
@@ -2837,6 +2961,7 @@ def update_monitoring_wan_link(
     user=require_role("Operator"),
 ):
     from services.wan_circuit_service import get_wan_circuit, save_wan_circuit
+    tenant_id, device_scopes, _wan_scope = _wan_authorized_device_scope_context(user, 'update')
     current = _enforce_wan_link_scope(
         user,
         get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)),
@@ -2846,15 +2971,16 @@ def update_monitoring_wan_link(
         user,
         'wan_link',
         'update',
-        tenant_id=str(current.get('tenant_id') or _wan_tenant_filter(user) or 'tenant-default'),
+        tenant_id=str(current.get('tenant_id') or tenant_id or 'tenant-default'),
         site_id=payload.site_id or None,
     )
     try:
         item = save_wan_circuit(
             _wan_circuit_payload(payload),
-            tenant_id=_wan_tenant_filter(user) or '',
+            tenant_id=tenant_id,
             actor_id=_wan_actor_id(user),
             link_id=link_id,
+            allowed_device_scopes=device_scopes,
         )
     except ValueError as exc:
         _hide_wan_scope_denial(exc, resource='WAN link')

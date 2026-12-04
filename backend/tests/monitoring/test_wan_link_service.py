@@ -375,12 +375,14 @@ def test_wan_link_options_match_devices_by_site_id(isolated_db) -> None:
 
     options = list_wan_link_options(site_id="site-hq")
 
-    assert [device["id"] for device in options["devices"]] == ["device-hq"]
+    assert {device["id"] for device in options["devices"]} == {"device-hq", "device-access"}
     assert options["devices"][0]["site_id"] == "site-hq"
     assert options["devices"][0]["site_name"] == "HQ"
+    assert next(device for device in options["devices"] if device["id"] == "device-access")["has_monitorable_interfaces"] is False
     assert [item["id"] for item in options["interfaces"]] == ["interface-hq"]
     access_options = list_wan_link_options(device_id="device-access")
-    assert access_options["devices"] == []
+    assert [device["id"] for device in access_options["devices"]] == ["device-access"]
+    assert access_options["devices"][0]["has_monitorable_interfaces"] is False
     assert access_options["interfaces"] == []
 
     link = upsert_wan_link({
