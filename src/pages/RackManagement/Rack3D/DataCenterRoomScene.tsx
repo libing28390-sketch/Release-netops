@@ -735,17 +735,20 @@ export const RoomStudioEnvironment: React.FC<{ themeMode?: RoomThemeMode }> = ({
     const env = new RoomEnvironment();
     const rt = pmrem.fromScene(env, 0.04);
     scene.environment = rt.texture;
-    if ('environmentIntensity' in scene) {
-      (scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity =
-        ROOM_THEME_PALETTES[themeMode].envIntensity;
-    }
     return () => {
       scene.environment = null;
       rt.dispose();
       env.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, themeMode]);
+  }, [gl, scene]);
+
+  useEffect(() => {
+    if ('environmentIntensity' in scene) {
+      (scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity =
+        ROOM_THEME_PALETTES[themeMode].envIntensity;
+    }
+  }, [scene, themeMode]);
   return null;
 };
 

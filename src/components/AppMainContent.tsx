@@ -135,6 +135,28 @@ const AppMainContent: React.FC = () => {
     () => resolveDcimPermissions(currentUser?.role, currentUser as any),
     [currentUser],
   );
+  const dcimRoomsSubRoute = useMemo(
+    () =>
+      dcimRoute && dcimRoute.section === 'rooms'
+        ? {
+            subView: dcimRoute.subView,
+            buildingId: dcimRoute.buildingId,
+            floorId: dcimRoute.floorId,
+            roomId: dcimRoute.roomId,
+            siteId: dcimRoute.siteId,
+            scope: dcimRoute.scope,
+          }
+        : undefined,
+    [
+      dcimRoute?.section,
+      dcimRoute?.subView,
+      dcimRoute?.buildingId,
+      dcimRoute?.floorId,
+      dcimRoute?.roomId,
+      dcimRoute?.siteId,
+      dcimRoute?.scope,
+    ],
+  );
   const shouldLoadAssetSummary = activeTab === 'overview' || activeTab === 'access';
 
   const managedAssetPlatformData = useMemo(() => {
@@ -1000,14 +1022,7 @@ const AppMainContent: React.FC = () => {
                 language={language}
                 t={t}
                 dcimSection="rooms"
-                initialSubRoute={{
-                  subView: dcimRoute.subView,
-                  buildingId: dcimRoute.buildingId,
-                  floorId: dcimRoute.floorId,
-                  roomId: dcimRoute.roomId,
-                  siteId: dcimRoute.siteId,
-                  scope: dcimRoute.scope,
-                }}
+                initialSubRoute={dcimRoomsSubRoute}
                 onNavigateDcim={navTo}
               />
             )}

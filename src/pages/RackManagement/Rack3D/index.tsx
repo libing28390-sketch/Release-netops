@@ -367,7 +367,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({
   const [isDoorOpen, setIsDoorOpen] = useState(false);
   const [showDoor, setShowDoor] = useState(false);
   const [showULabels, setShowULabels] = useState(true);
-  const [showPowerCords, setShowPowerCords] = useState(true);
+  const [showPowerCords, setShowPowerCords] = useState(false);
   const [showBlankingPanels, setShowBlankingPanels] = useState(false);
   const [showAirflow, setShowAirflow] = useState(false);
   const [showBayContext, setShowBayContext] = useState(true);
@@ -378,7 +378,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({
     setLightingMode(prev => (prev === 'daylight' ? 'standby' : prev === 'standby' ? 'lights_out' : 'daylight'));
   };
   const [displayMode, setDisplayMode] = useState<RackDisplayMode>('physical');
-  const [cableMode, setCableMode] = useState<CableMode>('all');
+  const [cableMode, setCableMode] = useState<CableMode>('selected');
   const [rawTopologyLinks, setRawTopologyLinks] = useState<RawTopologyLinkItem[]>([]);
   const [topologyStatus, setTopologyStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [topologyTruncated, setTopologyTruncated] = useState(false);

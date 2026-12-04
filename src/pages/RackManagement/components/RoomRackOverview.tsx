@@ -95,7 +95,11 @@ function deviceMatchesQuery(dev: RackDevice, qLower: string): boolean {
   return fields.some((val) => val && val.toLowerCase().includes(qLower));
 }
 
-export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
+// Module-level short TTL cache prevents re-firing layout bursts on tab switches.
+const OVERVIEW_LAYOUT_CACHE_TTL_MS = 20_000;
+const overviewLayoutCache = new Map<string, { layout: RackLayout; expiresAt: number }>();
+
+export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
   racks,
   locations,
   selectedLocationId,
@@ -173,12 +177,36 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
         ? 'right-0'
         : 'left-1/2 -translate-x-1/2';
 
-  // Lazily hydrate device U-slot bands & device lists for miniature rack thumbnails
+  // Hydrate lightweight U-slot bands for miniature rack thumbnails in ONE batch request (replaces 48 N+1 calls).
   useEffect(() => {
-    const missing = racks.filter((r) => !fetchedIdsRef.current.has(r.id)).slice(0, 48);
+    const now = Date.now();
+    const cachedHits: Record<string, RackLayout> = {};
+    const missing: Rack[] = [];
+    for (const r of racks.slice(0, 48)) {
+      const hit = overviewLayoutCache.get(r.id);
+      if (hit && hit.expiresAt > now) {
+        cachedHits[r.id] = hit.layout;
+        fetchedIdsRef.current.add(r.id);
+      } else if (!fetchedIdsRef.current.has(r.id)) {
+        missing.push(r);
+      }
+    }
+    if (Object.keys(cachedHits).length > 0) {
+      setLayoutsByRackId((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, ly] of Object.entries(cachedHits)) {
+          if (next[id] !== ly) {
+            next[id] = ly;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
     if (missing.length === 0) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     let completed = false;
     const claimedIds = missing.map((r) => r.id);
     for (const id of claimedIds) {
@@ -186,45 +214,46 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
     }
 
     const fetchBatch = async () => {
-      const chunkSize = 6;
-      for (let i = 0; i < missing.length; i += chunkSize) {
-        if (cancelled) return;
-        const slice = missing.slice(i, i + chunkSize);
-        const results = await Promise.all(
-          slice.map(async (rack) => {
-            try {
-              const resp = await apiRequest<{ data?: RackLayout } | RackLayout>(
-                `/api/racks/${encodeURIComponent(rack.id)}/layout`,
-              );
-              const ly =
-                resp && typeof resp === 'object' && 'data' in resp && resp.data
-                  ? resp.data
-                  : (resp as RackLayout);
-              return ly && ly.id ? ([rack.id, ly] as const) : null;
-            } catch {
-              return null;
-            }
-          }),
+      try {
+        const resp = await apiRequest<{ data?: Record<string, RackLayout> } | Record<string, RackLayout>>(
+          '/api/racks/layouts/batch',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rack_ids: claimedIds, include_ports: false }),
+            signal: controller.signal,
+          },
         );
-        if (cancelled) return;
-        setLayoutsByRackId((prev) => {
-          const next = { ...prev };
-          let changed = false;
-          for (const entry of results) {
-            if (entry) {
-              next[entry[0]] = entry[1];
-              changed = true;
+        if (controller.signal.aborted) return;
+        const map =
+          resp && typeof resp === 'object' && 'data' in resp && resp.data
+            ? (resp.data as Record<string, RackLayout>)
+            : (resp as Record<string, RackLayout>);
+        if (map && typeof map === 'object') {
+          const expiresAt = Date.now() + OVERVIEW_LAYOUT_CACHE_TTL_MS;
+          setLayoutsByRackId((prev) => {
+            const next = { ...prev };
+            let changed = false;
+            for (const [rid, ly] of Object.entries(map)) {
+              if (ly && ly.id) {
+                overviewLayoutCache.set(rid, { layout: ly, expiresAt });
+                next[rid] = ly;
+                changed = true;
+              }
             }
-          }
-          return changed ? next : prev;
-        });
+            return changed ? next : prev;
+          });
+          completed = true;
+        }
+      } catch (err: any) {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        // Fallback silently: cards still render summary U-usage without blocking UI.
       }
-      completed = true;
     };
 
     void fetchBatch();
     return () => {
-      cancelled = true;
+      controller.abort();
       if (!completed) {
         for (const id of claimedIds) {
           fetchedIdsRef.current.delete(id);
@@ -1396,6 +1425,6 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = ({
       )}
     </div>
   );
-};
+});
 
 export default RoomRackOverview;

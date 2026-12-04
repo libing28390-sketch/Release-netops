@@ -243,11 +243,4 @@ export const RoomFacilityGlbUnit: React.FC<RoomFacilityGlbUnitProps> = ({
   );
 };
 
-// Preload all unique facility GLB files once
-const preloadedUrls = new Set<string>();
-for (const spec of Object.values(ROOM_FACILITY_GLB_SPECS)) {
-  if (spec.url && !preloadedUrls.has(spec.url)) {
-    preloadedUrls.add(spec.url);
-    useGLTF.preload(spec.url);
-  }
-}
+// Facility GLBs are loaded on-demand via useGLTF(spec.url) only for facilities present in the room.

@@ -93,20 +93,32 @@ export const RackFrame: React.FC<RackFrameProps> = ({
   const rearRightDoorRef = useRef<THREE.Group>(null);
 
   // Smooth spring-damped hinge animation for front & rear split perforated doors
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
+    if (!showDoor) return;
     const dt = Math.min(delta, 0.05);
+    let moving = false;
     if (frontDoorRef.current) {
       const targetAngle = isDoorOpen ? -Math.PI * 0.58 : 0;
-      frontDoorRef.current.rotation.y = THREE.MathUtils.damp(frontDoorRef.current.rotation.y, targetAngle, 7, dt);
+      if (Math.abs(frontDoorRef.current.rotation.y - targetAngle) > 0.002) {
+        frontDoorRef.current.rotation.y = THREE.MathUtils.damp(frontDoorRef.current.rotation.y, targetAngle, 7, dt);
+        moving = true;
+      }
     }
     if (rearLeftDoorRef.current) {
       const targetL = isDoorOpen ? Math.PI * 0.52 : 0;
-      rearLeftDoorRef.current.rotation.y = THREE.MathUtils.damp(rearLeftDoorRef.current.rotation.y, targetL, 7, dt);
+      if (Math.abs(rearLeftDoorRef.current.rotation.y - targetL) > 0.002) {
+        rearLeftDoorRef.current.rotation.y = THREE.MathUtils.damp(rearLeftDoorRef.current.rotation.y, targetL, 7, dt);
+        moving = true;
+      }
     }
     if (rearRightDoorRef.current) {
       const targetR = isDoorOpen ? -Math.PI * 0.52 : 0;
-      rearRightDoorRef.current.rotation.y = THREE.MathUtils.damp(rearRightDoorRef.current.rotation.y, targetR, 7, dt);
+      if (Math.abs(rearRightDoorRef.current.rotation.y - targetR) > 0.002) {
+        rearRightDoorRef.current.rotation.y = THREE.MathUtils.damp(rearRightDoorRef.current.rotation.y, targetR, 7, dt);
+        moving = true;
+      }
     }
+    if (moving) state.invalidate();
   });
   const rackHeight = totalU * U_HEIGHT_3D;
   const rackWidth = (widthMm / 600) * RACK_OUTER_WIDTH_DEFAULT;
@@ -116,9 +128,9 @@ export const RackFrame: React.FC<RackFrameProps> = ({
   const postOffsetW = (rackWidth - postThickness) / 2;
   const postOffsetD = (rackDepth - postThickness) / 2;
 
-  const doorTexture = useMemo(() => getHoneycombDoorTexture(), []);
-  const railTexture = useMemo(() => getRackRailTexture(totalU), [totalU]);
-  const nameplateTexture = useMemo(() => getNameplateTexture(name), [name]);
+  const doorTexture = useMemo(() => (showDoor ? getHoneycombDoorTexture() : null), [showDoor]);
+  const railTexture = useMemo(() => ((renderStructure || showULabels) ? getRackRailTexture(totalU) : null), [renderStructure, showULabels, totalU]);
+  const nameplateTexture = useMemo(() => (renderStructure ? getNameplateTexture(name) : null), [renderStructure, name]);
 
   // 4 Vertical Corner Steel Posts
   const postPositions: [number, number, number][] = useMemo(() => [

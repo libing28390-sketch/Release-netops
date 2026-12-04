@@ -506,27 +506,95 @@ def api_rack_device_index(
     user=require_role("Viewer"),
 ):
     """Lightweight bulk device-to-rack index for multi-rack 3D hall topology cables."""
-    requested = [rid.strip() for rid in rack_ids.split(',') if rid.strip()][:100]
+    requested = sorted({rid.strip() for rid in rack_ids.split(',') if rid.strip()})[:100]
     if not requested:
         return {"success": True, "data": {}, "message": ""}
     conn = get_db_connection()
     try:
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
-        visible_racks = rack_service.list_racks(
-            conn,
-            tenant_id=scope.tenant_id,
-            allowed_site_ids=scope.site_ids,
-        )
-        allowed_id_set = {str(r["id"]) for r in visible_racks}
-        filtered_ids = sorted(rid for rid in set(requested) if rid in allowed_id_set)
-        if not filtered_ids:
-            return {"success": True, "data": {}, "message": ""}
-        cache_key = f"device-index:{scope.cache_key}:{','.join(filtered_ids)}"
+        cache_key = f"device-index:{scope.cache_key}:{','.join(requested)}"
         cache_hit, cached = read_cache.get('rack_page', cache_key)
         if cache_hit:
             return cached
+        placeholders = ','.join('?' for _ in requested)
+        clauses = [f"r.id IN ({placeholders})"]
+        params: list[object] = list(requested)
+        if scope.tenant_id is not None:
+            clauses.append("COALESCE(s.tenant_id, 'tenant-default') = ?")
+            params.append(scope.tenant_id)
+        if scope.site_ids is not None:
+            if not scope.site_ids:
+                return {"success": True, "data": {}, "message": ""}
+            site_ph = ','.join('?' for _ in scope.site_ids)
+            clauses.append(f"r.site_id IN ({site_ph})")
+            params.extend(scope.site_ids)
+        rows = conn.execute(
+            f"""SELECT r.id
+                  FROM racks r
+                  LEFT JOIN sites s ON s.id = r.site_id
+                 WHERE {' AND '.join(clauses)}""",
+            tuple(params),
+        ).fetchall()
+        filtered_ids = sorted(str(row['id'] if hasattr(row, 'keys') else row[0]) for row in rows)
+        if not filtered_ids:
+            return {"success": True, "data": {}, "message": ""}
         index_map = rack_service.list_rack_device_index(conn, filtered_ids)
         response = {"success": True, "data": index_map, "message": ""}
+        read_cache.set('rack_page', cache_key, response, RACK_CACHE_TTL_SECONDS)
+        return response
+    finally:
+        conn.close()
+
+
+class RackBatchLayoutRequest(BaseModel):
+    rack_ids: list[str] = Field(default_factory=list, max_length=100)
+    include_ports: bool = False
+
+
+@router.post("/racks/layouts/batch")
+def api_get_rack_layouts_batch(
+    body: RackBatchLayoutRequest,
+    user=require_role("Viewer"),
+):
+    """Batch-fetch lightweight rack layouts (replaces N+1 /racks/{id}/layout bursts)."""
+    requested = sorted({str(rid or '').strip() for rid in body.rack_ids if str(rid or '').strip()})[:100]
+    if not requested:
+        return {"success": True, "data": {}, "message": ""}
+    conn = get_db_connection()
+    try:
+        scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
+        cache_key = f"layouts-batch:{scope.cache_key}:{1 if body.include_ports else 0}:{','.join(requested)}"
+        cache_hit, cached = read_cache.get('rack_page', cache_key)
+        if cache_hit:
+            return cached
+        placeholders = ','.join('?' for _ in requested)
+        clauses = [f"r.id IN ({placeholders})"]
+        params: list[object] = list(requested)
+        if scope.tenant_id is not None:
+            clauses.append("COALESCE(s.tenant_id, 'tenant-default') = ?")
+            params.append(scope.tenant_id)
+        if scope.site_ids is not None:
+            if not scope.site_ids:
+                return {"success": True, "data": {}, "message": ""}
+            site_ph = ','.join('?' for _ in scope.site_ids)
+            clauses.append(f"r.site_id IN ({site_ph})")
+            params.extend(scope.site_ids)
+        rows = conn.execute(
+            f"""SELECT r.id
+                  FROM racks r
+                  LEFT JOIN sites s ON s.id = r.site_id
+                 WHERE {' AND '.join(clauses)}""",
+            tuple(params),
+        ).fetchall()
+        filtered_ids = sorted(str(row['id'] if hasattr(row, 'keys') else row[0]) for row in rows)
+        if not filtered_ids:
+            return {"success": True, "data": {}, "message": ""}
+        layouts = rack_service.get_rack_layouts_batch(
+            conn,
+            filtered_ids,
+            include_ports=body.include_ports,
+        )
+        response = {"success": True, "data": layouts, "message": ""}
         read_cache.set('rack_page', cache_key, response, RACK_CACHE_TTL_SECONDS)
         return response
     finally:
@@ -771,6 +839,7 @@ def api_resolve_quality_issue(
 def api_get_rack_layout(
     rack_id: str,
     include_ports: bool = Query(True, description="Include CMDB+SNMP physical port profiles"),
+    compact: bool = Query(False, description="Omit duplicate placements alias to reduce payload size"),
     user=require_role("Viewer"),
 ):
     """Full rack layout including devices and occupancy stats."""
@@ -779,7 +848,7 @@ def api_get_rack_layout(
         rack = rack_service.get_rack(conn, rack_id)
         rack_scope_service.enforce_loaded_rack(user, rack, "view")
         revision = int(rack.get('layout_revision') or 0)
-        cache_key = f'layout:{rack_id}:{revision}:{1 if include_ports else 0}'
+        cache_key = f'layout:{rack_id}:{revision}:{1 if include_ports else 0}:{1 if compact else 0}'
         cache_hit, cached = read_cache.get('rack_page', cache_key)
         if cache_hit:
             return cached
@@ -787,6 +856,7 @@ def api_get_rack_layout(
             conn,
             rack_id,
             include_ports=include_ports,
+            include_placements_alias=not compact,
             rack=rack,
         )
         response = {

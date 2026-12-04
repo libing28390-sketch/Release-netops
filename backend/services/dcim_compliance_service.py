@@ -772,10 +772,12 @@ def get_dcim_overview_summary(
     )
     loc_where = f" WHERE {' AND '.join(loc_clauses)}" if loc_clauses else ""
     loc_rows = conn.execute(
-        f"""SELECT DISTINCT l.id, l.site_id, l.location_type
+        f"""SELECT l.site_id, LOWER(COALESCE(l.location_type, '')) AS location_type,
+                   COUNT(DISTINCT l.id) AS loc_count
               FROM locations l
               JOIN sites s ON s.id = l.site_id
-              {loc_where}""",
+              {loc_where}
+             GROUP BY l.site_id, LOWER(COALESCE(l.location_type, ''))""",
         tuple(loc_params),
     ).fetchall()
 
@@ -787,16 +789,17 @@ def get_dcim_overview_summary(
         item = _row_to_dict(raw)
         sid = str(item.get("site_id") or "").strip()
         ltype = str(item.get("location_type") or "").strip().lower()
+        cnt = max(0, int(item.get("loc_count") or 0))
         bucket = site_loc_counts.setdefault(sid, {"buildings": 0, "floors": 0, "rooms": 0})
         if ltype == "building":
-            buildings_count += 1
-            bucket["buildings"] += 1
+            buildings_count += cnt
+            bucket["buildings"] += cnt
         elif ltype == "floor":
-            floors_count += 1
-            bucket["floors"] += 1
+            floors_count += cnt
+            bucket["floors"] += cnt
         elif ltype in _ROOM_LOCATION_TYPES:
-            rooms_count += 1
-            bucket["rooms"] += 1
+            rooms_count += cnt
+            bucket["rooms"] += cnt
 
     # 3. Scoped Racks + Spatial Placement Check + Mounted Devices + U Capacity + Rated Power
     rack_clauses, rack_params, _ = _build_site_scope_clauses(
@@ -998,7 +1001,8 @@ def get_dcim_overview_summary(
                   LEFT JOIN sites s ON s.id = f.site_id
                  WHERE p.frame_id IN ({fph})
                    AND (p.fault_flag = 1 OR LOWER(COALESCE(p.status, '')) = 'fault')
-                 ORDER BY f.name, p.tray_no, p.port_no""",
+                 ORDER BY f.name, p.tray_no, p.port_no
+                 LIMIT 60""",
             tuple(fids),
         ).fetchall()
         seen_fault_ports: set[tuple[str, int, int]] = set()

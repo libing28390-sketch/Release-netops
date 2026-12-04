@@ -77,8 +77,11 @@ const BuildingDigitalTwinView = React.lazy(() =>
 import { DevicePortMatrix } from './components/DevicePortMatrix';
 import { RackReadonlyInspector } from './components/RackReadonlyInspector';
 import RackElevation from './components/RackElevation';
-import { SpatialRoom2DEditor } from './components/SpatialRoom2DEditor';
+const SpatialRoom2DEditor = React.lazy(() =>
+  import('./components/SpatialRoom2DEditor').then(m => ({ default: m.SpatialRoom2DEditor }))
+);
 import { RoomRackOverview } from './components/RoomRackOverview';
+import { QuickRoomCreateModal } from './components/QuickRoomCreateModal';
 import RackImportPreviewDialog, { type RackImportPreviewRow } from './components/RackImportPreviewDialog';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { PlanKind, SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
@@ -259,6 +262,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   const [activeSpatialError, setActiveSpatialError] = useState('');
   const [activeSpatialRetryKey, setActiveSpatialRetryKey] = useState(0);
   const [showRoomModal, setShowRoomModal] = useState(false);
+  const [showQuickRoomModal, setShowQuickRoomModal] = useState(false);
   const [roomForm, setRoomForm] = useState({
     site_id: '',
     parent_id: '',
@@ -767,10 +771,13 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   }, [selectedSiteId, selectedLocationId, unassignedOnlySiteId]);
 
   useEffect(() => {
-    if (!selectedPlanId) {
-      setActiveSpatialLayout(null);
-      setActiveSpatialLoading(false);
-      setActiveSpatialError('');
+    // Only fetch activeSpatialLayout in 3D hall ('overview') mode; 2D editor ('room-layout') manages its own layout fetch.
+    if (viewMode !== 'overview' || !selectedPlanId) {
+      if (!selectedPlanId) {
+        setActiveSpatialLayout(null);
+        setActiveSpatialLoading(false);
+        setActiveSpatialError('');
+      }
       return;
     }
     const targetPlanId = selectedPlanId;
@@ -807,17 +814,17 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [selectedPlanId, activeSpatialRetryKey, zh]);
+  }, [viewMode, selectedPlanId, activeSpatialRetryKey, zh]);
   useEffect(() => {
     if (showDeviceModal && !deviceTypesLoadedRef.current) {
       void loadDeviceTypes();
     }
   }, [showDeviceModal, loadDeviceTypes]);
   useEffect(() => {
-    if ((showRackModal || racks.some(r => Boolean(r.rack_type_id))) && !rackTypesLoadedRef.current) {
+    if (showRackModal && !rackTypesLoadedRef.current) {
       void loadRackTypes().catch(() => {});
     }
-  }, [showRackModal, racks, loadRackTypes]);
+  }, [showRackModal, loadRackTypes]);
   useEffect(() => {
     if (viewMode === 'overview' && rackTotal > 50 && rackPageSize < 500) {
       setRackPageSize(500);
@@ -856,23 +863,33 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     ],
   );
 
+  const lastSyncedSubRouteKeyRef = useRef<string>('');
+  const selectRoomLocationRef = useRef(selectRoomLocation);
+  selectRoomLocationRef.current = selectRoomLocation;
+  const initialSubRouteRef = useRef(initialSubRoute);
+  initialSubRouteRef.current = initialSubRoute;
+
   useEffect(() => {
-    if (!dcimSection && !initialSubRoute) return;
-    const nextViewMode = resolveDcimInitialViewMode(dcimSection, initialSubRoute);
+    if (!dcimSection && !initialSubRouteRef.current) return;
+    // Guard against parent re-renders or spatialPlans refreshes resetting active 2D/3D canvas state.
+    if (lastSyncedSubRouteKeyRef.current === dcimSubRouteKey) return;
+    lastSyncedSubRouteKeyRef.current = dcimSubRouteKey;
+    const subRoute = initialSubRouteRef.current;
+    const nextViewMode = resolveDcimInitialViewMode(dcimSection, subRoute);
     setViewMode(nextViewMode);
-    if (initialSubRoute?.siteId !== undefined) {
-      setSelectedSiteId(initialSubRoute.siteId);
+    if (subRoute?.siteId !== undefined) {
+      setSelectedSiteId(subRoute.siteId);
       setUnassignedOnlySiteId('');
     }
-    if (initialSubRoute?.roomId) {
-      selectRoomLocation(initialSubRoute.roomId);
-    } else if (initialSubRoute?.buildingId) {
-      selectRoomLocation(initialSubRoute.buildingId);
+    if (subRoute?.roomId) {
+      selectRoomLocationRef.current(subRoute.roomId);
+    } else if (subRoute?.buildingId) {
+      selectRoomLocationRef.current(subRoute.buildingId);
     }
-    if (initialSubRoute?.rackId) {
-      setSelectedRackId(initialSubRoute.rackId);
+    if (subRoute?.rackId) {
+      setSelectedRackId(subRoute.rackId);
     }
-  }, [dcimSubRouteKey, dcimSection, initialSubRoute, selectRoomLocation]);
+  }, [dcimSubRouteKey, dcimSection]);
 
   // Ensure spatial plan binds once catalog finishes loading for deep-linked room routes
   useEffect(() => {
@@ -1800,7 +1817,11 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
         setSelectedPlanId(createdLoc.plan.id);
       }
       setShowRoomModal(false);
-      setViewMode('room-layout');
+      // Avoid forcing users onto a blank 2D canvas after creating container nodes (building/floor).
+      if (roomForm.location_type !== 'building' && roomForm.location_type !== 'floor') {
+        setViewMode('room-layout');
+        syncDcimRoomUrl('room-layout', createdLoc.id);
+      }
     } catch (e: any) {
       setRoomFormError(e?.message || String(e));
     } finally {
@@ -3584,16 +3605,26 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                   </div>
                   <button
                     type="button"
+                    onClick={() => setShowQuickRoomModal(true)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                  >
+                    <Plus size={12} />
+                    {zh ? '一键建机房' : 'Quick Room'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openNewRoomModal()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                    style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                    title={zh ? '手动添加楼栋/楼层/自定义空间节点' : 'Add building/floor/custom node'}
                   >
                     <Plus size={12} />
                     {(() => {
                       const selLoc = selectedLocationId ? locationById.get(selectedLocationId) : null;
-                      if (!selLoc) return zh ? '新增楼栋' : 'New Building';
-                      if (selLoc.location_type === 'building') return zh ? '新增楼层' : 'New Floor';
-                      if (selLoc.location_type === 'floor') return zh ? '新增机房' : 'New Room';
-                      return zh ? '新增空间' : 'New Space';
+                      if (!selLoc) return zh ? '楼栋' : 'Building';
+                      if (selLoc.location_type === 'building') return zh ? '楼层' : 'Floor';
+                      if (selLoc.location_type === 'floor') return zh ? '机房' : 'Room';
+                      return zh ? '空间' : 'Space';
                     })()}
                   </button>
                   {(selectedSiteId || selectedLocationId) && (
@@ -3640,7 +3671,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                 setViewMode('2d');
               }}
               onNewRackInLocation={(locId, siteId) => openNewRackFor(locId, siteId)}
-              onNewRoom={openNewRoomModal}
+              onNewRoom={() => setShowQuickRoomModal(true)}
               onOpenFloorplan={(locId) => {
                 if (locId) {
                   const matchedLoc = locationById.get(locId);
@@ -3755,21 +3786,29 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                 </button>
               </div>
               {selectedPlanId ? (
-                <SpatialRoom2DEditor
-                  planId={selectedPlanId}
-                  zh={zh}
-                  availableRacks={racks}
-                  onOpenRack={(rackId) => {
-                    const target = racks.find(r => r.id === rackId);
-                    setSelectedRackId(rackId);
-                    if (target?.site_id) setSelectedSiteId(target.site_id);
-                    setUnassignedOnlySiteId('');
-                    if (target?.location_id) selectRoomLocation(target.location_id);
-                    setViewMode('2d');
-                  }}
-                  onLayoutSaved={(saved) => setActiveSpatialLayout(saved)}
-                  className="flex-1 min-h-0"
-                />
+                <React.Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center py-16 text-xs" style={{ color: 'var(--muted-text)' }}>
+                      {zh ? '正在加载 2D 空间平面编辑器...' : 'Loading 2D Spatial Editor...'}
+                    </div>
+                  }
+                >
+                  <SpatialRoom2DEditor
+                    planId={selectedPlanId}
+                    zh={zh}
+                    availableRacks={racks}
+                    onOpenRack={(rackId) => {
+                      const target = racks.find(r => r.id === rackId);
+                      setSelectedRackId(rackId);
+                      if (target?.site_id) setSelectedSiteId(target.site_id);
+                      setUnassignedOnlySiteId('');
+                      if (target?.location_id) selectRoomLocation(target.location_id);
+                      setViewMode('2d');
+                    }}
+                    onLayoutSaved={(saved) => setActiveSpatialLayout(saved)}
+                    className="flex-1 min-h-0"
+                  />
+                </React.Suspense>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
                   <Building2 size={32} className="text-cyan-500/70" />
@@ -3778,10 +3817,10 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={openNewRoomModal}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                    onClick={() => setShowQuickRoomModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
                   >
-                    <Plus size={14} /> {zh ? '新增机房并进入 2D 布局' : 'Create Room & Open 2D Layout'}
+                    <Plus size={14} /> {zh ? '一键创建机房并进入 2D 布局' : 'Quick Create Room & Open 2D Layout'}
                   </button>
                 </div>
               )}
@@ -6101,6 +6140,23 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+      <QuickRoomCreateModal
+        open={showQuickRoomModal}
+        zh={zh}
+        sites={sites}
+        locations={locations}
+        defaultSiteId={selectedSiteId}
+        onClose={() => setShowQuickRoomModal(false)}
+        onCreated={async (res) => {
+          await Promise.all([loadSites(), loadSpatialCatalog(), reloadSummaries(), loadStats()]);
+          if (res?.site?.id) setSelectedSiteId(res.site.id);
+          setUnassignedOnlySiteId('');
+          if (res?.room?.id) setSelectedLocationId(res.room.id);
+          if (res?.plan?.id) setSelectedPlanId(res.plan.id);
+          setViewMode('room-layout');
+          if (res?.room?.id) syncDcimRoomUrl('room-layout', res.room.id);
+        }}
+      />
       </div>
     </div>
   );

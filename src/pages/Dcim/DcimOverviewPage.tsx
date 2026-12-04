@@ -11,6 +11,7 @@ import {
   Layers,
   Map as MapIcon,
   MapPin,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -34,6 +35,8 @@ import {
   buildDcimRoomsPath,
   type DcimOverviewSubView,
 } from '../../domain/dcimRoutes';
+
+import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
 
 // Lazy-loaded 2D SVG map (zero WebGL)
 const SiteWorldMapView = React.lazy(() =>
@@ -191,6 +194,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({
   const [selectedSiteId, setSelectedSiteId] = useState(initialSiteId);
   const [sitePickerOpen, setSitePickerOpen] = useState(false);
   const [sitePickerQuery, setSitePickerQuery] = useState('');
+  const [showQuickRoomModal, setShowQuickRoomModal] = useState(false);
   const sitePickerRef = useRef<HTMLDivElement | null>(null);
   const [requestedSubView, setRequestedSubView] = useState<DcimOverviewSubView>(initialSubView);
 
@@ -288,29 +292,45 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({
     return () => controller.abort();
   }, [refreshNonce]);
 
-  // Fetch sites + rack summaries for the 2D map & fallback metrics
+  // Preload 2D map chunk in parallel with initial API requests to eliminate waterfall.
   useEffect(() => {
-    let active = true;
+    void import('../RackManagement/components/SiteWorldMapView').catch(() => {});
+  }, []);
+
+  // Fetch sites once (or on manual refresh) without re-fetching on every site filter change.
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchJson<SiteGeoInput[]>(`${API}/cmdb/sites`, controller.signal)
+      .then((siteRows) => {
+        if (!controller.signal.aborted) {
+          setSites(Array.isArray(siteRows) ? siteRows : []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSites([]);
+      });
+    return () => controller.abort();
+  }, [refreshNonce]);
+
+  // Fetch rack summaries for the 2D map & fallback metrics (abortable on filter change).
+  useEffect(() => {
+    const controller = new AbortController();
     setMapLoading(true);
-    const params = new URLSearchParams({ page: '1', page_size: '500' });
+    const params = new URLSearchParams({ page: '1', page_size: '200' });
     if (selectedSiteId) params.set('site_id', selectedSiteId);
-    Promise.all([
-      fetchJson<SiteGeoInput[]>(`${API}/cmdb/sites`).catch(() => [] as SiteGeoInput[]),
-      fetchApiUnwrapped<RackSummaryPage>(`${API}/racks/summary?${params.toString()}`)
-        .then((page) => page.items || [])
-        .catch(() => [] as RackSummary[]),
-    ])
-      .then(([siteRows, rackRows]) => {
-        if (!active) return;
-        setSites(Array.isArray(siteRows) ? siteRows : []);
-        setRacks(Array.isArray(rackRows) ? rackRows : []);
+    fetchApiUnwrapped<RackSummaryPage>(`${API}/racks/summary?${params.toString()}`, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted) {
+          setRacks(Array.isArray(page.items) ? page.items : []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRacks([]);
       })
       .finally(() => {
-        if (active) setMapLoading(false);
+        if (!controller.signal.aborted) setMapLoading(false);
       });
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [selectedSiteId, refreshNonce]);
 
   // Compute graceful fallback KPIs from existing racks/sites if summary API is unavailable
@@ -581,6 +601,14 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({
               )}
             </div>
             <ActionButton
+              variant="primary"
+              size="sm"
+              onClick={() => setShowQuickRoomModal(true)}
+            >
+              <Plus size={13} />
+              {zh ? '一键建机房' : 'New Room'}
+            </ActionButton>
+            <ActionButton
               variant="default"
               size="sm"
               onClick={() => setRefreshNonce((n) => n + 1)}
@@ -815,7 +843,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({
                 selectedSiteId={selectedSiteId}
                 complianceStatus={globeStatus}
                 zh={zh}
-                onSelectSite={(siteId) => handleSiteFilterChange(siteId)}
+                onSelectSite={handleSiteFilterChange}
                 onDrillToRooms={handleDrillToRooms}
                 onFallbackTo2D={handleFallbackTo2D}
               />
@@ -839,7 +867,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({
                   selectedSiteId={selectedSiteId}
                   zh={zh}
                   hideSiteSearch
-                  onSelectSite={(siteId) => handleSiteFilterChange(siteId)}
+                  onSelectSite={handleSiteFilterChange}
                   onEnterSiteBuilding={handleDrillToBuildings}
                   onEnterSiteOverview={handleDrillToRooms}
                 />
@@ -1026,6 +1054,22 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({
           </div>
         </div>
       </div>
+      <QuickRoomCreateModal
+        open={showQuickRoomModal}
+        zh={zh}
+        sites={sites}
+        defaultSiteId={selectedSiteId}
+        onClose={() => setShowQuickRoomModal(false)}
+        onCreated={(res) => {
+          setRefreshNonce((n) => n + 1);
+          if (res?.room?.id) {
+            navigatePath(
+              buildDcimRoomDetailPath(res.room.id, 'layout', res.site?.id ? { siteId: res.site.id } : undefined),
+              onNavigateDcim,
+            );
+          }
+        }}
+      />
     </div>
   );
 };

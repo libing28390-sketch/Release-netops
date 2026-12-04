@@ -710,54 +710,57 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
       return;
     }
     const ids = populatedRealRackIdsKey.split(',').filter(Boolean);
-    let cancelled = false;
+    const controller = new AbortController();
     async function loadSyncedDevices() {
       const nextSlots: Record<string, RackSyncedDeviceSlot[]> = {};
       const nextLayouts: Record<string, RackLayout> = {};
-      await Promise.all(
-        ids.map(async rackId => {
-          try {
-            const res = await fetch(`${API}/racks/${encodeURIComponent(rackId)}/layout`, {
-              headers: authHeaders(),
-            });
-            if (!res.ok || cancelled) return;
-            const json = await res.json();
-            const layoutObj = json?.data?.devices ? json.data : json;
-            if (layoutObj && Array.isArray(layoutObj.devices)) {
-              nextLayouts[rackId] = layoutObj as RackLayout;
-            }
-            const rawDevices = Array.isArray(layoutObj?.devices) ? layoutObj.devices : [];
-            const mapped: RackSyncedDeviceSlot[] = [];
-            for (const d of rawDevices) {
-              const uPos = Number(d?.u_position ?? d?.start_u ?? 0);
-              const uH = Number(d?.u_height ?? d?.height_u ?? 1);
-              if (uPos > 0) {
-                mapped.push({
-                  id: String(d.id || `${rackId}-${uPos}`),
-                  name: String(d.hostname || d.name || d.asset_name || 'Device'),
-                  u_position: uPos,
-                  u_height: Math.max(1, uH),
-                  role: String(d.device_role || d.role || d.device_type || ''),
-                  status: String(d.monitoring_status || d.status || ''),
-                });
-              }
-            }
-            if (mapped.length > 0) {
-              nextSlots[rackId] = mapped;
-            }
-          } catch {
-            // Keep rack clean if layout fetch fails
+      try {
+        const res = await fetch(`${API}/racks/layouts/batch`, {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rack_ids: ids, include_ports: false }),
+          signal: controller.signal,
+        });
+        if (!res.ok || controller.signal.aborted) return;
+        const json = await res.json();
+        const batchMap: Record<string, any> = json?.data && typeof json.data === 'object' ? json.data : {};
+        for (const rackId of ids) {
+          const layoutObj = batchMap[rackId];
+          if (!layoutObj) continue;
+          if (Array.isArray(layoutObj.devices)) {
+            nextLayouts[rackId] = layoutObj as RackLayout;
           }
-        }),
-      );
-      if (!cancelled) {
+          const rawDevices = Array.isArray(layoutObj.devices) ? layoutObj.devices : [];
+          const mapped: RackSyncedDeviceSlot[] = [];
+          for (const d of rawDevices) {
+            const uPos = Number(d?.u_position ?? d?.start_u ?? 0);
+            const uH = Number(d?.u_height ?? d?.height_u ?? 1);
+            if (uPos > 0) {
+              mapped.push({
+                id: String(d.id || `${rackId}-${uPos}`),
+                name: String(d.hostname || d.name || d.asset_name || 'Device'),
+                u_position: uPos,
+                u_height: Math.max(1, uH),
+                role: String(d.device_role || d.role || d.device_type || ''),
+                status: String(d.monitoring_status || d.status || ''),
+              });
+            }
+          }
+          if (mapped.length > 0) {
+            nextSlots[rackId] = mapped;
+          }
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      if (!controller.signal.aborted) {
         setRackDeviceSlots(nextSlots);
         setRackLayoutsById(nextLayouts);
       }
     }
     void loadSyncedDevices();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [populatedRealRackIdsKey]);
 
@@ -1948,6 +1951,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
         >
           {webglSupported ? (
             <Canvas
+              frameloop={layers.airflow ? 'always' : 'demand'}
               shadows={renderBudget.shadows}
               camera={{
                 position: [
@@ -1967,6 +1971,11 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
                 toneMapping: THREE.ACESFilmicToneMapping,
                 toneMappingExposure: isDark ? 1.06 : 1.02,
                 preserveDrawingBuffer: false,
+              }}
+              onCreated={({ gl }) => {
+                gl.domElement.addEventListener('webglcontextlost', (e) => {
+                  e.preventDefault();
+                });
               }}
             >
               <RoomLightingRig

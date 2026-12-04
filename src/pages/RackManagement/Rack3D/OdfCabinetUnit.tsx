@@ -279,12 +279,18 @@ export const OdfCabinetUnit: React.FC<{
 
   // Smoothly animate the smoked tempered-glass front door hinge
   const doorPivotRef = useRef<THREE.Group>(null);
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const pivot = doorPivotRef.current;
     if (!pivot) return;
     const targetRot = isDoorOpen ? -1.92 : 0; // Swings open 110° left when inspecting ODF interior
+    const diff = Math.abs(pivot.rotation.y - targetRot);
+    if (diff < 0.002) {
+      if (diff !== 0) pivot.rotation.y = targetRot;
+      return;
+    }
     const step = 1 - Math.exp(-7.5 * Math.min(delta, 0.05));
     pivot.rotation.y = THREE.MathUtils.lerp(pivot.rotation.y, targetRot, step);
+    state.invalidate();
   });
 
   const totalCores = frame?.total_cores ?? item.fiberCores ?? trayCount * 48;

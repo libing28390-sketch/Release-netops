@@ -1319,9 +1319,9 @@ class SiteCreate(BaseModel):
     state_province: str = ''
     city: str = ''
     district: str = ''
-    contact_name: str
-    contact_phone: str
-    contact_email: str
+    contact_name: str = ''
+    contact_phone: str = ''
+    contact_email: str = ''
     timezone: str = 'Asia/Shanghai'
     address: str = ''
     status: str = 'active'
@@ -1350,25 +1350,23 @@ class SiteCreate(BaseModel):
     @field_validator('contact_name')
     @classmethod
     def validate_contact_name(cls, v: str) -> str:
-        return _contact_name(v, required=True) or ''
+        return _contact_name(v, required=False) or ''
 
     @field_validator('contact_phone')
     @classmethod
     def validate_contact_phone(cls, v: str) -> str:
-        return _contact_phone(v, required=True) or ''
+        return _contact_phone(v, required=False) or ''
 
     @field_validator('contact_email')
     @classmethod
     def validate_contact_email(cls, v: str) -> str:
-        return _contact_email(v, required=True) or ''
+        return _contact_email(v, required=False) or ''
 
     @model_validator(mode='after')
     def validate_phone_for_country(self):
-        # When the site country is China, an international value must contain
-        # the complete +86 prefix plus an 11-digit mobile number.  The
-        # generic E.164 validator intentionally remains broader for other
-        # countries, but must not admit a truncated +86 number here.
-        if self.country in _CHINA_COUNTRY_VALUES and not _re.fullmatch(r'^(?:1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|\+861[3-9]\d{9})$', self.contact_phone):
+        # When the site country is China and a phone number is provided, validate
+        # it as a Chinese mobile, landline, or +86 international number.
+        if self.contact_phone and self.country in _CHINA_COUNTRY_VALUES and not _re.fullmatch(r'^(?:1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|\+861[3-9]\d{9})$', self.contact_phone):
             raise ValueError('contact_phone must be a valid +86 Chinese mobile, landline, or international number')
         return self
 

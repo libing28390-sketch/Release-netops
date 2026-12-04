@@ -637,10 +637,16 @@ const ArchitecturalFloorSlab: React.FC<{
   const targetY = floor.levelIndex * floorPitch;
   const dimmed = anyFloorSelected && !isActiveFloor;
 
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     if (!groupRef.current) return;
+    const diff = Math.abs(groupRef.current.position.y - targetY);
+    if (diff < 0.002) {
+      if (diff !== 0) groupRef.current.position.y = targetY;
+      return;
+    }
     const k = Math.min(1, delta * 7.2);
     groupRef.current.position.y = THREE.MathUtils.lerp(groupRef.current.position.y, targetY, k);
+    state.invalidate();
   });
 
   const slabOpacity = dimmed ? 0.34 : 1;
@@ -1868,6 +1874,7 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
           className="relative flex-1 min-h-[460px] bg-gradient-to-b from-[#f4f7fb] to-[#e7edf4]"
         >
           <Canvas
+            frameloop="demand"
             shadows
             dpr={[1, 2]}
             camera={{ position: [14, 13, 14], fov: 38, near: 0.2, far: 260 }}

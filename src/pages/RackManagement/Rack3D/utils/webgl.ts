@@ -1,7 +1,12 @@
+let cachedWebGLAvailable: boolean | null = null;
+
 /**
  * Detect WebGL support in current browser context without leaking contexts.
  */
 export function isWebGLAvailable(): boolean {
+  if (cachedWebGLAvailable !== null) {
+    return cachedWebGLAvailable;
+  }
   try {
     const canvas = document.createElement('canvas');
     const gl =
@@ -14,8 +19,10 @@ export function isWebGLAvailable(): boolean {
       const ext = gl.getExtension('WEBGL_lose_context');
       if (ext) ext.loseContext();
     }
+    cachedWebGLAvailable = available;
     return available;
   } catch {
+    cachedWebGLAvailable = false;
     return false;
   }
 }

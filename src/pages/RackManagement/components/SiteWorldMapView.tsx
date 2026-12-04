@@ -310,7 +310,10 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   const [siteSearchQuery, setSiteSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [onlyAlerting, setOnlyAlerting] = useState(false);
-  const [cursorCoords, setCursorCoords] = useState<{ lon: number; lat: number } | null>(null);
+  // Use a direct DOM ref for cursor lon/lat readout to avoid re-rendering 25k-vertex SVG on every mousemove.
+  const cursorCoordsElRef = useRef<HTMLDivElement | null>(null);
+  const panRafRef = useRef<number | null>(null);
+  const pendingPanRef = useRef<{ x: number; y: number } | null>(null);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
@@ -386,16 +389,25 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
       updateSize(rect.width, rect.height);
     }
 
+    let resizeRafId: number | null = null;
     const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = window.requestAnimationFrame(() => {
+          resizeRafId = null;
           updateSize(width, height);
-        }
+        });
       }
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+      if (panRafRef.current !== null) window.cancelAnimationFrame(panRafRef.current);
+      observer.disconnect();
+    };
   }, [hasSites]);
 
   useEffect(() => {
@@ -487,7 +499,6 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
     projection,
     spherePath,
     worldNonChinaPath,
-    chinaProvincesPath,
     chinaProvinceItems,
     chinaNineDashPath,
     bordersPath,
@@ -539,19 +550,19 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
       });
     }
 
+    const isWorld = mapScope === 'world';
     return {
       projection: proj,
-      spherePath: mapScope === 'world' ? pathGen({ type: 'Sphere' } as any) || '' : '',
-      worldNonChinaPath: pathGen(WORLD_NON_CHINA_GEO as any) || '',
-      chinaProvincesPath: pathGen(CHINA_PROVINCES_GEO as any) || '',
+      spherePath: isWorld ? pathGen({ type: 'Sphere' } as any) || '' : '',
+      worldNonChinaPath: isWorld ? pathGen(WORLD_NON_CHINA_GEO as any) || '' : '',
       chinaProvinceItems: provinceItems,
       chinaNineDashPath: pathGen(CHINA_NINE_DASH_GEO as any) || '',
-      bordersPath: pathGen(WORLD_NON_CHINA_BORDERS as any) || '',
-      graticulePath: pathGen(d3.geoGraticule10()) || '',
+      bordersPath: isWorld ? pathGen(WORLD_NON_CHINA_BORDERS as any) || '' : '',
+      graticulePath: isWorld ? pathGen(d3.geoGraticule10()) || '' : '',
     };
   }, [mapScope, viewW, viewH]);
 
-  // Dedicated South China Sea Islands Inset (南海诸岛附图 — 105°E..122°E, 3°N..24°N)
+  // Dedicated South China Sea Islands Inset (南海诸岛附图 — only project southern coastal features)
   const southSeaInset = useMemo(() => {
     const insetW = 104;
     const insetH = 136;
@@ -561,10 +572,18 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
       .scale(310)
       .translate([insetW / 2, insetH / 2]);
     const pathGen = d3.geoPath(proj);
+    const southAdcodes = new Set(['440000', '450000', '460000', '710000', '810000', '820000', '350000']);
+    const southFeatures = ((CHINA_PROVINCES_GEO.features || []) as any[]).filter((f) => {
+      const code = String(f?.properties?.adcode || '');
+      return southAdcodes.has(code);
+    });
+    const southGeo = southFeatures.length > 0
+      ? { type: 'FeatureCollection', features: southFeatures }
+      : CHINA_PROVINCES_GEO;
     return {
       w: insetW,
       h: insetH,
-      provincesPath: pathGen(CHINA_PROVINCES_GEO as any) || '',
+      provincesPath: pathGen(southGeo as any) || '',
       nineDashPath: pathGen(CHINA_NINE_DASH_GEO as any) || '',
     };
   }, []);
@@ -1447,15 +1466,19 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             };
           }}
           onMouseMove={(e) => {
-            const rect = svgRef.current?.getBoundingClientRect();
-            if (rect && rect.width > 0 && rect.height > 0 && typeof projection.invert === 'function') {
-              const mx = ((e.clientX - rect.left) / rect.width) * viewW;
-              const my = ((e.clientY - rect.top) / rect.height) * viewH;
-              const baseX = (mx - pan2D.x) / zoom2D;
-              const baseY = (my - pan2D.y) / zoom2D;
-              const inv = projection.invert([baseX, baseY]);
-              if (inv && Number.isFinite(inv[0]) && Number.isFinite(inv[1]) && Math.abs(inv[0]) <= 180 && Math.abs(inv[1]) <= 90) {
-                setCursorCoords({ lon: inv[0], lat: inv[1] });
+            if (cursorCoordsElRef.current && typeof projection.invert === 'function') {
+              const rect = svgRef.current?.getBoundingClientRect();
+              if (rect && rect.width > 0 && rect.height > 0) {
+                const mx = ((e.clientX - rect.left) / rect.width) * viewW;
+                const my = ((e.clientY - rect.top) / rect.height) * viewH;
+                const baseX = (mx - panRef.current.x) / zoomRef.current;
+                const baseY = (my - panRef.current.y) / zoomRef.current;
+                const inv = projection.invert([baseX, baseY]);
+                if (inv && Number.isFinite(inv[0]) && Number.isFinite(inv[1]) && Math.abs(inv[0]) <= 180 && Math.abs(inv[1]) <= 90) {
+                  cursorCoordsElRef.current.textContent =
+                    `${Math.abs(inv[0]).toFixed(2)}°${inv[0] >= 0 ? 'E' : 'W'}, ${Math.abs(inv[1]).toFixed(2)}°${inv[1] >= 0 ? 'N' : 'S'}`;
+                  cursorCoordsElRef.current.style.opacity = '1';
+                }
               }
             }
             if (!dragRef.current) return;
@@ -1468,11 +1491,20 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             const clamped = clampViewportPan(
               dragRef.current.origX + dxRaw * dragRef.current.scaleX,
               dragRef.current.origY + dyRaw * dragRef.current.scaleY,
-              zoom2D,
+              zoomRef.current,
               viewW,
               viewH,
             );
-            setPan2D({ x: clamped.panX, y: clamped.panY });
+            pendingPanRef.current = { x: clamped.panX, y: clamped.panY };
+            if (panRafRef.current === null) {
+              panRafRef.current = window.requestAnimationFrame(() => {
+                panRafRef.current = null;
+                if (pendingPanRef.current) {
+                  setPan2D(pendingPanRef.current);
+                  pendingPanRef.current = null;
+                }
+              });
+            }
           }}
           onMouseUp={() => {
             dragRef.current = null;
@@ -1480,7 +1512,9 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
           onMouseLeave={() => {
             dragRef.current = null;
             setHoveredProvinceName(null);
-            setCursorCoords(null);
+            if (cursorCoordsElRef.current) {
+              cursorCoordsElRef.current.style.opacity = '0';
+            }
           }}
           onDoubleClick={(e) => {
             const rect = svgRef.current?.getBoundingClientRect();
@@ -1569,51 +1603,40 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
               </>
             )}
 
-            {/* Standard China 34 Provinces (individually interactive: hover highlight + click to zoom province) */}
-            <g filter="url(#nexoraChinaEdgeGlow)">
-              {chinaProvinceItems.length > 0 ? (
-                chinaProvinceItems.map((prov) => {
-                  const isProvHover = hoveredProvinceName === prov.name;
-                  const provStats = provinceSiteStats.get(prov.name);
-                  const hasSites = Boolean(provStats && provStats.siteCount > 0);
-                  const hoverFill =
-                    mapTheme === 'dark'
-                      ? hasSites
-                        ? '#24527A'
-                        : '#1E4160'
-                      : hasSites
-                        ? '#93C5FD'
-                        : '#BFDBFE';
-                  return (
-                    <path
-                      key={prov.id}
-                      d={prov.d}
-                      fill={isProvHover ? hoverFill : 'url(#nexoraChinaTerrGrad)'}
-                      stroke={isProvHover ? theme.selectedRing : theme.provinceBorder}
-                      strokeOpacity={isProvHover ? 0.95 : mapTheme === 'dark' ? 0.85 : 0.55}
-                      strokeWidth={(isProvHover ? 1.25 : 0.7) / zoom2D}
-                      strokeLinejoin="round"
-                      className="cursor-pointer transition-colors duration-150"
-                      onMouseEnter={() => setHoveredProvinceName(prov.name)}
-                      onMouseLeave={() => setHoveredProvinceName((prev) => (prev === prov.name ? null : prev))}
-                      onClick={(e) => {
-                        if (justDraggedRef.current) return;
-                        e.stopPropagation();
-                        flyToProvince(prov);
-                      }}
-                    />
-                  );
-                })
-              ) : (
-                <path
-                  d={chinaProvincesPath}
-                  fill="url(#nexoraChinaTerrGrad)"
-                  stroke={theme.provinceBorder}
-                  strokeOpacity={mapTheme === 'dark' ? 0.85 : 0.55}
-                  strokeWidth={0.7 / zoom2D}
-                  strokeLinejoin="round"
-                />
-              )}
+            {/* Standard China 34 Provinces (no SVG Gaussian blur filter to keep 60fps interaction) */}
+            <g>
+              {chinaProvinceItems.map((prov) => {
+                const isProvHover = hoveredProvinceName === prov.name;
+                const provStats = provinceSiteStats.get(prov.name);
+                const hasSites = Boolean(provStats && provStats.siteCount > 0);
+                const hoverFill =
+                  mapTheme === 'dark'
+                    ? hasSites
+                      ? '#24527A'
+                      : '#1E4160'
+                    : hasSites
+                      ? '#93C5FD'
+                      : '#BFDBFE';
+                return (
+                  <path
+                    key={prov.id}
+                    d={prov.d}
+                    fill={isProvHover ? hoverFill : 'url(#nexoraChinaTerrGrad)'}
+                    stroke={isProvHover ? theme.selectedRing : theme.provinceBorder}
+                    strokeOpacity={isProvHover ? 0.95 : mapTheme === 'dark' ? 0.85 : 0.55}
+                    strokeWidth={(isProvHover ? 1.25 : 0.7) / zoom2D}
+                    strokeLinejoin="round"
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredProvinceName(prov.name)}
+                    onMouseLeave={() => setHoveredProvinceName((prev) => (prev === prov.name ? null : prev))}
+                    onClick={(e) => {
+                      if (justDraggedRef.current) return;
+                      e.stopPropagation();
+                      flyToProvince(prov);
+                    }}
+                  />
+                );
+              })}
             </g>
 
             {/* Official South China Sea Nine/Ten-Dash Line */}
@@ -2025,19 +2048,16 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
               })()}
             </div>
           )}
-          {cursorCoords && (
-            <div
-              className="hidden sm:block rounded-md border px-2 py-1 font-mono text-[10px] tabular-nums shadow-sm backdrop-blur-sm"
-              style={{
-                background: theme.footerBg,
-                borderColor: theme.footerBorder,
-                color: theme.footerText,
-              }}
-            >
-              {Math.abs(cursorCoords.lon).toFixed(2)}°{cursorCoords.lon >= 0 ? 'E' : 'W'},{' '}
-              {Math.abs(cursorCoords.lat).toFixed(2)}°{cursorCoords.lat >= 0 ? 'N' : 'S'}
-            </div>
-          )}
+          <div
+            ref={cursorCoordsElRef}
+            className="hidden sm:block rounded-md border px-2 py-1 font-mono text-[10px] tabular-nums shadow-sm backdrop-blur-sm transition-opacity duration-150"
+            style={{
+              opacity: 0,
+              background: theme.footerBg,
+              borderColor: theme.footerBorder,
+              color: theme.footerText,
+            }}
+          />
         </div>
 
         {/* Smooth Transition HUD when explicitly clicking "进入楼栋" */}

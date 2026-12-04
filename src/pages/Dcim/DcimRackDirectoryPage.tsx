@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   List,
   MapPin,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -27,6 +28,8 @@ import {
   buildDcimRoomsPath,
   type DcimParsedSubView,
 } from '../../domain/dcimRoutes';
+
+import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
 
 // Lazy-loaded ONLY when drilling into a specific rack (/dcim/racks/:rackId/*) so directory view
 // never eagerly loads WebGL / Three.js / single-rack 3D models (T34).
@@ -101,6 +104,7 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
 
   const [sites, setSites] = useState<SiteOption[]>([]);
   const [locations, setLocations] = useState<SpatialLocationOption[]>([]);
+  const [showQuickRoomModal, setShowQuickRoomModal] = useState(false);
 
   const [siteFilter, setSiteFilter] = useState(initialSiteId);
   const [roomFilter, setRoomFilter] = useState(initialRoomId);
@@ -287,6 +291,14 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <ActionButton
+              variant="primary"
+              size="sm"
+              onClick={() => setShowQuickRoomModal(true)}
+            >
+              <Plus size={13} />
+              {zh ? '一键建机房' : 'New Room'}
+            </ActionButton>
             <ActionButton
               variant="default"
               size="sm"
@@ -670,6 +682,23 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
           pageUnitLabel={zh ? '台/页' : 'per page'}
         />
       </div>
+      <QuickRoomCreateModal
+        open={showQuickRoomModal}
+        zh={zh}
+        sites={sites}
+        locations={locations}
+        defaultSiteId={siteFilter}
+        onClose={() => setShowQuickRoomModal(false)}
+        onCreated={(res) => {
+          reloadSummaries();
+          if (res?.room?.id) {
+            navigatePath(
+              buildDcimRoomDetailPath(res.room.id, 'layout', res.site?.id ? { siteId: res.site.id } : undefined),
+              onNavigateDcim,
+            );
+          }
+        }}
+      />
     </div>
   );
 };

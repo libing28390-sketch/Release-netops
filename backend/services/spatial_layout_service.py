@@ -508,8 +508,51 @@ def create_plan(
     return created
 
 
-def get_plan_layout(conn, plan_id: str) -> dict[str, Any]:
+def update_plan(
+    conn,
+    plan_id: str,
+    *,
+    name: str | None = None,
+    width_m: float | None = None,
+    depth_m: float | None = None,
+    actor_id: str = "",
+    commit: bool = True,
+) -> dict[str, Any]:
     plan = get_plan(conn, plan_id)
+    next_name = str(name).strip() if name is not None else str(plan.get("name") or "")
+    if not next_name or len(next_name) > 128:
+        raise SpatialLayoutError(
+            "INVALID_PLAN_NAME",
+            "Plan name must be between 1 and 128 characters",
+            status_code=422,
+        )
+    next_width = float(width_m) if width_m is not None else float(plan.get("width_m") or 16.0)
+    next_depth = float(depth_m) if depth_m is not None else float(plan.get("depth_m") or 12.0)
+    if next_width <= 0 or next_width > 5000 or next_depth <= 0 or next_depth > 5000:
+        raise SpatialLayoutError(
+            "INVALID_PLAN_DIMENSIONS",
+            "Plan width_m and depth_m must be between 0 and 5000 meters",
+            status_code=422,
+            details={"width_m": next_width, "depth_m": next_depth},
+        )
+    now = _utc_now()
+    conn.execute(
+        """UPDATE spatial_plans
+              SET name = ?,
+                  width_m = ?,
+                  depth_m = ?,
+                  revision = COALESCE(revision, 1) + 1,
+                  updated_at = ?
+            WHERE id = ?""",
+        (next_name, next_width, next_depth, now, plan["id"]),
+    )
+    if commit:
+        conn.commit()
+    return get_plan(conn, plan["id"])
+
+
+def get_plan_layout(conn, plan_id: str, *, plan: dict[str, Any] | None = None) -> dict[str, Any]:
+    plan = plan if plan is not None else get_plan(conn, plan_id)
     rows = conn.execute(
         "SELECT * FROM spatial_layout_items WHERE plan_id = ? ORDER BY created_at, id",
         (plan["id"],),

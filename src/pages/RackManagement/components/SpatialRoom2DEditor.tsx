@@ -607,6 +607,48 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
     [commitHistory],
   );
 
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragDeltaRef = useRef<{ dx: number; dy: number } | null>(null);
+  const [resizeOpen, setResizeOpen] = useState(false);
+  const [resizeWidthInput, setResizeWidthInput] = useState('');
+  const [resizeDepthInput, setResizeDepthInput] = useState('');
+  const [resizeSaving, setResizeSaving] = useState(false);
+
+  const handleSavePlanDimensions = useCallback(async () => {
+    if (!plan || !plan.id) return;
+    const nextW = Number(resizeWidthInput);
+    const nextD = Number(resizeDepthInput);
+    if (!Number.isFinite(nextW) || nextW <= 0 || !Number.isFinite(nextD) || nextD <= 0) {
+      setError(zh ? '请输入有效的机房宽度与纵深（大于 0 米）' : 'Enter valid positive width and depth (m)');
+      return;
+    }
+    setResizeSaving(true);
+    setError(null);
+    try {
+      const resp = await apiRequest<{ data?: SpatialPlan } | SpatialPlan>(
+        `/api/spatial/plans/${encodeURIComponent(plan.id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ width_m: nextW, depth_m: nextD }),
+        },
+      );
+      const updatedPlan =
+        resp && typeof resp === 'object' && 'data' in resp && resp.data
+          ? (resp.data as SpatialPlan)
+          : (resp as SpatialPlan);
+      if (updatedPlan && updatedPlan.id === plan.id) {
+        setLayout((prev) => (prev ? { ...prev, plan: updatedPlan, revision: updatedPlan.revision } : prev));
+        setResizeOpen(false);
+        setStatusNotice(zh ? `已更新机房尺寸为 ${updatedPlan.width_m}×${updatedPlan.depth_m} 米` : `Updated room size to ${updatedPlan.width_m}×${updatedPlan.depth_m}m`);
+      }
+    } catch (err: any) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResizeSaving(false);
+    }
+  }, [plan, resizeDepthInput, resizeWidthInput, zh]);
+
   const handleCanvasPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const drag = dragStateRef.current;
@@ -624,17 +666,26 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
         if (Math.abs(appliedDx) > 1e-6 || Math.abs(appliedDy) > 1e-6) {
           drag.moved = true;
         }
-        setItems((prev) =>
-          prev.map((item) => {
-            const orig = drag.startPositions[item.id];
-            if (!orig) return item;
-            return {
-              ...item,
-              x_m: Number((orig.x_m + appliedDx).toFixed(3)),
-              y_m: Number((orig.y_m + appliedDy).toFixed(3)),
-            };
-          }),
-        );
+        pendingDragDeltaRef.current = { dx: appliedDx, dy: appliedDy };
+        if (dragRafRef.current === null) {
+          dragRafRef.current = window.requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            const activeDrag = dragStateRef.current;
+            const delta = pendingDragDeltaRef.current;
+            if (!activeDrag || !delta) return;
+            setItems((prev) =>
+              prev.map((item) => {
+                const orig = activeDrag.startPositions[item.id];
+                if (!orig) return item;
+                return {
+                  ...item,
+                  x_m: Number((orig.x_m + delta.dx).toFixed(3)),
+                  y_m: Number((orig.y_m + delta.dy).toFixed(3)),
+                };
+              }),
+            );
+          });
+        }
         return;
       }
 
@@ -655,8 +706,27 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
   );
 
   const handleCanvasPointerUp = useCallback(() => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
     const drag = dragStateRef.current;
     if (drag) {
+      const delta = pendingDragDeltaRef.current;
+      pendingDragDeltaRef.current = null;
+      if (delta) {
+        setItems((prev) =>
+          prev.map((item) => {
+            const orig = drag.startPositions[item.id];
+            if (!orig) return item;
+            return {
+              ...item,
+              x_m: Number((orig.x_m + delta.dx).toFixed(3)),
+              y_m: Number((orig.y_m + delta.dy).toFixed(3)),
+            };
+          }),
+        );
+      }
       dragStateRef.current = null;
       if (drag.moved) {
         setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), drag.snapshot]);
@@ -1344,6 +1414,73 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({
               <Eraser className="h-3.5 w-3.5" />
               <span>{zh ? '清空' : 'Clear'}</span>
             </button>
+
+            {/* Room Dimensions Editor */}
+            {plan && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={!isPlanReady}
+                  onClick={() => {
+                    setResizeWidthInput(String(plan.width_m));
+                    setResizeDepthInput(String(plan.depth_m));
+                    setResizeOpen((v) => !v);
+                  }}
+                  title={zh ? '修改机房平面宽×深尺寸' : 'Resize room plan dimensions'}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <span>{plan.width_m}×{plan.depth_m}m</span>
+                </button>
+                {resizeOpen && (
+                  <div className="absolute right-0 top-full z-40 mt-1 w-60 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 shadow-xl">
+                    <div className="mb-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      {zh ? '调整机房平面尺寸 (米)' : 'Resize Plan (m)'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-[11px] text-slate-500">
+                        {zh ? '宽 (m)' : 'Width (m)'}
+                        <input
+                          type="number"
+                          min={1}
+                          step="0.5"
+                          value={resizeWidthInput}
+                          onChange={(e) => setResizeWidthInput(e.target.value)}
+                          className="mt-0.5 w-full rounded border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1 text-xs text-slate-900 dark:text-white"
+                        />
+                      </label>
+                      <label className="text-[11px] text-slate-500">
+                        {zh ? '深 (m)' : 'Depth (m)'}
+                        <input
+                          type="number"
+                          min={1}
+                          step="0.5"
+                          value={resizeDepthInput}
+                          onChange={(e) => setResizeDepthInput(e.target.value)}
+                          className="mt-0.5 w-full rounded border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1 text-xs text-slate-900 dark:text-white"
+                        />
+                      </label>
+                    </div>
+                    <div className="mt-2.5 flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setResizeOpen(false)}
+                        className="rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300"
+                      >
+                        {zh ? '取消' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resizeSaving}
+                        onClick={() => void handleSavePlanDimensions()}
+                        className="rounded bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                      >
+                        {resizeSaving ? (zh ? '保存中…' : 'Saving…') : (zh ? '应用尺寸' : 'Apply')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Local Draft Stage, Reload, Save */}
             <button

@@ -684,12 +684,15 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
       state.visibleFlags = new Uint8Array(nextCap);
     };
 
+    let lastFrameSig = '';
     const animate = () => {
       if (disposed) return;
       rafId = window.requestAnimationFrame(animate);
 
       // Smooth cubic-out spherical camera transition
+      let isTransitioning = false;
       if (state.transition) {
+        isTransitioning = true;
         const tr = state.transition;
         const rawT = (performance.now() - tr.startTime) / tr.durationMs;
         const t = Math.min(1, Math.max(0, rawT));
@@ -708,6 +711,22 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
       controls.update();
       camera.updateMatrixWorld();
 
+      const clusters = clustersRef.current;
+      const frameSig = [
+        camera.position.x.toFixed(4),
+        camera.position.y.toFixed(4),
+        camera.position.z.toFixed(4),
+        clusters.length,
+        activeClusterIdRef.current || '',
+        hoveredClusterIdRef.current || '',
+        renderer.domElement.clientWidth,
+        renderer.domElement.clientHeight,
+      ].join('|');
+      if (!isTransitioning && !controls.autoRotate && frameSig === lastFrameSig) {
+        return;
+      }
+      lastFrameSig = frameSig;
+
       const camDist = camera.position.length();
       const quantDist = Math.round(camDist * 5) / 5; // 0.2-unit bucket prevents clustering thrash
       if (Math.abs(quantDist - state.lastDistBucket) >= 0.2) {
@@ -715,7 +734,6 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
         setCameraDistanceBucket(quantDist);
       }
 
-      const clusters = clustersRef.current;
       ensureMarkerCapacity(clusters.length);
       state.markerMesh.count = clusters.length;
 

@@ -38,11 +38,14 @@ class ReadTTLCache:
             if entry.expires_at <= now:
                 self._entries.pop(cache_key, None)
                 return False, None
-            return True, copy.deepcopy(entry.value)
+            value = entry.value
+        # Perform deepcopy outside the global lock so concurrent cache hits never serialize on CPU.
+        return True, copy.deepcopy(value)
 
     def set(self, namespace: str, key: str, value: Any, ttl_seconds: float) -> None:
         if ttl_seconds <= 0:
             return
+        copied_value = copy.deepcopy(value)
         with self._lock:
             now = time.monotonic()
             for cache_key, entry in list(self._entries.items()):
@@ -53,7 +56,7 @@ class ReadTTLCache:
                 self._entries.pop(oldest_key, None)
             self._entries[(namespace, key)] = _CacheEntry(
                 expires_at=now + ttl_seconds,
-                value=copy.deepcopy(value),
+                value=copied_value,
             )
 
     def invalidate(self, namespace: str | None = None) -> None:

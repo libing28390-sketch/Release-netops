@@ -70,8 +70,8 @@ export function formatErrorDetail(detail: any): string {
   return 'Request failed';
 }
 
-export async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { headers: authHeaders() });
+export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { headers: authHeaders(), signal });
   const json = await res.json();
   if (!res.ok || !json.success) {
     const detail = formatErrorDetail(json.detail || json.message || 'Request failed');

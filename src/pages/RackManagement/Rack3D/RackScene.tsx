@@ -397,6 +397,7 @@ export const RackScene: React.FC<RackSceneProps> = ({
   return (
     <div className={`w-full h-full relative select-none ${isPanActive ? 'cursor-grab active:cursor-grabbing' : ''}`}>
       <Canvas
+        frameloop={showAirflow ? 'always' : 'demand'}
         camera={{ position: [14, centerY + 4, 21], fov: 42, near: 0.03, far: 1000 }}
         gl={{
           antialias: true,

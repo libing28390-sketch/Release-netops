@@ -6,6 +6,7 @@ import logging
 from typing import Optional
 
 from core.rbac import is_global_administrator, require_role, resource_action_allowed
+from core.read_cache import RACK_CACHE_TTL_SECONDS, read_cache
 from database import get_db_connection
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -162,12 +163,19 @@ def api_get_dcim_overview_summary(
                             },
                         )
 
+        cache_key = f"dcim-overview:{scope.cache_key}:{requested_site_id}"
+        cache_hit, cached = read_cache.get("rack_page", cache_key)
+        if cache_hit:
+            return cached
+
         summary = dcim_compliance_service.get_dcim_overview_summary(
             conn,
             site_id=requested_site_id,
             tenant_id=scope.tenant_id,
             allowed_site_ids=scope.site_ids,
         )
-        return {"success": True, "data": summary, "message": ""}
+        response = {"success": True, "data": summary, "message": ""}
+        read_cache.set("rack_page", cache_key, response, RACK_CACHE_TTL_SECONDS)
+        return response
     finally:
         conn.close()

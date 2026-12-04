@@ -6,7 +6,7 @@ import logging
 from typing import Any, Optional
 
 from core.rbac import require_role
-from core.read_cache import invalidate_read_cache
+from core.read_cache import RACK_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
 from database import get_db_connection
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -30,6 +30,12 @@ class SpatialPlanCreate(BaseModel):
     axis_convention: str = Field(default="right_forward_up", max_length=64)
     meters_per_px: Optional[float] = None
     rotation_deg: float = 0.0
+
+
+class SpatialPlanUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    width_m: Optional[float] = Field(default=None, gt=0, le=5000)
+    depth_m: Optional[float] = Field(default=None, gt=0, le=5000)
 
 
 class SpatialLayoutItemInput(BaseModel):
@@ -90,6 +96,10 @@ def api_list_spatial_plans(
     conn = get_db_connection()
     try:
         scope = rack_scope_service.allowed_rack_scope(conn, user, "view")
+        cache_key = f"spatial-plans:{scope.cache_key}:{site_id}:{location_id}:{plan_kind}"
+        cache_hit, cached = read_cache.get("rack_page", cache_key)
+        if cache_hit:
+            return cached
         plans = spatial_layout_service.list_plans(
             conn,
             site_id=site_id or None,
@@ -98,7 +108,9 @@ def api_list_spatial_plans(
             tenant_id=scope.tenant_id,
             allowed_site_ids=scope.site_ids,
         )
-        return {"success": True, "data": plans, "message": ""}
+        response = {"success": True, "data": plans, "message": ""}
+        read_cache.set("rack_page", cache_key, response, RACK_CACHE_TTL_SECONDS)
+        return response
     except ValueError as exc:
         raise _spatial_http_exception(exc) from exc
     finally:
@@ -159,13 +171,41 @@ def api_get_location_spatial_plan(location_id: str, user=require_role("Viewer"))
         conn.close()
 
 
+@router.patch("/spatial/plans/{plan_id}")
+def api_update_spatial_plan(
+    plan_id: str,
+    body: SpatialPlanUpdate,
+    user=require_role("Operator"),
+):
+    conn = get_db_connection()
+    try:
+        plan = spatial_layout_service.get_plan(conn, plan_id)
+        rack_scope_service.enforce_loaded_resource(user, plan, "rack", "update", conn=conn)
+        updated = spatial_layout_service.update_plan(
+            conn,
+            plan_id,
+            name=body.name,
+            width_m=body.width_m,
+            depth_m=body.depth_m,
+            actor_id=_actor_id(user),
+        )
+        invalidate_read_cache("rack_page")
+        return {"success": True, "data": updated, "message": "Spatial plan updated"}
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise _spatial_http_exception(exc) from exc
+    finally:
+        conn.close()
+
+
 @router.get("/spatial/plans/{plan_id}/layout")
 def api_get_spatial_plan_layout(plan_id: str, user=require_role("Viewer")):
     conn = get_db_connection()
     try:
         plan = spatial_layout_service.get_plan(conn, plan_id)
         rack_scope_service.enforce_loaded_resource(user, plan, "rack", "view", conn=conn)
-        layout = spatial_layout_service.get_plan_layout(conn, plan_id)
+        layout = spatial_layout_service.get_plan_layout(conn, plan_id, plan=plan)
         return {"success": True, "data": layout, "message": ""}
     except HTTPException:
         raise

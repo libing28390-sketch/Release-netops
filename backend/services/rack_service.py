@@ -1435,24 +1435,27 @@ def list_rack_devices(conn, rack_id: str) -> list[dict]:
             SELECT asset_id, COUNT(*) AS active_member_count
             FROM asset_stack_members
             WHERE status = 'active' AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+              AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id = ? AND asset_id IS NOT NULL)
             GROUP BY asset_id
         ) sm_cnt ON sm_cnt.asset_id = rd.asset_id
         LEFT JOIN (
             SELECT asset_id, COUNT(*) AS placed_count
             FROM rack_devices
             WHERE asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+              AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id = ? AND asset_id IS NOT NULL)
             GROUP BY asset_id
         ) rd_cnt ON rd_cnt.asset_id = rd.asset_id
         LEFT JOIN (
             SELECT asset_id, MIN(id) AS min_device_id
             FROM devices
             WHERE asset_id IS NOT NULL AND asset_id <> ''
+              AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id = ? AND asset_id IS NOT NULL)
             GROUP BY asset_id
         ) d_first ON d_first.asset_id = rd.asset_id
         LEFT JOIN devices d_net ON d_net.id = d_first.min_device_id
         WHERE rd.rack_id = ?
         ORDER BY CASE WHEN rd.start_u IS NULL THEN 1 ELSE 0 END, rd.start_u ASC, rd.position ASC
-    """, (rack_id,)).fetchall()
+    """, (rack_id, rack_id, rack_id, rack_id)).fetchall()
     devices: list[dict] = []
     for row in rows:
         device = _apply_stack_member_read_fields(_row_to_dict(row))
@@ -1503,25 +1506,28 @@ def list_rack_device_index(conn, rack_ids: list[str]) -> dict[str, list[dict]]:
             SELECT asset_id, COUNT(*) AS active_member_count
             FROM asset_stack_members
             WHERE status = 'active' AND asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+              AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id IN ({placeholders}) AND asset_id IS NOT NULL)
             GROUP BY asset_id
         ) sm_cnt ON sm_cnt.asset_id = rd.asset_id
         LEFT JOIN (
             SELECT asset_id, COUNT(*) AS placed_count
             FROM rack_devices
             WHERE asset_id IS NOT NULL AND TRIM(asset_id) <> ''
+              AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id IN ({placeholders}) AND asset_id IS NOT NULL)
             GROUP BY asset_id
         ) rd_cnt ON rd_cnt.asset_id = rd.asset_id
         LEFT JOIN (
             SELECT asset_id, MIN(id) AS min_device_id
             FROM devices
             WHERE asset_id IS NOT NULL AND asset_id <> ''
+              AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id IN ({placeholders}) AND asset_id IS NOT NULL)
             GROUP BY asset_id
         ) d_first ON d_first.asset_id = rd.asset_id
         LEFT JOIN devices d_net ON d_net.id = d_first.min_device_id
         WHERE rd.rack_id IN ({placeholders})
         ORDER BY rd.rack_id, rd.id
         """,
-        tuple(cleaned_ids),
+        tuple(cleaned_ids) * 4,
     ).fetchall()
     grouped: dict[str, list[dict]] = {rid: [] for rid in cleaned_ids}
     for row in rows:
@@ -1809,6 +1815,7 @@ def get_rack_layout(
     rack_id: str,
     *,
     include_ports: bool = True,
+    include_placements_alias: bool = True,
     rack: dict | None = None,
 ) -> dict:
     """Return rack info + all devices for rendering a rack diagram."""
@@ -1848,13 +1855,9 @@ def get_rack_layout(
         power_used += int(d.get('power_watts') or 0)
     power_capacity = int(rack.get('power_capacity_watts') or 0)
 
-    return {
+    payload = {
         **rack,
         'devices': devices,
-        # Canonical aliases for new consumers.  ``devices`` and the flat
-        # summary fields remain for the existing 2D page during the migration
-        # window; 3D/exports can consume the explicit read-model sections.
-        'placements': devices,
         'occupancy': {
             'front': sorted(front_occupied),
             'rear': sorted(rear_occupied),
@@ -1883,6 +1886,160 @@ def get_rack_layout(
         'unknown_placement_device_count': unknown_placement_device_count,
         'invalid_device_count': invalid_device_count,
     }
+    if include_placements_alias:
+        # Canonical alias retained for backwards-compatible consumers.
+        payload['placements'] = devices
+    return payload
+
+
+def get_rack_layouts_batch(
+    conn,
+    rack_ids: list[str],
+    *,
+    include_ports: bool = False,
+) -> dict[str, dict]:
+    """Batch-fetch lightweight rack layouts in O(1) SQL round trips for multi-rack overviews."""
+    cleaned_ids = [str(rid or '').strip() for rid in rack_ids if str(rid or '').strip()]
+    if not cleaned_ids:
+        return {}
+    placeholders = ','.join('?' for _ in cleaned_ids)
+    rack_rows = conn.execute(
+        f"""SELECT r.*, s.site_code, s.site_name,
+                   COALESCE(s.tenant_id, 'tenant-default') AS tenant_id
+              FROM racks r
+              LEFT JOIN sites s ON s.id = r.site_id
+             WHERE r.id IN ({placeholders})""",
+        tuple(cleaned_ids),
+    ).fetchall()
+    racks_by_id: dict[str, dict] = {}
+    for row in rack_rows:
+        item = _row_to_dict(row)
+        rid = str(item.get('id') or '').strip()
+        if rid:
+            racks_by_id[rid] = item
+    if not racks_by_id:
+        return {}
+
+    found_ids = list(racks_by_id.keys())
+    found_ph = ','.join('?' for _ in found_ids)
+    dev_rows = conn.execute(
+        f"""
+        SELECT rd.*,
+               dt.model AS device_model,
+               dt.vendor AS device_vendor,
+               dt.u_height AS u_height,
+               dt.device_role AS device_role,
+               dt.power_watts AS power_watts,
+               dt.front_color AS front_color,
+               dt.is_full_depth AS is_full_depth,
+               pa.hostname AS physical_hostname,
+               pa.serial_number AS physical_serial_number,
+               d_net.id AS network_device_id,
+               d_net.hostname AS network_hostname,
+               d_net.status AS network_status,
+               sm.member_number AS stack_member_number,
+               sm.role AS stack_member_role,
+               sm.serial_number AS stack_member_sn,
+               sm.physical_asset_tag AS stack_member_tag,
+               sm.presence_status AS stack_member_presence
+          FROM rack_devices rd
+          JOIN device_types dt ON rd.device_type_id = dt.id
+          LEFT JOIN physical_assets pa ON pa.id = rd.asset_id
+          LEFT JOIN asset_stack_members sm ON sm.id = rd.stack_member_id
+          LEFT JOIN (
+              SELECT asset_id, MIN(id) AS min_device_id
+                FROM devices
+               WHERE asset_id IS NOT NULL AND asset_id <> ''
+                 AND asset_id IN (SELECT DISTINCT asset_id FROM rack_devices WHERE rack_id IN ({found_ph}) AND asset_id IS NOT NULL)
+               GROUP BY asset_id
+          ) d_first ON d_first.asset_id = rd.asset_id
+          LEFT JOIN devices d_net ON d_net.id = d_first.min_device_id
+         WHERE rd.rack_id IN ({found_ph})
+         ORDER BY rd.rack_id, CASE WHEN rd.start_u IS NULL THEN 1 ELSE 0 END, rd.start_u ASC, rd.position ASC
+        """,
+        tuple(found_ids) * 2,
+    ).fetchall()
+
+    devices_by_rack: dict[str, list[dict]] = {rid: [] for rid in found_ids}
+    all_devices: list[dict] = []
+    for row in dev_rows:
+        dev = _apply_stack_member_read_fields(_row_to_dict(row))
+        rid = str(dev.get('rack_id') or '').strip()
+        if rid in devices_by_rack:
+            devices_by_rack[rid].append(dev)
+            all_devices.append(dev)
+
+    if include_ports and all_devices:
+        enriched = rack_port_profile_service.enrich_rack_devices_with_port_profiles(conn, all_devices)
+        devices_by_rack = {rid: [] for rid in found_ids}
+        for dev in enriched:
+            rid = str(dev.get('rack_id') or '').strip()
+            if rid in devices_by_rack:
+                devices_by_rack[rid].append(dev)
+
+    generated_at = _utc_now()
+    result: dict[str, dict] = {}
+    for rid in cleaned_ids:
+        rack = racks_by_id.get(rid)
+        if not rack:
+            continue
+        devices = devices_by_rack.get(rid, [])
+        front_occupied = set()
+        rear_occupied = set()
+        non_u_device_count = 0
+        unknown_placement_device_count = 0
+        invalid_device_count = 0
+        total_u = int(rack.get('total_u') or 0)
+        power_used = 0
+        for d in devices:
+            front, rear, mount_kind, valid = _placement_occupancy(d, total_u)
+            if mount_kind == 'u_mount':
+                if valid:
+                    front_occupied |= front
+                    rear_occupied |= rear
+                else:
+                    invalid_device_count += 1
+            else:
+                non_u_device_count += 1
+                if mount_kind == 'unknown':
+                    unknown_placement_device_count += 1
+                if not valid:
+                    invalid_device_count += 1
+            power_used += int(d.get('power_watts') or 0)
+        power_capacity = int(rack.get('power_capacity_watts') or 0)
+        used_u = len(front_occupied | rear_occupied)
+        result[rid] = {
+            **rack,
+            'devices': devices,
+            'occupancy': {
+                'front': sorted(front_occupied),
+                'rear': sorted(rear_occupied),
+                'used_u': used_u,
+                'available_u': max(0, total_u - used_u),
+            },
+            'data_quality': {
+                'non_u_device_count': non_u_device_count,
+                'unknown_placement_device_count': unknown_placement_device_count,
+                'invalid_device_count': invalid_device_count,
+                'status': 'invalid' if invalid_device_count else ('partial' if unknown_placement_device_count else 'complete'),
+            },
+            'meta': {
+                'schema_version': 'rack-layout-v1',
+                'layout_revision': int(rack.get('layout_revision') or 0),
+                'generated_at': generated_at,
+            },
+            'front_used': len(front_occupied),
+            'rear_used': len(rear_occupied),
+            'total_used': used_u,
+            'available_u': max(0, total_u - used_u),
+            'power_used_watts': power_used,
+            'power_capacity_watts': power_capacity,
+            'power_utilization_pct': round(power_used / power_capacity * 100, 1) if power_capacity > 0 else None,
+            'non_u_device_count': non_u_device_count,
+            'unknown_placement_device_count': unknown_placement_device_count,
+            'invalid_device_count': invalid_device_count,
+        }
+    return result
 
 
 def get_rack_stats(
