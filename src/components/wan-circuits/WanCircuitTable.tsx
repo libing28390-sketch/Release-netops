@@ -11,6 +11,7 @@ interface Props {
   items: WanCircuitItem[];
   selectedId?: string;
   language: 'zh' | 'en';
+  canEdit: boolean;
   onSelect: (item: WanCircuitItem) => void;
   onEdit: (item: WanCircuitItem) => void;
 }
@@ -56,7 +57,7 @@ const formatMbps = (value: number | null | undefined) => {
 
 const statusBadgeClass = (status: string | undefined) => auditStatusBadgeClass(status === 'healthy' ? 'success' : status === 'degraded' ? 'warning' : status === 'critical' || status === 'unavailable' ? 'failed' : 'unknown');
 
-export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, onSelect, onEdit }) => {
+export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, canEdit, onSelect, onEdit }) => {
   const zh = language === 'zh';
   return (
     <DataTableFrame className="overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm" density="compact">
@@ -94,7 +95,7 @@ export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, 
                   <td><span className="block tabular-nums">↓ {formatMbps(item.contracted_download_bps)}</span><span className="mt-0.5 block text-xs tabular-nums text-[var(--ui-fg-muted)]">↑ {formatMbps(item.contracted_upload_bps)}</span></td>
                   <TableActionCell label={`${item.link_name} ${zh ? '操作' : 'actions'}`}>
                     <ActionIconButton icon={Eye} label={zh ? '查看详情' : 'View details'} variant="accent" onClick={() => onSelect(item)} />
-                    <ActionIconButton icon={Pencil} label={zh ? '编辑线路' : 'Edit circuit'} onClick={() => onEdit(item)} />
+                    {canEdit && <ActionIconButton icon={Pencil} label={zh ? '编辑线路' : 'Edit circuit'} onClick={() => onEdit(item)} />}
                     <ActionIconButton icon={ChevronRight} label={zh ? '打开线路' : 'Open circuit'} onClick={() => onSelect(item)} />
                   </TableActionCell>
                 </tr>

@@ -8,7 +8,7 @@ import os
 import threading
 import time
 import uuid
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
@@ -2290,6 +2290,71 @@ class WanLinkGroupPayload(BaseModel):
     members: list[WanLinkGroupMemberPayload] = Field(default_factory=list)
 
 
+WanLogicalServiceTypeValue = Literal[
+    'unknown', 'l3vpn', 'l2vpn', 'sdwan_overlay', 'ipsec_vpn', 'cloud_private', 'other',
+]
+WanLogicalServiceStatusValue = Literal['active', 'inactive', 'retired']
+WanServiceEndpointRoleValue = Literal[
+    'unknown', 'ce', 'pe', 'internet_edge', 'isp_gateway', 'wan_edge',
+    'dc_edge', 'cloud_gateway', 'handoff',
+]
+WanServiceMembershipRoleValue = Literal['transport', 'access', 'primary', 'backup', 'other']
+
+
+class WanServiceEndpointPayload(BaseModel):
+    endpoint_key: str = Field(min_length=1, max_length=128)
+    site_id: str = Field(min_length=1, max_length=128)
+    endpoint_role: WanServiceEndpointRoleValue | None = None
+    # Omitted endpoint_type is resolved by the service from the supplied CMDB identity.
+    endpoint_type: Literal['managed', 'unmanaged'] | None = None
+    device_id: str | None = Field(default=None, max_length=128)
+    interface_id: str | None = Field(default=None, max_length=128)
+    if_index: int | None = Field(default=None, ge=1)
+    endpoint_name: str = Field(default='', max_length=160)
+
+
+class WanServiceMemberPayload(BaseModel):
+    circuit_id: str = Field(min_length=1, max_length=128)
+    membership_role: WanServiceMembershipRoleValue | None = None
+    sort_order: int | None = Field(default=None, ge=0)
+
+
+class WanServiceCreatePayload(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    service_code: str | None = Field(default=None, max_length=128)
+    service_type: WanLogicalServiceTypeValue = 'unknown'
+    description: str = Field(default='', max_length=2000)
+    status: WanLogicalServiceStatusValue = 'active'
+    endpoints: list[WanServiceEndpointPayload] = Field(min_length=2, max_length=100)
+    members: list[WanServiceMemberPayload] = Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def require_unique_endpoint_keys(self):
+        keys = [endpoint.endpoint_key.strip() for endpoint in self.endpoints]
+        if any(not key for key in keys) or len(set(keys)) != len(keys):
+            raise ValueError('endpoint_key values must be non-empty and unique')
+        return self
+
+
+class WanServiceUpdatePayload(BaseModel):
+    expected_version: int = Field(ge=1)
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    service_code: str | None = Field(default=None, max_length=128)
+    service_type: WanLogicalServiceTypeValue | None = None
+    description: str | None = Field(default=None, max_length=2000)
+    status: WanLogicalServiceStatusValue | None = None
+    endpoints: list[WanServiceEndpointPayload] | None = Field(default=None, min_length=2, max_length=100)
+    members: list[WanServiceMemberPayload] | None = None
+
+    @model_validator(mode='after')
+    def require_unique_endpoint_keys_when_replacing_endpoints(self):
+        if self.endpoints is not None:
+            keys = [endpoint.endpoint_key.strip() for endpoint in self.endpoints]
+            if any(not key for key in keys) or len(set(keys)) != len(keys):
+                raise ValueError('endpoint_key values must be non-empty and unique')
+        return self
+
+
 _manual_probe_lock = threading.Lock()
 _manual_probe_last_at: dict[str, float] = {}
 _MANUAL_PROBE_COOLDOWN_SECONDS = 5.0
@@ -3489,4 +3554,626 @@ def update_monitoring_wan_link_group(group_id: str, payload: WanLinkGroupPayload
         _hide_wan_scope_denial(exc, resource='WAN link group')
         raise HTTPException(status_code=400, detail={'code': 'INVALID_WAN_GROUP', 'message': str(exc)}) from exc
     _outbound_audit(request, user, 'WAN_GROUP_UPDATE', f'Updated WAN link group {group_id}', target_type='wan_link_group', target_id=group_id)
+    return {'success': True, 'item': item}
+
+
+def _wan_service_site_intersection(
+    left: tuple[str, ...] | None,
+    right: tuple[str, ...] | None,
+) -> tuple[str, ...] | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return tuple(sorted(set(left) & set(right)))
+
+
+def _wan_service_authorization_context(user: dict, action: str = 'view') -> dict[str, Any]:
+    """Resolve WAN and asset scopes, intersecting read access for mutations."""
+    tenant_id, device_scopes, wan_scope = _wan_authorized_device_scope_context(user, action)
+    site_ids = wan_scope.site_ids
+    if action != 'view':
+        view_tenant, view_device_scopes, view_wan_scope = _wan_authorized_device_scope_context(user, 'view')
+        tenants = {str(value).strip() for value in (tenant_id, view_tenant) if value}
+        if len(tenants) > 1:
+            raise HTTPException(status_code=403, detail={
+                'code': 'WAN_SERVICE_SCOPE_MISMATCH',
+                'message': 'WAN service and read authorization scopes do not agree',
+            })
+        tenant_id = next(iter(tenants), _wan_tenant_filter(user) or '')
+        site_ids = _wan_service_site_intersection(wan_scope.site_ids, view_wan_scope.site_ids)
+        device_scopes = tuple(dict.fromkeys((*device_scopes, *view_device_scopes)))
+        wan_scope = RackScope(
+            tenant_id=tenant_id or None,
+            site_ids=site_ids,
+            device_group_ids=wan_scope.device_group_ids,
+        )
+    return {
+        'tenant_id': str(tenant_id or _wan_tenant_filter(user) or ''),
+        'site_ids': site_ids,
+        'device_scopes': tuple(device_scopes),
+        'wan_scope': wan_scope,
+    }
+
+
+def _wan_service_kwargs(context: dict[str, Any], *, tenant_id: str | None = None) -> dict[str, Any]:
+    return {
+        'tenant_id': str(tenant_id if tenant_id is not None else context['tenant_id']),
+        'site_ids': context['site_ids'],
+    }
+
+
+def _wan_service_endpoint_visible(
+    endpoint: dict[str, Any],
+    *,
+    service_tenant: str,
+    context: dict[str, Any],
+) -> bool:
+    site_id = str(endpoint.get('site_id') or '').strip()
+    if not site_id:
+        return False
+    allowed_sites = context['site_ids']
+    if allowed_sites is not None and site_id not in allowed_sites:
+        return False
+
+    device_id = str(endpoint.get('device_id') or '').strip()
+    interface_id = str(endpoint.get('interface_id') or '').strip()
+    has_cmdb_identity = bool(device_id or interface_id or endpoint.get('if_index') not in (None, ''))
+    endpoint_type = str(endpoint.get('endpoint_type') or '').strip().lower()
+    # The service normalizer treats any supplied CMDB identity as managed,
+    # even when a caller explicitly sent endpoint_type="unmanaged".
+    if has_cmdb_identity or endpoint_type == 'managed':
+        if not device_id or not interface_id:
+            return False
+        cache = context.setdefault('_device_visibility_cache', {})
+        cache_key = (service_tenant, device_id, site_id)
+        if cache_key in cache:
+            return bool(cache[cache_key])
+        from services.wan_circuit_service import list_wan_link_options_scoped
+
+        options = list_wan_link_options_scoped(
+            tenant_id=service_tenant,
+            site_ids=context['site_ids'],
+            device_scopes=context['device_scopes'],
+            mode='devices',
+            device_id=device_id,
+            page=1,
+            page_size=1,
+        )
+        visible = any(
+            str(item.get('id') or '') == device_id
+            and str(item.get('site_id') or '').strip() == site_id
+            for item in options.get('devices', [])
+        )
+        cache[cache_key] = visible
+        return visible
+
+    cache = context.setdefault('_device_visibility_cache', {})
+    cache_key = (service_tenant, '', site_id)
+    if cache_key in cache:
+        return bool(cache[cache_key])
+    visible = _wan_endpoint_visible_to_scope(
+        {**endpoint, 'endpoint_type': 'unmanaged'},
+        tenant_id=service_tenant,
+        device_scopes=context['device_scopes'],
+        wan_scope=context['wan_scope'],
+    )
+    cache[cache_key] = visible
+    return visible
+
+
+def _wan_service_circuit_visible(
+    circuit_id: str,
+    *,
+    service_tenant: str,
+    user: dict,
+    context: dict[str, Any],
+) -> bool:
+    cache = context.setdefault('_circuit_visibility_cache', {})
+    cache_key = (service_tenant, circuit_id)
+    if cache_key in cache:
+        return bool(cache[cache_key])
+    from services.wan_circuit_service import get_wan_circuit
+
+    circuit = get_wan_circuit(circuit_id, tenant_id=service_tenant or None)
+    if not circuit:
+        cache[cache_key] = False
+        return False
+    try:
+        _enforce_wan_link_scope(user, circuit, 'view')
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            cache[cache_key] = False
+            return False
+        raise
+
+    circuit_tenant = str(circuit.get('tenant_id') or 'tenant-default')
+    if circuit_tenant != service_tenant:
+        cache[cache_key] = False
+        return False
+    circuit_site = str(circuit.get('site_id') or '').strip()
+    if not circuit_site or (context['site_ids'] is not None and circuit_site not in context['site_ids']):
+        cache[cache_key] = False
+        return False
+
+    endpoints = circuit.get('endpoints')
+    if not isinstance(endpoints, list) or not endpoints:
+        legacy_device_id = str(circuit.get('device_id') or '').strip()
+        if not legacy_device_id:
+            cache[cache_key] = False
+            return False
+        endpoints = [{
+            'endpoint_type': 'managed',
+            'site_id': circuit_site,
+            'device_id': legacy_device_id,
+            'interface_id': str(circuit.get('interface_id') or '').strip(),
+            'if_index': circuit.get('if_index'),
+        }]
+    visible = all(
+        _wan_service_endpoint_visible(
+            endpoint,
+            service_tenant=service_tenant,
+            context=context,
+        )
+        for endpoint in endpoints
+    )
+    cache[cache_key] = visible
+    return visible
+
+
+def _wan_service_detail_visible(item: dict[str, Any], *, user: dict, context: dict[str, Any]) -> bool:
+    service_tenant = str(item.get('tenant_id') or 'tenant-default')
+    if context['tenant_id'] and service_tenant != context['tenant_id']:
+        return False
+    endpoints = item.get('endpoints')
+    members = item.get('members')
+    if not isinstance(endpoints, list) or not 2 <= len(endpoints) <= 100:
+        return False
+    keys = [str(endpoint.get('endpoint_key') or '').strip() for endpoint in endpoints]
+    if any(not key for key in keys) or len(set(keys)) != len(keys):
+        return False
+    if not isinstance(members, list):
+        return False
+    if not all(
+        _wan_service_endpoint_visible(
+            endpoint,
+            service_tenant=service_tenant,
+            context=context,
+        )
+        for endpoint in endpoints
+    ):
+        return False
+    return all(
+        bool(str(member.get('circuit_id') or '').strip())
+        and _wan_service_circuit_visible(
+            str(member.get('circuit_id') or '').strip(),
+            service_tenant=service_tenant,
+            user=user,
+            context=context,
+        )
+        for member in members
+    )
+
+
+def _wan_service_payload_resources_visible(
+    payload: dict[str, Any],
+    *,
+    service_tenant: str,
+    user: dict,
+    context: dict[str, Any],
+) -> bool:
+    endpoints = payload.get('endpoints')
+    members = payload.get('members')
+    if not isinstance(endpoints, list) or not 2 <= len(endpoints) <= 100:
+        return False
+    keys = [str(endpoint.get('endpoint_key') or '').strip() for endpoint in endpoints]
+    if any(not key for key in keys) or len(set(keys)) != len(keys):
+        return False
+    if not all(
+        _wan_service_endpoint_visible(
+            endpoint,
+            service_tenant=service_tenant,
+            context=context,
+        )
+        for endpoint in endpoints
+    ):
+        return False
+    if not isinstance(members, list):
+        return False
+    return all(
+        bool(str(member.get('circuit_id') or '').strip())
+        and _wan_service_circuit_visible(
+            str(member.get('circuit_id') or '').strip(),
+            service_tenant=service_tenant,
+            user=user,
+            context=context,
+        )
+        for member in members
+    )
+
+
+def _wan_service_get_visible_detail(service_id: str, *, user: dict, context: dict[str, Any]) -> dict[str, Any]:
+    from services.wan_service_service import get_wan_service
+
+    item = get_wan_service(service_id, **_wan_service_kwargs(context))
+    if not item or not _wan_service_detail_visible(item, user=user, context=context):
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_NOT_FOUND',
+            'message': 'WAN service not found',
+        })
+    return item
+
+
+def _wan_service_all_list_items(list_function, *, context: dict[str, Any], **filters) -> list[dict[str, Any]]:
+    page_size = 100
+    first = list_function(page=1, page_size=page_size, **filters, **_wan_service_kwargs(context))
+    items = list(first.get('items') or [])
+    try:
+        pages = max(1, int(first.get('pages') or 1))
+    except (TypeError, ValueError, OverflowError):
+        pages = 1
+    for page in range(2, pages + 1):
+        result = list_function(page=page, page_size=page_size, **filters, **_wan_service_kwargs(context))
+        items.extend(result.get('items') or [])
+    return items
+
+
+def _wan_service_authorized_list(list_function, detail_function, *, user: dict, context: dict[str, Any], **filters) -> list[dict[str, Any]]:
+    visible: list[dict[str, Any]] = []
+    for summary in _wan_service_all_list_items(list_function, context=context, **filters):
+        service_id = str(summary.get('id') or '').strip()
+        if not service_id:
+            continue
+        detail_tenant = str(summary.get('tenant_id') or context['tenant_id'])
+        detail = detail_function(
+            service_id,
+            tenant_id=detail_tenant,
+            site_ids=context['site_ids'],
+        )
+        if detail and _wan_service_detail_visible(detail, user=user, context=context):
+            visible.append(summary)
+    return visible
+
+
+def _wan_service_overview_counts(items: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {
+        'total_services': len(items),
+        'active_services': 0,
+        'inactive_services': 0,
+        'retired_services': 0,
+        'path_healthy_services': 0,
+        'path_degraded_services': 0,
+        'path_unhealthy_services': 0,
+        'path_unknown_services': 0,
+    }
+    for item in items:
+        lifecycle = str(item.get('status') or 'active')
+        if lifecycle in {'active', 'inactive', 'retired'}:
+            counts[f'{lifecycle}_services'] += 1
+        service_status = str(item.get('service_path_status') or 'unknown')
+        status_key = f'path_{service_status}_services'
+        if status_key in {'path_healthy_services', 'path_degraded_services', 'path_unhealthy_services', 'path_unknown_services'}:
+            counts[status_key] += 1
+        else:
+            counts['path_unknown_services'] += 1
+    return counts
+
+
+def _wan_service_raise_error(exc: Exception) -> None:
+    from services.wan_service_service import WanServiceScopeError, WanServiceVersionConflictError
+
+    if isinstance(exc, WanServiceScopeError):
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_NOT_FOUND',
+            'message': 'WAN service not found in the authorized scope',
+        }) from exc
+    if isinstance(exc, WanServiceVersionConflictError):
+        raise HTTPException(status_code=409, detail={
+            'code': 'WAN_SERVICE_VERSION_CONFLICT',
+            'message': 'WAN service changed since it was loaded',
+        }) from exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=422, detail={
+            'code': 'INVALID_WAN_SERVICE',
+            'message': str(exc),
+        }) from exc
+    if 'unique' in str(exc).lower() or 'duplicate key' in str(exc).lower():
+        raise HTTPException(status_code=409, detail={
+            'code': 'WAN_SERVICE_EXISTS',
+            'message': 'A service with this code already exists in the tenant',
+        }) from exc
+    raise exc
+
+
+@router.get('/monitoring/wan-services/overview')
+def get_monitoring_wan_service_overview(user=require_role('Viewer')):
+    from services.wan_service_service import get_wan_service, list_wan_services
+
+    context = _wan_service_authorization_context(user, 'view')
+    items = _wan_service_authorized_list(
+        list_wan_services,
+        get_wan_service,
+        user=user,
+        context=context,
+    )
+    return _wan_service_overview_counts(items)
+
+
+@router.get('/monitoring/wan-services')
+def get_monitoring_wan_services(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    keyword: str = Query(default='', max_length=160),
+    service_type: WanLogicalServiceTypeValue | Literal[''] | None = Query(default=None),
+    status: WanLogicalServiceStatusValue | Literal[''] | None = Query(default=None),
+    user=require_role('Viewer'),
+):
+    from services.wan_service_service import get_wan_service, list_wan_services
+
+    context = _wan_service_authorization_context(user, 'view')
+    filters = {
+        'keyword': keyword,
+        'service_type': service_type or '',
+        'status': status or '',
+    }
+    items = _wan_service_authorized_list(
+        list_wan_services,
+        get_wan_service,
+        user=user,
+        context=context,
+        **filters,
+    )
+    total = len(items)
+    pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    return {
+        'items': items[offset:offset + page_size],
+        'total': total,
+        'summary': _wan_service_overview_counts(items),
+        'page': page,
+        'page_size': page_size,
+        'pages': pages,
+    }
+
+
+@router.get('/monitoring/wan-services/{service_id}/sla')
+def get_monitoring_wan_service_sla(
+    service_id: str,
+    hours: int = Query(default=24, ge=1, le=8760),
+    path_scope: Literal['', 'ce_pe', 'ce_ce', 'end_to_end'] = Query(default=''),
+    user=require_role('Viewer'),
+):
+    from services.wan_service_service import get_wan_service_sla
+
+    context = _wan_service_authorization_context(user, 'view')
+    item = _wan_service_get_visible_detail(service_id, user=user, context=context)
+    kwargs = _wan_service_kwargs(context, tenant_id=str(item.get('tenant_id') or context['tenant_id']))
+    try:
+        result = get_wan_service_sla(service_id, hours=hours, path_scope=path_scope, **kwargs)
+    except ValueError as exc:
+        _wan_service_raise_error(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_NOT_FOUND',
+            'message': 'WAN service not found',
+        })
+    latest_path_status = result.get('latest_path_status', result.get('status', 'unknown'))
+    latest_path_reason = result.get('latest_path_reason', result.get('reason', 'insufficient_data'))
+    samples = []
+    for sample in result.get('samples') or []:
+        if not isinstance(sample, dict):
+            continue
+        path_sample = dict(sample)
+        sample_status = path_sample.pop('effective_status', path_sample.pop('status', 'unknown'))
+        sample_reason = path_sample.pop('effective_reason', path_sample.pop('reason', 'insufficient_data'))
+        path_sample.pop('status', None)
+        path_sample.pop('reason', None)
+        path_sample['path_status'] = sample_status or 'unknown'
+        path_sample['path_reason'] = sample_reason or 'insufficient_data'
+        samples.append(path_sample)
+    safe_fields = (
+        'service_id', 'configuration_version', 'path_scope', 'last_observed_at',
+        'evidence_count', 'window_hours',
+    )
+    return {
+        **{key: result[key] for key in safe_fields if key in result},
+        'sla_status': 'insufficient_data',
+        'sla_reason': 'policy_and_coverage_unavailable',
+        'latest_path_status': latest_path_status or 'unknown',
+        'latest_path_reason': latest_path_reason or 'insufficient_data',
+        'samples': samples,
+    }
+
+
+@router.get('/monitoring/wan-services/{service_id}/correlations')
+def get_monitoring_wan_service_correlations(
+    service_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    user=require_role('Viewer'),
+):
+    from services.wan_circuit_service import get_wan_circuit
+    from services.wan_p2_service import list_wan_correlation_events
+
+    context = _wan_service_authorization_context(user, 'view')
+    item = _wan_service_get_visible_detail(service_id, user=user, context=context)
+    service_tenant = str(item.get('tenant_id') or context['tenant_id'])
+    events_by_id: dict[str, dict[str, Any]] = {}
+    for member in item.get('members') or []:
+        circuit_id = str(member.get('circuit_id') or '').strip()
+        circuit = get_wan_circuit(circuit_id, tenant_id=service_tenant or None) if circuit_id else None
+        if not circuit or not _wan_service_circuit_visible(
+            circuit_id,
+            service_tenant=service_tenant,
+            user=user,
+            context=context,
+        ):
+            continue
+        site_id = str(circuit.get('site_id') or '').strip()
+        page_number = 1
+        while True:
+            result = list_wan_correlation_events(
+                page=page_number,
+                page_size=100,
+                site_id=site_id,
+                tenant_id=service_tenant,
+                site_ids=context['site_ids'],
+            )
+            for event in result.get('items') or []:
+                if str(event.get('correlation_group') or '') != f'link:{circuit_id}':
+                    continue
+                event_id = str(event.get('id') or '')
+                if not event_id:
+                    continue
+                events_by_id[event_id] = {
+                    **event,
+                    'resource_type': 'wan_link',
+                    'resource_id': circuit_id,
+                    'service_id': service_id,
+                    'association_type': 'service_member',
+                    'association_label': '成员线路关联事件',
+                    'service_health_evidence': False,
+                }
+            if page_number >= int(result.get('pages') or 1):
+                break
+            page_number += 1
+
+    events = sorted(
+        events_by_id.values(),
+        key=lambda event: (str(event.get('starts_at') or ''), str(event.get('id') or '')),
+        reverse=True,
+    )
+    total = len(events)
+    pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    return {
+        'service_id': service_id,
+        'resource_type': 'wan_service',
+        'resource_id': service_id,
+        'association_type': 'service_member',
+        'association_label': '成员线路关联事件',
+        'service_health_evidence': False,
+        'items': events[offset:offset + page_size],
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+        'pages': pages,
+    }
+
+
+@router.get('/monitoring/wan-services/{service_id}')
+def get_monitoring_wan_service(service_id: str, user=require_role('Viewer')):
+    context = _wan_service_authorization_context(user, 'view')
+    return {'item': _wan_service_get_visible_detail(service_id, user=user, context=context)}
+
+
+@router.post('/monitoring/wan-services')
+def create_monitoring_wan_service(payload: WanServiceCreatePayload, request: Request, user=require_role('Operator')):
+    from services.wan_service_service import upsert_wan_service
+
+    context = _wan_service_authorization_context(user, 'create')
+    tenant_id = str(context['tenant_id'] or _wan_tenant_filter(user) or 'tenant-default')
+    data = payload.model_dump(exclude_none=True)
+    if not _wan_service_payload_resources_visible(
+        data,
+        service_tenant=tenant_id,
+        user=user,
+        context=context,
+    ):
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_SCOPE_DENIED',
+            'message': 'A service endpoint or member circuit is outside the authorized scope',
+        })
+    try:
+        item = upsert_wan_service(
+            data,
+            tenant_id=tenant_id,
+            site_ids=context['site_ids'],
+            actor_id=_wan_actor_id(user),
+        )
+    except Exception as exc:
+        _wan_service_raise_error(exc)
+    context.pop('_device_visibility_cache', None)
+    context.pop('_circuit_visibility_cache', None)
+    if not _wan_service_detail_visible(item, user=user, context=context):
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_NOT_FOUND',
+            'message': 'WAN service not found in the authorized scope',
+        })
+    _outbound_audit(
+        request,
+        user,
+        'WAN_SERVICE_CREATE',
+        f'Created WAN logical service {item.get("id")}',
+        target_type='wan_service',
+        target_id=item.get('id'),
+    )
+    return {'success': True, 'item': item}
+
+
+@router.patch('/monitoring/wan-services/{service_id}')
+def update_monitoring_wan_service(
+    service_id: str,
+    payload: WanServiceUpdatePayload,
+    request: Request,
+    user=require_role('Operator'),
+):
+    from services.wan_service_service import upsert_wan_service
+
+    context = _wan_service_authorization_context(user, 'update')
+    current = _wan_service_get_visible_detail(service_id, user=user, context=context)
+    effective_tenant = str(current.get('tenant_id') or context['tenant_id'] or 'tenant-default')
+    data = payload.model_dump(exclude_unset=True, exclude_none=True, exclude={'expected_version'})
+    if not data:
+        raise HTTPException(status_code=422, detail={
+            'code': 'INVALID_WAN_SERVICE',
+            'message': 'At least one service field must be updated',
+        })
+    candidate = {
+        'endpoints': data.get('endpoints', current.get('endpoints')),
+        'members': data.get('members', current.get('members')),
+    }
+    # Normalize nested Pydantic models into service input dictionaries.
+    candidate = {
+        key: [value.model_dump(exclude_none=True) if hasattr(value, 'model_dump') else value for value in values]
+        for key, values in candidate.items()
+    }
+    data.update(candidate)
+    if not _wan_service_payload_resources_visible(
+        data,
+        service_tenant=effective_tenant,
+        user=user,
+        context=context,
+    ):
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_SCOPE_DENIED',
+            'message': 'A service endpoint or member circuit is outside the authorized scope',
+        })
+    try:
+        item = upsert_wan_service(
+            data,
+            service_id=service_id,
+            tenant_id=effective_tenant,
+            site_ids=context['site_ids'],
+            actor_id=_wan_actor_id(user),
+            expected_version=payload.expected_version,
+        )
+    except Exception as exc:
+        _wan_service_raise_error(exc)
+    context.pop('_device_visibility_cache', None)
+    context.pop('_circuit_visibility_cache', None)
+    if not _wan_service_detail_visible(item, user=user, context=context):
+        raise HTTPException(status_code=404, detail={
+            'code': 'WAN_SERVICE_NOT_FOUND',
+            'message': 'WAN service not found in the authorized scope',
+        })
+    _outbound_audit(
+        request,
+        user,
+        'WAN_SERVICE_UPDATE',
+        f'Updated WAN logical service {service_id}',
+        target_type='wan_service',
+        target_id=service_id,
+        details={'configuration_version': item.get('configuration_version')},
+    )
     return {'success': True, 'item': item}

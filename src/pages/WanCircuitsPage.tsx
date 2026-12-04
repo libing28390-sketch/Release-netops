@@ -12,6 +12,7 @@ import { WanCircuitTable } from '../components/wan-circuits/WanCircuitTable';
 import { WanCircuitDetail } from '../components/wan-circuits/WanCircuitDetail';
 import { WanCircuitForm } from '../components/wan-circuits/WanCircuitForm';
 import { WanProbeBindingsPanel } from '../components/wan-circuits/WanProbeBindingsPanel';
+import { WanServiceOverviewPanel } from '../components/wan-circuits/WanServiceOverviewPanel';
 import { EmptyState, ErrorState, ForbiddenState, LoadingState } from '../components/wan-circuits/WanCircuitStates';
 
 const DEFAULT_OPTIONS: WanCircuitOptions = { devices: [], interfaces: [], sites: [] };
@@ -93,6 +94,11 @@ export const WanCircuitsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [savingSlaPolicy, setSavingSlaPolicy] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  const [viewMode, setViewMode] = useState<'circuits' | 'services'>(() => (
+    location.pathname === '/monitor/circuits' && new URLSearchParams(location.search).get('view') === 'services'
+      ? 'services'
+      : 'circuits'
+  ));
   const routeCircuitId = useMemo(() => {
     const match = location.pathname.match(/^\/monitor\/circuits\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : '';
@@ -126,6 +132,14 @@ export const WanCircuitsPage: React.FC = () => {
   useEffect(() => {
     setSelectedId(routeCircuitId);
   }, [routeCircuitId]);
+
+  useEffect(() => {
+    if (routeCircuitId) {
+      setViewMode('circuits');
+      return;
+    }
+    setViewMode(new URLSearchParams(location.search).get('view') === 'services' ? 'services' : 'circuits');
+  }, [location.search, routeCircuitId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -192,8 +206,15 @@ export const WanCircuitsPage: React.FC = () => {
   const triggerReload = () => setReloadToken((value) => value + 1);
   const applySearch = (event: React.FormEvent) => { event.preventDefault(); setPage(1); setAppliedKeyword(keyword); };
   const selectCircuit = (item: WanCircuitItem) => { setSelectedId(item.id); navigate(`/monitor/circuits/${encodeURIComponent(item.id)}`); };
-  const openEdit = (item: WanCircuitItem) => setFormItem(item);
-  const openCreate = () => setFormItem(null);
+  const openEdit = (item: WanCircuitItem) => { if (canEditWan) setFormItem(item); };
+  const openCreate = () => { if (canEditWan) setFormItem(null); };
+  const changeView = (next: 'circuits' | 'services') => {
+    setFormItem(undefined);
+    setViewMode(next);
+    const search = next === 'services' ? '?view=services' : '';
+    const target = `/monitor/circuits${search}`;
+    if (`${location.pathname}${location.search}` !== target) navigate(target);
+  };
 
   const refreshDeviceInterfaces = useCallback(async (deviceId: string, action: 'create' | 'update') => {
     const query = new URLSearchParams({ action });
@@ -214,6 +235,7 @@ export const WanCircuitsPage: React.FC = () => {
   }, [zh]);
 
   const saveCircuit = async (payload: WanCircuitFormPayload) => {
+    if (!canEditWan) return;
     setSaving(true);
     try {
       const id = typeof payload.id === 'string' ? payload.id : '';
@@ -227,7 +249,7 @@ export const WanCircuitsPage: React.FC = () => {
   };
 
   const saveSlaPolicy = async (payload: WanCircuitSlaPolicyPayload) => {
-    if (!selectedId) return;
+    if (!canEditWan || !selectedId) return;
     setSavingSlaPolicy(true);
     try {
       const response = await fetch(`/api/monitoring/wan-links/${encodeURIComponent(selectedId)}/sla-policy`, { method: 'PUT', headers: authHeaders(true), body: JSON.stringify(payload) });
@@ -249,9 +271,15 @@ export const WanCircuitsPage: React.FC = () => {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto" style={{ background: 'var(--app-bg)' }}>
-      <PageHero icon={Cable} title={zh ? '专线中心' : 'WAN circuits'} subtitle={zh ? '线路、端点、历史证据与 SLA 覆盖' : 'Circuits, endpoints, evidence and SLA coverage'} actions={<><ActionButton icon={RefreshCw} variant="default" size="sm" onClick={triggerReload} disabled={listLoading}>{zh ? '刷新' : 'Refresh'}</ActionButton><ActionButton icon={Plus} variant="primary" size="sm" onClick={openCreate}>{zh ? '注册线路' : 'Register circuit'}</ActionButton></>} />
+      <PageHero icon={Cable} title={zh ? '专线中心' : 'WAN circuits'} subtitle={zh ? '接入线路与逻辑服务分视图管理' : 'Separate views for access circuits and logical services'} actions={viewMode === 'circuits' ? <><ActionButton icon={RefreshCw} variant="default" size="sm" onClick={triggerReload} disabled={listLoading}>{zh ? '刷新' : 'Refresh'}</ActionButton>{canEditWan && <ActionButton icon={Plus} variant="primary" size="sm" onClick={openCreate}>{zh ? '注册线路' : 'Register circuit'}</ActionButton>}</> : undefined} />
       <main className="min-h-0 flex-1 space-y-4 p-4 md:p-6">
-        {forbidden ? <ForbiddenState message={zh ? '当前账号没有访问专线中心的权限。' : 'Your account is not allowed to access WAN circuits.'} /> : <>
+        <div role="tablist" aria-label={zh ? 'WAN 视图' : 'WAN views'} className="inline-flex rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-1">
+          <button type="button" role="tab" aria-selected={viewMode === 'circuits'} onClick={() => changeView('circuits')} className={`rounded-lg px-3 py-2 text-xs font-semibold ${viewMode === 'circuits' ? 'bg-[var(--ui-accent)] text-white' : 'text-[var(--muted-text)] hover:bg-[var(--ui-surface-muted)]'}`}>{zh ? '接入线路' : 'Access circuits'}</button>
+          <button type="button" role="tab" aria-selected={viewMode === 'services'} onClick={() => changeView('services')} className={`rounded-lg px-3 py-2 text-xs font-semibold ${viewMode === 'services' ? 'bg-[var(--ui-accent)] text-white' : 'text-[var(--muted-text)] hover:bg-[var(--ui-surface-muted)]'}`}>{zh ? '逻辑服务' : 'Logical services'}</button>
+        </div>
+        {viewMode === 'services'
+          ? <WanServiceOverviewPanel language={language} canEdit={canEditWan} sites={options.sites} showToast={showToast} />
+          : forbidden ? <ForbiddenState message={zh ? '当前账号没有访问专线中心的权限。' : 'Your account is not allowed to access WAN circuits.'} /> : <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{displayedSummary.map(([label, value]) => <div key={String(label)} className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3 shadow-sm"><div className="text-[11px] text-[var(--muted-text)]">{label}</div><div className="mt-1 text-xl font-bold text-[var(--heading-text)]">{value ?? '--'}</div></div>)}</div>
           <form onSubmit={applySearch} className={`${sectionToolbarClass} flex-wrap`}>
             <label className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2"><Search size={15} className="text-[var(--muted-text)]" aria-hidden="true" /><input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={zh ? '搜索线路、编号或运营商' : 'Search circuit, number or provider'} className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ui-fg)] outline-none" /></label>
@@ -270,8 +298,8 @@ export const WanCircuitsPage: React.FC = () => {
             <select value={pageSize} onChange={(event) => { setPageSize(Math.min(100, Math.max(10, Number(event.target.value)))); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '每页条数' : 'Items per page'}>{pageSizeOptions.map((size) => <option key={size} value={size}>{size} / {zh ? '页' : 'page'}</option>)}</select>
           </form>
           {optionsError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>{optionsError}</span><button type="button" className="font-semibold underline" onClick={triggerReload}>{zh ? '重试' : 'Retry'}</button></div>}
-          {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} onSelect={selectCircuit} onEdit={openEdit} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
-          {selectedId && <WanCircuitDetail item={detail || selectedListItem} history={history} sla={sla} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} onRetry={triggerReload} historyLoading={detailLoading} slaLoading={detailLoading} historyError={historyError} slaError={slaError} onSaveSlaPolicy={saveSlaPolicy} savingSlaPolicy={savingSlaPolicy} />}
+          {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} canEdit={canEditWan} onSelect={selectCircuit} onEdit={openEdit} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
+          {selectedId && <WanCircuitDetail item={detail || selectedListItem} history={history} sla={sla} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={triggerReload} historyLoading={detailLoading} slaLoading={detailLoading} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />}
           {selectedId && detail && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan} showToast={showToast} />}
           {!detailLoading && selectedListItem && (historyError || slaError) && <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs text-amber-800">{historyError && <span>{historyError}</span>}{historyError && slaError && <span> · </span>}{slaError && <span>{slaError}</span>}</div>}
         </>}

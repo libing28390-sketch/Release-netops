@@ -22,6 +22,19 @@ describe('WanCircuitsPage deep links', () => {
       const url = String(input);
       if (url.includes('/wan-options')) return Promise.resolve(response({ devices: [], interfaces: [], sites: [] }));
       if (url.includes('/outbound-targets')) return Promise.resolve(response({ items: [{ id: 'target-1', target_name: 'Public DNS', host: '1.1.1.1', probe_type: 'ICMP_PING', is_active: true }], total: 1 }));
+      if (url.includes('/wan-probe-capabilities?')) return Promise.resolve(response({
+        executors: [{
+          id: 'executor-1', type: 'platform', label: 'Platform executor', online: true,
+          supports_path_verification: true,
+          route_modes: [{ mode: 'default', supported: true }, { mode: 'source_ip', supported: true }],
+          probe_scopes: [{ scope: 'access_segment', supported: true }, { scope: 'end_to_end_service', supported: false, reason: 'No service path adapter' }],
+        }],
+        endpoints: [{
+          id: 'endpoint-a', side: 'A', endpoint_type: 'managed', binding_valid: true,
+          tenant_id: 'tenant-default', site_id: 'site-1', device_id: 'device-1',
+          interface_id: 'interface-1', if_index: 1, endpoint_name: 'Gi0/0',
+        }],
+      }));
       if (url.includes('/wan-probe-bindings?')) return Promise.resolve(response({ items: [{ id: 'binding-1', link_id: 'deep-circuit', target_id: 'target-1', target_name: 'Public DNS', host: '1.1.1.1', probe_type: 'ICMP_PING', purpose: 'availability', route_mode: 'source_ip', source_ip: '192.0.2.10', priority: 10, enabled: true, route_evidence: { evidence_status: 'insufficient_capability' } }] }));
       if (url.includes('/wan-links/deep-circuit/sla-policy')) return Promise.resolve(response({ success: true, item: { policy_version: 1, policy: { availability_target_pct: 99.9 } } }));
       if (url.includes('/wan-links/deep-circuit/history')) return Promise.resolve(response({ history: [], events: [], start_time: null, end_time: null }));
