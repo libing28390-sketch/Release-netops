@@ -2135,6 +2135,23 @@ class OutboundTargetPayload(BaseModel):
     enabled: bool = True
 
 
+WanServiceTypeValue = Literal[
+    'unknown', 'dia', 'broadband', 'mpls_l3vpn', 'mpls_l2vpn',
+    'ethernet_private', 'cloud_private', 'dark_fiber', 'other',
+]
+WanBusinessPurposeValue = Literal[
+    'unknown', 'internet_access', 'branch_interconnect',
+    'dc_interconnect', 'cloud_interconnect', 'other',
+]
+WanOverlayTypeValue = Literal['unknown', 'none', 'sdwan', 'ipsec', 'gre', 'other']
+WanAccessMediumValue = Literal['unknown', 'fiber', 'copper', 'cellular', 'microwave', 'satellite', 'other']
+WanEndpointRoleValue = Literal[
+    'unknown', 'ce', 'pe', 'internet_edge', 'isp_gateway', 'wan_edge',
+    'dc_edge', 'cloud_gateway', 'handoff',
+]
+WanManagementDomainValue = Literal['unknown', 'enterprise', 'provider', 'partner']
+
+
 class WanCircuitEndpointPayload(BaseModel):
     side: Literal['A', 'Z']
     endpoint_type: Literal['managed', 'unmanaged'] = 'managed'
@@ -2143,8 +2160,13 @@ class WanCircuitEndpointPayload(BaseModel):
     interface_id: str | None = None
     site_name: str = ''
     endpoint_name: str = ''
+    endpoint_role: WanEndpointRoleValue | None = None
+    management_domain: WanManagementDomainValue | None = None
+    vrf_name: str | None = Field(default=None, max_length=128)
+    peer_ip: str | None = Field(default=None, max_length=45)
+    vlan_id: int | None = Field(default=None, ge=1, le=4094)
     counter_orientation: Literal['normal', 'reversed'] = 'normal'
-    measurement_scope: Literal['dedicated', 'shared_interface'] = 'dedicated'
+    measurement_scope: Literal['dedicated', 'shared_interface'] | None = None
 
 
 class WanLinkPayload(BaseModel):
@@ -2159,7 +2181,11 @@ class WanLinkPayload(BaseModel):
     provider: str = ""
     circuit_number: str = ""
     public_ip: str = ""
-    link_type: str = "Internet"
+    link_type: str | None = Field(default=None, max_length=64)
+    service_type: WanServiceTypeValue | None = None
+    business_purpose: WanBusinessPurposeValue | None = None
+    overlay_type: WanOverlayTypeValue | None = None
+    access_medium: WanAccessMediumValue | None = None
     link_role: Literal['standalone', 'primary', 'backup', 'load_balanced'] = "standalone"
     direction_mode: Literal['normal', 'reversed'] = "normal"
     contracted_download_mbps: float = Field(gt=0, le=10_000_000)
@@ -2558,11 +2584,20 @@ def _wan_actor_id(user: dict) -> str:
 
 
 def _wan_circuit_payload(payload: WanLinkPayload) -> dict[str, Any]:
-    values = payload.model_dump(exclude_none=True)
-    if not values.get('endpoints'):
+    # PATCH must distinguish omitted legacy/default fields from values the
+    # caller explicitly supplied, or old clients can erase newer metadata.
+    values = payload.model_dump(exclude_unset=True, exclude_none=True)
+    for field in ('service_type', 'business_purpose', 'overlay_type', 'access_medium'):
+        if field not in payload.model_fields_set:
+            values.pop(field, None)
+    if 'endpoints' not in payload.model_fields_set:
         # Older WAN clients only configure the measured A-side interface.
         # The service expands that legacy shape to A plus an unmanaged Z side.
-        values['endpoints'] = None
+        values.pop('endpoints', None)
+    else:
+        # Preserve omitted new endpoint fields during PATCH, while an explicit
+        # null on nullable metadata fields (for example peer_ip) clears them.
+        values['endpoints'] = [endpoint.model_dump(exclude_unset=True) for endpoint in payload.endpoints]
     if values.get('expected_version') is not None:
         values['expected_configuration_version'] = values['expected_version']
     return values
@@ -2709,6 +2744,8 @@ def refresh_monitoring_wan_device_interfaces(
 def get_monitoring_wan_circuit_summary(
     keyword: str = Query(default=''),
     site_id: str = Query(default=''),
+    service_type: WanServiceTypeValue | None = Query(default=None),
+    business_purpose: WanBusinessPurposeValue | None = Query(default=None),
     user=require_role('Viewer'),
 ):
     from services.wan_circuit_service import list_wan_circuits
@@ -2723,6 +2760,8 @@ def get_monitoring_wan_circuit_summary(
         page_size=1,
         keyword=keyword,
         site_id=site_id,
+        service_type=service_type,
+        business_purpose=business_purpose,
     )
     return {'summary': result.get('summary', {}), 'generated_at': result.get('generated_at')}
 
@@ -2737,6 +2776,8 @@ def get_monitoring_wan_links(
     link_role: str = Query(default=''),
     group_id: str = Query(default=''),
     keyword: str = Query(default=''),
+    service_type: WanServiceTypeValue | None = Query(default=None),
+    business_purpose: WanBusinessPurposeValue | None = Query(default=None),
     user=require_role("Viewer"),
 ):
     from services.wan_circuit_service import list_wan_circuits
@@ -2756,6 +2797,8 @@ def get_monitoring_wan_links(
             link_role=link_role,
             group_id=group_id,
             keyword=keyword,
+            service_type=service_type,
+            business_purpose=business_purpose,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={'code': 'INVALID_WAN_FILTER', 'message': str(exc)}) from exc
@@ -2834,7 +2877,7 @@ def update_monitoring_wan_circuit_endpoints(
     try:
         item = replace_wan_circuit_endpoints(
             link_id,
-            [endpoint.model_dump(exclude_none=True) for endpoint in payload.endpoints],
+            [endpoint.model_dump(exclude_unset=True) for endpoint in payload.endpoints],
             expected_version=payload.expected_version,
             tenant_id=tenant_id,
             actor_id=_wan_actor_id(user),

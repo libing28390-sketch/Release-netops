@@ -1,14 +1,48 @@
 import type {
+  WanAccessMedium,
+  WanBusinessPurpose,
   WanHealthStatus,
   WanLink,
   WanLinkHistoryResponse,
   WanLinkOptionsResponse,
+  WanOverlayType,
+  WanServiceType,
 } from './wan';
 
 export type WanCircuitSide = 'A' | 'Z';
 export type WanCircuitEndpointType = 'managed' | 'unmanaged';
 export type WanCircuitCounterOrientation = 'normal' | 'reversed';
 export type WanCircuitMeasurementScope = 'dedicated' | 'shared_interface';
+export type WanEndpointRole =
+  | 'unknown'
+  | 'ce'
+  | 'pe'
+  | 'internet_edge'
+  | 'isp_gateway'
+  | 'wan_edge'
+  | 'dc_edge'
+  | 'cloud_gateway'
+  | 'handoff';
+export type WanManagementDomain = 'unknown' | 'enterprise' | 'provider' | 'partner';
+
+export type WanCircuitOptionQuery =
+  | {
+      mode: 'devices';
+      site_id?: string;
+      device_id?: string;
+      page: number;
+      page_size: number;
+      keyword: string;
+      service_type: WanServiceType;
+      recommended_only: boolean;
+    }
+  | {
+      mode: 'interfaces';
+      device_id: string;
+      page: number;
+      page_size: number;
+      keyword?: string;
+    };
 
 export interface WanCircuitEndpoint {
   id?: string;
@@ -20,6 +54,11 @@ export interface WanCircuitEndpoint {
   if_index?: number | null;
   site_name?: string;
   endpoint_name?: string;
+  endpoint_role?: WanEndpointRole;
+  management_domain?: WanManagementDomain;
+  vrf_name?: string | null;
+  peer_ip?: string | null;
+  vlan_id?: number | null;
   counter_orientation: WanCircuitCounterOrientation;
   measurement_scope: WanCircuitMeasurementScope;
   binding_version?: number | null;
@@ -138,6 +177,10 @@ export interface WanProbeBindingPayload {
 
 export interface WanCircuitFormPayload extends Partial<WanLink> {
   endpoints: WanCircuitEndpoint[];
+  service_type: WanServiceType;
+  business_purpose: WanBusinessPurpose;
+  overlay_type: WanOverlayType;
+  access_medium: WanAccessMedium;
   contracted_download_mbps: number;
   contracted_upload_mbps: number;
   expected_version?: number;

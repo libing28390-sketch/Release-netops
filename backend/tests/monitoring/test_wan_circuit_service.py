@@ -177,3 +177,218 @@ def test_sla_policy_is_versioned_and_defaults_are_explicit(isolated_db):
         upsert_wan_circuit_sla_policy(item["id"], {"availability_rule": "any_success"}, tenant_id="tenant-circuit", actor_id="operator-1")
     policy2 = upsert_wan_circuit_sla_policy(item["id"], {"policy_version": 1, "availability_target_pct": 99.99}, tenant_id="tenant-circuit", actor_id="operator-1")
     assert policy2["policy_version"] == 2
+
+
+def test_structured_service_and_endpoint_context_is_versioned_and_exposed(isolated_db):
+    from database import get_db_connection
+    from services.wan_circuit_service import (
+        get_wan_circuit_sla,
+        list_wan_circuit_endpoint_history,
+        save_wan_circuit,
+    )
+
+    _seed_inventory()
+    payload = _payload()
+    payload.update({
+        "service_type": "MPLS_L3VPN",
+        "business_purpose": "branch_interconnect",
+        "overlay_type": "ipsec",
+        "access_medium": "fiber",
+    })
+    payload["endpoints"][0].update({
+        "endpoint_role": "ce",
+        "management_domain": "enterprise",
+        "vrf_name": "Branch-VRF",
+        "peer_ip": "2001:0db8::1",
+        "vlan_id": 200,
+    })
+    payload["endpoints"][1].update({
+        "endpoint_role": "pe",
+        "management_domain": "provider",
+        "peer_ip": "192.0.2.10",
+    })
+
+    item = save_wan_circuit(payload, tenant_id="tenant-circuit", actor_id="operator-1")
+    assert item["service_type"] == "mpls_l3vpn"
+    assert item["business_purpose"] == "branch_interconnect"
+    assert item["overlay_type"] == "ipsec"
+    assert item["access_medium"] == "fiber"
+    endpoints = {endpoint["side"]: endpoint for endpoint in item["endpoints"]}
+    assert endpoints["A"]["endpoint_role"] == "ce"
+    assert endpoints["A"]["management_domain"] == "enterprise"
+    assert endpoints["A"]["vrf_name"] == "Branch-VRF"
+    assert endpoints["A"]["peer_ip"] == "2001:db8::1"
+    assert endpoints["A"]["vlan_id"] == 200
+    assert endpoints["Z"]["endpoint_role"] == "pe"
+    assert endpoints["Z"]["management_domain"] == "provider"
+    assert endpoints["Z"]["measurement_scope"] == "shared_interface"
+
+    history = list_wan_circuit_endpoint_history(item["id"], tenant_id="tenant-circuit")
+    a_history = next(row for row in history if row["side"] == "A")
+    assert a_history["endpoint_role"] == "ce"
+    assert a_history["snapshot"]["peer_ip"] == "2001:db8::1"
+    sla = get_wan_circuit_sla(item["id"], tenant_id="tenant-circuit")
+    assert sla["service_type"] == "mpls_l3vpn"
+    assert {endpoint["side"]: endpoint for endpoint in sla["endpoints"]}["Z"]["endpoint_role"] == "pe"
+
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "INSERT INTO wan_link_current_status (link_id, sampled_at, download_bps, upload_bps, download_util_pct, upload_util_pct, health_status, oper_status, collection_status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (item["id"], "2026-10-04T00:00:00Z", 100_000_000, 50_000_000, 50, 50, "healthy", "up", "success", "2026-10-04T00:00:00Z"),
+        )
+        initial_contracts = conn.execute(
+            "SELECT COUNT(*) FROM wan_link_contract_history WHERE link_id = ?",
+            (item["id"],),
+        ).fetchone()[0]
+        conn.commit()
+    finally:
+        conn.close()
+
+    classification_patch = dict(payload)
+    classification_patch["expected_version"] = item["configuration_version"]
+    classification_patch["service_type"] = "ethernet_private"
+    classified = save_wan_circuit(
+        classification_patch,
+        tenant_id="tenant-circuit",
+        actor_id="operator-1",
+        link_id=item["id"],
+    )
+    assert classified["configuration_version"] == item["configuration_version"] + 1
+    assert classified["service_type"] == "ethernet_private"
+
+    role_patch = dict(payload)
+    role_patch["expected_version"] = classified["configuration_version"]
+    role_patch["endpoints"] = [dict(endpoint) for endpoint in payload["endpoints"]]
+    role_patch["endpoints"][0]["endpoint_role"] = "wan_edge"
+    updated = save_wan_circuit(
+        role_patch,
+        tenant_id="tenant-circuit",
+        actor_id="operator-1",
+        link_id=item["id"],
+    )
+    assert updated["endpoints"][0]["binding_version"] == 2
+    assert updated["endpoints"][0]["endpoint_role"] == "wan_edge"
+    conn = get_db_connection()
+    try:
+        status = dict(conn.execute(
+            "SELECT download_bps, upload_bps FROM wan_link_current_status WHERE link_id = ?",
+            (item["id"],),
+        ).fetchone())
+        contracts_after = conn.execute(
+            "SELECT COUNT(*) FROM wan_link_contract_history WHERE link_id = ?",
+            (item["id"],),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert status == {"download_bps": 100_000_000, "upload_bps": 50_000_000}
+    assert contracts_after == initial_contracts
+
+
+def test_legacy_patch_preserves_structured_values_and_requires_version_for_structured_change(isolated_db):
+    _seed_inventory()
+    from services.wan_circuit_service import save_wan_circuit
+
+    payload = _payload()
+    payload.update({"service_type": "dia", "business_purpose": "internet_access", "overlay_type": "none"})
+    payload["endpoints"][1].update({
+        "endpoint_role": "isp_gateway",
+        "management_domain": "provider",
+        "vrf_name": "Provider-VRF",
+        "peer_ip": "192.0.2.2",
+        "vlan_id": 301,
+    })
+    item = save_wan_circuit(payload, tenant_id="tenant-circuit", actor_id="operator-1")
+
+    legacy_patch = {
+        "link_name": "Renamed circuit",
+        "link_type": "",
+        "contracted_download_bps": item["contracted_download_bps"],
+        "contracted_upload_bps": item["contracted_upload_bps"],
+    }
+    updated = save_wan_circuit(
+        legacy_patch,
+        tenant_id="tenant-circuit",
+        actor_id="operator-1",
+        link_id=item["id"],
+    )
+    assert updated["link_name"] == "Renamed circuit"
+    assert updated["link_type"] == item["link_type"]
+    assert updated["service_type"] == "dia"
+    assert updated["business_purpose"] == "internet_access"
+    z_endpoint = next(endpoint for endpoint in updated["endpoints"] if endpoint["side"] == "Z")
+    assert z_endpoint["endpoint_role"] == "isp_gateway"
+    assert z_endpoint["vrf_name"] == "Provider-VRF"
+    assert z_endpoint["vlan_id"] == 301
+
+    structured_patch = {
+        "service_type": "broadband",
+        "contracted_download_bps": updated["contracted_download_bps"],
+        "contracted_upload_bps": updated["contracted_upload_bps"],
+    }
+    with pytest.raises(ValueError, match="configuration_version_required"):
+        save_wan_circuit(
+            structured_patch,
+            tenant_id="tenant-circuit",
+            actor_id="operator-1",
+            link_id=item["id"],
+        )
+    structured_patch["expected_version"] = updated["configuration_version"]
+    classified = save_wan_circuit(
+        structured_patch,
+        tenant_id="tenant-circuit",
+        actor_id="operator-1",
+        link_id=item["id"],
+    )
+    assert classified["service_type"] == "broadband"
+
+
+def test_invalid_structured_wan_fields_and_classification_filters_fail_closed(isolated_db):
+    from database import get_db_connection
+
+    _seed_inventory()
+    from services.wan_circuit_service import list_wan_circuits, save_wan_circuit
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "INSERT INTO interfaces (id, device_id, interface_name, if_index, speed) VALUES (?, ?, ?, ?, ?)",
+            ("interface-circuit-mpls", "device-circuit", "GigabitEthernet0/1", 8, 1_000_000_000),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    for field, value, error in (
+        ("service_type", "mpls_guess", "service_type"),
+        ("business_purpose", "internet_maybe", "business_purpose"),
+    ):
+        payload = _payload()
+        payload[field] = value
+        with pytest.raises(ValueError, match=error):
+            save_wan_circuit(payload, tenant_id="tenant-circuit", actor_id="operator-1")
+
+    for field, value, error in (
+        ("peer_ip", "192.0.2.0/24", "single IPv4 or IPv6 address"),
+        ("vlan_id", 4095, "vlan_id"),
+    ):
+        payload = _payload()
+        payload["endpoints"][0][field] = value
+        with pytest.raises(ValueError, match=error):
+            save_wan_circuit(payload, tenant_id="tenant-circuit", actor_id="operator-1")
+
+    dia = _payload()
+    dia.update({"service_type": "dia", "business_purpose": "internet_access"})
+    save_wan_circuit(dia, tenant_id="tenant-circuit", actor_id="operator-1")
+    mpls = _payload()
+    mpls.update({"service_type": "mpls_l3vpn", "business_purpose": "branch_interconnect"})
+    mpls["endpoints"][0]["interface_id"] = "interface-circuit-mpls"
+    mpls["endpoints"][0]["if_index"] = 8
+    save_wan_circuit(mpls, tenant_id="tenant-circuit", actor_id="operator-1")
+    dia_list = list_wan_circuits(
+        tenant_id="tenant-circuit", page=1, page_size=20, service_type="dia",
+    )
+    branch_list = list_wan_circuits(
+        tenant_id="tenant-circuit", page=1, page_size=20, business_purpose="branch_interconnect",
+    )
+    assert dia_list["total"] == dia_list["summary"]["total"] == 1
+    assert branch_list["total"] == branch_list["summary"]["total"] == 1

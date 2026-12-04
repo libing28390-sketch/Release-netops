@@ -1,15 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Save, X } from 'lucide-react';
 import { ActionButton } from '../ui/ActionIconButton';
 import { SelectField, TextField } from '../ui/FormField';
 import { primaryActionBtnClass, secondaryActionBtnClass } from '../shared';
-import type { WanCircuitEndpoint, WanCircuitFormPayload, WanCircuitItem, WanCircuitOptions } from '../../types/wan-circuits';
+import type { WanCircuitEndpoint, WanCircuitFormPayload, WanCircuitItem, WanCircuitOptionQuery, WanCircuitOptions } from '../../types/wan-circuits';
+import type { WanLinkOptionsResponse } from '../../types/wan';
 
 interface Props {
   item: WanCircuitItem | null;
   options: WanCircuitOptions;
   language: 'zh' | 'en';
   saving?: boolean;
+  onLoadOptions?: (query: WanCircuitOptionQuery, signal?: AbortSignal) => Promise<WanLinkOptionsResponse>;
   onRefreshDeviceInterfaces: (deviceId: string, action: 'create' | 'update') => Promise<void>;
   onSubmit: (payload: WanCircuitFormPayload) => void;
   onClose: () => void;
@@ -25,6 +27,10 @@ interface FormState {
   // Round-trip the legacy API value without exposing its ambiguous meaning in the form.
   public_ip: string;
   link_type: string;
+  service_type: NonNullable<WanCircuitItem['service_type']>;
+  business_purpose: NonNullable<WanCircuitItem['business_purpose']>;
+  overlay_type: NonNullable<WanCircuitItem['overlay_type']>;
+  access_medium: NonNullable<WanCircuitItem['access_medium']>;
   link_role: string;
   asymmetricBandwidth: boolean;
   direction_mode: 'normal' | 'reversed';
@@ -37,6 +43,11 @@ interface FormState {
   enabled: boolean;
   notes: string;
   aMeasurementScope: 'dedicated' | 'shared_interface';
+  aEndpointRole: NonNullable<WanCircuitEndpoint['endpoint_role']>;
+  aManagementDomain: NonNullable<WanCircuitEndpoint['management_domain']>;
+  aVrfName: string;
+  aPeerIp: string;
+  aVlanId: string;
   zEndpoint: WanCircuitEndpoint;
 }
 
@@ -48,6 +59,11 @@ const defaultZEndpoint = (item: WanCircuitItem | null): WanCircuitEndpoint => {
         side: 'Z',
         endpoint_type: endpoint.endpoint_type || 'unmanaged',
         site_id: endpoint.site_id || '',
+        endpoint_role: endpoint.endpoint_role || 'unknown',
+        management_domain: endpoint.management_domain || 'unknown',
+        vrf_name: endpoint.vrf_name ?? '',
+        peer_ip: endpoint.peer_ip ?? '',
+        vlan_id: endpoint.vlan_id ?? null,
         counter_orientation: endpoint.counter_orientation || 'normal',
         measurement_scope: endpoint.measurement_scope || 'shared_interface',
       }
@@ -56,12 +72,17 @@ const defaultZEndpoint = (item: WanCircuitItem | null): WanCircuitEndpoint => {
         endpoint_type: 'unmanaged',
         site_id: item?.site_id || '',
         endpoint_name: '',
+        endpoint_role: 'unknown',
+        management_domain: 'unknown',
+        vrf_name: '',
+        peer_ip: '',
+        vlan_id: null,
         counter_orientation: 'normal',
         measurement_scope: 'shared_interface',
       };
 };
 
-const initialState = (item: WanCircuitItem | null, language: 'zh' | 'en'): FormState => ({
+const initialState = (item: WanCircuitItem | null): FormState => ({
   link_name: item?.link_name || '',
   site_id: item?.site_id || '',
   device_id: item?.device_id || '',
@@ -69,7 +90,11 @@ const initialState = (item: WanCircuitItem | null, language: 'zh' | 'en'): FormS
   provider: item?.provider || '',
   circuit_number: item?.circuit_number || '',
   public_ip: item?.public_ip || '',
-  link_type: item?.link_type || (language === 'zh' ? '互联网出口' : 'Internet'),
+  link_type: item?.link_type || '',
+  service_type: item?.service_type || 'unknown',
+  business_purpose: item?.business_purpose || 'unknown',
+  overlay_type: item?.overlay_type || 'unknown',
+  access_medium: item?.access_medium || 'unknown',
   link_role: item?.link_role || 'standalone',
   asymmetricBandwidth: Boolean(item?.contracted_download_bps && item?.contracted_upload_bps && item.contracted_download_bps !== item.contracted_upload_bps),
   direction_mode: item?.direction_mode === 'reversed' ? 'reversed' : 'normal',
@@ -82,46 +107,229 @@ const initialState = (item: WanCircuitItem | null, language: 'zh' | 'en'): FormS
   enabled: item?.enabled !== false && item?.enabled !== 0,
   notes: item?.notes || '',
   aMeasurementScope: item?.endpoints?.find((endpoint) => endpoint.side === 'A')?.measurement_scope || 'shared_interface',
+  aEndpointRole: item?.endpoints?.find((endpoint) => endpoint.side === 'A')?.endpoint_role || 'unknown',
+  aManagementDomain: item?.endpoints?.find((endpoint) => endpoint.side === 'A')?.management_domain || 'unknown',
+  aVrfName: item?.endpoints?.find((endpoint) => endpoint.side === 'A')?.vrf_name || '',
+  aPeerIp: item?.endpoints?.find((endpoint) => endpoint.side === 'A')?.peer_ip || '',
+  aVlanId: item?.endpoints?.find((endpoint) => endpoint.side === 'A')?.vlan_id == null ? '' : String(item.endpoints.find((endpoint) => endpoint.side === 'A')?.vlan_id),
   zEndpoint: defaultZEndpoint(item),
 });
 
 const hasValidIfIndex = (ifIndex: number | null | undefined): ifIndex is number => typeof ifIndex === 'number' && Number.isInteger(ifIndex) && ifIndex > 0;
+const isValidVlan = (value: string) => value === '' || (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 4094);
+const isValidPeerIp = (value: string) => {
+  if (!value.trim()) return true;
+  const candidate = value.trim();
+  const octets = candidate.split('.');
+  if (octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return true;
+  if (!candidate.includes(':') || !/^[0-9a-f:]+$/i.test(candidate) || candidate.includes(':::')) return false;
+  const halves = candidate.split('::');
+  if (halves.length > 2) return false;
+  const groups = halves.flatMap((half) => half ? half.split(':') : []);
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))) return false;
+  return halves.length === 2 ? groups.length < 8 : groups.length === 8;
+};
 
-export const WanCircuitForm: React.FC<Props> = ({ item, options, language, saving, onRefreshDeviceInterfaces, onSubmit, onClose }) => {
+type EndpointSide = 'A' | 'Z';
+type OptionDevice = WanLinkOptionsResponse['devices'][number];
+type OptionInterface = WanLinkOptionsResponse['interfaces'][number];
+interface QueryStatus {
+  page: number;
+  total: number;
+  hasMore: boolean;
+  loading: boolean;
+  error: string;
+}
+const emptyQueryStatus = (): QueryStatus => ({ page: 1, total: 0, hasMore: false, loading: false, error: '' });
+const mergeById = <T extends { id: string }>(current: T[], incoming: T[]): T[] => {
+  const values = new Map(current.map((item) => [item.id, item]));
+  incoming.forEach((item) => values.set(item.id, item));
+  return [...values.values()];
+};
+
+export const WanCircuitForm: React.FC<Props> = ({ item, options, language, saving, onLoadOptions, onRefreshDeviceInterfaces, onSubmit, onClose }) => {
   const zh = language === 'zh';
-  const [form, setForm] = useState<FormState>(() => initialState(item, language));
+  const [form, setForm] = useState<FormState>(() => initialState(item));
   const [validationError, setValidationError] = useState('');
   const [interfaceRefreshing, setInterfaceRefreshing] = useState({ A: false, Z: false });
   const [interfaceRefreshErrors, setInterfaceRefreshErrors] = useState<{ A: string; Z: string }>({ A: '', Z: '' });
+  const [deviceOptions, setDeviceOptions] = useState<Record<EndpointSide, OptionDevice[]>>({ A: options.devices, Z: options.devices });
+  const [interfaceOptions, setInterfaceOptions] = useState<Record<EndpointSide, OptionInterface[]>>({ A: options.interfaces, Z: options.interfaces });
+  const [deviceQueryStatus, setDeviceQueryStatus] = useState<Record<EndpointSide, QueryStatus>>({ A: emptyQueryStatus(), Z: emptyQueryStatus() });
+  const [interfaceQueryStatus, setInterfaceQueryStatus] = useState<Record<EndpointSide, QueryStatus>>({ A: emptyQueryStatus(), Z: emptyQueryStatus() });
+  const [deviceSearch, setDeviceSearch] = useState<Record<EndpointSide, string>>({ A: '', Z: '' });
+  const [interfaceSearch, setInterfaceSearch] = useState<Record<EndpointSide, string>>({ A: '', Z: '' });
+  const [verifiedDeviceIds, setVerifiedDeviceIds] = useState<Record<EndpointSide, string>>({ A: '', Z: '' });
+  const [verifiedInterfaces, setVerifiedInterfaces] = useState<Record<EndpointSide, { deviceId: string; ids: string[] }>>({ A: { deviceId: '', ids: [] }, Z: { deviceId: '', ids: [] } });
+  const requestSequence = useRef({ devices: { A: 0, Z: 0 }, interfaces: { A: 0, Z: 0 } });
+  const requestControllers = useRef({ devices: { A: null as AbortController | null, Z: null as AbortController | null }, interfaces: { A: null as AbortController | null, Z: null as AbortController | null } });
+  const deviceSearchTimers = useRef<Partial<Record<EndpointSide, ReturnType<typeof setTimeout>>>>({});
+  const interfaceSearchTimers = useRef<Partial<Record<EndpointSide, ReturnType<typeof setTimeout>>>>({});
   const refreshSequence = useRef({ A: 0, Z: 0 });
 
+  const selectedDeviceId = (side: EndpointSide) => side === 'A' ? form.device_id : String(form.zEndpoint.device_id || '');
+  const selectedSiteId = (side: EndpointSide) => side === 'A' ? form.site_id : form.zEndpoint.site_id;
+
+  const loadDevices = async (side: EndpointSide, args: { siteId?: string; keyword?: string; page?: number; deviceId?: string }) => {
+    const page = args.page || 1;
+    requestControllers.current.devices[side]?.abort();
+    const controller = new AbortController();
+    requestControllers.current.devices[side] = controller;
+    const sequence = ++requestSequence.current.devices[side];
+    setDeviceQueryStatus((current) => ({ ...current, [side]: { ...current[side], loading: true, error: '' } }));
+    try {
+      let incoming: OptionDevice[];
+      let total: number;
+      let hasMore: boolean;
+      if (onLoadOptions) {
+        const response = await onLoadOptions({
+          mode: 'devices',
+          site_id: args.siteId || undefined,
+          device_id: args.deviceId || undefined,
+          page,
+          page_size: 50,
+          keyword: args.keyword || '',
+          service_type: form.service_type,
+          recommended_only: false,
+        }, controller.signal);
+        incoming = response.devices;
+        total = response.total ?? incoming.length;
+        hasMore = Boolean(response.has_more);
+      } else {
+        const filtered = options.devices.filter((device) =>
+          (!args.siteId || device.site_id === args.siteId)
+          && (!args.deviceId || device.id === args.deviceId)
+          && (!args.keyword || `${device.hostname || ''} ${device.ip_address || ''}`.toLowerCase().includes(args.keyword.toLowerCase())),
+        );
+        total = filtered.length;
+        incoming = filtered.slice((page - 1) * 50, page * 50);
+        hasMore = page * 50 < total;
+      }
+      if (requestSequence.current.devices[side] !== sequence) return;
+      setDeviceOptions((current) => {
+        const currentSelected = current[side].find((device) => device.id === selectedDeviceId(side));
+        const pageItems = page > 1 ? current[side] : [];
+        const protectedSelected = currentSelected && !incoming.some((device) => device.id === currentSelected.id) ? [currentSelected] : [];
+        return { ...current, [side]: mergeById(protectedSelected, [...pageItems, ...incoming]) };
+      });
+      setDeviceQueryStatus((current) => ({ ...current, [side]: { page, total, hasMore, loading: false, error: '' } }));
+      if (args.deviceId && incoming.some((device) => device.id === args.deviceId)) {
+        setVerifiedDeviceIds((current) => ({ ...current, [side]: args.deviceId || '' }));
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      if (requestSequence.current.devices[side] === sequence) {
+        setDeviceQueryStatus((current) => ({ ...current, [side]: { ...current[side], loading: false, error: error instanceof Error ? error.message : (zh ? '设备列表加载失败。' : 'Could not load devices.') } }));
+      }
+    }
+  };
+
+  const loadInterfaces = async (side: EndpointSide, deviceId: string, args: { page?: number; keyword?: string; reset?: boolean } = {}) => {
+    if (!deviceId) {
+      setInterfaceOptions((current) => ({ ...current, [side]: [] }));
+      setInterfaceQueryStatus((current) => ({ ...current, [side]: emptyQueryStatus() }));
+      setVerifiedInterfaces((current) => ({ ...current, [side]: { deviceId: '', ids: [] } }));
+      return;
+    }
+    const page = args.page || 1;
+    requestControllers.current.interfaces[side]?.abort();
+    const controller = new AbortController();
+    requestControllers.current.interfaces[side] = controller;
+    const sequence = ++requestSequence.current.interfaces[side];
+    setInterfaceQueryStatus((current) => ({ ...current, [side]: { ...current[side], loading: true, error: '' } }));
+    try {
+      let incoming: OptionInterface[];
+      let total: number;
+      let hasMore: boolean;
+      if (onLoadOptions) {
+        const response = await onLoadOptions({ mode: 'interfaces', device_id: deviceId, page, page_size: 100, keyword: args.keyword || undefined }, controller.signal);
+        incoming = response.interfaces;
+        total = response.total ?? incoming.length;
+        hasMore = Boolean(response.has_more);
+        const responseDevice = response.device || response.devices.find((device) => device.id === deviceId);
+        if (responseDevice) {
+          setDeviceOptions((current) => ({ ...current, [side]: mergeById(current[side], [responseDevice]) }));
+          setVerifiedDeviceIds((current) => ({ ...current, [side]: deviceId }));
+        }
+      } else {
+        const filtered = options.interfaces.filter((entry) => entry.device_id === deviceId && (!args.keyword || `${entry.interface_name} ${entry.description || ''}`.toLowerCase().includes(args.keyword.toLowerCase())));
+        total = filtered.length;
+        incoming = filtered.slice((page - 1) * 100, page * 100);
+        hasMore = page * 100 < total;
+      }
+      if (requestSequence.current.interfaces[side] !== sequence) return;
+      setInterfaceOptions((current) => ({
+        ...current,
+        [side]: args.reset || page === 1 ? incoming : mergeById(current[side], incoming),
+      }));
+      setInterfaceQueryStatus((current) => ({ ...current, [side]: { page, total, hasMore, loading: false, error: '' } }));
+      setVerifiedInterfaces((current) => {
+        const prior = current[side].deviceId === deviceId ? current[side].ids : [];
+        return { ...current, [side]: { deviceId, ids: [...new Set([...prior, ...incoming.map((entry) => entry.id)])] } };
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      if (requestSequence.current.interfaces[side] === sequence) {
+        setInterfaceQueryStatus((current) => ({ ...current, [side]: { ...current[side], loading: false, error: error instanceof Error ? error.message : (zh ? '接口列表加载失败。' : 'Could not load interfaces.') } }));
+      }
+    }
+  };
+
   useEffect(() => {
-    setForm(initialState(item, language));
+    const next = initialState(item);
+    setForm(next);
     setValidationError('');
     setInterfaceRefreshing({ A: false, Z: false });
     setInterfaceRefreshErrors({ A: '', Z: '' });
-    refreshSequence.current = { A: 0, Z: 0 };
+    setDeviceOptions({ A: options.devices, Z: options.devices });
+    setInterfaceOptions({ A: options.interfaces, Z: options.interfaces });
+    setDeviceSearch({ A: '', Z: '' });
+    setInterfaceSearch({ A: '', Z: '' });
+    setVerifiedDeviceIds({ A: '', Z: '' });
+    setVerifiedInterfaces({ A: { deviceId: '', ids: [] }, Z: { deviceId: '', ids: [] } });
+    setDeviceQueryStatus({ A: emptyQueryStatus(), Z: emptyQueryStatus() });
+    setInterfaceQueryStatus({ A: emptyQueryStatus(), Z: emptyQueryStatus() });
+    requestSequence.current = {
+      devices: { A: requestSequence.current.devices.A + 1, Z: requestSequence.current.devices.Z + 1 },
+      interfaces: { A: requestSequence.current.interfaces.A + 1, Z: requestSequence.current.interfaces.Z + 1 },
+    };
+    if (onLoadOptions) {
+      if (next.device_id) {
+        void loadDevices('A', { siteId: next.site_id, deviceId: next.device_id });
+        void loadInterfaces('A', next.device_id, { keyword: item?.interface_name || undefined });
+      }
+      if (next.zEndpoint.endpoint_type === 'managed' && next.zEndpoint.device_id) {
+        void loadDevices('Z', { siteId: next.zEndpoint.site_id, deviceId: next.zEndpoint.device_id });
+        void loadInterfaces('Z', next.zEndpoint.device_id, { keyword: next.zEndpoint.endpoint_name || undefined });
+      }
+    }
   }, [item, language]);
 
-  const visibleDevices = useMemo(
-    () => (form.site_id ? options.devices.filter((device) => device.site_id === form.site_id) : options.devices),
-    [form.site_id, options.devices],
-  );
-  const visibleInterfaces = useMemo(
-    () => (form.device_id ? options.interfaces.filter((entry) => entry.device_id === form.device_id && hasValidIfIndex(entry.if_index)) : []),
-    [form.device_id, options.interfaces],
-  );
-  const zDevices = useMemo(
-    () => (form.zEndpoint.site_id ? options.devices.filter((device) => device.site_id === form.zEndpoint.site_id) : options.devices),
-    [form.zEndpoint.site_id, options.devices],
-  );
-  const zInterfaces = useMemo(
-    () => (form.zEndpoint.device_id ? options.interfaces.filter((entry) => entry.device_id === form.zEndpoint.device_id && hasValidIfIndex(entry.if_index)) : []),
-    [form.zEndpoint.device_id, options.interfaces],
-  );
-  const aDevice = visibleDevices.find((device) => device.id === form.device_id);
-  const aInterface = visibleInterfaces.find((entry) => entry.id === form.interface_id);
-  const zInterface = zInterfaces.find((entry) => entry.id === form.zEndpoint.interface_id);
+  useEffect(() => () => {
+    Object.values(deviceSearchTimers.current).forEach((timer) => timer && clearTimeout(timer));
+    Object.values(interfaceSearchTimers.current).forEach((timer) => timer && clearTimeout(timer));
+    Object.values(requestControllers.current.devices).forEach((controller) => controller?.abort());
+    Object.values(requestControllers.current.interfaces).forEach((controller) => controller?.abort());
+  }, []);
+
+  const visibleDevices = deviceOptions.A.filter((device) => !form.site_id || device.site_id === form.site_id);
+  const visibleInterfaces = interfaceOptions.A.filter((entry) => entry.device_id === form.device_id && hasValidIfIndex(entry.if_index));
+  const zDevices = deviceOptions.Z.filter((device) => !form.zEndpoint.site_id || device.site_id === form.zEndpoint.site_id);
+  const zInterfaces = interfaceOptions.Z.filter((entry) => entry.device_id === form.zEndpoint.device_id && hasValidIfIndex(entry.if_index));
+  const aDevice = visibleDevices.find((device) => device.id === form.device_id)
+    || (item?.device_id === form.device_id && form.device_id ? { id: form.device_id, site_id: form.site_id, hostname: form.device_id } : undefined);
+  const aInterface = visibleInterfaces.find((entry) => entry.id === form.interface_id)
+    || (item?.interface_id === form.interface_id && form.interface_id ? { id: form.interface_id, device_id: form.device_id, interface_name: item.interface_name, if_index: item.if_index } : undefined);
+  const zInterface = zInterfaces.find((entry) => entry.id === form.zEndpoint.interface_id)
+    || (item?.endpoints?.some((endpoint) => endpoint.side === 'Z' && endpoint.interface_id === form.zEndpoint.interface_id) && form.zEndpoint.interface_id
+      ? { id: form.zEndpoint.interface_id, device_id: String(form.zEndpoint.device_id || ''), interface_name: form.zEndpoint.endpoint_name || form.zEndpoint.interface_id, if_index: form.zEndpoint.if_index }
+      : undefined);
+  const aDeviceChoices = visibleDevices.some((device) => device.id === form.device_id) || !aDevice ? visibleDevices : [aDevice, ...visibleDevices];
+  const zDeviceChoices = zDevices.some((device) => device.id === form.zEndpoint.device_id) || !form.zEndpoint.device_id
+    ? zDevices
+    : [{ id: String(form.zEndpoint.device_id), site_id: form.zEndpoint.site_id, hostname: String(form.zEndpoint.device_id) }, ...zDevices];
+  const aInterfaceChoices = visibleInterfaces.some((entry) => entry.id === form.interface_id) || !aInterface ? visibleInterfaces : [aInterface, ...visibleInterfaces];
+  const zInterfaceChoices = zInterfaces.some((entry) => entry.id === form.zEndpoint.interface_id) || !zInterface ? zInterfaces : [zInterface, ...zInterfaces];
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -148,7 +356,83 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
   const updateZ = (patch: Partial<WanCircuitEndpoint>) => {
     setForm((current) => ({ ...current, zEndpoint: { ...current.zEndpoint, ...patch, side: 'Z' } }));
   };
-  const refreshDeviceInterfaces = async (side: 'A' | 'Z', deviceId: string) => {
+  const changeEndpointSite = (side: EndpointSide, siteId: string) => {
+    requestControllers.current.devices[side]?.abort();
+    requestControllers.current.interfaces[side]?.abort();
+    if (deviceSearchTimers.current[side]) clearTimeout(deviceSearchTimers.current[side]);
+    if (interfaceSearchTimers.current[side]) clearTimeout(interfaceSearchTimers.current[side]);
+    requestSequence.current.devices[side] += 1;
+    requestSequence.current.interfaces[side] += 1;
+    if (side === 'A') {
+      setForm((current) => ({
+        ...current,
+        site_id: siteId,
+        device_id: '',
+        interface_id: '',
+        timezone: options.sites.find((site) => site.id === siteId)?.timezone || 'Asia/Shanghai',
+        customTimezone: false,
+      }));
+    } else {
+      setForm((current) => ({
+        ...current,
+        zEndpoint: { ...current.zEndpoint, site_id: siteId, device_id: null, interface_id: null, if_index: null, side: 'Z' },
+      }));
+    }
+    setDeviceOptions((current) => ({ ...current, [side]: [] }));
+    setInterfaceOptions((current) => ({ ...current, [side]: [] }));
+    setVerifiedDeviceIds((current) => ({ ...current, [side]: '' }));
+    setVerifiedInterfaces((current) => ({ ...current, [side]: { deviceId: '', ids: [] } }));
+    setDeviceSearch((current) => ({ ...current, [side]: '' }));
+    setDeviceQueryStatus((current) => ({ ...current, [side]: emptyQueryStatus() }));
+    setInterfaceQueryStatus((current) => ({ ...current, [side]: emptyQueryStatus() }));
+    if (siteId) void loadDevices(side, { siteId });
+  };
+  const changeEndpointDevice = (side: EndpointSide, deviceId: string) => {
+    requestControllers.current.interfaces[side]?.abort();
+    if (interfaceSearchTimers.current[side]) clearTimeout(interfaceSearchTimers.current[side]);
+    requestSequence.current.interfaces[side] += 1;
+    if (side === 'A') {
+      setForm((current) => ({ ...current, device_id: deviceId, interface_id: '' }));
+    } else {
+      updateZ({ device_id: deviceId || null, interface_id: null, if_index: null });
+    }
+    setVerifiedDeviceIds((current) => ({ ...current, [side]: deviceId }));
+    setVerifiedInterfaces((current) => ({ ...current, [side]: { deviceId: '', ids: [] } }));
+    setInterfaceOptions((current) => ({ ...current, [side]: [] }));
+    setInterfaceSearch((current) => ({ ...current, [side]: '' }));
+    if (deviceId) void loadInterfaces(side, deviceId);
+  };
+  const searchDevices = (side: EndpointSide, value: string) => {
+    requestControllers.current.devices[side]?.abort();
+    setDeviceSearch((current) => ({ ...current, [side]: value }));
+    requestSequence.current.devices[side] += 1;
+    if (deviceSearchTimers.current[side]) clearTimeout(deviceSearchTimers.current[side]);
+    deviceSearchTimers.current[side] = setTimeout(() => {
+      void loadDevices(side, { siteId: selectedSiteId(side), keyword: value, page: 1 });
+    }, 300);
+  };
+  const searchInterfaces = (side: EndpointSide, value: string) => {
+    requestControllers.current.interfaces[side]?.abort();
+    setInterfaceSearch((current) => ({ ...current, [side]: value }));
+    requestSequence.current.interfaces[side] += 1;
+    if (interfaceSearchTimers.current[side]) clearTimeout(interfaceSearchTimers.current[side]);
+    interfaceSearchTimers.current[side] = setTimeout(() => {
+      void loadInterfaces(side, selectedDeviceId(side), { keyword: value, page: 1, reset: true });
+    }, 300);
+  };
+  const loadNextDevices = (side: EndpointSide) => {
+    const status = deviceQueryStatus[side];
+    if (!status.loading && status.hasMore) {
+      void loadDevices(side, { siteId: selectedSiteId(side), keyword: deviceSearch[side], page: status.page + 1 });
+    }
+  };
+  const loadNextInterfaces = (side: EndpointSide) => {
+    const status = interfaceQueryStatus[side];
+    if (!status.loading && status.hasMore) {
+      void loadInterfaces(side, selectedDeviceId(side), { keyword: interfaceSearch[side], page: status.page + 1 });
+    }
+  };
+  const refreshDeviceInterfaces = async (side: EndpointSide, deviceId: string) => {
     const sequence = ++refreshSequence.current[side];
     if (!deviceId) {
       setInterfaceRefreshing((current) => ({ ...current, [side]: false }));
@@ -159,6 +443,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     setInterfaceRefreshErrors((current) => ({ ...current, [side]: '' }));
     try {
       await onRefreshDeviceInterfaces(deviceId, item ? 'update' : 'create');
+      await loadInterfaces(side, deviceId, { keyword: interfaceSearch[side], reset: true });
     } catch (error) {
       if (refreshSequence.current[side] === sequence) {
         setInterfaceRefreshErrors((current) => ({
@@ -186,16 +471,25 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
       setValidationError(zh ? '自定义采集间隔必须是 30 至 3,600 秒之间的整数。' : 'The custom collection interval must be a whole number between 30 and 3,600 seconds.');
       return;
     }
-    if (!aDevice || !aInterface || !hasValidIfIndex(aInterface.if_index)) {
-      setValidationError(zh ? 'A 端端口信息已失效。请重新选择设备，系统会自动读取端口后再保存。' : 'The A-side port information is stale. Select the device again to refresh its ports before saving.');
+    if (!item && form.service_type === 'unknown') {
+      setValidationError(zh ? '请选择明确的接入服务类型；历史线路的 unknown 值无需因编辑其他字段而重分类。' : 'Choose an access service type. Existing unknown circuits can still be edited without reclassification.');
+      return;
+    }
+    const zVlan = form.zEndpoint.vlan_id == null ? '' : String(form.zEndpoint.vlan_id);
+    if (!isValidVlan(form.aVlanId) || !isValidVlan(zVlan) || !isValidPeerIp(form.aPeerIp) || !isValidPeerIp(String(form.zEndpoint.peer_ip || '')) || form.aVrfName.length > 128 || String(form.zEndpoint.vrf_name || '').length > 128) {
+      setValidationError(zh ? 'VLAN 必须为空或为 1–4094 的整数；对端 IP 必须是单个 IPv4/IPv6 地址，VRF 名称最多 128 个字符。' : 'VLAN must be blank or an integer from 1 to 4094; peer IP must be one IPv4/IPv6 address and VRF names can contain up to 128 characters.');
+      return;
+    }
+    if (!aDevice || verifiedDeviceIds.A !== form.device_id || !aInterface || !hasValidIfIndex(aInterface.if_index) || !verifiedInterfaces.A.ids.includes(form.interface_id)) {
+      setValidationError(zh ? 'A 端设备或接口无法验证，或已超出当前权限。请重新加载候选项后再保存。' : 'The A-side device or interface could not be verified or is outside your current access. Reload the options before saving.');
       return;
     }
     if (form.zEndpoint.endpoint_type === 'managed' && (!form.zEndpoint.site_id || !form.zEndpoint.device_id || !form.zEndpoint.interface_id)) {
       setValidationError(zh ? '请选择 Z 端（线路对端）的站点、设备和接口。' : 'Select a site, device and interface for the managed Z endpoint.');
       return;
     }
-    if (form.zEndpoint.endpoint_type === 'managed' && (!zInterface || !hasValidIfIndex(zInterface.if_index) || !zDevices.some((device) => device.id === form.zEndpoint.device_id))) {
-      setValidationError(zh ? 'Z 端端口信息已失效，或所选设备与站点不匹配。请重新选择站点和设备。' : 'The Z-side port is stale, or its device does not belong to the selected site. Select the site and device again.');
+    if (form.zEndpoint.endpoint_type === 'managed' && (!zInterface || !hasValidIfIndex(zInterface.if_index) || verifiedDeviceIds.Z !== form.zEndpoint.device_id || !verifiedInterfaces.Z.ids.includes(String(form.zEndpoint.interface_id || '')) || !zDevices.some((device) => device.id === form.zEndpoint.device_id))) {
+      setValidationError(zh ? 'Z 端设备或接口无法验证，或已超出当前权限。请重新加载候选项后再保存。' : 'The Z-side device or interface could not be verified or is outside your current access. Reload the options before saving.');
       return;
     }
     if (form.zEndpoint.endpoint_type === 'unmanaged' && !form.zEndpoint.endpoint_name?.trim()) {
@@ -213,10 +507,20 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
       if_index: aInterface.if_index,
       counter_orientation: form.direction_mode,
       measurement_scope: form.aMeasurementScope,
+      endpoint_role: form.aEndpointRole,
+      management_domain: form.aManagementDomain,
+      vrf_name: form.aVrfName.trim() || null,
+      peer_ip: form.aPeerIp.trim() || null,
+      vlan_id: form.aVlanId.trim() ? Number(form.aVlanId) : null,
     };
     const zEndpoint: WanCircuitEndpoint = {
       ...form.zEndpoint,
       side: 'Z',
+      endpoint_role: form.zEndpoint.endpoint_role || 'unknown',
+      management_domain: form.zEndpoint.management_domain || 'unknown',
+      vrf_name: String(form.zEndpoint.vrf_name || '').trim() || null,
+      peer_ip: String(form.zEndpoint.peer_ip || '').trim() || null,
+      vlan_id: form.zEndpoint.vlan_id == null ? null : Number(form.zEndpoint.vlan_id),
       site_id: form.zEndpoint.site_id || '',
       endpoint_name: form.zEndpoint.endpoint_type === 'managed'
         ? (zInterface?.interface_name || String(form.zEndpoint.endpoint_name || '').trim())
@@ -234,7 +538,11 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
       provider: form.provider.trim(),
       circuit_number: form.circuit_number.trim(),
       public_ip: form.public_ip.trim(),
-      link_type: form.link_type.trim() || 'Internet',
+      link_type: form.link_type.trim() || item?.link_type || 'unknown',
+      service_type: form.service_type,
+      business_purpose: form.business_purpose,
+      overlay_type: form.overlay_type,
+      access_medium: form.access_medium,
       link_role: form.link_role,
       direction_mode: form.direction_mode,
       contracted_download_mbps: down,
@@ -248,24 +556,36 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     });
   };
 
-  const noAInterfaces = Boolean(form.device_id) && visibleInterfaces.length === 0;
+  const noAInterfaces = Boolean(form.device_id) && !interfaceQueryStatus.A.loading && visibleInterfaces.length === 0;
   const aInterfaceHelp: React.ReactNode = interfaceRefreshing.A
-    ? (zh ? '正在从所选设备读取端口，请稍候…' : 'Reading ports from the selected device…')
+    ? (zh ? '正在刷新设备端口，请稍候…' : 'Refreshing device interfaces…')
+    : interfaceQueryStatus.A.loading
+      ? (zh ? '正在加载已选设备的接口列表…' : 'Loading interfaces for this device…')
+      : deviceQueryStatus.A.error
+        ? (zh ? `设备候选加载失败：${deviceQueryStatus.A.error}` : `Could not load device options: ${deviceQueryStatus.A.error}`)
+        : interfaceQueryStatus.A.error
+          ? (zh ? `接口列表加载失败：${interfaceQueryStatus.A.error}` : `Could not load interfaces: ${interfaceQueryStatus.A.error}`)
     : interfaceRefreshErrors.A
-      ? <>{zh ? `自动读取失败：${interfaceRefreshErrors.A} ` : `Automatic refresh failed: ${interfaceRefreshErrors.A} `}<button type="button" className="font-semibold underline underline-offset-2" onClick={() => void refreshDeviceInterfaces('A', form.device_id)}>{zh ? '重试' : 'Retry'}</button></>
+      ? (zh ? `SNMP 刷新失败：${interfaceRefreshErrors.A}` : `SNMP refresh failed: ${interfaceRefreshErrors.A}`)
       : !form.device_id
-        ? (zh ? '选择设备后，系统会自动读取该设备的端口。' : 'The device ports are loaded automatically after you choose a device.')
+        ? (zh ? '选择设备后会读取已有接口清单；SNMP 刷新需要手动点击。' : 'Choosing a device loads its stored interfaces. SNMP refresh requires an explicit action.')
         : noAInterfaces
-          ? (zh ? '没有可用端口。请确认设备已配置 SNMP 只读凭据和 IF-MIB 只读权限。' : 'No ports are available. Confirm SNMP read-only credentials and IF-MIB read access are configured.')
+          ? (zh ? '没有可验证的接口。可手动刷新端口；刷新不会在普通页面加载时运行。' : 'No verified interfaces are available. You can refresh them manually; routine page loads never poll the device.')
           : (zh ? '请选择实际连接运营商线路的端口；不要选择管理口或内网口。' : 'Choose the port connected to the carrier circuit; do not select a management or LAN port.');
   const zInterfaceHelp: React.ReactNode = interfaceRefreshing.Z
-    ? (zh ? '正在从对端设备读取端口，请稍候…' : 'Reading ports from the remote device…')
+    ? (zh ? '正在刷新对端设备端口，请稍候…' : 'Refreshing remote device interfaces…')
+    : interfaceQueryStatus.Z.loading
+      ? (zh ? '正在加载对端接口列表…' : 'Loading remote interfaces…')
+      : deviceQueryStatus.Z.error
+        ? (zh ? `对端设备候选加载失败：${deviceQueryStatus.Z.error}` : `Could not load remote device options: ${deviceQueryStatus.Z.error}`)
+        : interfaceQueryStatus.Z.error
+          ? (zh ? `对端接口列表加载失败：${interfaceQueryStatus.Z.error}` : `Could not load remote interfaces: ${interfaceQueryStatus.Z.error}`)
     : interfaceRefreshErrors.Z
-      ? <>{zh ? `自动读取失败：${interfaceRefreshErrors.Z} ` : `Automatic refresh failed: ${interfaceRefreshErrors.Z} `}<button type="button" className="font-semibold underline underline-offset-2" onClick={() => void refreshDeviceInterfaces('Z', form.zEndpoint.device_id || '')}>{zh ? '重试' : 'Retry'}</button></>
+      ? (zh ? `SNMP 刷新失败：${interfaceRefreshErrors.Z}` : `SNMP refresh failed: ${interfaceRefreshErrors.Z}`)
       : !form.zEndpoint.device_id
-        ? (zh ? '选择对端设备后，系统会自动读取该设备的端口。' : 'The remote device ports are loaded automatically after you choose a device.')
+        ? (zh ? '选择对端设备后会读取已有接口清单；SNMP 刷新需要手动点击。' : 'Choosing a remote device loads stored interfaces. SNMP refresh requires an explicit action.')
         : zInterfaces.length === 0
-          ? (zh ? '没有可用端口。请确认设备已配置 SNMP 只读凭据和 IF-MIB 只读权限。' : 'No ports are available. Confirm SNMP read-only credentials and IF-MIB read access are configured.')
+          ? (zh ? '没有可验证的接口。可手动刷新端口；普通页面加载不会轮询设备。' : 'No verified interfaces are available. You can refresh them manually; routine page loads do not poll devices.')
           : (zh ? '选择实际连接本条专线的端口。' : 'Choose the port connected to this circuit.');
 
   return (
@@ -288,7 +608,44 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
             <TextField label={zh ? '线路名称 *' : 'Circuit name *'} value={form.link_name} onChange={(value) => update('link_name', value)} placeholder={zh ? '例如：武汉至上海电信专线' : 'e.g. Wuhan–Shanghai Telecom'} />
             <TextField label={zh ? '运营商' : 'Provider'} value={form.provider} onChange={(value) => update('provider', value)} suggestions={zh ? ['中国电信', '中国联通', '中国移动', '中国广电', '中国教育和科研计算机网', '阿里云', '腾讯云', '华为云', '其他'] : ['China Telecom', 'China Unicom', 'China Mobile', 'China Broadnet', 'CERNET', 'Alibaba Cloud', 'Tencent Cloud', 'Huawei Cloud', 'Other']} placeholder={zh ? '常见运营商可选，也可直接输入' : 'Choose a common provider or enter a custom value'} />
             <TextField label={zh ? '运营商电路编号' : 'Carrier circuit number'} value={form.circuit_number} onChange={(value) => update('circuit_number', value)} helperText={zh ? '填写合同、账单或运营商工单上的线路编号。' : 'Use the circuit ID from the contract or carrier ticket.'} />
-            <TextField label={zh ? '线路用途' : 'Circuit purpose'} value={form.link_type} onChange={(value) => update('link_type', value)} suggestions={zh ? ['互联网出口', 'MPLS 专线', 'SD-WAN', 'IDC 互联', '云专线', '分支互联', '其他'] : ['Internet', 'MPLS', 'SD-WAN', 'IDC interconnect', 'Cloud circuit', 'Branch interconnect', 'Other']} placeholder={zh ? '例如：互联网出口、MPLS、云专线' : 'e.g. Internet, MPLS, cloud circuit'} />
+            <SelectField
+              label={zh ? '接入服务类型 *' : 'Access service type *'}
+              value={form.service_type}
+              onChange={(value) => update('service_type', value as FormState['service_type'])}
+              options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' },
+                { value: 'dia', label: zh ? '互联网专线（DIA）' : 'Dedicated Internet (DIA)' },
+                { value: 'broadband', label: zh ? '宽带' : 'Broadband' },
+                { value: 'mpls_l3vpn', label: 'MPLS L3VPN' },
+                { value: 'mpls_l2vpn', label: 'MPLS L2VPN' },
+                { value: 'ethernet_private', label: zh ? '以太网专线' : 'Private Ethernet' },
+                { value: 'cloud_private', label: zh ? '云专线' : 'Cloud private circuit' },
+                { value: 'dark_fiber', label: zh ? '暗光纤' : 'Dark fiber' },
+                { value: 'other', label: zh ? '其他' : 'Other' },
+              ]}
+              language={language}
+              helperText={zh ? '按运营商交付的接入服务选择；未知历史线路可保持“未确认”。' : 'Choose the carrier-delivered access service. Existing unknown circuits may stay unclassified.'}
+            />
+            <SelectField
+              label={zh ? '主要业务用途' : 'Primary business purpose'}
+              value={form.business_purpose}
+              onChange={(value) => update('business_purpose', value as FormState['business_purpose'])}
+              options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' },
+                { value: 'internet_access', label: zh ? '互联网访问' : 'Internet access' },
+                { value: 'branch_interconnect', label: zh ? '分支互联' : 'Branch interconnect' },
+                { value: 'dc_interconnect', label: zh ? '数据中心互联' : 'Data center interconnect' },
+                { value: 'cloud_interconnect', label: zh ? '云互联' : 'Cloud interconnect' },
+                { value: 'other', label: zh ? '其他' : 'Other' },
+              ]}
+              language={language}
+            />
+            {item && form.service_type === 'unknown' && form.link_type && (
+              <p className="rounded-lg border border-amber-300 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200 sm:col-span-2">
+                {zh ? '历史线路类型（原始值）' : 'Legacy circuit type (original value)'}：<strong>{form.link_type}</strong>
+                {' · '}{zh ? '尚未确认服务类型；编辑其他字段不会推断或改写此值。' : 'Service type is unconfirmed. Editing other fields will not infer or rewrite this value.'}
+              </p>
+            )}
             <SelectField
               label={zh ? '冗余角色' : 'Redundancy role'}
               value={form.link_role}
@@ -353,40 +710,55 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                 <SelectField
                   label={zh ? '本端站点 *' : 'Local site *'}
                   value={form.site_id}
-                  onChange={(value) => {
-                    const selectedSite = options.sites.find((site) => site.id === value);
-                    update('site_id', value);
-                    update('device_id', '');
-                    update('interface_id', '');
-                    update('timezone', selectedSite?.timezone || 'Asia/Shanghai');
-                    update('customTimezone', false);
-                    void refreshDeviceInterfaces('A', '');
-                  }}
+                  onChange={(value) => changeEndpointSite('A', value)}
                   options={options.sites.map((site) => ({ value: site.id, label: site.site_name }))}
                   language={language}
+                />
+                <TextField
+                  label={zh ? '搜索本端设备' : 'Search local devices'}
+                  value={deviceSearch.A}
+                  onChange={(value) => searchDevices('A', value)}
+                  disabled={!form.site_id}
+                  placeholder={zh ? '按设备名称或 IP 搜索' : 'Search by hostname or IP'}
                 />
                 <SelectField
                   label={zh ? '本端设备 *' : 'Local device *'}
                   value={form.device_id}
-                  onChange={(value) => {
-                    update('device_id', value);
-                    update('interface_id', '');
-                    void refreshDeviceInterfaces('A', value);
-                  }}
-                  options={visibleDevices.map((device) => ({ value: device.id, label: device.hostname || device.ip_address || (zh ? '未命名设备' : 'Unnamed device') }))}
+                  onChange={(value) => changeEndpointDevice('A', value)}
+                  options={aDeviceChoices.map((device) => ({
+                    value: device.id,
+                    label: `${device.hostname || device.ip_address || device.id}${device.recommended ? (zh ? ' · 推荐' : ' · Recommended') : ''}${device.has_monitorable_interfaces === false ? (zh ? ' · 暂无可验证接口' : ' · No verified interfaces') : ''}`,
+                  }))}
                   language={language}
+                  disabled={!form.site_id || deviceQueryStatus.A.loading}
+                  helperText={deviceQueryStatus.A.error || (zh ? '按需搜索并分页加载；设备角色只用于推荐，不会限制合法候选。' : 'Search and page through candidates. Device roles affect recommendations, not eligibility.')}
+                  helperTone={deviceQueryStatus.A.error ? 'warning' : 'neutral'}
+                  helperRole={deviceQueryStatus.A.error ? 'alert' : undefined}
                 />
+                {deviceQueryStatus.A.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={deviceQueryStatus.A.loading} onClick={() => loadNextDevices('A')}>{deviceQueryStatus.A.loading ? (zh ? '加载中…' : 'Loading…') : (zh ? '加载更多设备' : 'Load more devices')}</button>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <TextField
+                    className="min-w-0 flex-1"
+                    label={zh ? '搜索本端接口' : 'Search local interfaces'}
+                    value={interfaceSearch.A}
+                    onChange={(value) => searchInterfaces('A', value)}
+                    disabled={!form.device_id || interfaceQueryStatus.A.loading}
+                    placeholder={zh ? '输入接口名或描述筛选' : 'Filter by interface or description'}
+                  />
+                  {form.device_id && <button type="button" className="mt-5 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)] disabled:opacity-50" disabled={interfaceRefreshing.A} onClick={() => void refreshDeviceInterfaces('A', form.device_id)}>{interfaceRefreshing.A ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新本端端口' : 'Refresh local interfaces')}</button>}
+                </div>
                 <SelectField
-                  label={zh ? '本端连接专线的端口 *' : 'Local circuit port *'}
+                    label={zh ? '本端连接专线的端口 *' : 'Local circuit port *'}
                   value={form.interface_id}
                   onChange={(value) => update('interface_id', value)}
-                  options={visibleInterfaces.map((entry) => ({ value: entry.id, label: entry.interface_name }))}
+                  options={aInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
                   language={language}
-                  disabled={interfaceRefreshing.A}
+                  disabled={interfaceRefreshing.A || interfaceQueryStatus.A.loading || !form.device_id}
                   helperText={aInterfaceHelp}
-                  helperTone={interfaceRefreshErrors.A || noAInterfaces ? 'warning' : 'neutral'}
-                  helperRole={interfaceRefreshErrors.A ? 'alert' : noAInterfaces ? 'status' : undefined}
+                  helperTone={interfaceRefreshErrors.A || interfaceQueryStatus.A.error || deviceQueryStatus.A.error || noAInterfaces ? 'warning' : 'neutral'}
+                  helperRole={interfaceRefreshErrors.A || interfaceQueryStatus.A.error || deviceQueryStatus.A.error ? 'alert' : noAInterfaces ? 'status' : undefined}
                 />
+                {interfaceQueryStatus.A.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={interfaceQueryStatus.A.loading} onClick={() => loadNextInterfaces('A')}>{zh ? '加载更多接口' : 'Load more interfaces'}</button>}
               </div>
               <p className="mt-3 rounded-md bg-[var(--ui-surface)] px-2.5 py-2 text-[10px] text-[var(--muted-text)]">
                 {options.sites.find((site) => site.id === form.site_id)?.site_name || (zh ? '未选择站点' : 'No site selected')}
@@ -422,34 +794,55 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                   <SelectField
                     label={zh ? '对端站点 *' : 'Remote site *'}
                     value={form.zEndpoint.site_id}
-                    onChange={(value) => {
-                      updateZ({ site_id: value, device_id: null, interface_id: null, if_index: null });
-                      void refreshDeviceInterfaces('Z', '');
-                    }}
+                    onChange={(value) => changeEndpointSite('Z', value)}
                     options={options.sites.map((site) => ({ value: site.id, label: site.site_name }))}
                     language={language}
+                  />
+                  <TextField
+                    label={zh ? '搜索对端设备' : 'Search remote devices'}
+                    value={deviceSearch.Z}
+                    onChange={(value) => searchDevices('Z', value)}
+                    disabled={!form.zEndpoint.site_id}
+                    placeholder={zh ? '按设备名称或 IP 搜索' : 'Search by hostname or IP'}
                   />
                   <SelectField
                     label={zh ? '对端设备 *' : 'Remote device *'}
                     value={form.zEndpoint.device_id || ''}
-                    onChange={(value) => {
-                      updateZ({ device_id: value, interface_id: null, if_index: null });
-                      void refreshDeviceInterfaces('Z', value);
-                    }}
-                    options={zDevices.map((device) => ({ value: device.id, label: device.hostname || device.ip_address || (zh ? '未命名设备' : 'Unnamed device') }))}
+                    onChange={(value) => changeEndpointDevice('Z', value)}
+                    options={zDeviceChoices.map((device) => ({
+                      value: device.id,
+                      label: `${device.hostname || device.ip_address || device.id}${device.recommended ? (zh ? ' · 推荐' : ' · Recommended') : ''}${device.has_monitorable_interfaces === false ? (zh ? ' · 暂无可验证接口' : ' · No verified interfaces') : ''}`,
+                    }))}
                     language={language}
+                    disabled={!form.zEndpoint.site_id || deviceQueryStatus.Z.loading}
+                    helperText={deviceQueryStatus.Z.error || (zh ? '对端设备也按站点授权筛选；角色只影响推荐顺序。' : 'Remote candidates use the same site authorization. Roles only affect recommendation order.')}
+                    helperTone={deviceQueryStatus.Z.error ? 'warning' : 'neutral'}
+                    helperRole={deviceQueryStatus.Z.error ? 'alert' : undefined}
                   />
+                  {deviceQueryStatus.Z.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={deviceQueryStatus.Z.loading} onClick={() => loadNextDevices('Z')}>{zh ? '加载更多设备' : 'Load more devices'}</button>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <TextField
+                      className="min-w-0 flex-1"
+                      label={zh ? '搜索对端接口' : 'Search remote interfaces'}
+                      value={interfaceSearch.Z}
+                      onChange={(value) => searchInterfaces('Z', value)}
+                      disabled={!form.zEndpoint.device_id || interfaceQueryStatus.Z.loading}
+                      placeholder={zh ? '输入接口名或描述筛选' : 'Filter by interface or description'}
+                    />
+                    {form.zEndpoint.device_id && <button type="button" className="mt-5 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)] disabled:opacity-50" disabled={interfaceRefreshing.Z} onClick={() => void refreshDeviceInterfaces('Z', String(form.zEndpoint.device_id || ''))}>{interfaceRefreshing.Z ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新对端端口' : 'Refresh remote interfaces')}</button>}
+                  </div>
                   <SelectField
                     label={zh ? '对端连接专线的端口 *' : 'Remote circuit port *'}
                     value={form.zEndpoint.interface_id || ''}
                     onChange={(value) => updateZ({ interface_id: value, if_index: zInterfaces.find((entry) => entry.id === value)?.if_index ?? null })}
-                    options={zInterfaces.map((entry) => ({ value: entry.id, label: entry.interface_name }))}
+                    options={zInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
                     language={language}
-                    disabled={interfaceRefreshing.Z}
+                    disabled={interfaceRefreshing.Z || interfaceQueryStatus.Z.loading || !form.zEndpoint.device_id}
                     helperText={zInterfaceHelp}
-                    helperTone={interfaceRefreshErrors.Z || (Boolean(form.zEndpoint.device_id) && zInterfaces.length === 0) ? 'warning' : 'neutral'}
-                    helperRole={interfaceRefreshErrors.Z ? 'alert' : Boolean(form.zEndpoint.device_id) && zInterfaces.length === 0 ? 'status' : undefined}
+                    helperTone={interfaceRefreshErrors.Z || interfaceQueryStatus.Z.error || deviceQueryStatus.Z.error || (Boolean(form.zEndpoint.device_id) && zInterfaces.length === 0) ? 'warning' : 'neutral'}
+                    helperRole={interfaceRefreshErrors.Z || interfaceQueryStatus.Z.error || deviceQueryStatus.Z.error ? 'alert' : Boolean(form.zEndpoint.device_id) && zInterfaces.length === 0 ? 'status' : undefined}
                   />
+                  {interfaceQueryStatus.Z.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={interfaceQueryStatus.Z.loading} onClick={() => loadNextInterfaces('Z')}>{zh ? '加载更多接口' : 'Load more interfaces'}</button>}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -531,6 +924,80 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                 <MeasurementScopeField side="Z" value={form.zEndpoint.measurement_scope} onChange={(value) => updateZ({ measurement_scope: value })} language={language} />
               </>
             )}
+          </div>
+        </details>
+
+        <details className="mt-3 rounded-xl border border-[var(--ui-border)] p-4">
+          <summary className="cursor-pointer text-sm font-bold text-[var(--heading-text)]">{zh ? '高级分类与端点属性' : 'Advanced classification and endpoint attributes'}</summary>
+          <p className="mt-2 text-[11px] leading-5 text-[var(--muted-text)]">{zh ? 'PE/CE 等是线路端点角色，不会自动修改 CMDB 设备主角色。只有已确认的信息才填写。' : 'PE/CE describe a circuit endpoint and never change a device’s CMDB primary role. Enter only verified information.'}</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <SelectField
+              label={zh ? '覆盖类型' : 'Overlay type'}
+              value={form.overlay_type}
+              onChange={(value) => update('overlay_type', value as FormState['overlay_type'])}
+              options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' },
+                { value: 'none', label: zh ? '无覆盖' : 'None' },
+                { value: 'sdwan', label: 'SD-WAN' },
+                { value: 'ipsec', label: 'IPsec' },
+                { value: 'gre', label: 'GRE' },
+                { value: 'other', label: zh ? '其他' : 'Other' },
+              ]}
+              language={language}
+            />
+            <SelectField
+              label={zh ? '接入介质' : 'Access medium'}
+              value={form.access_medium}
+              onChange={(value) => update('access_medium', value as FormState['access_medium'])}
+              options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' },
+                { value: 'fiber', label: zh ? '光纤' : 'Fiber' },
+                { value: 'copper', label: zh ? '铜缆' : 'Copper' },
+                { value: 'cellular', label: zh ? '蜂窝网络' : 'Cellular' },
+                { value: 'microwave', label: zh ? '微波' : 'Microwave' },
+                { value: 'satellite', label: zh ? '卫星' : 'Satellite' },
+                { value: 'other', label: zh ? '其他' : 'Other' },
+              ]}
+              language={language}
+            />
+          </div>
+          <div className="mt-4 grid gap-3 lg:grid-cols-2">
+            <div className="space-y-3 rounded-lg bg-[var(--ui-surface-muted)] p-3">
+              <h4 className="text-xs font-bold text-[var(--heading-text)]">{zh ? 'A 端属性' : 'A endpoint attributes'}</h4>
+              <SelectField label={zh ? 'A 端角色' : 'A endpoint role'} value={form.aEndpointRole} onChange={(value) => update('aEndpointRole', value as FormState['aEndpointRole'])} language={language} options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' }, { value: 'ce', label: 'CE' }, { value: 'pe', label: 'PE' },
+                { value: 'internet_edge', label: zh ? '互联网边缘' : 'Internet edge' }, { value: 'isp_gateway', label: zh ? '运营商网关' : 'ISP gateway' },
+                { value: 'wan_edge', label: 'WAN edge' }, { value: 'dc_edge', label: zh ? '数据中心边缘' : 'Data center edge' },
+                { value: 'cloud_gateway', label: zh ? '云网关' : 'Cloud gateway' }, { value: 'handoff', label: zh ? '交接点' : 'Handoff' },
+              ]} />
+              <SelectField label={zh ? 'A 端责任域' : 'A management domain'} value={form.aManagementDomain} onChange={(value) => update('aManagementDomain', value as FormState['aManagementDomain'])} language={language} options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' }, { value: 'enterprise', label: zh ? '企业' : 'Enterprise' },
+                { value: 'provider', label: zh ? '服务提供商' : 'Provider' }, { value: 'partner', label: zh ? '合作方' : 'Partner' },
+              ]} />
+              <div className="grid gap-2 sm:grid-cols-2">
+                <TextField label={zh ? 'A 端 VRF' : 'A endpoint VRF'} value={form.aVrfName} onChange={(value) => update('aVrfName', value)} />
+                <TextField label={zh ? 'A 端对端 IP' : 'A peer IP'} value={form.aPeerIp} onChange={(value) => update('aPeerIp', value)} placeholder="192.0.2.1" />
+                <TextField label={zh ? 'A 端 VLAN（1–4094）' : 'A VLAN (1–4094)'} type="number" min={1} max={4094} step={1} value={form.aVlanId} onChange={(value) => update('aVlanId', value)} />
+              </div>
+            </div>
+            <div className="space-y-3 rounded-lg bg-[var(--ui-surface-muted)] p-3">
+              <h4 className="text-xs font-bold text-[var(--heading-text)]">{zh ? 'Z 端属性' : 'Z endpoint attributes'}</h4>
+              <SelectField label={zh ? 'Z 端角色' : 'Z endpoint role'} value={form.zEndpoint.endpoint_role || 'unknown'} onChange={(value) => updateZ({ endpoint_role: value as WanCircuitEndpoint['endpoint_role'] })} language={language} options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' }, { value: 'ce', label: 'CE' }, { value: 'pe', label: 'PE' },
+                { value: 'internet_edge', label: zh ? '互联网边缘' : 'Internet edge' }, { value: 'isp_gateway', label: zh ? '运营商网关' : 'ISP gateway' },
+                { value: 'wan_edge', label: 'WAN edge' }, { value: 'dc_edge', label: zh ? '数据中心边缘' : 'Data center edge' },
+                { value: 'cloud_gateway', label: zh ? '云网关' : 'Cloud gateway' }, { value: 'handoff', label: zh ? '交接点' : 'Handoff' },
+              ]} />
+              <SelectField label={zh ? 'Z 端责任域' : 'Z management domain'} value={form.zEndpoint.management_domain || 'unknown'} onChange={(value) => updateZ({ management_domain: value as WanCircuitEndpoint['management_domain'] })} language={language} options={[
+                { value: 'unknown', label: zh ? '未确认' : 'Unknown' }, { value: 'enterprise', label: zh ? '企业' : 'Enterprise' },
+                { value: 'provider', label: zh ? '服务提供商' : 'Provider' }, { value: 'partner', label: zh ? '合作方' : 'Partner' },
+              ]} />
+              <div className="grid gap-2 sm:grid-cols-2">
+                <TextField label={zh ? 'Z 端 VRF' : 'Z endpoint VRF'} value={String(form.zEndpoint.vrf_name || '')} onChange={(value) => updateZ({ vrf_name: value })} />
+                <TextField label={zh ? 'Z 端对端 IP' : 'Z peer IP'} value={String(form.zEndpoint.peer_ip || '')} onChange={(value) => updateZ({ peer_ip: value })} placeholder="192.0.2.2" />
+                <TextField label={zh ? 'Z 端 VLAN（1–4094）' : 'Z VLAN (1–4094)'} type="number" min={1} max={4094} step={1} value={form.zEndpoint.vlan_id == null ? '' : String(form.zEndpoint.vlan_id)} onChange={(value) => updateZ({ vlan_id: value === '' ? null : Number(value) })} />
+              </div>
+            </div>
           </div>
         </details>
 

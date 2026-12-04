@@ -6,7 +6,8 @@ import Pagination from '../components/Pagination';
 import { ActionButton } from '../components/ui/ActionIconButton';
 import { sectionToolbarClass } from '../components/shared';
 import { useCoreApp } from '../contexts/AppDomainContext';
-import type { WanCircuitDetailResponse, WanCircuitFormPayload, WanCircuitHistoryResponse, WanCircuitItem, WanCircuitListResponse, WanCircuitOptions, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse } from '../types/wan-circuits';
+import type { WanCircuitDetailResponse, WanCircuitFormPayload, WanCircuitHistoryResponse, WanCircuitItem, WanCircuitListResponse, WanCircuitOptionQuery, WanCircuitOptions, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse } from '../types/wan-circuits';
+import type { WanBusinessPurpose, WanServiceType } from '../types/wan';
 import { WanCircuitTable } from '../components/wan-circuits/WanCircuitTable';
 import { WanCircuitDetail } from '../components/wan-circuits/WanCircuitDetail';
 import { WanCircuitForm } from '../components/wan-circuits/WanCircuitForm';
@@ -15,6 +16,29 @@ import { EmptyState, ErrorState, ForbiddenState, LoadingState } from '../compone
 
 const DEFAULT_OPTIONS: WanCircuitOptions = { devices: [], interfaces: [], sites: [] };
 const pageSizeOptions = [10, 20, 50, 100];
+const serviceTypeFilters: WanServiceType[] = ['dia', 'broadband', 'mpls_l3vpn', 'mpls_l2vpn', 'ethernet_private', 'cloud_private', 'dark_fiber', 'other', 'unknown'];
+const businessPurposeFilters: WanBusinessPurpose[] = ['internet_access', 'branch_interconnect', 'dc_interconnect', 'cloud_interconnect', 'other', 'unknown'];
+
+const serviceTypeLabel = (value: WanServiceType, zh: boolean) => ({
+  dia: zh ? '互联网专线' : 'DIA',
+  broadband: zh ? '宽带' : 'Broadband',
+  mpls_l3vpn: 'MPLS L3VPN',
+  mpls_l2vpn: 'MPLS L2VPN',
+  ethernet_private: zh ? '以太网专线' : 'Private Ethernet',
+  cloud_private: zh ? '云专线' : 'Cloud private link',
+  dark_fiber: zh ? '裸光纤' : 'Dark fiber',
+  other: zh ? '其他' : 'Other',
+  unknown: zh ? '待确认' : 'Unknown',
+})[value];
+
+const businessPurposeLabel = (value: WanBusinessPurpose, zh: boolean) => ({
+  internet_access: zh ? '互联网接入' : 'Internet access',
+  branch_interconnect: zh ? '分支互联' : 'Branch interconnect',
+  dc_interconnect: zh ? '数据中心互联' : 'Data center interconnect',
+  cloud_interconnect: zh ? '云互联' : 'Cloud interconnect',
+  other: zh ? '其他' : 'Other',
+  unknown: zh ? '待确认' : 'Unknown',
+})[value];
 
 const authHeaders = (json = false): Record<string, string> => {
   const token = localStorage.getItem('netops_token');
@@ -44,10 +68,14 @@ export const WanCircuitsPage: React.FC = () => {
   const [total, setTotal] = useState(0);
   const [summary, setSummary] = useState<Record<string, number | string | null>>({});
   const [options, setOptions] = useState<WanCircuitOptions>(DEFAULT_OPTIONS);
+  const [optionsError, setOptionsError] = useState('');
+  const [optionsLoading, setOptionsLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [keyword, setKeyword] = useState('');
   const [siteId, setSiteId] = useState('');
+  const [serviceType, setServiceType] = useState<WanServiceType | ''>('');
+  const [businessPurpose, setBusinessPurpose] = useState<WanBusinessPurpose | ''>('');
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
@@ -71,9 +99,28 @@ export const WanCircuitsPage: React.FC = () => {
   }, [location.pathname]);
 
   const loadOptions = useCallback(async (signal: AbortSignal) => {
-    const response = await fetch('/api/monitoring/wan-options', { headers: authHeaders(), signal });
+    setOptionsLoading(true);
+    setOptionsError('');
+    const response = await fetch('/api/monitoring/wan-options?mode=sites', { headers: authHeaders(), signal });
     if (!response.ok) throw await responseError(response, zh ? '线路选项加载失败' : 'Circuit options failed to load');
     setOptions(await response.json() as WanCircuitOptions);
+    setOptionsLoading(false);
+  }, [zh]);
+
+  const loadCandidateOptions = useCallback(async (query: WanCircuitOptionQuery, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ mode: query.mode });
+    if ('site_id' in query && query.site_id) params.set('site_id', query.site_id);
+    if ('device_id' in query && query.device_id) params.set('device_id', query.device_id);
+    if ('page' in query) params.set('page', String(query.page));
+    if ('page_size' in query) params.set('page_size', String(query.page_size));
+    if ('keyword' in query && query.keyword) params.set('keyword', query.keyword);
+    if (query.mode === 'devices') {
+      params.set('service_type', query.service_type);
+      params.set('recommended_only', String(query.recommended_only));
+    }
+    const response = await fetch(`/api/monitoring/wan-options?${params.toString()}`, { headers: authHeaders(), signal });
+    if (!response.ok) throw await responseError(response, zh ? '设备或接口候选加载失败' : 'Device or interface options failed to load');
+    return await response.json() as WanCircuitOptions;
   }, [zh]);
 
   useEffect(() => {
@@ -82,22 +129,30 @@ export const WanCircuitsPage: React.FC = () => {
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadOptions(controller.signal).catch((error: unknown) => { if (!controller.signal.aborted && !isForbidden(error)) showToast(error instanceof Error ? error.message : (zh ? '线路选项加载失败' : 'Circuit options failed to load'), 'error'); });
+    void loadOptions(controller.signal).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      setOptionsLoading(false);
+      setOptionsError(isForbidden(error)
+        ? (zh ? '当前账号无权读取站点候选。' : 'Your account cannot read site options.')
+        : error instanceof Error ? error.message : (zh ? '线路选项加载失败' : 'Circuit options failed to load'));
+    });
     return () => controller.abort();
-  }, [loadOptions, reloadToken, showToast, zh]);
+  }, [loadOptions, reloadToken, zh]);
 
   const loadList = useCallback(async (signal: AbortSignal) => {
     setListLoading(true); setListError(''); setForbidden(false);
     const query = new URLSearchParams({ page: String(page), page_size: String(Math.min(100, Math.max(10, pageSize))) });
     if (appliedKeyword.trim()) query.set('keyword', appliedKeyword.trim());
     if (siteId) query.set('site_id', siteId);
+    if (serviceType) query.set('service_type', serviceType);
+    if (businessPurpose) query.set('business_purpose', businessPurpose);
     const response = await fetch(`/api/monitoring/wan-links?${query.toString()}`, { headers: authHeaders(), signal });
     if (!response.ok) throw await responseError(response, zh ? '专线列表加载失败' : 'Circuit list failed to load');
     const body = await response.json() as WanCircuitListResponse;
     setItems(Array.isArray(body.items) ? body.items : []); setTotal(Number(body.total || 0)); setSummary(body.summary || {});
     if (!body.items?.length && !routeCircuitId) { setSelectedId(''); setDetail(null); }
     setListLoading(false);
-  }, [appliedKeyword, page, pageSize, siteId, zh]);
+  }, [appliedKeyword, businessPurpose, page, pageSize, serviceType, siteId, zh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -198,14 +253,30 @@ export const WanCircuitsPage: React.FC = () => {
       <main className="min-h-0 flex-1 space-y-4 p-4 md:p-6">
         {forbidden ? <ForbiddenState message={zh ? '当前账号没有访问专线中心的权限。' : 'Your account is not allowed to access WAN circuits.'} /> : <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{displayedSummary.map(([label, value]) => <div key={String(label)} className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3 shadow-sm"><div className="text-[11px] text-[var(--muted-text)]">{label}</div><div className="mt-1 text-xl font-bold text-[var(--heading-text)]">{value ?? '--'}</div></div>)}</div>
-          <form onSubmit={applySearch} className={`${sectionToolbarClass} flex-wrap`}><label className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2"><Search size={15} className="text-[var(--muted-text)]" aria-hidden="true" /><input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={zh ? '搜索线路、编号或运营商' : 'Search circuit, number or provider'} className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ui-fg)] outline-none" /></label><select value={siteId} onChange={(event) => { setSiteId(event.target.value); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]"><option value="">{zh ? '全部站点' : 'All sites'}</option>{options.sites.map((site) => <option key={site.id} value={site.id}>{site.site_name}</option>)}</select><select value={pageSize} onChange={(event) => { setPageSize(Math.min(100, Math.max(10, Number(event.target.value)))); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '每页条数' : 'Items per page'}>{pageSizeOptions.map((size) => <option key={size} value={size}>{size} / {zh ? '页' : 'page'}</option>)}</select></form>
+          <form onSubmit={applySearch} className={`${sectionToolbarClass} flex-wrap`}>
+            <label className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2"><Search size={15} className="text-[var(--muted-text)]" aria-hidden="true" /><input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={zh ? '搜索线路、编号或运营商' : 'Search circuit, number or provider'} className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ui-fg)] outline-none" /></label>
+            <select value={siteId} onChange={(event) => { setSiteId(event.target.value); setPage(1); }} disabled={optionsLoading || Boolean(optionsError)} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '站点筛选' : 'Filter by site'}>
+              <option value="">{optionsError ? (zh ? '站点不可用' : 'Sites unavailable') : zh ? '全部站点' : 'All sites'}</option>
+              {options.sites.map((site) => <option key={site.id} value={site.id}>{site.site_name}</option>)}
+            </select>
+            <select value={serviceType} onChange={(event) => { setServiceType(event.target.value as WanServiceType | ''); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '接入服务类型筛选' : 'Filter by service type'}>
+              <option value="">{zh ? '全部接入服务' : 'All service types'}</option>
+              {serviceTypeFilters.map((value) => <option key={value} value={value}>{serviceTypeLabel(value, zh)}</option>)}
+            </select>
+            <select value={businessPurpose} onChange={(event) => { setBusinessPurpose(event.target.value as WanBusinessPurpose | ''); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '业务用途筛选' : 'Filter by business purpose'}>
+              <option value="">{zh ? '全部业务用途' : 'All business purposes'}</option>
+              {businessPurposeFilters.map((value) => <option key={value} value={value}>{businessPurposeLabel(value, zh)}</option>)}
+            </select>
+            <select value={pageSize} onChange={(event) => { setPageSize(Math.min(100, Math.max(10, Number(event.target.value)))); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '每页条数' : 'Items per page'}>{pageSizeOptions.map((size) => <option key={size} value={size}>{size} / {zh ? '页' : 'page'}</option>)}</select>
+          </form>
+          {optionsError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>{optionsError}</span><button type="button" className="font-semibold underline" onClick={triggerReload}>{zh ? '重试' : 'Retry'}</button></div>}
           {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} onSelect={selectCircuit} onEdit={openEdit} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
           {selectedId && <WanCircuitDetail item={detail || selectedListItem} history={history} sla={sla} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} onRetry={triggerReload} historyLoading={detailLoading} slaLoading={detailLoading} historyError={historyError} slaError={slaError} onSaveSlaPolicy={saveSlaPolicy} savingSlaPolicy={savingSlaPolicy} />}
           {selectedId && detail && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan} showToast={showToast} />}
           {!detailLoading && selectedListItem && (historyError || slaError) && <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs text-amber-800">{historyError && <span>{historyError}</span>}{historyError && slaError && <span> · </span>}{slaError && <span>{slaError}</span>}</div>}
         </>}
       </main>
-      {formItem !== undefined && <WanCircuitForm item={formItem} options={options} language={language} saving={saving} onRefreshDeviceInterfaces={refreshDeviceInterfaces} onSubmit={saveCircuit} onClose={() => setFormItem(undefined)} />}
+      {formItem !== undefined && <WanCircuitForm item={formItem} options={options} language={language} saving={saving} onLoadOptions={loadCandidateOptions} onRefreshDeviceInterfaces={refreshDeviceInterfaces} onSubmit={saveCircuit} onClose={() => setFormItem(undefined)} />}
     </div>
   );
 };

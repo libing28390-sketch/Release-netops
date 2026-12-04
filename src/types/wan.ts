@@ -1,5 +1,28 @@
 export type WanHealthStatus = 'healthy' | 'degraded' | 'critical' | 'unavailable' | 'unknown';
 
+export type WanServiceType =
+  | 'unknown'
+  | 'dia'
+  | 'broadband'
+  | 'mpls_l3vpn'
+  | 'mpls_l2vpn'
+  | 'ethernet_private'
+  | 'cloud_private'
+  | 'dark_fiber'
+  | 'other';
+
+export type WanBusinessPurpose =
+  | 'unknown'
+  | 'internet_access'
+  | 'branch_interconnect'
+  | 'dc_interconnect'
+  | 'cloud_interconnect'
+  | 'other';
+
+export type WanOverlayType = 'unknown' | 'none' | 'sdwan' | 'ipsec' | 'gre' | 'other';
+
+export type WanAccessMedium = 'unknown' | 'fiber' | 'copper' | 'cellular' | 'microwave' | 'satellite' | 'other';
+
 export interface WanLink {
   id: string;
   link_name: string;
@@ -12,7 +35,12 @@ export interface WanLink {
   provider?: string;
   circuit_number?: string;
   public_ip?: string;
+  /** @deprecated Legacy free-text category retained for backwards compatibility. */
   link_type: string;
+  service_type?: WanServiceType;
+  business_purpose?: WanBusinessPurpose;
+  overlay_type?: WanOverlayType;
+  access_medium?: WanAccessMedium;
   link_role: string;
   direction_mode: 'normal' | 'reversed' | string;
   contracted_download_bps: number;
@@ -78,7 +106,17 @@ export interface WanLinkOptionsResponse {
     platform?: string;
     role?: string;
     device_category?: string;
+    has_monitorable_interfaces?: boolean;
+    has_wan_binding?: boolean;
+    recommended?: boolean;
+    recommendation_reason?: string;
   }>;
   interfaces: Array<{ id: string; device_id: string; interface_name: string; if_index?: number | null; description?: string; speed?: number; oper_status?: string }>;
   sites: Array<{ id: string; site_name: string; site_code?: string; timezone?: string }>;
+  mode?: 'legacy' | 'sites' | 'devices' | 'interfaces';
+  page?: number;
+  page_size?: number;
+  total?: number;
+  has_more?: boolean;
+  device?: WanLinkOptionsResponse['devices'][number] | null;
 }

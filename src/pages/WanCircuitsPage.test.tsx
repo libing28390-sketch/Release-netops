@@ -71,6 +71,7 @@ describe('WanCircuitForm measurement scope', () => {
     const onSubmit = vi.fn();
     render(<WanCircuitForm item={null} options={options} language="zh" onRefreshDeviceInterfaces={vi.fn().mockResolvedValue(undefined)} onSubmit={onSubmit} onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText(/线路名称/), { target: { value: 'Shared circuit' } });
+    fireEvent.change(screen.getByLabelText('接入服务类型 *'), { target: { value: 'dia' } });
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
     expect(screen.getByText(/当前线路时区：Asia\/Tokyo/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
@@ -107,7 +108,7 @@ describe('WanCircuitForm measurement scope', () => {
     render(<WanCircuitForm item={null} options={options} language="zh" onRefreshDeviceInterfaces={vi.fn().mockResolvedValue(undefined)} onSubmit={onSubmit} onClose={vi.fn()} />);
 
     fireEvent.change(screen.getByLabelText(/线路名称/), { target: { value: 'Asymmetric circuit' } });
-    fireEvent.change(screen.getByLabelText('线路用途'), { target: { value: 'MPLS' } });
+    fireEvent.change(screen.getByLabelText('接入服务类型 *'), { target: { value: 'mpls_l3vpn' } });
     fireEvent.change(screen.getByLabelText('冗余角色'), { target: { value: 'backup' } });
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
     fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
@@ -119,7 +120,7 @@ describe('WanCircuitForm measurement scope', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存线路' }));
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      link_type: 'MPLS',
+      service_type: 'mpls_l3vpn',
       link_role: 'backup',
       contracted_download_mbps: 200,
       contracted_upload_mbps: 100,
@@ -137,12 +138,14 @@ describe('WanCircuitForm measurement scope', () => {
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
     fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
 
-    expect(onRefreshDeviceInterfaces).toHaveBeenCalledWith('device-a', 'create');
-    expect((await screen.findByRole('status')).textContent).toContain('SNMP 只读凭据和 IF-MIB 只读权限');
+    expect(onRefreshDeviceInterfaces).not.toHaveBeenCalled();
+    expect((await screen.findByText(/没有可验证的接口/)).textContent).toContain('可手动刷新端口');
+    fireEvent.click(screen.getByRole('button', { name: '刷新本端端口' }));
+    await waitFor(() => expect(onRefreshDeviceInterfaces).toHaveBeenCalledWith('device-a', 'create'));
     expect(screen.queryByRole('option', { name: /Et0\/1/ })).toBeNull();
   });
 
-  it('explains endpoint type and shows collection settings only for a managed remote device', () => {
+  it('explains endpoint type and shows collection settings only for a managed remote device', async () => {
     const options: WanCircuitOptions = {
       sites: [{ id: 'site-a', site_name: 'Site A' }],
       devices: [{ id: 'device-a', site_id: 'site-a', hostname: 'router-a' }],
@@ -163,15 +166,22 @@ describe('WanCircuitForm measurement scope', () => {
     expect(screen.getByLabelText('对端（Z 端）接口是否只承载本专线？')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('对端站点 *'), { target: { value: 'site-a' } });
     fireEvent.change(screen.getByLabelText('对端设备 *'), { target: { value: 'device-a' } });
-    expect(onRefreshDeviceInterfaces).toHaveBeenCalledWith('device-a', 'create');
+    expect(onRefreshDeviceInterfaces).not.toHaveBeenCalled();
+    await waitFor(() => expect(
+      Array.from((screen.getByLabelText('对端连接专线的端口 *') as HTMLSelectElement).options).some((option) => option.value === 'interface-a'),
+    ).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: '刷新对端端口' }));
+    await waitFor(() => expect(onRefreshDeviceInterfaces).toHaveBeenCalledWith('device-a', 'create'));
   });
 });
 
-describe('WanCircuitsPage interface auto refresh', () => {
+describe('WanCircuitsPage explicit interface refresh', () => {
   beforeEach(() => {
+    let refreshed = false;
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('/interfaces/refresh') && init?.method === 'POST') {
+        refreshed = true;
         return Promise.resolve(response({
           success: true,
           interfaces: [{ id: 'interface-live', device_id: 'device-a', interface_name: 'Gi0/0', if_index: 17 }],
@@ -179,10 +189,16 @@ describe('WanCircuitsPage interface auto refresh', () => {
         }));
       }
       if (url.includes('/wan-options')) {
+        const mode = new URLSearchParams(url.split('?')[1] || '').get('mode');
         return Promise.resolve(response({
-          sites: [{ id: 'site-a', site_name: '总部', timezone: 'Asia/Shanghai' }],
-          devices: [{ id: 'device-a', site_id: 'site-a', hostname: 'edge-router' }],
-          interfaces: [],
+          sites: mode === 'sites' ? [{ id: 'site-a', site_name: '总部', timezone: 'Asia/Shanghai' }] : [],
+          devices: mode === 'devices' ? [{ id: 'device-a', site_id: 'site-a', hostname: 'edge-router' }] : [],
+          device: mode === 'interfaces' ? { id: 'device-a', site_id: 'site-a', hostname: 'edge-router' } : undefined,
+          interfaces: mode === 'interfaces' && refreshed
+            ? [{ id: 'interface-live', device_id: 'device-a', interface_name: 'Gi0/0', if_index: 17 }]
+            : [],
+          total: 1,
+          has_more: false,
         }));
       }
       if (url.includes('/wan-links?')) return Promise.resolve(response({ items: [], total: 0, page: 1, page_size: 20, summary: {} }));
@@ -195,13 +211,16 @@ describe('WanCircuitsPage interface auto refresh', () => {
     vi.unstubAllGlobals();
   });
 
-  it('automatically refreshes selected device ports and displays the returned interface name', async () => {
+  it('refreshes selected device ports only after an explicit action', async () => {
     render(<MemoryRouter initialEntries={['/monitor/circuits']}><WanCircuitsPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '注册线路' }));
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
+    await screen.findByRole('option', { name: 'edge-router' });
     fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
 
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/interfaces/refresh') && init?.method === 'POST')).toBe(false));
+    fireEvent.click(await screen.findByRole('button', { name: '刷新本端端口' }));
     expect(await screen.findByRole('option', { name: 'Gi0/0' })).toBeTruthy();
-    expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/wan-options/devices/device-a/interfaces/refresh?action=create') && init?.method === 'POST')).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/interfaces/refresh?action=create') && init?.method === 'POST')).toBe(true);
   });
 });

@@ -7,6 +7,7 @@ identity and deliberately does not infer path SLA from interface state.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import uuid
 from datetime import datetime, timezone
@@ -48,6 +49,112 @@ _SLA_POLICY_DEFAULTS: dict[str, Any] = {
     "maintenance_excluded": False,
 }
 
+WAN_SERVICE_TYPES = frozenset({
+    "unknown", "dia", "broadband", "mpls_l3vpn", "mpls_l2vpn",
+    "ethernet_private", "cloud_private", "dark_fiber", "other",
+})
+WAN_BUSINESS_PURPOSES = frozenset({
+    "unknown", "internet_access", "branch_interconnect", "dc_interconnect",
+    "cloud_interconnect", "other",
+})
+WAN_OVERLAY_TYPES = frozenset({"unknown", "none", "sdwan", "ipsec", "gre", "other"})
+WAN_ACCESS_MEDIA = frozenset({
+    "unknown", "fiber", "copper", "cellular", "microwave", "satellite", "other",
+})
+WAN_ENDPOINT_ROLES = frozenset({
+    "unknown", "ce", "pe", "internet_edge", "isp_gateway", "wan_edge",
+    "dc_edge", "cloud_gateway", "handoff",
+})
+WAN_MANAGEMENT_DOMAINS = frozenset({"unknown", "enterprise", "provider", "partner"})
+
+_CIRCUIT_CLASSIFICATION_FIELDS = {
+    "service_type": WAN_SERVICE_TYPES,
+    "business_purpose": WAN_BUSINESS_PURPOSES,
+    "overlay_type": WAN_OVERLAY_TYPES,
+    "access_medium": WAN_ACCESS_MEDIA,
+}
+_ENDPOINT_CONTEXT_FIELDS = (
+    "endpoint_role", "management_domain", "vrf_name", "peer_ip", "vlan_id",
+)
+
+
+def _normalize_enum(value: Any, allowed: frozenset[str], field: str) -> str:
+    normalized = _text(value).lower() or "unknown"
+    if normalized not in allowed:
+        raise ValueError(f"{field} must be one of: {', '.join(sorted(allowed))}")
+    return normalized
+
+
+def _legacy_classification(link_type: str) -> dict[str, str]:
+    """Map only unambiguous legacy labels; never infer service from device role."""
+    token = " ".join(_text(link_type).lower().split())
+    values = {field: "unknown" for field in _CIRCUIT_CLASSIFICATION_FIELDS}
+    if token in {"internet", "internet access", "互联网出口"}:
+        values["business_purpose"] = "internet_access"
+    elif token in {"mpls l3vpn", "mpls l3 vpn", "mpls_l3vpn", "mpls l3 专线"}:
+        values["service_type"] = "mpls_l3vpn"
+    elif token in {"sd-wan", "sdwan"}:
+        values["overlay_type"] = "sdwan"
+    elif token in {"idc interconnect", "dc interconnect", "idc互联", "数据中心互联"}:
+        values["business_purpose"] = "dc_interconnect"
+    elif token in {"branch interconnect", "分支互联"}:
+        values["business_purpose"] = "branch_interconnect"
+    elif token in {"cloud interconnect", "cloud private line", "云专线", "云互联"}:
+        values["business_purpose"] = "cloud_interconnect"
+    return values
+
+
+def _circuit_classification(payload: dict[str, Any], existing: dict[str, Any] | None, link_type: str) -> dict[str, str]:
+    inferred = _legacy_classification(link_type)
+    result: dict[str, str] = {}
+    for field, allowed in _CIRCUIT_CLASSIFICATION_FIELDS.items():
+        if field in payload:
+            result[field] = _normalize_enum(payload.get(field), allowed, field)
+            continue
+        current = _text((existing or {}).get(field)).lower()
+        if current in allowed and current != "unknown":
+            result[field] = current
+        else:
+            result[field] = inferred[field]
+    return result
+
+
+def _endpoint_context(endpoint: dict[str, Any]) -> dict[str, Any]:
+    role = _normalize_enum(endpoint.get("endpoint_role"), WAN_ENDPOINT_ROLES, "endpoint_role")
+    domain = _normalize_enum(endpoint.get("management_domain"), WAN_MANAGEMENT_DOMAINS, "management_domain")
+    raw_vrf = endpoint.get("vrf_name")
+    vrf_name = _text(raw_vrf) or None
+    if vrf_name is not None and len(vrf_name) > 128:
+        raise ValueError("vrf_name must be at most 128 characters")
+    raw_peer_ip = endpoint.get("peer_ip")
+    peer_ip = _text(raw_peer_ip) or None
+    if peer_ip is not None:
+        try:
+            peer_ip = ipaddress.ip_address(peer_ip).compressed
+        except ValueError as exc:
+            raise ValueError("peer_ip must be a single IPv4 or IPv6 address") from exc
+    raw_vlan = endpoint.get("vlan_id")
+    if isinstance(raw_vlan, bool):
+        raise ValueError("vlan_id must be between 1 and 4094")
+    if raw_vlan in (None, ""):
+        vlan_id = None
+    else:
+        try:
+            vlan_id = int(raw_vlan)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("vlan_id must be between 1 and 4094") from exc
+        if str(raw_vlan).strip() not in {str(vlan_id), f"{vlan_id}.0"}:
+            raise ValueError("vlan_id must be an integer between 1 and 4094")
+        if vlan_id < 1 or vlan_id > 4094:
+            raise ValueError("vlan_id must be between 1 and 4094")
+    return {
+        "endpoint_role": role,
+        "management_domain": domain,
+        "vrf_name": vrf_name,
+        "peer_ip": peer_ip,
+        "vlan_id": vlan_id,
+    }
+
 
 def _contract_bps(payload: dict[str, Any], direction: str) -> int:
     raw_bps = payload.get(f"contracted_{direction}_bps")
@@ -60,6 +167,14 @@ def _contract_bps(payload: dict[str, Any], direction: str) -> int:
     if number is None or number <= 0:
         raise ValueError(f"contracted {direction} bandwidth must be greater than zero")
     return int(round(number))
+
+
+def _payload_value(payload: dict[str, Any], existing: dict[str, Any] | None, field: str, default: Any = None) -> Any:
+    if field in payload:
+        return payload[field]
+    if existing is not None and field in existing:
+        return existing[field]
+    return default
 
 
 def _site_for_device(conn, device: dict[str, Any]) -> dict[str, Any] | None:
@@ -160,7 +275,7 @@ def _validate_endpoint(
     # Missing measurement metadata is not evidence that a physical interface
     # is dedicated to this circuit.  Require an explicit choice before
     # publishing contract utilization or capacity conclusions.
-    default_scope = "shared_interface" if side == "A" else "dedicated"
+    default_scope = "shared_interface"
     scope = _text(endpoint.get("measurement_scope") or default_scope).lower()
     if scope not in {"dedicated", "shared_interface"}:
         raise ValueError("measurement_scope must be dedicated or shared_interface")
@@ -172,6 +287,7 @@ def _validate_endpoint(
     device_id = _text(endpoint.get("device_id")) or None
     interface_id = _text(endpoint.get("interface_id")) or None
     if_index = endpoint.get("if_index")
+    context = _endpoint_context(endpoint)
     device = None
     interface = None
     if side == "A" and endpoint_type != "managed":
@@ -232,12 +348,14 @@ def _validate_endpoint(
         "endpoint_name": _text(endpoint.get("endpoint_name") or (interface or {}).get("interface_name") or (device or {}).get("hostname")),
         "counter_orientation": orientation,
         "measurement_scope": scope,
+        **context,
     }
 
 
 _ENDPOINT_IDENTITY_FIELDS = (
     "endpoint_type", "site_id", "device_id", "interface_id", "if_index",
     "site_name", "endpoint_name", "counter_orientation", "measurement_scope",
+    *_ENDPOINT_CONTEXT_FIELDS,
 )
 
 
@@ -268,9 +386,10 @@ def _write_endpoint_history(
         """INSERT INTO wan_link_endpoint_history (
                id, link_id, tenant_id, side, endpoint_version, endpoint_type,
                site_id, device_id, interface_id, if_index, site_name, endpoint_name,
-               counter_orientation, measurement_scope, valid_from, valid_to,
+               counter_orientation, measurement_scope, endpoint_role,
+               management_domain, vrf_name, peer_ip, vlan_id, valid_from, valid_to,
                changed_by, snapshot
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?::jsonb)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?::jsonb)
            ON CONFLICT (link_id, side, endpoint_version) DO NOTHING""",
         (
             f"wan-endpoint-history-{uuid.uuid4().hex}", link_id, tenant_id,
@@ -278,7 +397,9 @@ def _write_endpoint_history(
             endpoint["device_id"], endpoint["interface_id"], endpoint["if_index"],
             endpoint["site_name"], endpoint["endpoint_name"],
             endpoint["counter_orientation"], endpoint["measurement_scope"],
-            valid_from, _text(actor_id), json.dumps(snapshot, ensure_ascii=False),
+            endpoint["endpoint_role"], endpoint["management_domain"], endpoint["vrf_name"],
+            endpoint["peer_ip"], endpoint["vlan_id"], valid_from, _text(actor_id),
+            json.dumps(snapshot, ensure_ascii=False),
         ),
     )
 
@@ -321,14 +442,17 @@ def _persist_endpoint_versions(
                 """UPDATE wan_link_endpoints
                       SET endpoint_type = ?, tenant_id = ?, site_id = ?, device_id = ?,
                           interface_id = ?, if_index = ?, site_name = ?, endpoint_name = ?,
-                          counter_orientation = ?, measurement_scope = ?, binding_version = ?,
-                          updated_at = ?
+                          counter_orientation = ?, measurement_scope = ?, endpoint_role = ?,
+                          management_domain = ?, vrf_name = ?, peer_ip = ?, vlan_id = ?,
+                          binding_version = ?, updated_at = ?
                     WHERE link_id = ? AND side = ?""",
                 (
                     endpoint["endpoint_type"], tenant_id, endpoint["site_id"], endpoint["device_id"],
                     endpoint["interface_id"], endpoint["if_index"], endpoint["site_name"],
                     endpoint["endpoint_name"], endpoint["counter_orientation"],
-                    endpoint["measurement_scope"], version, now, link_id, side,
+                    endpoint["measurement_scope"], endpoint["endpoint_role"],
+                    endpoint["management_domain"], endpoint["vrf_name"], endpoint["peer_ip"],
+                    endpoint["vlan_id"], version, now, link_id, side,
                 ),
             )
         else:
@@ -338,15 +462,16 @@ def _persist_endpoint_versions(
                 """INSERT INTO wan_link_endpoints (
                        id, link_id, side, endpoint_type, tenant_id, site_id, device_id,
                        interface_id, if_index, site_name, endpoint_name,
-                       counter_orientation, measurement_scope, created_at, updated_at,
-                       binding_version
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       counter_orientation, measurement_scope, endpoint_role, management_domain,
+                       vrf_name, peer_ip, vlan_id, created_at, updated_at, binding_version
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     endpoint_id, link_id, side, endpoint["endpoint_type"], tenant_id,
                     endpoint["site_id"], endpoint["device_id"], endpoint["interface_id"],
                     endpoint["if_index"], endpoint["site_name"], endpoint["endpoint_name"],
-                    endpoint["counter_orientation"], endpoint["measurement_scope"], now, now,
-                    version,
+                    endpoint["counter_orientation"], endpoint["measurement_scope"],
+                    endpoint["endpoint_role"], endpoint["management_domain"], endpoint["vrf_name"],
+                    endpoint["peer_ip"], endpoint["vlan_id"], now, now, version,
                 ),
             )
         _write_endpoint_history(
@@ -370,8 +495,9 @@ def list_wan_circuit_endpoint_history(link_id: str, *, tenant_id: str | None) ->
         rows = conn.execute(
             """SELECT side, endpoint_version, endpoint_type, site_id, device_id,
                       interface_id, if_index, site_name, endpoint_name,
-                      counter_orientation, measurement_scope, valid_from, valid_to,
-                      changed_by, snapshot
+                      counter_orientation, measurement_scope, endpoint_role,
+                      management_domain, vrf_name, peer_ip, vlan_id,
+                      valid_from, valid_to, changed_by, snapshot
                  FROM wan_link_endpoint_history
                 WHERE link_id = ? AND tenant_id = ?
                 ORDER BY side, endpoint_version DESC""",
@@ -381,6 +507,11 @@ def list_wan_circuit_endpoint_history(link_id: str, *, tenant_id: str | None) ->
         for row in rows:
             item = dict(row)
             item["snapshot"] = _json_object(item.get("snapshot"))
+            for field in _ENDPOINT_CONTEXT_FIELDS:
+                item["snapshot"].setdefault(
+                    field,
+                    item.get(field) if field in {"vrf_name", "peer_ip", "vlan_id"} else "unknown",
+                )
             result.append(item)
         return result
     finally:
@@ -416,7 +547,7 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
     item["endpoints"] = [
         dict(row)
         for row in conn.execute(
-            "SELECT id, side, endpoint_type, tenant_id, site_id, device_id, interface_id, if_index, site_name, endpoint_name, counter_orientation, measurement_scope, binding_version, created_at, updated_at FROM wan_link_endpoints WHERE link_id = ? ORDER BY side",
+            "SELECT id, side, endpoint_type, tenant_id, site_id, device_id, interface_id, if_index, site_name, endpoint_name, counter_orientation, measurement_scope, endpoint_role, management_domain, vrf_name, peer_ip, vlan_id, binding_version, created_at, updated_at FROM wan_link_endpoints WHERE link_id = ? ORDER BY side",
             (link_id,),
         ).fetchall()
     ]
@@ -447,19 +578,68 @@ def save_wan_circuit(
             existing = _row_dict(conn.execute("SELECT * FROM wan_links WHERE id = ? FOR UPDATE", (link_id,)).fetchone())
             if not existing:
                 raise ValueError("WAN circuit not found")
-        raw_endpoints = payload.get("endpoints")
-        if not raw_endpoints:
+        existing_endpoints: dict[str, dict[str, Any]] = {}
+        if existing:
+            existing_endpoints = {
+                _text(row["side"]).upper(): dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM wan_link_endpoints WHERE link_id = ? FOR UPDATE",
+                    (link_id,),
+                ).fetchall()
+            }
+        if "endpoints" in payload:
+            raw_endpoints = payload["endpoints"]
+        elif existing and existing_endpoints:
+            # Legacy clients omit the A/Z array. Preserve the current Z side and
+            # every structured field, then apply only explicit legacy A edits.
+            raw_endpoints = [dict(existing_endpoints[side]) for side in ("A", "Z") if side in existing_endpoints]
+            a_side = next((item for item in raw_endpoints if _text(item.get("side")).upper() == "A"), None)
+            if a_side is not None:
+                for source, target in (
+                    ("site_id", "site_id"), ("site_name", "site_name"),
+                    ("device_id", "device_id"), ("interface_id", "interface_id"),
+                    ("if_index", "if_index"), ("interface_name", "endpoint_name"),
+                    ("measurement_scope", "measurement_scope"),
+                ):
+                    if source in payload:
+                        a_side[target] = payload[source]
+                if "direction_mode" in payload:
+                    a_side["counter_orientation"] = payload["direction_mode"]
+        else:
+            # New legacy clients still receive a compatible default A/Z pair.
+            source = existing or {}
             raw_endpoints = [{
-                "side": "A", "endpoint_type": "managed", "site_id": payload.get("site_id"),
-                "device_id": payload.get("device_id"), "interface_id": payload.get("interface_id"),
-                "if_index": payload.get("if_index"), "site_name": payload.get("site_name"),
-                "counter_orientation": payload.get("direction_mode", "normal"), "measurement_scope": "shared_interface",
-            }, {"side": "Z", "endpoint_type": "unmanaged", "site_id": payload.get("site_id"), "site_name": payload.get("site_name")}]
+                "side": "A", "endpoint_type": "managed",
+                "site_id": payload.get("site_id", source.get("site_id")),
+                "device_id": payload.get("device_id", source.get("device_id")),
+                "interface_id": payload.get("interface_id", source.get("interface_id")),
+                "if_index": payload.get("if_index", source.get("if_index")),
+                "site_name": payload.get("site_name", source.get("site_name")),
+                "endpoint_name": payload.get("interface_name", source.get("interface_name")),
+                "counter_orientation": payload.get("direction_mode", source.get("direction_mode", "normal")),
+                "measurement_scope": "shared_interface",
+            }, {
+                "side": "Z", "endpoint_type": "unmanaged",
+                "site_id": payload.get("site_id", source.get("site_id")),
+                "site_name": payload.get("site_name", source.get("site_name")),
+            }]
         if not isinstance(raw_endpoints, list):
             raise ValueError("endpoints must be a list")
-        by_side = {_text(item.get("side")).upper(): item for item in raw_endpoints if isinstance(item, dict)}
-        if set(by_side) != {"A", "Z"}:
+        if len(raw_endpoints) != 2 or any(not isinstance(item, dict) for item in raw_endpoints):
             raise ValueError("endpoints must contain exactly one A and one Z endpoint")
+        endpoint_sides = [_text(item.get("side")).upper() for item in raw_endpoints]
+        if sorted(endpoint_sides) != ["A", "Z"]:
+            raise ValueError("endpoints must contain exactly one A and one Z endpoint")
+        by_side = {_text(item.get("side")).upper(): dict(item) for item in raw_endpoints}
+        # Nested endpoint PATCHes preserve omitted context; explicit null still
+        # clears nullable VRF/peer/VLAN values and normalizes enums to unknown.
+        for side, endpoint in by_side.items():
+            current = existing_endpoints.get(side)
+            if not current:
+                continue
+            for key, value in current.items():
+                if key not in endpoint:
+                    endpoint[key] = value
 
         # An empty tenant is only an administrator convenience: derive it from
         # the trusted A-side device before checking any selected asset.
@@ -507,22 +687,43 @@ def save_wan_circuit(
             raise ValueError("WAN circuit site is outside the allowed resource scope")
         site_id = requested_site_id or endpoint_site_id
         site = _validate_site(conn, site_id, effective_tenant) if site_id else None
-        down_bps = _contract_bps(payload, "download")
-        up_bps = _contract_bps(payload, "upload")
+        contract_payload = dict(existing or {})
+        contract_payload.update(payload)
+        for direction in ("download", "upload"):
+            if f"contracted_{direction}_bps" not in payload and f"contracted_{direction}_mbps" in payload:
+                contract_payload.pop(f"contracted_{direction}_bps", None)
+        down_bps = _contract_bps(contract_payload, "download")
+        up_bps = _contract_bps(contract_payload, "upload")
         link_id = link_id or _text(payload.get("id")) or f"wan-link-{uuid.uuid4().hex}"
-        site_name = _text(payload.get("site_name") or (site or {}).get("site_name") or a_endpoint.get("site_name"))
+        if "site_name" in payload:
+            site_name = _text(payload.get("site_name") or (site or {}).get("site_name") or a_endpoint.get("site_name"))
+        elif existing:
+            site_name = _text(existing.get("site_name"))
+        else:
+            site_name = _text((site or {}).get("site_name") or a_endpoint.get("site_name"))
+        if _text(payload.get("link_type")):
+            link_type = _text(payload.get("link_type"))
+        elif existing:
+            link_type = _text(existing.get("link_type"))
+        else:
+            link_type = "Internet"
+        classification = _circuit_classification(payload, existing, link_type)
         values = {
-            "id": link_id, "link_name": _text(payload.get("link_name")), "site_id": site_id,
+            "id": link_id, "link_name": _text(_payload_value(payload, existing, "link_name", "")), "site_id": site_id,
             "site_name": site_name, "device_id": a_endpoint["device_id"], "interface_id": a_endpoint["interface_id"],
             "interface_name": a_endpoint["endpoint_name"], "if_index": a_endpoint["if_index"],
-            "provider": _text(payload.get("provider")), "circuit_number": _text(payload.get("circuit_number")),
-            "public_ip": _text(payload.get("public_ip")), "link_type": _text(payload.get("link_type") or "Internet"),
-            "link_role": _text(payload.get("link_role") or "standalone"), "direction_mode": _text(payload.get("direction_mode") or a_endpoint["counter_orientation"] or "normal"),
+            "provider": _text(_payload_value(payload, existing, "provider", "")),
+            "circuit_number": _text(_payload_value(payload, existing, "circuit_number", "")),
+            "public_ip": _text(_payload_value(payload, existing, "public_ip", "")), "link_type": link_type,
+            **classification,
+            "link_role": _text(_payload_value(payload, existing, "link_role", "standalone") or "standalone"),
+            "direction_mode": _text(_payload_value(payload, existing, "direction_mode", a_endpoint["counter_orientation"]) or a_endpoint["counter_orientation"] or "normal"),
             "contracted_download_bps": down_bps, "contracted_upload_bps": up_bps,
-            "collection_interval_sec": int(payload.get("collection_interval_sec") or 60),
-            "timezone": _text(payload.get("timezone") or (site or {}).get("timezone") or "Asia/Shanghai"),
-            "enabled": bool(payload.get("enabled", True)), "maintenance_window": _text(payload.get("maintenance_window")),
-            "notes": _text(payload.get("notes")), "tenant_id": effective_tenant,
+            "collection_interval_sec": int(_payload_value(payload, existing, "collection_interval_sec", 60) or 60),
+            "timezone": _text(_payload_value(payload, existing, "timezone") or (site or {}).get("timezone") or "Asia/Shanghai"),
+            "enabled": bool(_payload_value(payload, existing, "enabled", True)),
+            "maintenance_window": _text(_payload_value(payload, existing, "maintenance_window", "")),
+            "notes": _text(_payload_value(payload, existing, "notes", "")), "tenant_id": effective_tenant,
             "configuration_version": version, "created_at": _text(existing.get("created_at")) if existing else now, "updated_at": now,
         }
         if not values["link_name"]:
@@ -531,6 +732,33 @@ def save_wan_circuit(
             raise ValueError("link_role must be standalone, primary, backup or load_balanced")
         if values["direction_mode"] not in {"normal", "reversed"}:
             raise ValueError("direction_mode must be normal or reversed")
+        if existing and expected in (None, ""):
+            classification_changed = any(
+                _text(existing.get(field) or "unknown") != values[field]
+                for field in _CIRCUIT_CLASSIFICATION_FIELDS
+            )
+            endpoints_changed = any(
+                _endpoint_identity(existing_endpoints.get(side) or {}) != _endpoint_identity(endpoint)
+                for side, endpoint in zip(("A", "Z"), endpoints)
+            )
+            if classification_changed or endpoints_changed or any(
+                existing.get(field) != values[field]
+                for field in ("link_role", "direction_mode")
+            ):
+                raise ValueError("configuration_version_required")
+            allowed_legacy_changes = {
+                "link_name", "provider", "circuit_number", "contracted_download_bps",
+                "contracted_upload_bps", "notes", "link_type",
+            }
+            unsupported_changes = [
+                field for field, value in values.items()
+                if field in existing
+                and existing.get(field) != value
+                and field not in allowed_legacy_changes
+                and field not in {"configuration_version", "updated_at", "created_at"}
+            ]
+            if unsupported_changes:
+                raise ValueError("configuration_version_required")
         columns = list(values)
         placeholders = ", ".join("?" for _ in columns)
         updates = ", ".join(f"{column} = excluded.{column}" for column in columns if column not in {"id", "created_at"})
@@ -570,6 +798,32 @@ def save_wan_circuit(
                 "UPDATE wan_link_current_status SET download_util_pct = CASE WHEN download_bps IS NULL THEN NULL ELSE download_bps * 100.0 / NULLIF(?, 0) END, upload_util_pct = CASE WHEN upload_bps IS NULL THEN NULL ELSE upload_bps * 100.0 / NULLIF(?, 0) END, updated_at = ? WHERE link_id = ?",
                 (down_bps, up_bps, now, link_id),
             )
+        classification_before = {
+            field: _text((existing or {}).get(field)) or "unknown"
+            for field in _CIRCUIT_CLASSIFICATION_FIELDS
+        }
+        classification_after = {field: values[field] for field in _CIRCUIT_CLASSIFICATION_FIELDS}
+        log_audit_event(
+            event_type="wan_circuit_saved",
+            category="monitoring",
+            severity="info",
+            status="completed",
+            summary="WAN circuit configuration saved",
+            actor_id=actor_id,
+            target_type="wan_link",
+            target_id=link_id,
+            details={
+                "tenant_id": effective_tenant,
+                "configuration_version": version,
+                "classification": classification_after,
+            },
+            before={
+                "configuration_version": int(existing.get("configuration_version") or 0) if existing else None,
+                "classification": classification_before if existing else None,
+            },
+            after={"configuration_version": version, "classification": classification_after},
+            conn=conn,
+        )
         conn.commit()
         return _detail(conn, link_id) or values
     except Exception:
@@ -656,6 +910,8 @@ def list_wan_circuits(
     health_status: str = "",
     link_role: str = "",
     group_id: str = "",
+    service_type: str = "",
+    business_purpose: str = "",
     allowed_device_scopes: tuple[RackScope, ...] | None = None,
 ) -> dict:
     conn = get_db_connection()
@@ -692,6 +948,14 @@ def list_wan_circuits(
         if group_id:
             clauses.append("EXISTS (SELECT 1 FROM wan_link_group_members gm WHERE gm.link_id = l.id AND gm.group_id = ?)")
             params.append(group_id)
+        if service_type:
+            normalized_service_type = _normalize_enum(service_type, WAN_SERVICE_TYPES, "service_type")
+            clauses.append("l.service_type = ?")
+            params.append(normalized_service_type)
+        if business_purpose:
+            normalized_purpose = _normalize_enum(business_purpose, WAN_BUSINESS_PURPOSES, "business_purpose")
+            clauses.append("l.business_purpose = ?")
+            params.append(normalized_purpose)
         if keyword:
             token = f"%{keyword}%"
             clauses.append("(l.link_name LIKE ? OR l.provider LIKE ? OR l.circuit_number LIKE ? OR l.site_name LIKE ?)")
@@ -714,8 +978,9 @@ def list_wan_circuits(
             endpoints = conn.execute(
                 """SELECT link_id, id, side, endpoint_type, tenant_id, site_id, device_id,
                           interface_id, if_index, site_name, endpoint_name,
-                          counter_orientation, measurement_scope, binding_version,
-                          created_at, updated_at
+                          counter_orientation, measurement_scope, endpoint_role,
+                          management_domain, vrf_name, peer_ip, vlan_id,
+                          binding_version, created_at, updated_at
                      FROM wan_link_endpoints
                     WHERE link_id IN (""" + ",".join("?" for _ in ids) + ") ORDER BY link_id, side",
                 tuple(ids),
@@ -852,16 +1117,27 @@ def upsert_wan_circuit_sla_policy(link_id: str, payload: dict, *, tenant_id: str
 def get_wan_circuit_sla(link_id: str, *, tenant_id: str | None, window: str = "24h") -> dict | None:
     conn = get_db_connection()
     try:
-        link = _row_dict(conn.execute("SELECT id, tenant_id FROM wan_links WHERE id = ?", (link_id,)).fetchone())
+        link = _row_dict(conn.execute(
+            "SELECT id, tenant_id, service_type, business_purpose FROM wan_links WHERE id = ?",
+            (link_id,),
+        ).fetchone())
         if not link or (tenant_id and _text(link.get("tenant_id")) != tenant_id):
             return None
-        endpoints = [dict(row) for row in conn.execute("SELECT side, endpoint_type, measurement_scope, site_id, device_id, interface_id FROM wan_link_endpoints WHERE link_id = ? ORDER BY side", (link_id,)).fetchall()]
+        endpoints = [dict(row) for row in conn.execute(
+            "SELECT side, endpoint_type, measurement_scope, endpoint_role, management_domain, "
+            "vrf_name, peer_ip, vlan_id, site_id, device_id, interface_id "
+            "FROM wan_link_endpoints WHERE link_id = ? ORDER BY side",
+            (link_id,),
+        ).fetchall()]
         shared = any(row.get("side") == "A" and row.get("measurement_scope") == "shared_interface" for row in endpoints)
         reason = "shared_interface_not_path_evidence" if shared else "path_evidence_unavailable"
         policy_row = _row_dict(conn.execute("SELECT policy_version, policy_json, updated_by, updated_at FROM wan_link_sla_policies WHERE link_id = ?", (link_id,)).fetchone())
         policy = _json_object(policy_row.get("policy_json")) if policy_row else None
         return {
             "link_id": link_id, "tenant_id": _text(link.get("tenant_id")), "window": _text(window) or "24h",
+            "service_type": _text(link.get("service_type")) or "unknown",
+            "business_purpose": _text(link.get("business_purpose")) or "unknown",
+            "endpoints": endpoints,
             "status": "insufficient_data", "reason_code": reason,
             "availability_pct": None, "latency_ms": None, "packet_loss_pct": None, "jitter_ms": None,
             "availability": {"value": None, "lower_bound": None, "upper_bound": None},
@@ -894,11 +1170,25 @@ def replace_wan_circuit_endpoints(
             raise ValueError("WAN circuit belongs to another tenant")
         if int(expected_version) != int(link.get("configuration_version") or 1):
             raise ValueError("configuration_version_conflict")
-        if not isinstance(endpoints, list):
-            raise ValueError("endpoints must be a list")
-        by_side = {_text(item.get("side")).upper(): item for item in endpoints if isinstance(item, dict)}
-        if set(by_side) != {"A", "Z"}:
+        if not isinstance(endpoints, list) or len(endpoints) != 2 or any(not isinstance(item, dict) for item in endpoints):
             raise ValueError("endpoints must contain exactly one A and one Z endpoint")
+        endpoint_sides = [_text(item.get("side")).upper() for item in endpoints]
+        if sorted(endpoint_sides) != ["A", "Z"]:
+            raise ValueError("endpoints must contain exactly one A and one Z endpoint")
+        by_side = {_text(item.get("side")).upper(): dict(item) for item in endpoints}
+        current_by_side = {
+            _text(row["side"]).upper(): dict(row)
+            for row in conn.execute(
+                "SELECT * FROM wan_link_endpoints WHERE link_id = ? FOR UPDATE",
+                (link_id,),
+            ).fetchall()
+        }
+        for side, endpoint in by_side.items():
+            current = current_by_side.get(side)
+            if current:
+                for field in _ENDPOINT_CONTEXT_FIELDS:
+                    if field not in endpoint:
+                        endpoint[field] = current.get(field)
         validated = [
             _validate_endpoint(
                 conn,
@@ -910,6 +1200,14 @@ def replace_wan_circuit_endpoints(
             for side in ("A", "Z")
         ]
         a_endpoint = validated[0]
+        previous_a_endpoint = current_by_side.get("A")
+        measurement_changed = previous_a_endpoint is None or any(
+            previous_a_endpoint.get(key) != a_endpoint.get(key)
+            for key in (
+                "endpoint_type", "site_id", "device_id", "interface_id", "if_index",
+                "counter_orientation", "measurement_scope",
+            )
+        )
         next_version = int(link.get("configuration_version") or 1) + 1
         conn.execute(
             """UPDATE wan_links
@@ -923,11 +1221,40 @@ def replace_wan_circuit_endpoints(
             conn, link_id=link_id, tenant_id=effective_tenant, endpoints=validated,
             actor_id=actor_id, now=now,
         )
+        if measurement_changed:
+            conn.execute(
+                """UPDATE wan_link_current_status
+                      SET download_bps = NULL, upload_bps = NULL,
+                          download_util_pct = NULL, upload_util_pct = NULL,
+                          health_status = 'unknown', updated_at = ?
+                    WHERE link_id = ?""",
+                (now, link_id),
+            )
         log_audit_event(
             event_type="wan_circuit_endpoints_replaced", category="monitoring", severity="info", status="completed",
             summary="WAN circuit endpoints replaced", actor_id=actor_id, target_type="wan_link", target_id=link_id,
-            details={"tenant_id": effective_tenant, "configuration_version": next_version, "sides": ["A", "Z"]},
-            before={"configuration_version": link.get("configuration_version")}, after={"configuration_version": next_version}, conn=conn,
+            details={
+                "tenant_id": effective_tenant,
+                "configuration_version": next_version,
+                "sides": ["A", "Z"],
+                "measurement_changed": measurement_changed,
+            },
+            before={
+                "configuration_version": link.get("configuration_version"),
+                "endpoints": [
+                    {
+                        "side": side,
+                        **{
+                            field: current_by_side[side].get(field)
+                            for field in _ENDPOINT_IDENTITY_FIELDS
+                        },
+                    }
+                    for side in ("A", "Z")
+                    if side in current_by_side
+                ],
+            },
+            after={"configuration_version": next_version, "endpoints": validated},
+            conn=conn,
         )
         conn.commit()
         return _detail(conn, link_id) or {"id": link_id, "configuration_version": next_version}
