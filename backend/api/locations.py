@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from core.rbac import require_role
 from core.read_cache import RACK_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
-from core.tenant_scope import tenant_id_for_write
+from core.tenant_policy import tenant_id_for_write
 from database import get_db_connection
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field

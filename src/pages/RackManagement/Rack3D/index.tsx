@@ -378,7 +378,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({
     setLightingMode(prev => (prev === 'daylight' ? 'standby' : prev === 'standby' ? 'lights_out' : 'daylight'));
   };
   const [displayMode, setDisplayMode] = useState<RackDisplayMode>('physical');
-  const [cableMode, setCableMode] = useState<CableMode>('selected');
+  const [cableMode, setCableMode] = useState<CableMode>('select');
   const [rawTopologyLinks, setRawTopologyLinks] = useState<RawTopologyLinkItem[]>([]);
   const [topologyStatus, setTopologyStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [topologyTruncated, setTopologyTruncated] = useState(false);

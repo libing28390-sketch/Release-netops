@@ -181,7 +181,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
   useEffect(() => {
     const now = Date.now();
     const cachedHits: Record<string, RackLayout> = {};
-    const missing: Rack[] = [];
+    const missing: RackSummary[] = [];
     for (const r of racks.slice(0, 48)) {
       const hit = overviewLayoutCache.get(r.id);
       if (hit && hit.expiresAt > now) {

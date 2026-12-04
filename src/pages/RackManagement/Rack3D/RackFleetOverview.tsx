@@ -1951,7 +1951,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
         >
           {webglSupported ? (
             <Canvas
-              frameloop={layers.airflow ? 'always' : 'demand'}
+              frameloop={resolvedLayers.airflow ? 'always' : 'demand'}
               shadows={renderBudget.shadows}
               camera={{
                 position: [
