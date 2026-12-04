@@ -60,9 +60,9 @@ def test_failed_collection_keeps_last_valid_rate_and_does_not_increment_down(iso
     assert status["consecutive_down_count"] == 0
 
 
-def test_wan_collection_and_manual_tests_do_not_poll_profile_oids(isolated_db, monkeypatch):
+def test_wan_collection_uses_standard_if_mib_without_profile_oids(isolated_db, monkeypatch):
     from database import get_db_connection
-    from services import snmp_metric_profile_service, snmp_service, wan_link_service
+    from services import snmp_collection_policy_service, snmp_metric_profile_service, snmp_service, vault_service, wan_link_service
 
     conn = get_db_connection()
     try:
@@ -86,6 +86,10 @@ def test_wan_collection_and_manual_tests_do_not_poll_profile_oids(isolated_db, m
         return []
 
     monkeypatch.setattr(snmp_metric_profile_service, "resolve_metric_profiles", resolve_profile)
+    monkeypatch.setattr(snmp_collection_policy_service, "is_snmp_collection_enabled", lambda _device: True)
+    monkeypatch.setattr(vault_service, "resolve_collector_credentials", lambda _device: {
+        "snmp": {"configured": True, "server": "192.0.2.10", "port": 161, "version": "2c", "community": "public"},
+    })
     monkeypatch.setattr(snmp_service, "collect_interface_data_detailed", collect_interfaces)
     monkeypatch.setattr(snmp_service, "collect_interface_data", collect_interface_rows)
     monkeypatch.setattr(wan_link_service, "resolve_metric_profiles", resolve_profile, raising=False)
@@ -97,13 +101,15 @@ def test_wan_collection_and_manual_tests_do_not_poll_profile_oids(isolated_db, m
         "device_id": "wan-device", "interface_id": "wan-interface",
     }))
 
-    assert scheduled["results"][0]["collection_status"] == "unsupported"
+    assert scheduled["results"][0]["collection_status"] == "interface_not_found"
     assert manual["status"] == "unsupported"
     assert manual["error_code"] == "librenms_interface_rule_unsupported"
     assert configuration["status"] == "unsupported"
     assert configuration["error_code"] == "librenms_interface_rule_unsupported"
     assert profile_calls == []
-    assert transport_calls == []
+    assert len(transport_calls) == 1
+    assert transport_calls[0][0][0] == "192.0.2.10"
+    assert transport_calls[0][1]["version"] == "2c"
 
 
 def test_shared_interface_collection_hides_contract_utilization_and_resolves_util_alert(isolated_db):

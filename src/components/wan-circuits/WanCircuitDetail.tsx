@@ -88,7 +88,9 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
   if (error) return <ErrorState title={zh ? '线路详情加载失败' : 'Circuit details failed to load'} message={error} onAction={onRetry} actionLabel={zh ? '重试' : 'Retry'} />;
   if (!item) return <div className={`${alertPanelClass} flex min-h-48 items-center justify-center p-8 text-sm text-[var(--muted-text)]`}>{zh ? '选择一条线路查看详情' : 'Select a circuit to view details'}</div>;
 
-  const status = item.health_status || 'unknown';
+  const current = item.current;
+  const status = item.health_status || current?.health_status || 'unknown';
+  const showSignal = (value?: string | null) => !value || value === 'unknown' ? (zh ? '未知' : 'Unknown') : value;
   const grafanaUrl = safeExternalUrl(item.grafana_url);
   const diagnosticsUrl = safeExternalUrl(item.diagnostics_url);
   const availability = sla?.availability;
@@ -105,11 +107,14 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
           </div>
           <div className="flex flex-wrap gap-2">{grafanaUrl && <ActionLink href={grafanaUrl} target="_blank" rel="noreferrer" icon={ExternalLink} variant="default" size="sm">Grafana</ActionLink>}{diagnosticsUrl && <ActionLink href={diagnosticsUrl} target="_blank" rel="noreferrer" icon={Network} variant="default" size="sm">{zh ? '设备诊断' : 'Diagnostics'}</ActionLink>}</div>
         </div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <Metric icon={Link2} label={zh ? '线路编号' : 'Circuit number'} value={item.circuit_number || '--'} />
-          <Metric icon={Gauge} label={zh ? '接口状态' : 'Interface status'} value={`${item.admin_status || '--'} / ${item.oper_status || '--'}`} />
+          <Metric icon={Gauge} label={zh ? 'A 端口状态' : 'A endpoint port'} value={`${showSignal(current?.admin_status || item.admin_status)} / ${showSignal(current?.oper_status || item.oper_status)}`} />
+          <Metric icon={Gauge} label={zh ? 'Z 端口状态' : 'Z endpoint port'} value={`${showSignal(current?.z_admin_status || item.z_admin_status)} / ${showSignal(current?.z_oper_status || item.z_oper_status)}`} />
+          <Metric icon={Network} label={zh ? '线路传输状态' : 'Transport status'} value={showSignal(current?.transport_status || item.transport_status)} />
+          <Metric icon={ShieldCheck} label={zh ? '应用状态' : 'Application status'} value={showSignal(current?.application_status || item.application_status)} />
           <Metric icon={ShieldCheck} label={zh ? '配置版本' : 'Configuration version'} value={item.configuration_version == null ? '--' : String(item.configuration_version)} />
-          <Metric icon={Network} label={zh ? '最新采集' : 'Last collection'} value={formatDate(item.last_success_at || item.sampled_at, zh)} />
+          <Metric icon={Network} label={zh ? '最新采集' : 'Last collection'} value={formatDate(current?.last_success_at || item.last_success_at || current?.sampled_at || item.sampled_at, zh)} />
         </div>
       </div>
 
@@ -148,7 +153,9 @@ const EndpointCard: React.FC<{ endpoint: NonNullable<WanCircuitItem['endpoints']
   };
   const role = endpoint.endpoint_role || 'unknown';
   const domain = endpoint.management_domain || 'unknown';
-  return <div className="rounded-lg border border-[var(--ui-border)] p-3 text-xs"><div className="flex items-center justify-between gap-2"><span className="font-semibold text-[var(--heading-text)]">{endpoint.side} · {managed ? (zh ? '托管' : 'Managed') : (zh ? '非托管' : 'Unmanaged')}</span><span className="text-[10px] text-[var(--muted-text)]">{endpoint.measurement_scope === 'shared_interface' ? (zh ? '共享接口' : 'Shared interface') : endpoint.measurement_scope === 'dedicated' ? (zh ? '专用接口' : 'Dedicated interface') : (zh ? '测量范围未知' : 'Scope unknown')}</span></div><div className="mt-2 grid gap-1 text-[var(--muted-text)]"><span>{zh ? '站点' : 'Site'}：{endpoint.site_name || endpoint.site_id || '--'}</span>{managed ? <><span>{zh ? '设备' : 'Device'}：{endpoint.device_id || '--'}</span><span>{zh ? '接口' : 'Interface'}：{endpoint.interface_id || '--'} · ifIndex {endpoint.if_index ?? '--'}</span></> : <span>{zh ? '端点名称' : 'Endpoint name'}：{endpoint.endpoint_name || '--'}</span>}<span>{zh ? '端点角色' : 'Endpoint role'}：{roleLabels[role] || String(role)}</span><span>{zh ? '责任域' : 'Management domain'}：{domainLabels[domain] || String(domain)}</span>{endpoint.vrf_name && <span>VRF：{endpoint.vrf_name}</span>}{endpoint.peer_ip && <span>{zh ? '对端 IP' : 'Peer IP'}：{endpoint.peer_ip}</span>}{endpoint.vlan_id != null && <span>VLAN：{endpoint.vlan_id}</span>}<span>{zh ? '计数器方向' : 'Counter orientation'}：{endpoint.counter_orientation}</span><span>{zh ? '绑定版本' : 'Binding version'}：{endpoint.binding_version ?? '--'}</span>{endpoint.measurement_scope === 'shared_interface' && <p className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10px] text-amber-700 dark:bg-amber-950/20 dark:text-amber-200">{zh ? '共享物理接口：SNMP 计数器是聚合值，线路级利用率/容量告警已停用。' : 'Shared physical interface: SNMP counters are aggregate values; circuit-level utilisation and capacity alerts are disabled.'}</p>}</div></div>;
+  const sample = endpoint.current;
+  const signal = (value?: string) => !value || value === 'unknown' ? (zh ? '未知' : 'Unknown') : value;
+  return <div className="rounded-lg border border-[var(--ui-border)] p-3 text-xs"><div className="flex items-center justify-between gap-2"><span className="font-semibold text-[var(--heading-text)]">{endpoint.side} · {managed ? (zh ? '托管' : 'Managed') : (zh ? '非托管' : 'Unmanaged')}</span><span className="text-[10px] text-[var(--muted-text)]">{endpoint.measurement_scope === 'shared_interface' ? (zh ? '共享接口' : 'Shared interface') : endpoint.measurement_scope === 'dedicated' ? (zh ? '专用接口' : 'Dedicated interface') : (zh ? '测量范围未知' : 'Scope unknown')}</span></div><div className="mt-2 grid gap-1 text-[var(--muted-text)]"><span>{zh ? '站点' : 'Site'}：{endpoint.site_name || endpoint.site_id || '--'}</span>{managed ? <><span>{zh ? '设备' : 'Device'}：{endpoint.device_id || '--'}</span><span>{zh ? '接口' : 'Interface'}：{endpoint.interface_id || '--'} · ifIndex {endpoint.if_index ?? '--'}</span></> : <span>{zh ? '端点名称' : 'Endpoint name'}：{endpoint.endpoint_name || '--'}</span>}<span>{zh ? '端口状态' : 'Port status'}：{signal(sample?.admin_status)} / {signal(sample?.oper_status)}</span><span>{zh ? '采集状态' : 'Collection status'}：{signal(sample?.collection_status)}</span><span>{zh ? '端点角色' : 'Endpoint role'}：{roleLabels[role] || String(role)}</span><span>{zh ? '责任域' : 'Management domain'}：{domainLabels[domain] || String(domain)}</span>{endpoint.vrf_name && <span>VRF：{endpoint.vrf_name}</span>}{endpoint.peer_ip && <span>{zh ? '对端 IP' : 'Peer IP'}：{endpoint.peer_ip}</span>}{endpoint.vlan_id != null && <span>VLAN：{endpoint.vlan_id}</span>}<span>{zh ? '计数器方向' : 'Counter orientation'}：{endpoint.counter_orientation}</span><span>{zh ? '绑定版本' : 'Binding version'}：{endpoint.binding_version ?? '--'}</span><span>{zh ? '测量版本' : 'Measurement version'}：{endpoint.measurement_binding_version ?? '--'}</span>{sample?.sampled_at && <span>{zh ? '采样时间' : 'Sampled'}：{formatDate(sample.sampled_at, zh)}</span>}{endpoint.measurement_scope === 'shared_interface' && <p className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10px] text-amber-700 dark:bg-amber-950/20 dark:text-amber-200">{zh ? '共享物理接口：SNMP 计数器是聚合值，线路级利用率/容量告警已停用。' : 'Shared physical interface: SNMP counters are aggregate values; circuit-level utilisation and capacity alerts are disabled.'}</p>}</div></div>;
 };
 
 const formPolicyValue = (form: PolicyForm, key: Exclude<keyof PolicyForm, 'availability_rule' | 'maintenance_excluded'>) => String(form[key]);

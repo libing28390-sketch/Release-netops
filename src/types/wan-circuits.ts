@@ -62,14 +62,36 @@ export interface WanCircuitEndpoint {
   counter_orientation: WanCircuitCounterOrientation;
   measurement_scope: WanCircuitMeasurementScope;
   binding_version?: number | null;
+  measurement_binding_version?: number | null;
+  current?: WanEndpointSample | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface WanEndpointSample {
+  sampled_at?: string | null;
+  admin_status?: string;
+  oper_status?: string;
+  collection_status?: string;
+  download_bps?: number | null;
+  upload_bps?: number | null;
+  download_util_pct?: number | null;
+  upload_util_pct?: number | null;
+  quality_flags?: Record<string, unknown> | string;
+}
+
+export interface WanCircuitCurrentStatus extends Partial<WanLink> {
+  z_admin_status?: string;
+  z_oper_status?: string;
+  transport_status?: string;
+  application_status?: string;
+  endpoints?: WanCircuitEndpoint[];
 }
 
 export interface WanCircuitItem extends WanLink {
   endpoints?: WanCircuitEndpoint[];
   configuration_version?: number;
-  current?: boolean | Partial<WanLink> | null;
+  current?: WanCircuitCurrentStatus | null;
   contract_start?: string | null;
   contract_end?: string | null;
   sla_target_pct?: number | null;

@@ -357,10 +357,18 @@ _ENDPOINT_IDENTITY_FIELDS = (
     "site_name", "endpoint_name", "counter_orientation", "measurement_scope",
     *_ENDPOINT_CONTEXT_FIELDS,
 )
+_ENDPOINT_MEASUREMENT_FIELDS = (
+    "endpoint_type", "device_id", "interface_id", "if_index",
+    "counter_orientation", "measurement_scope",
+)
 
 
 def _endpoint_identity(endpoint: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(endpoint.get(key) if endpoint.get(key) not in (None, "") else None for key in _ENDPOINT_IDENTITY_FIELDS)
+
+
+def _endpoint_measurement_identity(endpoint: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(endpoint.get(key) if endpoint.get(key) not in (None, "") else None for key in _ENDPOINT_MEASUREMENT_FIELDS)
 
 
 def _write_endpoint_history(
@@ -371,6 +379,7 @@ def _write_endpoint_history(
     endpoint: dict[str, Any],
     endpoint_id: str,
     version: int,
+    measurement_binding_version: int,
     actor_id: str,
     valid_from: str,
 ) -> None:
@@ -380,20 +389,21 @@ def _write_endpoint_history(
         "tenant_id": tenant_id,
         "side": endpoint["side"],
         "endpoint_version": version,
+        "measurement_binding_version": measurement_binding_version,
         **{key: endpoint.get(key) for key in _ENDPOINT_IDENTITY_FIELDS},
     }
     conn.execute(
         """INSERT INTO wan_link_endpoint_history (
-               id, link_id, tenant_id, side, endpoint_version, endpoint_type,
+               id, link_id, tenant_id, side, endpoint_version, measurement_binding_version, endpoint_type,
                site_id, device_id, interface_id, if_index, site_name, endpoint_name,
                counter_orientation, measurement_scope, endpoint_role,
                management_domain, vrf_name, peer_ip, vlan_id, valid_from, valid_to,
                changed_by, snapshot
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?::jsonb)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?::jsonb)
            ON CONFLICT (link_id, side, endpoint_version) DO NOTHING""",
         (
             f"wan-endpoint-history-{uuid.uuid4().hex}", link_id, tenant_id,
-            endpoint["side"], version, endpoint["endpoint_type"], endpoint["site_id"],
+            endpoint["side"], version, measurement_binding_version, endpoint["endpoint_type"], endpoint["site_id"],
             endpoint["device_id"], endpoint["interface_id"], endpoint["if_index"],
             endpoint["site_name"], endpoint["endpoint_name"],
             endpoint["counter_orientation"], endpoint["measurement_scope"],
@@ -427,10 +437,12 @@ def _persist_endpoint_versions(
         changed = current is None or _endpoint_identity(current) != _endpoint_identity(endpoint)
         if not changed:
             continue
+        measurement_changed = current is None or _endpoint_measurement_identity(current) != _endpoint_measurement_identity(endpoint)
 
         if current:
             previous_version = int(current.get("binding_version") or 1)
             version = previous_version + 1
+            measurement_version = int(current.get("measurement_binding_version") or previous_version) + (1 if measurement_changed else 0)
             conn.execute(
                 """UPDATE wan_link_endpoint_history
                       SET valid_to = ?
@@ -444,7 +456,7 @@ def _persist_endpoint_versions(
                           interface_id = ?, if_index = ?, site_name = ?, endpoint_name = ?,
                           counter_orientation = ?, measurement_scope = ?, endpoint_role = ?,
                           management_domain = ?, vrf_name = ?, peer_ip = ?, vlan_id = ?,
-                          binding_version = ?, updated_at = ?
+                          binding_version = ?, measurement_binding_version = ?, updated_at = ?
                     WHERE link_id = ? AND side = ?""",
                 (
                     endpoint["endpoint_type"], tenant_id, endpoint["site_id"], endpoint["device_id"],
@@ -452,26 +464,28 @@ def _persist_endpoint_versions(
                     endpoint["endpoint_name"], endpoint["counter_orientation"],
                     endpoint["measurement_scope"], endpoint["endpoint_role"],
                     endpoint["management_domain"], endpoint["vrf_name"], endpoint["peer_ip"],
-                    endpoint["vlan_id"], version, now, link_id, side,
+                    endpoint["vlan_id"], version, measurement_version, now, link_id, side,
                 ),
             )
         else:
             version = 1
+            measurement_version = 1
             endpoint_id = str(uuid.uuid4())
             conn.execute(
                 """INSERT INTO wan_link_endpoints (
                        id, link_id, side, endpoint_type, tenant_id, site_id, device_id,
                        interface_id, if_index, site_name, endpoint_name,
                        counter_orientation, measurement_scope, endpoint_role, management_domain,
-                       vrf_name, peer_ip, vlan_id, created_at, updated_at, binding_version
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       vrf_name, peer_ip, vlan_id, created_at, updated_at, binding_version,
+                       measurement_binding_version
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     endpoint_id, link_id, side, endpoint["endpoint_type"], tenant_id,
                     endpoint["site_id"], endpoint["device_id"], endpoint["interface_id"],
                     endpoint["if_index"], endpoint["site_name"], endpoint["endpoint_name"],
                     endpoint["counter_orientation"], endpoint["measurement_scope"],
                     endpoint["endpoint_role"], endpoint["management_domain"], endpoint["vrf_name"],
-                    endpoint["peer_ip"], endpoint["vlan_id"], now, now, version,
+                    endpoint["peer_ip"], endpoint["vlan_id"], now, now, version, measurement_version,
                 ),
             )
         _write_endpoint_history(
@@ -481,6 +495,7 @@ def _persist_endpoint_versions(
             endpoint=endpoint,
             endpoint_id=endpoint_id,
             version=version,
+            measurement_binding_version=measurement_version,
             actor_id=actor_id,
             valid_from=now,
         )
@@ -493,7 +508,7 @@ def list_wan_circuit_endpoint_history(link_id: str, *, tenant_id: str | None) ->
         if not link or (tenant_id and _text(link.get("tenant_id")) != tenant_id):
             return None
         rows = conn.execute(
-            """SELECT side, endpoint_version, endpoint_type, site_id, device_id,
+            """SELECT side, endpoint_version, measurement_binding_version, endpoint_type, site_id, device_id,
                       interface_id, if_index, site_name, endpoint_name,
                       counter_orientation, measurement_scope, endpoint_role,
                       management_domain, vrf_name, peer_ip, vlan_id,
@@ -525,7 +540,10 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
                       c.upload_util_pct AS current_upload_util_pct, c.admin_status AS current_admin_status,
                       c.oper_status AS current_oper_status, c.collection_status AS current_collection_status,
                       c.health_status AS current_health_status, c.active_alert_count AS current_active_alert_count,
-                      c.last_success_at AS current_last_success_at
+                      c.last_success_at AS current_last_success_at,
+                      c.z_admin_status AS current_z_admin_status, c.z_oper_status AS current_z_oper_status,
+                      c.transport_status AS current_transport_status,
+                      c.application_status AS current_application_status
                  FROM wan_links l LEFT JOIN wan_link_current_status c ON c.link_id = l.id
                 WHERE l.id = ?""",
         (link_id,),
@@ -547,13 +565,39 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
     item["endpoints"] = [
         dict(row)
         for row in conn.execute(
-            "SELECT id, side, endpoint_type, tenant_id, site_id, device_id, interface_id, if_index, site_name, endpoint_name, counter_orientation, measurement_scope, endpoint_role, management_domain, vrf_name, peer_ip, vlan_id, binding_version, created_at, updated_at FROM wan_link_endpoints WHERE link_id = ? ORDER BY side",
+            "SELECT id, side, endpoint_type, tenant_id, site_id, device_id, interface_id, if_index, site_name, endpoint_name, counter_orientation, measurement_scope, endpoint_role, management_domain, vrf_name, peer_ip, vlan_id, binding_version, measurement_binding_version, created_at, updated_at FROM wan_link_endpoints WHERE link_id = ? ORDER BY side",
             (link_id,),
         ).fetchall()
     ]
+    endpoint_samples = conn.execute(
+        """SELECT DISTINCT ON (e.side)
+                  s.side, s.endpoint_id, s.sampled_at, s.admin_status, s.oper_status,
+                  s.collection_status, s.download_bps, s.upload_bps,
+                  s.download_util_pct, s.upload_util_pct, s.quality_flags
+             FROM wan_link_endpoints e
+             JOIN wan_endpoint_samples s
+               ON s.link_id = e.link_id
+              AND s.endpoint_id = e.id
+              AND s.tenant_id = e.tenant_id
+              AND s.measurement_binding_version = e.measurement_binding_version
+            WHERE e.link_id = ?
+            ORDER BY e.side, s.sampled_at DESC""",
+        (link_id,),
+    ).fetchall()
+    samples_by_side = {str(row["side"]): dict(row) for row in endpoint_samples}
+    for endpoint in item["endpoints"]:
+        endpoint["current"] = samples_by_side.get(str(endpoint.get("side") or "").upper())
     if current:
         current["endpoints"] = item["endpoints"]
         item["current"] = _apply_contract_utilization(current)
+        for key in (
+            "sampled_at", "download_bps", "upload_bps", "download_util_pct", "upload_util_pct",
+            "admin_status", "oper_status", "z_admin_status", "z_oper_status",
+            "transport_status", "application_status", "collection_status", "health_status",
+            "active_alert_count", "last_success_at",
+        ):
+            if key in item["current"]:
+                item[key] = item["current"][key]
     else:
         item["current"] = None
     return _apply_contract_utilization(item)
@@ -666,7 +710,7 @@ def save_wan_circuit(
         ).fetchone()) if existing else None
         measurement_changed = previous_a_endpoint is None or any(
             previous_a_endpoint.get(key) != a_endpoint.get(key)
-            for key in ("endpoint_type", "site_id", "device_id", "interface_id", "if_index", "counter_orientation", "measurement_scope")
+            for key in _ENDPOINT_MEASUREMENT_FIELDS
         )
         if _text(a_endpoint.get("tenant_id")) != effective_tenant:
             raise ValueError("A endpoint tenant does not match circuit tenant")
@@ -777,20 +821,21 @@ def save_wan_circuit(
             )
         _ensure_alert_rules(conn, values, now)
         if measurement_changed:
-            # Rates from the old interface/scope cannot be reused as the new
-            # endpoint's current measurement. The collector will establish a
-            # fresh counter baseline under the new binding version.
+            # Rates and A-port status from the old measurement cannot be
+            # reused; the next sample establishes a new baseline.
             conn.execute(
                 """UPDATE wan_link_current_status
                       SET download_bps = NULL, upload_bps = NULL,
                           download_util_pct = NULL, upload_util_pct = NULL,
-                          health_status = 'unknown', updated_at = ?
+                          admin_status = 'unknown', oper_status = 'unknown',
+                          health_status = 'unknown', transport_status = 'unknown',
+                          application_status = 'unknown', updated_at = ?
                     WHERE link_id = ?""",
                 (now, link_id),
             )
         elif _measurement_scope({"endpoints": endpoints}) == "shared_interface":
             conn.execute(
-                "UPDATE wan_link_current_status SET download_util_pct = NULL, upload_util_pct = NULL, health_status = CASE WHEN oper_status = 'down' THEN 'unavailable' ELSE 'unknown' END, updated_at = ? WHERE link_id = ?",
+                "UPDATE wan_link_current_status SET download_util_pct = NULL, upload_util_pct = NULL, health_status = 'unknown', updated_at = ? WHERE link_id = ?",
                 (now, link_id),
             )
         else:
@@ -967,7 +1012,9 @@ def list_wan_circuits(
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         total = int(conn.execute(f"SELECT COUNT(*) FROM wan_links l {where}", tuple(params)).fetchone()[0])
         rows = conn.execute(
-            f"""SELECT l.*, c.health_status, c.oper_status, c.collection_status, c.active_alert_count, c.sampled_at
+            f"""SELECT l.*, c.health_status, c.oper_status, c.collection_status, c.active_alert_count, c.sampled_at,
+                      c.admin_status, c.z_admin_status, c.z_oper_status,
+                      c.transport_status, c.application_status
                    FROM wan_links l LEFT JOIN wan_link_current_status c ON c.link_id = l.id
                   {where} ORDER BY l.site_name, l.link_name LIMIT ? OFFSET ?""",
             tuple(params + [page_size, (page - 1) * page_size]),
@@ -980,7 +1027,7 @@ def list_wan_circuits(
                           interface_id, if_index, site_name, endpoint_name,
                           counter_orientation, measurement_scope, endpoint_role,
                           management_domain, vrf_name, peer_ip, vlan_id,
-                          binding_version, created_at, updated_at
+                          binding_version, measurement_binding_version, created_at, updated_at
                      FROM wan_link_endpoints
                     WHERE link_id IN (""" + ",".join("?" for _ in ids) + ") ORDER BY link_id, side",
                 tuple(ids),
@@ -991,12 +1038,15 @@ def list_wan_circuits(
                 endpoints_by_link.setdefault(str(endpoint["link_id"]), []).append(endpoint)
             for item in items:
                 item["endpoints"] = endpoints_by_link.get(str(item["id"]), [])
-                if _measurement_scope(item) == "shared_interface" and str(item.get("oper_status") or "").lower() != "down":
+                if item.get("transport_status") in (None, "unknown") and item.get("application_status") in (None, "unknown"):
                     item["health_status"] = "unknown"
                 item.update(_apply_contract_utilization(item))
         summary_row = conn.execute(f"""SELECT COUNT(*) AS total,
-                       COALESCE(SUM(CASE WHEN COALESCE(a.measurement_scope, 'shared_interface') = 'dedicated' AND c.health_status = 'healthy' THEN 1 ELSE 0 END), 0) AS healthy,
-                       COALESCE(SUM(CASE WHEN c.oper_status = 'down' OR (COALESCE(a.measurement_scope, 'shared_interface') = 'dedicated' AND c.health_status = 'critical') THEN 1 ELSE 0 END), 0) AS risky,
+                       COALESCE(SUM(CASE WHEN COALESCE(a.measurement_scope, 'shared_interface') = 'dedicated'
+                                              AND COALESCE(c.transport_status, 'unknown') <> 'unknown'
+                                              AND COALESCE(c.application_status, 'unknown') <> 'unknown'
+                                              AND c.health_status = 'healthy' THEN 1 ELSE 0 END), 0) AS healthy,
+                       COALESCE(SUM(CASE WHEN COALESCE(c.transport_status, 'unknown') <> 'unknown' AND c.health_status IN ('critical', 'unavailable') THEN 1 ELSE 0 END), 0) AS risky,
                        COALESCE(SUM(c.active_alert_count), 0) AS active_alerts
                   FROM wan_links l
                   LEFT JOIN wan_link_current_status c ON c.link_id = l.id
@@ -1203,10 +1253,7 @@ def replace_wan_circuit_endpoints(
         previous_a_endpoint = current_by_side.get("A")
         measurement_changed = previous_a_endpoint is None or any(
             previous_a_endpoint.get(key) != a_endpoint.get(key)
-            for key in (
-                "endpoint_type", "site_id", "device_id", "interface_id", "if_index",
-                "counter_orientation", "measurement_scope",
-            )
+            for key in _ENDPOINT_MEASUREMENT_FIELDS
         )
         next_version = int(link.get("configuration_version") or 1) + 1
         conn.execute(
@@ -1226,7 +1273,9 @@ def replace_wan_circuit_endpoints(
                 """UPDATE wan_link_current_status
                       SET download_bps = NULL, upload_bps = NULL,
                           download_util_pct = NULL, upload_util_pct = NULL,
-                          health_status = 'unknown', updated_at = ?
+                          admin_status = 'unknown', oper_status = 'unknown',
+                          health_status = 'unknown', transport_status = 'unknown',
+                          application_status = 'unknown', updated_at = ?
                     WHERE link_id = ?""",
                 (now, link_id),
             )

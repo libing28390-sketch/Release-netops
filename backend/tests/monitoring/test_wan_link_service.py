@@ -135,6 +135,10 @@ def test_delete_wan_link_cleans_orphaned_link_and_indirect_dependents(isolated_d
             "INSERT INTO wan_link_samples_1m (id, link_id, sampled_at, collection_status, created_at) VALUES (?, ?, ?, ?, ?)",
             ("wan-sample", link_id, now, "success", now),
         )
+        conn.execute(
+            "INSERT INTO wan_endpoint_samples (id, tenant_id, link_id, side, endpoint_id, binding_version, measurement_binding_version, sampled_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("wan-endpoint-sample", "tenant-default", link_id, "A", "endpoint-a", 1, 1, now, now),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -157,6 +161,7 @@ def test_delete_wan_link_cleans_orphaned_link_and_indirect_dependents(isolated_d
             ("wan_capacity_recommendations", "link_id", link_id),
             ("wan_link_current_status", "link_id", link_id),
             ("wan_link_samples_1m", "link_id", link_id),
+            ("wan_endpoint_samples", "link_id", link_id),
         ):
             assert conn.execute(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (value,)).fetchone() is None
     finally:
@@ -221,13 +226,15 @@ def test_snmp_detailed_collection_exposes_partial_walk(monkeypatch) -> None:
     assert detail["complete_items"] == 1
 
 
-def test_interface_selection_prefers_ifindex_over_name() -> None:
-    link = {"if_index": 12, "interface_name": "GigabitEthernet1/0/1"}
+def test_interface_selection_requires_stable_binding_and_unique_ifindex() -> None:
+    link = {"device_id": "device-1", "interface_id": "interface-1", "if_index": 12, "interface_name": "GigabitEthernet1/0/1"}
     items = [
         {"if_index": 12, "name": "Port-Channel1"},
         {"if_index": 13, "name": "GigabitEthernet1/0/1"},
     ]
     assert _match_interface(link, items)["name"] == "Port-Channel1"
+    assert _match_interface({"if_index": 12, "interface_name": "Port-Channel1"}, items) is None
+    assert _match_interface(link, [items[0], {"if_index": 12, "name": "Other"}]) is None
 
 
 def test_interface_options_deduplicate_vendor_aliases() -> None:

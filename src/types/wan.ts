@@ -57,6 +57,10 @@ export interface WanLink {
   upload_util_pct?: number | null;
   admin_status?: string;
   oper_status?: string;
+  z_admin_status?: string;
+  z_oper_status?: string;
+  transport_status?: string;
+  application_status?: string;
   collection_status?: string;
   health_status?: WanHealthStatus;
   active_alert_count?: number;
