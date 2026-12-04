@@ -1,19 +1,22 @@
-"""12-Module Unified Read-Only Zero-Token Capability Bus for Nexora Copilot.
+"""13-Module Unified Read-Only Zero-Token Capability Bus for Nexora Copilot.
 
 Provides concise, question-matched, RBAC-enforced, read-only PostgreSQL query
-handlers spanning all 12 Nexora control-plane modules:
+handlers spanning Nexora's 13 top-level modules (12 operational control-plane
+modules + AI Center):
   0. Overview (homepage summary)
-  1. Operations Workbench / PAM (`pam_sessions`)
+  1. Operations Workbench / Terminal Access & PAM (`pam_sessions`)
   2. Real-Time Monitoring (`devices`, `interfaces`, `topology_links`)
   3. Alarm Management (`alert_events`)
-  4. Assets & Racks (`devices` single profile card, `racks`, `physical_assets`)
-  5. IPAM (`prefixes`, `ip_addresses`)
+  4. Assets & Config (`devices` single profile card, `physical_assets`)
+  5. DCIM Infrastructure (`racks`, `odf`, spatial placement)
   6. CMDB Base Data (`sites`, `vlans`, `credentials` metadata-only)
-  7. Configuration Management (`config_backups`, `config_drift_results`, `compliance_findings`)
-  8. Automation (`inspection_runs`, `scheduled_jobs`)
-  9. Change Orders / Tickets (`change_orders`)
-  10. Capacity & Reports (high-utilization racks & prefixes)
-  11. Platform Management (`users`, `audit_logs` — admin-gated)
+  7. IPAM (`prefixes`, `ip_addresses`)
+  8. Configuration Management (`config_backups`, `config_drift_results`, `compliance_findings`)
+  9. Automation (`inspection_runs`, `scheduled_jobs`)
+  10. Tickets & Change Orders (`change_orders`)
+  11. Capacity & Reports (high-utilization racks & prefixes)
+  12. Platform Management (`users`, `audit_logs` — admin-gated)
+  (Plus AI Center itself as the 13th top-level module hosting Copilot/RAG/Security)
 
 Every handler returns:
   {

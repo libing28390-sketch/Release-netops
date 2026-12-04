@@ -16,6 +16,7 @@
     "preview": "vite preview",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
+    "verify": "node scripts/verify.mjs",
     "test:frontend": "vitest --config vitest.config.ts",
     "benchmark:rack-fleet": "tsx scripts/benchmark-rack-fleet.ts",
     "dev:internal": "node scripts/dev-internal.mjs",

@@ -16,7 +16,7 @@ Nexora AI Copilot without requiring an external graph database:
 Safety Guardrails:
   - Secrets/credentials are scrubbed or rejected before persistence.
   - Real-time volatile telemetry/alarm counts are NEVER stored in long-term
-    memory; live state always comes from the 12-module read-only tools.
+    memory; live state always comes from the 13-module read-only tools.
 """
 
 from __future__ import annotations
