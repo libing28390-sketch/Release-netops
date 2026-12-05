@@ -785,9 +785,111 @@ def delete_location(
     *,
     actor_id: str = "",
     commit: bool = True,
+    cascade_empty: bool = False,
 ) -> None:
     _lock_locations(conn, [location_id])
     existing = get_location(conn, location_id)
+
+    if cascade_empty:
+        # Collect full descendant subtree (BFS) so rooms, floors, or buildings with
+        # zero installed devices can be deleted in one atomic operation.
+        subtree_ids: list[str] = [location_id]
+        frontier: list[str] = [location_id]
+        while frontier:
+            ph = ",".join("?" for _ in frontier)
+            rows = conn.execute(
+                f"SELECT id FROM locations WHERE parent_id IN ({ph})",
+                tuple(frontier),
+            ).fetchall()
+            next_frontier: list[str] = []
+            for r in rows:
+                cid = str(_row_to_dict(r).get("id") or "")
+                if cid and cid not in subtree_ids:
+                    subtree_ids.append(cid)
+                    next_frontier.append(cid)
+            frontier = next_frontier
+
+        if len(subtree_ids) > 1:
+            _lock_locations(conn, sorted(subtree_ids))
+
+        loc_ph = ",".join("?" for _ in subtree_ids)
+        rack_rows = conn.execute(
+            f"SELECT id FROM racks WHERE location_id IN ({loc_ph})",
+            tuple(subtree_ids),
+        ).fetchall()
+        rack_ids = [str(_row_to_dict(r).get("id") or "") for r in rack_rows if _row_to_dict(r).get("id")]
+
+        if rack_ids:
+            rack_ph = ",".join("?" for _ in rack_ids)
+            if conn.__class__.__module__.startswith(("database", "psycopg")):
+                for rid in sorted(rack_ids):
+                    conn.execute("SELECT id FROM racks WHERE id = ? FOR UPDATE", (rid,))
+            dev_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM rack_devices WHERE rack_id IN ({rack_ph})",
+                tuple(rack_ids),
+            ).fetchone()
+            dev_cnt = int(_row_to_dict(dev_row).get("cnt") or 0)
+            if dev_cnt > 0:
+                raise LocationError(
+                    "LOCATION_HAS_DEVICES",
+                    f"Cannot delete location while {dev_cnt} installed device(s) remain inside its racks",
+                    status_code=409,
+                    details={"location_id": location_id, "device_count": dev_cnt},
+                )
+
+            # Clear any 2D floorplan items referencing these empty racks (FK ON DELETE RESTRICT)
+            conn.execute(
+                f"DELETE FROM spatial_layout_items WHERE rack_id IN ({rack_ph})",
+                tuple(rack_ids),
+            )
+
+        # Clear 2D layout items & plans belonging to or anchored to any location in the subtree
+        plan_rows = conn.execute(
+            f"SELECT id FROM spatial_plans WHERE location_id IN ({loc_ph})",
+            tuple(subtree_ids),
+        ).fetchall()
+        plan_ids = [str(_row_to_dict(r).get("id") or "") for r in plan_rows if _row_to_dict(r).get("id")]
+        if plan_ids:
+            plan_ph = ",".join("?" for _ in plan_ids)
+            conn.execute(
+                f"DELETE FROM spatial_layout_items WHERE plan_id IN ({plan_ph})",
+                tuple(plan_ids),
+            )
+        conn.execute(
+            f"DELETE FROM spatial_layout_items WHERE anchor_location_id IN ({loc_ph})",
+            tuple(subtree_ids),
+        )
+        if plan_ids:
+            conn.execute(
+                f"DELETE FROM spatial_plans WHERE location_id IN ({loc_ph})",
+                tuple(subtree_ids),
+            )
+        if rack_ids:
+            rack_ph = ",".join("?" for _ in rack_ids)
+            conn.execute(
+                f"DELETE FROM racks WHERE id IN ({rack_ph})",
+                tuple(rack_ids),
+            )
+        # Delete locations bottom-up (deepest descendants first) to satisfy parent_id FK
+        for del_loc_id in reversed(subtree_ids):
+            conn.execute("DELETE FROM locations WHERE id = ?", (del_loc_id,))
+
+        _record_change_log(
+            conn,
+            tenant_id=str(existing.get("tenant_id") or "tenant-default"),
+            site_id=str(existing["site_id"]),
+            entity_type="location",
+            entity_id=location_id,
+            actor_id=actor_id,
+            action="delete",
+            before=existing,
+            after=None,
+            revision=int(existing["revision"]),
+        )
+        if commit:
+            conn.commit()
+        return
+
     child_row = conn.execute(
         "SELECT COUNT(*) AS cnt FROM locations WHERE parent_id = ?",
         (location_id,),

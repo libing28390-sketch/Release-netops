@@ -70,11 +70,26 @@ export function formatErrorDetail(detail: any): string {
   return 'Request failed';
 }
 
+async function parseResponseJsonSafely(res: Response): Promise<any> {
+  const raw = await res.text();
+  if (!raw || !raw.trim()) {
+    return res.ok ? {} : { success: false, detail: `HTTP ${res.status} ${res.statusText || 'Empty response'}`.trim() };
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {
+      success: false,
+      detail: `HTTP ${res.status}: ${raw.slice(0, 160)}`,
+    };
+  }
+}
+
 export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { headers: authHeaders(), signal });
-  const json = await res.json();
+  const json = await parseResponseJsonSafely(res);
   if (!res.ok || !json.success) {
-    const detail = formatErrorDetail(json.detail || json.message || 'Request failed');
+    const detail = formatErrorDetail(json.detail || json.message || `HTTP ${res.status}`);
     throw new Error(detail);
   }
   return json.data;
@@ -82,9 +97,9 @@ export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T
 
 export async function postJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
   const res = await fetch(url, { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) });
-  const json = await res.json();
+  const json = await parseResponseJsonSafely(res);
   if (!res.ok || !json.success) {
-    const detail = formatErrorDetail(json.detail || json.message || 'Request failed');
+    const detail = formatErrorDetail(json.detail || json.message || `HTTP ${res.status}`);
     throw new Error(detail);
   }
   return json.data;
@@ -92,9 +107,9 @@ export async function postJson<T>(url: string, body: Record<string, unknown>): P
 
 export async function putJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
   const res = await fetch(url, { method: 'PUT', headers: authHeaders(), body: JSON.stringify(body) });
-  const json = await res.json();
+  const json = await parseResponseJsonSafely(res);
   if (!res.ok || !json.success) {
-    const detail = formatErrorDetail(json.detail || json.message || 'Request failed');
+    const detail = formatErrorDetail(json.detail || json.message || `HTTP ${res.status}`);
     throw new Error(detail);
   }
   return json.data;
@@ -102,9 +117,9 @@ export async function putJson<T>(url: string, body: Record<string, unknown>): Pr
 
 export async function patchJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
   const res = await fetch(url, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify(body) });
-  const json = await res.json();
+  const json = await parseResponseJsonSafely(res);
   if (!res.ok || !json.success) {
-    const detail = formatErrorDetail(json.detail || json.message || 'Request failed');
+    const detail = formatErrorDetail(json.detail || json.message || `HTTP ${res.status}`);
     throw new Error(detail);
   }
   return json.data;
@@ -112,9 +127,9 @@ export async function patchJson<T>(url: string, body: Record<string, unknown>): 
 
 export async function deleteJson(url: string): Promise<void> {
   const res = await fetch(url, { method: 'DELETE', headers: authHeaders() });
-  const json = await res.json();
+  const json = await parseResponseJsonSafely(res);
   if (!res.ok || !json.success) {
-    const detail = formatErrorDetail(json.detail || json.message || 'Request failed');
+    const detail = formatErrorDetail(json.detail || json.message || `HTTP ${res.status}`);
     throw new Error(detail);
   }
 }

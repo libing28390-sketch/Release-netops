@@ -679,13 +679,31 @@ export function buildBuildingTwinModel(params: {
       l.location_type !== 'floor',
   );
   if (orphanRooms.length > 0) {
-    rawFloors.push({
-      id: 'fl-ground-default',
-      locationId: null,
-      label: '1F',
-      sortOrder: 1,
-      rooms: orphanRooms.map((rm) => makeRoomNode(rm, racksByLocId.get(rm.id) || [])),
-    });
+    const orphanRoomNodes = orphanRooms.map((rm) => makeRoomNode(rm, racksByLocId.get(rm.id) || []));
+    const existingGroundFloor = rawFloors.find(
+      (rf) => rf.sortOrder === 1 || rf.label.trim().toUpperCase() === '1F',
+    );
+    if (existingGroundFloor) {
+      // Replace empty placeholder self-bay if the explicit 1F floor previously had no child rooms or racks
+      if (
+        existingGroundFloor.rooms.length === 1 &&
+        existingGroundFloor.locationId &&
+        existingGroundFloor.rooms[0].locationId === existingGroundFloor.locationId &&
+        existingGroundFloor.rooms[0].rackCount === 0
+      ) {
+        existingGroundFloor.rooms = orphanRoomNodes;
+      } else {
+        existingGroundFloor.rooms.push(...orphanRoomNodes);
+      }
+    } else {
+      rawFloors.push({
+        id: 'fl-ground-default',
+        locationId: null,
+        label: '1F',
+        sortOrder: 1,
+        rooms: orphanRoomNodes,
+      });
+    }
   }
 
   rawFloors.sort(

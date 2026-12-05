@@ -1149,6 +1149,26 @@ def delete_rack(conn, rack_id: str) -> None:
         raise ValueError(
             "Cannot delete rack: remove all installed devices from this rack first, then try again."
         )
+
+    # Remove 2D spatial layout placements referencing this empty rack (FK ON DELETE RESTRICT)
+    # and bump affected plan revisions so 2D/3D views stay consistent.
+    stale_rows = conn.execute(
+        "SELECT id, plan_id FROM spatial_layout_items WHERE rack_id = ?",
+        (rack_id,),
+    ).fetchall()
+    if stale_rows:
+        now = _utc_now()
+        affected_plan_ids = sorted({str(r["plan_id"]) for r in stale_rows if r["plan_id"]})
+        if affected_plan_ids and conn.__class__.__module__.startswith(("database", "psycopg")):
+            for pid in affected_plan_ids:
+                conn.execute("SELECT id FROM spatial_plans WHERE id = ? FOR UPDATE", (pid,))
+        conn.execute("DELETE FROM spatial_layout_items WHERE rack_id = ?", (rack_id,))
+        for pid in affected_plan_ids:
+            conn.execute(
+                "UPDATE spatial_plans SET revision = COALESCE(revision, 1) + 1, updated_at = ? WHERE id = ?",
+                (now, pid),
+            )
+
     conn.execute("DELETE FROM racks WHERE id = ?", (rack_id,))
     conn.commit()
     logger.info(f"[RackService] Deleted rack {rack_id}")

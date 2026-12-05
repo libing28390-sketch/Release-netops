@@ -289,4 +289,23 @@ describe('buildingModel', () => {
     expect(bench1000.model.floors.reduce((s, f) => s + f.rooms.reduce((rs, r) => rs + r.rackNodes.length, 0), 0)).toBe(1000);
     expect(bench1000.elapsedMs).toBeLessThan(500);
   });
+
+  it('merges direct building-level orphan rooms into existing 1F instead of duplicating 1F', () => {
+    const locations: BuildingLocationInput[] = [
+      { id: 'b-1', site_id: 'site-1', parent_id: null, location_type: 'building', name: '冲突测试楼' },
+      { id: 'f-1', site_id: 'site-1', parent_id: 'b-1', location_type: 'floor', name: '1F' },
+      { id: 'f-2', site_id: 'site-1', parent_id: 'b-1', location_type: 'floor', name: '2F' },
+      { id: 'rm-direct', site_id: 'site-1', parent_id: 'b-1', location_type: 'server_room', name: '直属机房' },
+    ];
+    const racks: RackSummary[] = [
+      makeRack({ id: 'rk-1', name: 'R-01', location_id: 'rm-direct', site_id: 'site-1' }),
+    ];
+
+    const model = buildBuildingTwinModel({ locations, racks, selectedLocationId: 'b-1' });
+    const floorLabels = model.floors.map((f) => f.label);
+    expect(floorLabels).toEqual(['1F', '2F']);
+    expect(model.floors[0].rackCount).toBe(1);
+    expect(model.floors[0].rooms).toHaveLength(1);
+    expect(model.floors[0].rooms[0].name).toBe('直属机房');
+  });
 });

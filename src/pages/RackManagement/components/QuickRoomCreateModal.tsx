@@ -107,6 +107,56 @@ const ROOM_PRESETS: readonly RoomPreset[] = [
   },
 ];
 
+const parseFloorNumber = (name: string): { num: number | null; style: 'F' | 'prefixF' | '楼' | '层' } => {
+  const s = name.trim();
+  const mSuffixF = s.match(/^(-?\d+)\s*[Ff]$/);
+  if (mSuffixF) return { num: Number(mSuffixF[1]), style: 'F' };
+  const mPrefixF = s.match(/^[FfLl]\s*(-?\d+)$/);
+  if (mPrefixF) return { num: Number(mPrefixF[1]), style: 'prefixF' };
+  const mZhLou = s.match(/^(-?\d+)\s*楼$/);
+  if (mZhLou) return { num: Number(mZhLou[1]), style: '楼' };
+  const mZhCeng = s.match(/^(-?\d+)\s*层$/);
+  if (mZhCeng) return { num: Number(mZhCeng[1]), style: '层' };
+  const mBasement = s.match(/^[Bb]\s*(\d+)$/);
+  if (mBasement) return { num: -Number(mBasement[1]), style: 'F' };
+  const mAny = s.match(/(\d+)/);
+  if (mAny) return { num: Number(mAny[1]), style: 'F' };
+  return { num: null, style: 'F' };
+};
+
+const computeNextFloorName = (existingNames: string[]): string => {
+  let maxPositive = 0;
+  let detectedStyle: 'F' | 'prefixF' | '楼' | '层' = 'F';
+  for (const name of existingNames) {
+    const parsed = parseFloorNumber(name);
+    if (parsed.num !== null && parsed.num > maxPositive) {
+      maxPositive = parsed.num;
+      detectedStyle = parsed.style;
+    }
+  }
+  const nextNum = maxPositive + 1;
+  if (detectedStyle === '楼') return `${nextNum}楼`;
+  if (detectedStyle === '层') return `${nextNum}层`;
+  if (detectedStyle === 'prefixF') return `F${nextNum}`;
+  return `${nextNum}F`;
+};
+
+interface CustomRackGroupDraft {
+  id: string;
+  prefix: string;
+  rowLabel: string;
+  count: number;
+  totalU: number;
+  widthMm: number;
+  depthMm: number;
+  powerKw: number;
+}
+
+const DEFAULT_CUSTOM_RACK_GROUPS: CustomRackGroupDraft[] = [
+  { id: 'grp-1', prefix: 'NET', rowLabel: 'A', count: 4, totalU: 42, widthMm: 600, depthMm: 1000, powerKw: 5 },
+  { id: 'grp-2', prefix: 'SRV', rowLabel: 'B', count: 4, totalU: 47, widthMm: 800, depthMm: 1200, powerKw: 10 },
+];
+
 export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
   open,
   zh,
@@ -116,17 +166,22 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
   onClose,
   onCreated,
 }) => {
-  const [roomName, setRoomName] = useState('');
+  const [attachToFloor, setAttachToFloor] = useState(false);
+  const [roomsByFloor, setRoomsByFloor] = useState<Record<string, string[]>>({});
   const [siteId, setSiteId] = useState('');
   const [createNewSite, setCreateNewSite] = useState(false);
   const [newSiteName, setNewSiteName] = useState('');
   const [newSiteCity, setNewSiteCity] = useState('');
 
-  const [showHierarchy, setShowHierarchy] = useState(false);
+  const [createNewBuilding, setCreateNewBuilding] = useState(false);
   const [buildingId, setBuildingId] = useState('');
   const [buildingName, setBuildingName] = useState('默认楼栋');
   const [floorId, setFloorId] = useState('');
   const [floorName, setFloorName] = useState('1F');
+  const [pendingFloorNames, setPendingFloorNames] = useState<string[]>([]);
+  const [applyToAllNewFloors, setApplyToAllNewFloors] = useState(true);
+  const [customFloorInput, setCustomFloorInput] = useState('');
+  const [showCustomFloorInput, setShowCustomFloorInput] = useState(false);
 
   const [presetId, setPresetId] = useState<PresetId>('standard');
   const [widthInput, setWidthInput] = useState('16');
@@ -135,6 +190,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
   const [rackRowsInput, setRackRowsInput] = useState('2');
   const [rackPrefix, setRackPrefix] = useState('R');
   const [rackTotalU, setRackTotalU] = useState(42);
+  const [customRackGroups, setCustomRackGroups] = useState<CustomRackGroupDraft[]>(DEFAULT_CUSTOM_RACK_GROUPS);
   const [locationType, setLocationType] = useState<'server_room' | 'telecom_closet'>('server_room');
 
   const [submitting, setSubmitting] = useState(false);
@@ -142,7 +198,8 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setRoomName('');
+    setAttachToFloor(false);
+    setRoomsByFloor({});
     setError('');
     setSubmitting(false);
     const initialSite = defaultSiteId && sites.some((s) => s.id === defaultSiteId)
@@ -152,11 +209,30 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
     setCreateNewSite(sites.length === 0);
     setNewSiteName('');
     setNewSiteCity('');
-    setBuildingId('');
+    const initialBuildings = sites.length > 0
+      ? locations.filter((l) => l.site_id === initialSite && l.location_type === 'building')
+      : [];
+    const firstBuildingId = initialBuildings[0]?.id || '';
+    setCreateNewBuilding(!firstBuildingId);
+    setBuildingId(firstBuildingId);
     setBuildingName(zh ? '默认楼栋' : 'Main Building');
-    setFloorId('');
-    setFloorName('1F');
-    setShowHierarchy(false);
+    const initialFloors = firstBuildingId
+      ? locations.filter(
+          (l) => l.site_id === initialSite && l.location_type === 'floor' && l.parent_id === firstBuildingId,
+        )
+      : [];
+    if (initialFloors.length > 0) {
+      setFloorId(initialFloors[0].id);
+      setFloorName(initialFloors[0].name);
+      setPendingFloorNames([]);
+    } else {
+      setFloorId('');
+      setFloorName('1F');
+      setPendingFloorNames(['1F']);
+    }
+    setCustomFloorInput('');
+    setShowCustomFloorInput(false);
+    setApplyToAllNewFloors(true);
     setPresetId('standard');
     setWidthInput('16');
     setDepthInput('12');
@@ -164,6 +240,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
     setRackRowsInput('2');
     setRackPrefix('R');
     setRackTotalU(42);
+    setCustomRackGroups(DEFAULT_CUSTOM_RACK_GROUPS.map((g, i) => ({ ...g, id: `grp-${i + 1}` })));
     setLocationType('server_room');
   }, [open, defaultSiteId, sites, zh]);
 
@@ -175,17 +252,100 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
     [locations, siteId, createNewSite],
   );
 
-  const floorsInBuilding = useMemo(
-    () =>
-      locations.filter(
-        (l) =>
-          !createNewSite &&
-          l.site_id === siteId &&
-          l.location_type === 'floor' &&
-          (!buildingId || l.parent_id === buildingId),
-      ),
-    [locations, siteId, buildingId, createNewSite],
+  const floorsInBuilding = useMemo(() => {
+    const list = locations.filter(
+      (l) =>
+        !createNewSite &&
+        !createNewBuilding &&
+        l.site_id === siteId &&
+        l.location_type === 'floor' &&
+        Boolean(buildingId) &&
+        l.parent_id === buildingId,
+    );
+    return [...list].sort((a, b) => {
+      const pa = parseFloorNumber(a.name).num ?? 9999;
+      const pb = parseFloorNumber(b.name).num ?? 9999;
+      if (pa !== pb) return pa - pb;
+      return a.name.localeCompare(b.name);
+    });
+  }, [locations, siteId, buildingId, createNewSite, createNewBuilding]);
+
+  const allFloorNamesForNext = useMemo(
+    () => [...floorsInBuilding.map((f) => f.name), ...pendingFloorNames],
+    [floorsInBuilding, pendingFloorNames],
   );
+
+  const nextAutoFloorName = useMemo(
+    () => computeNextFloorName(allFloorNamesForNext),
+    [allFloorNamesForNext],
+  );
+
+  const handleAddAutoFloor = () => {
+    const candidate = nextAutoFloorName;
+    setPendingFloorNames((prev) =>
+      prev.some((n) => n.toLowerCase() === candidate.toLowerCase()) ? prev : [...prev, candidate],
+    );
+    setFloorId('');
+    setFloorName(candidate);
+  };
+
+  const handleAddCustomFloor = () => {
+    const trimmed = customFloorInput.trim();
+    if (!trimmed) return;
+    const existing = floorsInBuilding.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
+    if (existing) {
+      setFloorId(existing.id);
+      setFloorName(existing.name);
+    } else {
+      setPendingFloorNames((prev) =>
+        prev.some((n) => n.toLowerCase() === trimmed.toLowerCase()) ? prev : [...prev, trimmed],
+      );
+      setFloorId('');
+      setFloorName(trimmed);
+    }
+    setCustomFloorInput('');
+    setShowCustomFloorInput(false);
+  };
+
+  const handleRemovePendingFloor = (nameToRemove: string) => {
+    setPendingFloorNames((prev) => {
+      const next = prev.filter((n) => n !== nameToRemove);
+      if (!floorId && floorName === nameToRemove) {
+        if (next.length > 0) {
+          setFloorName(next[next.length - 1]);
+        } else if (floorsInBuilding.length > 0) {
+          setFloorId(floorsInBuilding[0].id);
+          setFloorName(floorsInBuilding[0].name);
+        } else {
+          setFloorName('1F');
+        }
+      }
+      return next;
+    });
+  };
+
+  const syncBuildingSelection = (nextSiteId: string, nextBuildingId: string, forceNewBuilding: boolean) => {
+    setCreateNewBuilding(forceNewBuilding);
+    setBuildingId(forceNewBuilding ? '' : nextBuildingId);
+    if (forceNewBuilding || !nextBuildingId) {
+      setFloorId('');
+      setFloorName('1F');
+      setPendingFloorNames(['1F']);
+      return;
+    }
+    const floors = locations.filter(
+      (l) => l.site_id === nextSiteId && l.location_type === 'floor' && l.parent_id === nextBuildingId,
+    );
+    if (floors.length > 0) {
+      setFloorId(floors[0].id);
+      setFloorName(floors[0].name);
+      setPendingFloorNames([]);
+    } else {
+      setFloorId('');
+      setFloorName('1F');
+      setPendingFloorNames(['1F']);
+    }
+  };
 
   const applyPreset = (preset: RoomPreset) => {
     setPresetId(preset.id);
@@ -197,13 +357,122 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
     setLocationType(preset.location_type);
   };
 
+  const customTotalRacks = useMemo(
+    () => customRackGroups.reduce((sum, g) => sum + Math.max(0, Math.floor(Number(g.count) || 0)), 0),
+    [customRackGroups],
+  );
+
+  const customTotalPowerKw = useMemo(
+    () =>
+      customRackGroups.reduce(
+        (sum, g) => sum + Math.max(0, Math.floor(Number(g.count) || 0)) * Math.max(0, Number(g.powerKw) || 0),
+        0,
+      ),
+    [customRackGroups],
+  );
+
+  const addCustomRackGroup = (template?: Partial<Omit<CustomRackGroupDraft, 'id'>>) => {
+    setCustomRackGroups((prev) => {
+      if (prev.length >= 12) return prev;
+      const nextRow = String.fromCharCode(65 + (prev.length % 26));
+      return [
+        ...prev,
+        {
+          id: `grp-${Date.now()}-${prev.length}`,
+          prefix: template?.prefix ?? 'R',
+          rowLabel: template?.rowLabel ?? nextRow,
+          count: template?.count ?? 4,
+          totalU: template?.totalU ?? 42,
+          widthMm: template?.widthMm ?? 600,
+          depthMm: template?.depthMm ?? 1000,
+          powerKw: template?.powerKw ?? 5,
+        },
+      ];
+    });
+  };
+
+  const updateCustomRackGroup = (id: string, patch: Partial<CustomRackGroupDraft>) => {
+    setCustomRackGroups((prev) => prev.map((g) => (g.id === id ? { ...g, ...patch } : g)));
+  };
+
+  const removeCustomRackGroup = (id: string) => {
+    setCustomRackGroups((prev) => prev.filter((g) => g.id !== id));
+  };
+
+  const selectedFloorLabel = useMemo(() => {
+    if (floorId) {
+      return floorsInBuilding.find((f) => f.id === floorId)?.name || floorName || '1F';
+    }
+    return floorName || '1F';
+  }, [floorId, floorsInBuilding, floorName]);
+
+  const activeTargetFloorNames = useMemo(() => {
+    if (pendingFloorNames.length > 1 && applyToAllNewFloors) {
+      return pendingFloorNames;
+    }
+    return [selectedFloorLabel];
+  }, [pendingFloorNames, applyToAllNewFloors, selectedFloorLabel]);
+
+  const getRoomsForFloor = (flName: string): string[] => {
+    if (Object.prototype.hasOwnProperty.call(roomsByFloor, flName)) {
+      return roomsByFloor[flName];
+    }
+    return [`${flName}-${zh ? '机房A' : 'Room-A'}`];
+  };
+
+  const updateRoomNameInFloor = (flName: string, idx: number, nextValue: string) => {
+    setRoomsByFloor((prev) => {
+      const current = Object.prototype.hasOwnProperty.call(prev, flName)
+        ? [...prev[flName]]
+        : [`${flName}-${zh ? '机房A' : 'Room-A'}`];
+      current[idx] = nextValue;
+      return { ...prev, [flName]: current };
+    });
+  };
+
+  const addRoomToFloor = (flName: string) => {
+    setRoomsByFloor((prev) => {
+      const current = Object.prototype.hasOwnProperty.call(prev, flName)
+        ? [...prev[flName]]
+        : [`${flName}-${zh ? '机房A' : 'Room-A'}`];
+      if (current.length >= 16) return prev;
+      const suffix = String.fromCharCode(65 + (current.length % 26));
+      current.push(`${flName}-${zh ? `机房${suffix}` : `Room-${suffix}`}`);
+      return { ...prev, [flName]: current };
+    });
+  };
+
+  const removeRoomFromFloor = (flName: string, idx: number) => {
+    setRoomsByFloor((prev) => {
+      const current = Object.prototype.hasOwnProperty.call(prev, flName)
+        ? [...prev[flName]]
+        : [`${flName}-${zh ? '机房A' : 'Room-A'}`];
+      current.splice(idx, 1);
+      return { ...prev, [flName]: current };
+    });
+  };
+
+  const totalConfiguredRooms = useMemo(() => {
+    if (attachToFloor) return activeTargetFloorNames.length;
+    return activeTargetFloorNames.reduce(
+      (sum, fl) => sum + getRoomsForFloor(fl).filter((n) => n.trim().length > 0).length,
+      0,
+    );
+  }, [attachToFloor, activeTargetFloorNames, roomsByFloor, zh]);
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedRoom = roomName.trim();
-    if (!trimmedRoom) {
-      setError(zh ? '请输入机房名称' : 'Please enter a room name');
+    const floorRoomSpecs = activeTargetFloorNames.map((fl) => ({
+      floor_name: fl,
+      room_names: getRoomsForFloor(fl)
+        .map((n) => n.trim())
+        .filter((n) => n.length > 0),
+    }));
+    const allRoomNames = floorRoomSpecs.flatMap((s) => s.room_names);
+    if (!attachToFloor && allRoomNames.length === 0) {
+      setError(zh ? '请至少填写一个机房名称' : 'Please enter at least one room name');
       return;
     }
     if (createNewSite && !newSiteName.trim()) {
@@ -235,18 +504,42 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
             site_id: createNewSite ? null : siteId,
             new_site_name: createNewSite ? newSiteName.trim() : null,
             new_site_city: createNewSite ? newSiteCity.trim() : '',
-            building_id: !createNewSite && buildingId ? buildingId : null,
-            building_name: !buildingId ? (buildingName.trim() || (zh ? '默认楼栋' : 'Main Building')) : null,
-            floor_id: !createNewSite && floorId ? floorId : null,
+            building_id: !createNewSite && !createNewBuilding && buildingId ? buildingId : null,
+            building_name:
+              createNewSite || createNewBuilding || !buildingId
+                ? (buildingName.trim() || (zh ? '默认楼栋' : 'Main Building'))
+                : null,
+            floor_id: !createNewSite && !createNewBuilding && floorId ? floorId : null,
             floor_name: !floorId ? (floorName.trim() || '1F') : null,
-            room_name: trimmedRoom,
+            extra_floor_names: pendingFloorNames.filter(
+              (n) => floorId || n.trim().toLowerCase() !== (floorName.trim() || '1F').toLowerCase(),
+            ),
+            floor_rooms: attachToFloor ? [] : floorRoomSpecs,
+            apply_to_all_new_floors: pendingFloorNames.length > 1 && applyToAllNewFloors,
+            attach_to_floor: attachToFloor,
+            room_name: attachToFloor ? '' : (allRoomNames[0] || ''),
             location_type: locationType,
             width_m: widthM,
             depth_m: depthM,
-            rack_count: rackCount,
+            rack_count: presetId === 'custom' ? 0 : rackCount,
             rack_rows: rackRows,
             rack_prefix: rackPrefix.trim() || 'R',
             rack_total_u: rackTotalU,
+            custom_racks:
+              presetId === 'custom'
+                ? customRackGroups
+                    .filter((g) => Math.floor(Number(g.count) || 0) > 0)
+                    .map((g) => ({
+                      prefix: g.prefix.trim() || 'R',
+                      row_label: g.rowLabel.trim() || undefined,
+                      count: Math.max(1, Math.min(64, Math.floor(Number(g.count) || 1))),
+                      total_u: Math.max(6, Math.min(60, Math.floor(Number(g.totalU) || 42))),
+                      width_mm: Math.max(300, Math.min(1600, Math.floor(Number(g.widthMm) || 600))),
+                      depth_mm: Math.max(400, Math.min(1600, Math.floor(Number(g.depthMm) || 1000))),
+                      power_capacity_watts:
+                        Number(g.powerKw) > 0 ? Math.round(Number(g.powerKw) * 1000) : null,
+                    }))
+                : [],
           }),
         },
       );
@@ -311,40 +604,61 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
             </div>
           )}
 
-          {/* 1. Room Name */}
-          <div>
-            <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--heading-text)' }}>
-              {zh ? '机房名称 *' : 'Room Name *'}
-            </label>
-            <input
-              type="text"
-              autoFocus
-              required
-              value={roomName}
-              onChange={(e) => setRoomName(e.target.value)}
-              placeholder={zh ? '例如：核心机房 A / 3F 汇聚机房' : 'e.g. Core Hall A / 3F MDF'}
-              className="w-full rounded-lg border px-3 py-2 text-xs outline-none focus:border-cyan-500"
-              style={{
-                background: 'var(--input-bg, transparent)',
-                borderColor: 'var(--card-border)',
-                color: 'var(--heading-text)',
-              }}
-            />
+          {/* Live Top-Down Hierarchy Path Preview */}
+          <div
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px]"
+            style={{ borderColor: 'var(--card-border)', background: 'var(--table-row-hover, rgba(148,163,184,0.06))' }}
+          >
+            <span className="font-semibold" style={{ color: 'var(--muted-text)' }}>
+              {zh ? '层级关系：' : 'Hierarchy:'}
+            </span>
+            <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 font-medium text-cyan-700 dark:text-cyan-300">
+              {createNewSite
+                ? (newSiteName.trim() || (zh ? '新站点' : 'New Site'))
+                : (sites.find((s) => s.id === siteId)?.site_name || sites.find((s) => s.id === siteId)?.site_code || (zh ? '站点' : 'Site'))}
+            </span>
+            <span style={{ color: 'var(--muted-text)' }}>›</span>
+            <span className="rounded bg-slate-500/10 px-1.5 py-0.5 font-medium" style={{ color: 'var(--heading-text)' }}>
+              {!createNewSite && !createNewBuilding && buildingId
+                ? (buildingsInSite.find((b) => b.id === buildingId)?.name || buildingName)
+                : (buildingName.trim() || (zh ? '默认楼栋' : 'Main Building'))}
+            </span>
+            <span style={{ color: 'var(--muted-text)' }}>›</span>
+            <span className="rounded bg-slate-500/10 px-1.5 py-0.5 font-medium" style={{ color: 'var(--heading-text)' }}>
+              {pendingFloorNames.length > 1 && applyToAllNewFloors
+                ? pendingFloorNames.join(' / ')
+                : (floorId ? (floorsInBuilding.find((f) => f.id === floorId)?.name || floorName) : (floorName || '1F'))}
+            </span>
+            {!attachToFloor && (
+              <>
+                <span style={{ color: 'var(--muted-text)' }}>›</span>
+                <span className="rounded bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-700 dark:text-blue-300">
+                  {totalConfiguredRooms > 1
+                    ? (zh ? `共 ${totalConfiguredRooms} 个机房` : `${totalConfiguredRooms} rooms`)
+                    : (activeTargetFloorNames.flatMap((fl) => getRoomsForFloor(fl)).find((n) => n.trim()) || (zh ? '待填机房名' : 'Room Name'))}
+                </span>
+              </>
+            )}
           </div>
 
-          {/* 2. Site selection or inline quick site */}
+          {/* 1. Site selection or inline quick site (Largest scope) */}
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-xs font-semibold" style={{ color: 'var(--heading-text)' }}>
-                {zh ? '所属站点 *' : 'Site *'}
+                {zh ? '1. 所属站点 *' : '1. Site *'}
               </label>
               {sites.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    setCreateNewSite((v) => !v);
-                    setBuildingId('');
-                    setFloorId('');
+                    const nextCreateSite = !createNewSite;
+                    setCreateNewSite(nextCreateSite);
+                    if (nextCreateSite) {
+                      syncBuildingSelection('', '', true);
+                    } else {
+                      const blds = locations.filter((l) => l.site_id === siteId && l.location_type === 'building');
+                      syncBuildingSelection(siteId, blds[0]?.id || '', blds.length === 0);
+                    }
                   }}
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:underline"
                 >
@@ -387,9 +701,10 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
               <select
                 value={siteId}
                 onChange={(e) => {
-                  setSiteId(e.target.value);
-                  setBuildingId('');
-                  setFloorId('');
+                  const nextSite = e.target.value;
+                  setSiteId(nextSite);
+                  const blds = locations.filter((l) => l.site_id === nextSite && l.location_type === 'building');
+                  syncBuildingSelection(nextSite, blds[0]?.id || '', blds.length === 0);
                 }}
                 className="w-full rounded-lg border px-3 py-2 text-xs outline-none focus:border-cyan-500"
                 style={{
@@ -407,111 +722,296 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
             )}
           </div>
 
-          {/* 3. Building & Floor (collapsible with smart defaults) */}
+          {/* 3. Building & Auto-Increment Floor Picker (always visible) */}
           <div
-            className="rounded-xl border px-3 py-2.5"
+            className="rounded-xl border px-3.5 py-3 space-y-2.5"
             style={{ borderColor: 'var(--card-border)', background: 'var(--table-row-hover, rgba(148,163,184,0.06))' }}
           >
-            <button
-              type="button"
-              onClick={() => setShowHierarchy((v) => !v)}
-              className="flex w-full items-center justify-between text-xs font-medium"
-              style={{ color: 'var(--heading-text)' }}
-            >
-              <span className="inline-flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--heading-text)' }}>
                 <Building2 size={13} className="text-cyan-500" />
-                {zh ? '楼栋与楼层归属' : 'Building & Floor'}
-                <span className="text-[11px] font-normal" style={{ color: 'var(--muted-text)' }}>
-                  ({buildingId ? (buildingsInSite.find((b) => b.id === buildingId)?.name || buildingName) : buildingName}
-                  {' / '}
-                  {floorId ? (floorsInBuilding.find((f) => f.id === floorId)?.name || floorName) : floorName})
+                {zh ? '2. 楼栋与楼层（楼栋包含楼层）' : '2. Building & Floors'}
+              </div>
+              {!createNewSite && buildingsInSite.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (createNewBuilding) {
+                      syncBuildingSelection(siteId, buildingsInSite[0]?.id || '', false);
+                    } else {
+                      syncBuildingSelection(siteId, '', true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:underline"
+                >
+                  <Plus size={12} />
+                  {createNewBuilding
+                    ? (zh ? '改选已有楼栋' : 'Select Existing Building')
+                    : (zh ? '新建楼栋' : 'New Building')}
+                </button>
+              )}
+            </div>
+
+            {/* Building selector or input */}
+            <div>
+              {!createNewSite && !createNewBuilding && buildingsInSite.length > 0 ? (
+                <select
+                  value={buildingId}
+                  onChange={(e) => syncBuildingSelection(siteId, e.target.value, false)}
+                  className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:border-cyan-500"
+                  style={{
+                    background: 'var(--card-bg)',
+                    borderColor: 'var(--card-border)',
+                    color: 'var(--heading-text)',
+                  }}
+                >
+                  {buildingsInSite.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={buildingName}
+                  onChange={(e) => setBuildingName(e.target.value)}
+                  placeholder={zh ? '输入楼栋名称（如：A栋数据中心）' : 'Building name (e.g. Bldg A)'}
+                  className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:border-cyan-500"
+                  style={{
+                    background: 'var(--card-bg)',
+                    borderColor: 'var(--card-border)',
+                    color: 'var(--heading-text)',
+                  }}
+                />
+              )}
+            </div>
+
+            {/* Floor pill chips + auto-increment button */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                  {zh ? '选择所在楼层（可连续点击“+”自动递增添加新楼层）' : 'Select floor or click + to auto-increment floors'}
                 </span>
-              </span>
-              <span className="text-[11px] text-cyan-600 dark:text-cyan-400">
-                {showHierarchy ? (zh ? '收起' : 'Hide') : (zh ? '自定义' : 'Customize')}
-              </span>
-            </button>
-            {showHierarchy && (
-              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] mb-1" style={{ color: 'var(--muted-text)' }}>
-                    {zh ? '楼栋（选已有或自动新建）' : 'Building (existing or auto-create)'}
-                  </label>
-                  {buildingsInSite.length > 0 && (
-                    <select
-                      value={buildingId}
-                      onChange={(e) => {
-                        setBuildingId(e.target.value);
-                        setFloorId('');
+                <button
+                  type="button"
+                  onClick={() => setShowCustomFloorInput((v) => !v)}
+                  className="text-[11px] text-cyan-600 dark:text-cyan-400 hover:underline"
+                >
+                  {showCustomFloorInput ? (zh ? '取消自定义' : 'Cancel') : (zh ? '自定义层名' : 'Custom')}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {floorsInBuilding.map((f) => {
+                  const active = floorId === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setFloorId(f.id);
+                        setFloorName(f.name);
                       }}
-                      className="mb-1.5 w-full rounded-lg border px-2.5 py-1.5 text-xs"
-                      style={{
-                        background: 'var(--card-bg)',
-                        borderColor: 'var(--card-border)',
-                        color: 'var(--heading-text)',
-                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'border-cyan-500 bg-cyan-500 text-white shadow-xs'
+                          : 'hover:border-cyan-500/50'
+                      }`}
+                      style={active ? undefined : { background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--heading-text)' }}
                     >
-                      <option value="">{zh ? '+ 新建楼栋（下方输入名称）' : '+ Auto-create building'}</option>
-                      {buildingsInSite.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {!buildingId && (
-                    <input
-                      type="text"
-                      value={buildingName}
-                      onChange={(e) => setBuildingName(e.target.value)}
-                      placeholder={zh ? '默认楼栋' : 'Main Building'}
-                      className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
-                      style={{
-                        background: 'var(--card-bg)',
-                        borderColor: 'var(--card-border)',
-                        color: 'var(--heading-text)',
-                      }}
-                    />
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[11px] mb-1" style={{ color: 'var(--muted-text)' }}>
-                    {zh ? '楼层（选已有或自动新建）' : 'Floor (existing or auto-create)'}
-                  </label>
-                  {floorsInBuilding.length > 0 && (
-                    <select
-                      value={floorId}
-                      onChange={(e) => setFloorId(e.target.value)}
-                      className="mb-1.5 w-full rounded-lg border px-2.5 py-1.5 text-xs"
-                      style={{
-                        background: 'var(--card-bg)',
-                        borderColor: 'var(--card-border)',
-                        color: 'var(--heading-text)',
-                      }}
+                      {f.name}
+                    </button>
+                  );
+                })}
+                {pendingFloorNames.map((pfName) => {
+                  const active = !floorId && floorName === pfName;
+                  return (
+                    <span
+                      key={`pending-${pfName}`}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'border-cyan-500 bg-cyan-500 text-white shadow-xs'
+                          : 'border-dashed border-cyan-500/60 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                      }`}
                     >
-                      <option value="">{zh ? '+ 新建楼层（下方输入名称）' : '+ Auto-create floor'}</option>
-                      {floorsInBuilding.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {!floorId && (
-                    <input
-                      type="text"
-                      value={floorName}
-                      onChange={(e) => setFloorName(e.target.value)}
-                      placeholder="1F"
-                      className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
-                      style={{
-                        background: 'var(--card-bg)',
-                        borderColor: 'var(--card-border)',
-                        color: 'var(--heading-text)',
-                      }}
-                    />
-                  )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFloorId('');
+                          setFloorName(pfName);
+                        }}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <span>{pfName}</span>
+                        <span className={`rounded px-1 text-[9px] ${active ? 'bg-white/20 text-white' : 'bg-cyan-500/20'}`}>
+                          {zh ? '新' : 'New'}
+                        </span>
+                      </button>
+                      {(pendingFloorNames.length > 1 || floorsInBuilding.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePendingFloor(pfName)}
+                          className={`ml-0.5 rounded p-0.5 ${active ? 'hover:bg-white/20' : 'hover:bg-cyan-500/20'}`}
+                          title={zh ? '移除该待建楼层' : 'Remove pending floor'}
+                        >
+                          <X size={10} />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={handleAddAutoFloor}
+                  className="inline-flex items-center gap-1 rounded-lg border border-dashed border-cyan-500/70 bg-cyan-500/10 px-2.5 py-1 text-xs font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 transition-colors"
+                  title={zh ? `自动递增并添加楼层 ${nextAutoFloorName}` : `Auto-increment and add ${nextAutoFloorName}`}
+                >
+                  <Plus size={12} />
+                  {zh ? `添加 ${nextAutoFloorName}` : `Add ${nextAutoFloorName}`}
+                </button>
+              </div>
+              {showCustomFloorInput && (
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={customFloorInput}
+                    onChange={(e) => setCustomFloorInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomFloor();
+                      }
+                    }}
+                    placeholder={zh ? '输入自定义楼层（如 B1 / 夹层 / 5F）' : 'Custom floor name (e.g. B1 / 5F)'}
+                    className="flex-1 rounded-lg border px-2.5 py-1 text-xs outline-none focus:border-cyan-500"
+                    style={{
+                      background: 'var(--card-bg)',
+                      borderColor: 'var(--card-border)',
+                      color: 'var(--heading-text)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomFloor}
+                    className="rounded-lg bg-cyan-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-cyan-700"
+                  >
+                    {zh ? '确定添加' : 'Add'}
+                  </button>
                 </div>
+              )}
+              {pendingFloorNames.length > 1 && (
+                <label className="mt-2 flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/5 px-2.5 py-1.5 text-[11px] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={applyToAllNewFloors}
+                    onChange={(e) => setApplyToAllNewFloors(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-cyan-600"
+                  />
+                  <span className="text-cyan-700 dark:text-cyan-300">
+                    {applyToAllNewFloors
+                      ? (zh
+                          ? `为全部 ${pendingFloorNames.length} 个新楼层（${pendingFloorNames.join('、')}）均按下方模板生成机房与机柜`
+                          : `Generate room & racks on all ${pendingFloorNames.length} new floors (${pendingFloorNames.join(', ')})`)
+                      : (zh
+                          ? `仅在当前选中的 ${floorName} 生成机房与机柜，其余新楼层保持为空`
+                          : `Only generate room & racks on ${floorName}; keep other new floors empty`)}
+                  </span>
+                </label>
+              )}
+            </div>
+          </div>
+
+          {/* 3. Room Scope & Name (Inside the selected floor) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold" style={{ color: 'var(--heading-text)' }}>
+                {zh ? '3. 机房设置（位于所选楼层内）' : '3. Room Setup (Inside Floor)'}
+              </label>
+              <div className="inline-flex rounded-lg border p-0.5 text-[11px]" style={{ borderColor: 'var(--card-border)' }}>
+                <button
+                  type="button"
+                  onClick={() => setAttachToFloor(false)}
+                  className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                    !attachToFloor ? 'bg-cyan-600 text-white' : ''
+                  }`}
+                  style={attachToFloor ? { color: 'var(--muted-text)' } : undefined}
+                >
+                  {zh ? '楼层下建独立机房' : 'Room under Floor'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAttachToFloor(true)}
+                  className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                    attachToFloor ? 'bg-cyan-600 text-white' : ''
+                  }`}
+                  style={!attachToFloor ? { color: 'var(--muted-text)' } : undefined}
+                >
+                  {zh ? '整层即机房（少一层）' : 'Floor as Room'}
+                </button>
+              </div>
+            </div>
+            {!attachToFloor ? (
+              <div
+                className="space-y-2 rounded-xl border p-2.5"
+                style={{ borderColor: 'var(--card-border)', background: 'var(--table-row-hover, rgba(148,163,184,0.04))' }}
+              >
+                {activeTargetFloorNames.map((fl) => {
+                  const flRooms = getRoomsForFloor(fl);
+                  return (
+                    <div key={`fl-rooms-${fl}`} className="flex flex-col gap-1.5 sm:flex-row sm:items-start">
+                      <span className="inline-flex h-7 w-12 shrink-0 items-center justify-center rounded-md bg-slate-500/15 text-[11px] font-bold" style={{ color: 'var(--heading-text)' }}>
+                        {fl}
+                      </span>
+                      <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                        {flRooms.map((rName, rIdx) => (
+                          <div
+                            key={`rm-${fl}-${rIdx}`}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2 py-1"
+                            style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
+                          >
+                            <input
+                              type="text"
+                              value={rName}
+                              onChange={(e) => updateRoomNameInFloor(fl, rIdx, e.target.value)}
+                              placeholder={zh ? '机房名' : 'Room'}
+                              className="w-28 bg-transparent text-xs outline-none"
+                              style={{ color: 'var(--heading-text)' }}
+                            />
+                            {(flRooms.length > 1 || activeTargetFloorNames.length > 1) && (
+                              <button
+                                type="button"
+                                onClick={() => removeRoomFromFloor(fl, rIdx)}
+                                className="rounded p-0.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                                title={zh ? '移除该机房' : 'Remove room'}
+                              >
+                                <X size={11} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => addRoomToFloor(fl)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-dashed border-cyan-500/60 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+                        >
+                          <Plus size={11} />
+                          {zh ? '加机房' : 'Add Room'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                <p className="text-[10px]" style={{ color: 'var(--muted-text)' }}>
+                  {zh
+                    ? '支持同层添加多个机房（点击右侧“+ 加机房”），也可删除某层机房使其保留为空楼层。'
+                    : 'Add multiple rooms per floor with "+ Add Room", or remove all rooms on a floor to leave it empty.'}
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 px-3 py-2 text-[11px]" style={{ color: 'var(--body-text)' }}>
+                {zh
+                  ? `整层直接作为机房：在所选楼层下直接生成 2D 平面与机柜，不再多嵌套一层子机房。`
+                  : `Floor acts directly as the room: 2D floorplan and racks are created directly under the floor.`}
               </div>
             )}
           </div>
@@ -520,7 +1020,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
           <div>
             <label className="flex items-center gap-1.5 text-xs font-semibold mb-2" style={{ color: 'var(--heading-text)' }}>
               <Layers size={13} className="text-cyan-500" />
-              {zh ? '选择初始模板（含 2D 平面与机柜自动排布）' : 'Initial Room Template'}
+              {zh ? '4. 选择初始模板（含 2D 平面与机柜自动排布）' : '4. Initial Room Template'}
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {ROOM_PRESETS.map((preset) => {
@@ -550,83 +1050,173 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
             </div>
           </div>
 
-          {/* 5. Custom spec controls when custom selected */}
+          {/* 5. Custom spec & multi-group custom racks editor when custom selected */}
           {presetId === 'custom' && (
             <div
-              className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 rounded-xl border p-3"
+              className="space-y-3 rounded-xl border p-3"
               style={{ borderColor: 'var(--card-border)' }}
             >
-              <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                {zh ? '机房宽 (米)' : 'Width (m)'}
-                <input
-                  type="number"
-                  min={2}
-                  step="0.5"
-                  value={widthInput}
-                  onChange={(e) => setWidthInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
-                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
-                />
-              </label>
-              <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                {zh ? '机房深 (米)' : 'Depth (m)'}
-                <input
-                  type="number"
-                  min={2}
-                  step="0.5"
-                  value={depthInput}
-                  onChange={(e) => setDepthInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
-                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
-                />
-              </label>
-              <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                {zh ? '预建机柜数 (0-64)' : 'Initial Racks'}
-                <input
-                  type="number"
-                  min={0}
-                  max={64}
-                  value={rackCountInput}
-                  onChange={(e) => setRackCountInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
-                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
-                />
-              </label>
-              <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                {zh ? '排数' : 'Rows'}
-                <input
-                  type="number"
-                  min={1}
-                  max={8}
-                  value={rackRowsInput}
-                  onChange={(e) => setRackRowsInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
-                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
-                />
-              </label>
-              <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                {zh ? '编号前缀' : 'Rack Prefix'}
-                <input
-                  type="text"
-                  value={rackPrefix}
-                  onChange={(e) => setRackPrefix(e.target.value)}
-                  className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
-                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
-                />
-              </label>
-              <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                {zh ? '机柜 U 数' : 'Rack U'}
-                <select
-                  value={rackTotalU}
-                  onChange={(e) => setRackTotalU(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
-                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
-                >
-                  {[24, 36, 42, 45, 48].map((u) => (
-                    <option key={u} value={u}>{u}U</option>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                  {zh ? '机房宽 (米)' : 'Width (m)'}
+                  <input
+                    type="number"
+                    min={2}
+                    step="0.5"
+                    value={widthInput}
+                    onChange={(e) => setWidthInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
+                    style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
+                  />
+                </label>
+                <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
+                  {zh ? '机房深 (米)' : 'Depth (m)'}
+                  <input
+                    type="number"
+                    min={2}
+                    step="0.5"
+                    value={depthInput}
+                    onChange={(e) => setDepthInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border px-2 py-1.5 text-xs"
+                    style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'transparent' }}
+                  />
+                </label>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--heading-text)' }}>
+                    {zh
+                      ? `自定义机柜分组（共 ${customTotalRacks} 台 / 上限 64 台${customTotalPowerKw > 0 ? ` · ${customTotalPowerKw.toFixed(1)} kW` : ''}）`
+                      : `Custom Rack Groups (${customTotalRacks}/64 racks${customTotalPowerKw > 0 ? ` · ${customTotalPowerKw.toFixed(1)} kW` : ''})`}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => addCustomRackGroup({ prefix: 'NET', count: 4, totalU: 42, widthMm: 600, depthMm: 1000, powerKw: 5 })}
+                      className="rounded border border-cyan-500/50 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+                    >
+                      {zh ? '+ 网络柜' : '+ Network'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addCustomRackGroup({ prefix: 'SRV', count: 4, totalU: 47, widthMm: 800, depthMm: 1200, powerKw: 10 })}
+                      className="rounded border border-cyan-500/50 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+                    >
+                      {zh ? '+ 高密服务器柜' : '+ Server'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addCustomRackGroup({ prefix: 'ODF', count: 2, totalU: 42, widthMm: 800, depthMm: 800, powerKw: 1 })}
+                      className="rounded border border-cyan-500/50 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+                    >
+                      {zh ? '+ 配线柜' : '+ ODF'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-0.5">
+                  {customRackGroups.map((grp) => (
+                    <div
+                      key={grp.id}
+                      className="grid grid-cols-[62px_40px_48px_60px_1fr_56px_24px] items-center gap-1.5 rounded-lg border px-2 py-1.5"
+                      style={{ borderColor: 'var(--card-border)', background: 'var(--table-row-hover, rgba(148,163,184,0.05))' }}
+                    >
+                      <input
+                        type="text"
+                        value={grp.prefix}
+                        onChange={(e) => updateCustomRackGroup(grp.id, { prefix: e.target.value })}
+                        placeholder="前缀"
+                        title={zh ? '机柜编号前缀' : 'Prefix'}
+                        className="rounded border px-1.5 py-1 text-[11px] font-mono"
+                        style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
+                      />
+                      <input
+                        type="text"
+                        value={grp.rowLabel}
+                        onChange={(e) => updateCustomRackGroup(grp.id, { rowLabel: e.target.value.slice(0, 4) })}
+                        placeholder="排"
+                        title={zh ? '机柜排号（如 A / B）' : 'Row label'}
+                        className="rounded border px-1.5 py-1 text-[11px] text-center font-mono"
+                        style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={64}
+                        value={grp.count}
+                        onChange={(e) => updateCustomRackGroup(grp.id, { count: Number(e.target.value) })}
+                        title={zh ? '台数' : 'Count'}
+                        className="rounded border px-1 py-1 text-[11px] text-center font-mono"
+                        style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
+                      />
+                      <select
+                        value={grp.totalU}
+                        onChange={(e) => updateCustomRackGroup(grp.id, { totalU: Number(e.target.value) })}
+                        title={zh ? 'U 数' : 'Height U'}
+                        className="rounded border px-1 py-1 text-[11px]"
+                        style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
+                      >
+                        {[12, 24, 36, 42, 45, 47, 48].map((u) => (
+                          <option key={u} value={u}>{u}U</option>
+                        ))}
+                      </select>
+                      <select
+                        value={`${grp.widthMm}x${grp.depthMm}`}
+                        onChange={(e) => {
+                          const [w, d] = e.target.value.split('x').map(Number);
+                          updateCustomRackGroup(grp.id, { widthMm: w, depthMm: d });
+                        }}
+                        title={zh ? '宽×深 (mm)' : 'W×D (mm)'}
+                        className="rounded border px-1 py-1 text-[11px]"
+                        style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
+                      >
+                        <option value="600x800">600×800mm</option>
+                        <option value="600x1000">600×1000mm</option>
+                        <option value="600x1200">600×1200mm</option>
+                        <option value="800x800">800×800mm</option>
+                        <option value="800x1000">800×1000mm</option>
+                        <option value="800x1200">800×1200mm</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={grp.powerKw}
+                        onChange={(e) => updateCustomRackGroup(grp.id, { powerKw: Number(e.target.value) })}
+                        title={zh ? '单柜额定功率 (kW)' : 'Rated kW'}
+                        className="rounded border px-1 py-1 text-[11px] text-center font-mono"
+                        style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--card-bg)' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeCustomRackGroup(grp.id)}
+                        className="flex items-center justify-center rounded p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                        title={zh ? '删除该机柜组' : 'Remove group'}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
                   ))}
-                </select>
-              </label>
+                  {customRackGroups.length === 0 && (
+                    <div className="rounded-lg border border-dashed py-3 text-center text-[11px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
+                      {zh ? '当前为空白机房（0 台机柜），可点击上方快捷按钮添加自定义机柜组' : 'No custom racks yet — use quick buttons above to add groups'}
+                    </div>
+                  )}
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px]" style={{ color: 'var(--muted-text)' }}>
+                  <span>{zh ? '列含义：前缀 · 排 · 数量 · U数 · 宽×深 · 功率(kW)' : 'Columns: Prefix · Row · Qty · U · W×D · kW'}</span>
+                  <button
+                    type="button"
+                    onClick={() => addCustomRackGroup()}
+                    className="inline-flex items-center gap-0.5 text-cyan-600 dark:text-cyan-400 hover:underline"
+                  >
+                    <Plus size={10} />
+                    {zh ? '新增空白组' : 'Add Group'}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -634,9 +1224,15 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({
           <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--card-border)' }}>
             <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--muted-text)' }}>
               <Server size={12} className="text-cyan-500" />
-              {zh
-                ? `将创建 ${widthInput || 16}×${depthInput || 12}m 机房${Number(rackCountInput) > 0 ? `并自动排布 ${rackCountInput} 台机柜` : ''}`
-                : `Creates ${widthInput || 16}×${depthInput || 12}m room${Number(rackCountInput) > 0 ? ` with ${rackCountInput} racks` : ''}`}
+              {(() => {
+                const roomCountTotal = Math.max(1, totalConfiguredRooms);
+                const perRoomRacks =
+                  presetId === 'custom' ? Math.min(64, customTotalRacks) : Number(rackCountInput) || 0;
+                const totalRacks = perRoomRacks * roomCountTotal;
+                return zh
+                  ? `将创建 ${activeTargetFloorNames.length} 个楼层 · ${totalConfiguredRooms} 个机房${totalRacks > 0 ? `，共排布 ${totalRacks} 台机柜` : ''}`
+                  : `Creates ${activeTargetFloorNames.length} floor(s) · ${totalConfiguredRooms} room(s)${totalRacks > 0 ? ` (${totalRacks} racks total)` : ''}`;
+              })()}
             </div>
             <div className="flex items-center gap-2">
               <button

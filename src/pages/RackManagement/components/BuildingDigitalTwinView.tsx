@@ -55,7 +55,7 @@ export interface BuildingDigitalTwinViewProps {
 }
 
 const FLOOR_PITCH_NORMAL = 3.2;
-const FLOOR_PITCH_EXPLODED = 4.6;
+const FLOOR_PITCH_EXPLODED = 3.95;
 const CUTAWAY_WALL_HEIGHT = 2.15;
 const CUTAWAY_BASEBOARD_HEIGHT = 0.18;
 const WALL_THICKNESS = 0.14;
@@ -256,6 +256,589 @@ const BUILDING_GLB_URLS = {
   riserShaft: '/assets/3d/building_riser_shaft.glb',
 } as const;
 
+interface BuildingProceduralTextures {
+  raisedFloor: THREE.CanvasTexture | null;
+  rackDoor: THREE.CanvasTexture | null;
+  facadePanel: THREE.CanvasTexture | null;
+  groundPlaza: THREE.CanvasTexture | null;
+  grass: THREE.CanvasTexture | null;
+  asphalt: THREE.CanvasTexture | null;
+}
+
+function createBuildingProceduralTextures(): BuildingProceduralTextures {
+  if (typeof document === 'undefined') {
+    return {
+      raisedFloor: null,
+      rackDoor: null,
+      facadePanel: null,
+      groundPlaza: null,
+      grass: null,
+      asphalt: null,
+    };
+  }
+  const makeTex = (
+    size: number,
+    draw: (ctx: CanvasRenderingContext2D, s: number) => void,
+    repeatX = 1,
+    repeatY = 1,
+  ): THREE.CanvasTexture | null => {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    draw(ctx, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  // 1. 600x600mm anti-static raised floor tile grid
+  const raisedFloor = makeTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#eef2f6';
+      ctx.fillRect(0, 0, s, s);
+      const cell = s / 4;
+      for (let y = 0; y < 4; y++) {
+        for (let x = 0; x < 4; x++) {
+          ctx.fillStyle = (x + y) % 2 === 0 ? '#f1f5f9' : '#e8eef5';
+          ctx.fillRect(x * cell + 1, y * cell + 1, cell - 2, cell - 2);
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+          ctx.fillRect(x * cell + 4, y * cell + 4, 3, 3);
+          ctx.fillRect((x + 1) * cell - 7, (y + 1) * cell - 7, 3, 3);
+        }
+      }
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.28)';
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i <= 4; i++) {
+        const p = i * cell;
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, s);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, p);
+        ctx.lineTo(s, p);
+        ctx.stroke();
+      }
+    },
+    6,
+    6,
+  );
+
+  // 2. Perforated server rack front door with metallic frame & subtle status LED bar
+  const rackDoor = makeTex(
+    128,
+    (ctx, s) => {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, 0, s, s);
+      // Outer metallic bezel
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, s - 6, s - 6);
+      // Perforated honeycomb mesh area
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(14, 16, s - 28, s - 28);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+      for (let y = 20; y < s - 16; y += 5) {
+        for (let x = 18; x < s - 18; x += 6) {
+          ctx.fillRect(x + ((y / 5) % 2) * 2, y, 2.5, 2.5);
+        }
+      }
+      // Subtle horizontal U-bay divider accents
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.fillRect(22, 10, s - 44, 3);
+      // Handle accent on right bezel
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(s - 12, s * 0.42, 4, s * 0.16);
+    },
+    1,
+    1,
+  );
+
+  // 3. Architectural aluminum/precast cladding panel joints
+  const facadePanel = makeTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(0, 0, s, s);
+      const grad = ctx.createLinearGradient(0, 0, 0, s);
+      grad.addColorStop(0, '#f1f5f9');
+      grad.addColorStop(1, '#dbe3ed');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, s, s);
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.24)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= 4; i++) {
+        const p = (s / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, s);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.5);
+      ctx.lineTo(s, s * 0.5);
+      ctx.stroke();
+    },
+    3,
+    1,
+  );
+
+  // 4. Architectural stone plaza ground grid
+  const groundPlaza = makeTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#e2e9f1';
+      ctx.fillRect(0, 0, s, s);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(0, 0, s, s);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      ctx.beginPath();
+      ctx.moveTo(s / 2, 0);
+      ctx.lineTo(s / 2, s);
+      ctx.moveTo(0, s / 2);
+      ctx.lineTo(s, s / 2);
+      ctx.stroke();
+    },
+    36,
+    36,
+  );
+
+  // 5. Muted ArchViz sage-green manicured lawn texture
+  const grass = makeTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#8aa384';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(176, 198, 168, 0.16)' : 'rgba(104, 128, 98, 0.12)';
+        ctx.fillRect(0, (s / 8) * i, s, s / 8);
+      }
+      let seed = 42;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      };
+      for (let i = 0; i < 700; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(196, 214, 188, 0.22)' : 'rgba(92, 116, 88, 0.18)';
+        ctx.fillRect(x, y, 2, 2);
+      }
+    },
+    8,
+    8,
+  );
+
+  // 6. Soft architectural cool-slate asphalt road texture
+  const asphalt = makeTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#6c7785';
+      ctx.fillRect(0, 0, s, s);
+      let seed = 1337;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      };
+      for (let i = 0; i < 1200; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const v = Math.floor(96 + rand() * 34);
+        ctx.fillStyle = `rgba(${v}, ${v + 6}, ${v + 12}, 0.35)`;
+        ctx.fillRect(x, y, 2, 2);
+      }
+    },
+    8,
+    8,
+  );
+
+  return { raisedFloor, rackDoor, facadePanel, groundPlaza, grass, asphalt };
+}
+
+/**
+ * Photorealistic procedural sky-dome PMREM environment reflection for glass curtain walls & metallic finishes.
+ * Zero external HDRI network fetches; cleanly disposed on unmount.
+ */
+const BuildingPhotorealEnvironment: React.FC = () => {
+  const { gl, scene } = useThree();
+
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    pmrem.compileEquirectangularShader();
+
+    const envScene = new THREE.Scene();
+    const skyGeo = new THREE.SphereGeometry(50, 32, 16);
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 512;
+    skyCanvas.height = 256;
+    const ctx = skyCanvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createLinearGradient(0, 0, 0, 256);
+      grad.addColorStop(0.0, '#4f86c6');
+      grad.addColorStop(0.28, '#8ec5ef');
+      grad.addColorStop(0.47, '#e2f0fb');
+      grad.addColorStop(0.52, '#f8fafc');
+      grad.addColorStop(0.62, '#cbd5e1');
+      grad.addColorStop(1.0, '#64748b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+      // Soft architectural sunlit clouds in upper hemisphere
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      [
+        [90, 62, 58, 16],
+        [220, 48, 72, 18],
+        [370, 70, 64, 15],
+        [460, 54, 48, 14],
+      ].forEach(([cx, cy, rx, ry]) => {
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // Warm sun disk highlight for crisp glass reflections
+      const sunGrad = ctx.createRadialGradient(135, 68, 2, 135, 68, 34);
+      sunGrad.addColorStop(0, 'rgba(255, 252, 240, 1)');
+      sunGrad.addColorStop(0.4, 'rgba(255, 248, 220, 0.55)');
+      sunGrad.addColorStop(1, 'rgba(255, 248, 220, 0)');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(95, 28, 80, 80);
+    }
+    const skyTex = new THREE.CanvasTexture(skyCanvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide });
+    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    envScene.add(skyMesh);
+
+    const envRT = pmrem.fromScene(envScene, 0.035);
+    const prevEnv = scene.environment;
+    scene.environment = envRT.texture;
+
+    skyGeo.dispose();
+    skyMat.dispose();
+    skyTex.dispose();
+    pmrem.dispose();
+
+    return () => {
+      scene.environment = prevEnv;
+      envRT.dispose();
+    };
+  }, [gl, scene]);
+
+  return null;
+};
+
+/**
+ * Photorealistic Data Center Campus Surroundings:
+ * Landscaped lawn beds, multi-tier ornamental trees & hedges, modern street lamps,
+ * asphalt access road with crosswalk & parking bays, and outdoor utility generator/chiller yard.
+ */
+const BuildingCampusGrounds: React.FC<{
+  slabWidth: number;
+  slabDepth: number;
+  unitBox: THREE.BoxGeometry;
+  textures: BuildingProceduralTextures;
+}> = ({ slabWidth, slabDepth, unitBox, textures }) => {
+  const halfW = slabWidth / 2;
+  const halfD = slabDepth / 2;
+  const roadZ = halfD + 4.4;
+  const roadW = Math.max(slabWidth + 14, 26);
+  const sideRoadX = halfW + 4.6;
+  const sideRoadD = slabDepth + 9.2;
+
+  const treePositions = useMemo((): Array<{ x: number; z: number; scale: number; rotY: number }> => {
+    const pts: Array<{ x: number; z: number; scale: number; rotY: number }> = [];
+    // Left landscaped park strip (soft architectural rhythm)
+    const leftX = -halfW - 3.35;
+    const stepZ = Math.max(4.0, slabDepth / 2.8);
+    for (let z = -halfD - 0.6; z <= halfD + 1.0; z += stepZ) {
+      pts.push({
+        x: leftX,
+        z,
+        scale: 0.9 + Math.abs(Math.sin(z * 1.7)) * 0.24,
+        rotY: (pts.length * 1.37) % (Math.PI * 2),
+      });
+    }
+    // Back green belt (-Z)
+    const backZ = -halfD - 3.2;
+    const stepX = Math.max(4.4, slabWidth / 3.5);
+    for (let x = -halfW - 1.0; x <= halfW + 1.4; x += stepX) {
+      pts.push({
+        x,
+        z: backZ,
+        scale: 0.94 + Math.abs(Math.cos(x * 1.3)) * 0.26,
+        rotY: (pts.length * 2.11) % (Math.PI * 2),
+      });
+    }
+    // Front avenue framing trees flanking the stone plaza
+    pts.push({ x: -halfW - 1.5, z: halfD + 2.1, scale: 0.85, rotY: 0.5 });
+    pts.push({ x: halfW + 1.5, z: halfD + 2.1, scale: 0.88, rotY: 1.9 });
+    pts.push({ x: -halfW + 1.8, z: halfD + 6.9, scale: 0.98, rotY: 2.7 });
+    pts.push({ x: halfW - 1.8, z: halfD + 6.9, scale: 0.96, rotY: 3.8 });
+    return pts;
+  }, [halfW, halfD, slabWidth, slabDepth]);
+
+  const lampPositions = useMemo((): Array<{ x: number; z: number; rotY: number }> => {
+    return [
+      { x: -halfW * 0.68, z: roadZ - 1.75, rotY: 0 },
+      { x: halfW * 0.68, z: roadZ - 1.75, rotY: 0 },
+      { x: -halfW - 3.5, z: roadZ - 1.75, rotY: 0 },
+      { x: halfW + 3.5, z: roadZ - 1.75, rotY: 0 },
+      { x: sideRoadX - 1.65, z: -halfD * 0.45, rotY: Math.PI / 2 },
+      { x: sideRoadX - 1.65, z: halfD * 0.35, rotY: Math.PI / 2 },
+    ];
+  }, [halfW, halfD, roadZ, sideRoadX]);
+
+  return (
+    <group name="CAMPUS_INFRASTRUCTURE" position={[0, -0.2, 0]}>
+      {/* Warm-gray architectural stone campus base (replaces harsh green square patch) */}
+      <mesh geometry={unitBox} position={[0, -0.02, 0.6]} scale={[slabWidth + 15.5, 0.06, slabDepth + 16.5]} receiveShadow>
+        <meshStandardMaterial color="#d9e2ec" roughness={0.86} metalness={0.03} />
+      </mesh>
+      {/* Subtle stone border frame around campus site */}
+      <mesh geometry={unitBox} position={[0, -0.035, 0.6]} scale={[slabWidth + 16.1, 0.04, slabDepth + 17.1]} receiveShadow>
+        <meshStandardMaterial color="#cbd5e1" roughness={0.82} metalness={0.04} />
+      </mesh>
+
+      {/* Recessed Landscaped Sage-Green Garden Islands (left, back, and front boulevard strips) */}
+      {/* Left garden island (-X) */}
+      <group position={[-halfW - 3.35, 0.025, 0]}>
+        <mesh geometry={unitBox} scale={[3.4, 0.06, slabDepth + 4.4]} receiveShadow>
+          <meshStandardMaterial color="#cbd5e1" roughness={0.76} />
+        </mesh>
+        <mesh geometry={unitBox} position={[0, 0.02, 0]} scale={[3.05, 0.05, slabDepth + 4.0]} receiveShadow>
+          <meshStandardMaterial color="#8fa889" map={textures.grass ?? undefined} roughness={0.92} />
+        </mesh>
+      </group>
+      {/* Back garden island (-Z) */}
+      <group position={[0.4, 0.025, -halfD - 3.2]}>
+        <mesh geometry={unitBox} scale={[slabWidth + 6.4, 0.06, 3.0]} receiveShadow>
+          <meshStandardMaterial color="#cbd5e1" roughness={0.76} />
+        </mesh>
+        <mesh geometry={unitBox} position={[0, 0.02, 0]} scale={[slabWidth + 6.0, 0.05, 2.65]} receiveShadow>
+          <meshStandardMaterial color="#8fa889" map={textures.grass ?? undefined} roughness={0.92} />
+        </mesh>
+      </group>
+      {/* Front boulevard green strip beyond road (+Z) */}
+      <group position={[0.4, 0.025, roadZ + 2.6]}>
+        <mesh geometry={unitBox} scale={[slabWidth + 11.0, 0.06, 1.75]} receiveShadow>
+          <meshStandardMaterial color="#cbd5e1" roughness={0.76} />
+        </mesh>
+        <mesh geometry={unitBox} position={[0, 0.02, 0]} scale={[slabWidth + 10.6, 0.05, 1.45]} receiveShadow>
+          <meshStandardMaterial color="#8fa889" map={textures.grass ?? undefined} roughness={0.92} />
+        </mesh>
+      </group>
+
+      {/* Main Front Cool-Slate Asphalt Access Road (+Z) */}
+      <mesh
+        geometry={unitBox}
+        position={[0.6, 0.028, roadZ]}
+        scale={[roadW, 0.032, 3.1]}
+        receiveShadow
+      >
+        <meshStandardMaterial
+          color="#6b7684"
+          map={textures.asphalt ?? undefined}
+          roughness={0.86}
+          metalness={0.04}
+        />
+      </mesh>
+      {/* Side Service Asphalt Lane (+X) */}
+      <mesh
+        geometry={unitBox}
+        position={[sideRoadX, 0.028, 0.5]}
+        scale={[2.6, 0.032, sideRoadD]}
+        receiveShadow
+      >
+        <meshStandardMaterial
+          color="#6b7684"
+          map={textures.asphalt ?? undefined}
+          roughness={0.86}
+          metalness={0.04}
+        />
+      </mesh>
+      {/* Clean Light Granite Road Curbs */}
+      <mesh geometry={unitBox} position={[0.6, 0.05, roadZ - 1.6]} scale={[roadW, 0.06, 0.14]} receiveShadow>
+        <meshStandardMaterial color="#e2e8f0" roughness={0.72} metalness={0.04} />
+      </mesh>
+      <mesh geometry={unitBox} position={[0.6, 0.05, roadZ + 1.6]} scale={[roadW, 0.06, 0.14]} receiveShadow>
+        <meshStandardMaterial color="#e2e8f0" roughness={0.72} metalness={0.04} />
+      </mesh>
+
+      {/* Subtle white road center markings */}
+      {Array.from({ length: 9 }).map((_, idx) => {
+        const x = -roadW / 2 + 2.2 + idx * ((roadW - 4.4) / 8);
+        if (Math.abs(x) < 1.8) return null;
+        return (
+          <mesh key={`dash-${idx}`} geometry={unitBox} position={[x, 0.047, roadZ]} scale={[1.3, 0.006, 0.09]}>
+            <meshStandardMaterial color="#eef2f6" roughness={0.65} />
+          </mesh>
+        );
+      })}
+      {/* Entrance Pedestrian Crosswalk Stripes */}
+      {[-0.9, -0.45, 0, 0.45, 0.9].map((dz, idx) => (
+        <mesh key={`cw-${idx}`} geometry={unitBox} position={[0, 0.048, roadZ + dz]} scale={[2.2, 0.006, 0.22]}>
+          <meshStandardMaterial color="#f1f5f9" roughness={0.6} />
+        </mesh>
+      ))}
+
+      {/* Front Stone Walkway connecting entrance apron to crosswalk */}
+      <mesh geometry={unitBox} position={[0, 0.038, halfD + 1.95]} scale={[3.4, 0.04, 1.95]} receiveShadow>
+        <meshStandardMaterial color="#e2e8f0" roughness={0.7} metalness={0.05} />
+      </mesh>
+
+      {/* Front Architectural Planter Beds with Sculpted Sage Hedges flanking walkway */}
+      {[-1, 1].map((side) => {
+        const bedW = Math.max(2.2, halfW - 1.8);
+        const bedX = side * (1.85 + bedW / 2);
+        return (
+          <group key={`planter-${side}`} position={[bedX, 0.04, halfD + 1.85]}>
+            <mesh geometry={unitBox} position={[0, 0.09, 0]} scale={[bedW, 0.2, 1.0]} castShadow receiveShadow>
+              <meshStandardMaterial color="#e2e8f0" roughness={0.68} metalness={0.05} />
+            </mesh>
+            <mesh geometry={unitBox} position={[0, 0.19, 0]} scale={[bedW - 0.16, 0.03, 0.84]}>
+              <meshStandardMaterial color="#6e6257" roughness={0.95} />
+            </mesh>
+            <mesh geometry={unitBox} position={[0, 0.34, 0]} scale={[bedW - 0.28, 0.28, 0.56]} castShadow receiveShadow>
+              <meshStandardMaterial color="#6d8c69" roughness={0.88} />
+            </mesh>
+          </group>
+        );
+      })}
+
+      {/* Outdoor Visitor Parking Bay Markings on +X Side */}
+      {[0, 1, 2].map((slot) => {
+        const pz = -halfD * 0.4 + slot * 1.9;
+        return (
+          <group key={`park-${slot}`} position={[sideRoadX + 2.25, 0.028, pz]}>
+            <mesh geometry={unitBox} scale={[2.0, 0.028, 1.72]} receiveShadow>
+              <meshStandardMaterial color="#768291" roughness={0.86} />
+            </mesh>
+            <mesh geometry={unitBox} position={[0, 0.019, 0.84]} scale={[1.9, 0.006, 0.055]}>
+              <meshStandardMaterial color="#e2e8f0" roughness={0.6} />
+            </mesh>
+          </group>
+        );
+      })}
+
+      {/* Outdoor Utility / Backup Generator & Chiller Compound (-X side) */}
+      <group name="OUTDOOR_UTILITY_YARD" position={[-halfW - 1.55, 0.04, -halfD * 0.15]}>
+        <mesh geometry={unitBox} position={[0, 0.03, 0]} scale={[1.95, 0.06, 4.2]} receiveShadow>
+          <meshStandardMaterial color="#cbd5e1" roughness={0.78} metalness={0.08} />
+        </mesh>
+        {[-1.05, 1.05].map((dz, idx) => (
+          <group key={`gen-${idx}`} position={[0, 0.52, dz]}>
+            <mesh geometry={unitBox} scale={[1.2, 0.92, 1.55]} castShadow receiveShadow>
+              <meshStandardMaterial color="#dce4ee" roughness={0.42} metalness={0.32} />
+            </mesh>
+            <mesh geometry={unitBox} position={[0, 0.48, 0]} scale={[1.24, 0.06, 1.59]}>
+              <meshStandardMaterial color="#475569" roughness={0.38} metalness={0.42} />
+            </mesh>
+            <mesh geometry={unitBox} position={[-0.61, 0.06, 0]} scale={[0.04, 0.5, 1.1]}>
+              <meshStandardMaterial color="#64748b" roughness={0.5} metalness={0.38} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+
+      {/* Entrance Campus Monument Sign */}
+      <group position={[-2.5, 0.04, halfD + 2.4]}>
+        <mesh geometry={unitBox} position={[0, 0.1, 0]} scale={[1.3, 0.2, 0.34]} castShadow>
+          <meshStandardMaterial color="#64748b" roughness={0.5} metalness={0.25} />
+        </mesh>
+        <mesh geometry={unitBox} position={[0, 0.58, 0]} scale={[1.14, 0.76, 0.16]} castShadow>
+          <meshStandardMaterial color="#1e293b" roughness={0.3} metalness={0.45} />
+        </mesh>
+        <mesh geometry={unitBox} position={[0, 0.66, 0.088]} scale={[0.88, 0.12, 0.02]}>
+          <meshStandardMaterial color="#38bdf8" emissive="#38bdf8" emissiveIntensity={0.65} roughness={0.2} />
+        </mesh>
+      </group>
+
+      {/* Soft ArchViz Multi-Cluster Broadleaf Landscape Trees (muted natural sage-olive palette) */}
+      {treePositions.map((t, i) => (
+        <group
+          key={`tree-${i}`}
+          position={[t.x, 0.05, t.z]}
+          rotation={[0, t.rotY, 0]}
+          scale={[t.scale, t.scale, t.scale]}
+        >
+          {/* Minimalist stone tree collar */}
+          <mesh position={[0, 0.03, 0]} receiveShadow>
+            <cylinderGeometry args={[0.38, 0.42, 0.06, 16]} />
+            <meshStandardMaterial color="#d6dee8" roughness={0.78} />
+          </mesh>
+          {/* Slender natural timber trunk */}
+          <mesh position={[0, 0.85, 0]} castShadow>
+            <cylinderGeometry args={[0.065, 0.11, 1.65, 10]} />
+            <meshStandardMaterial color="#756152" roughness={0.92} />
+          </mesh>
+          {/* Soft multi-sphere organic canopy cluster */}
+          <mesh position={[0, 1.85, 0]} scale={[1.05, 0.88, 1.0]} castShadow receiveShadow>
+            <sphereGeometry args={[0.76, 16, 12]} />
+            <meshStandardMaterial color="#6f8f6b" roughness={0.88} />
+          </mesh>
+          <mesh position={[0.42, 2.08, 0.24]} scale={[0.96, 0.84, 0.92]} castShadow>
+            <sphereGeometry args={[0.56, 14, 10]} />
+            <meshStandardMaterial color="#809f7a" roughness={0.86} />
+          </mesh>
+          <mesh position={[-0.38, 2.02, -0.22]} scale={[0.92, 0.86, 0.96]} castShadow>
+            <sphereGeometry args={[0.54, 14, 10]} />
+            <meshStandardMaterial color="#8dad86" roughness={0.86} />
+          </mesh>
+          <mesh position={[0.08, 2.38, -0.14]} scale={[0.95, 0.82, 0.92]} castShadow>
+            <sphereGeometry args={[0.48, 14, 10]} />
+            <meshStandardMaterial color="#96b58f" roughness={0.85} />
+          </mesh>
+          <mesh position={[-0.22, 1.72, 0.36]} scale={[0.92, 0.82, 0.9]} castShadow>
+            <sphereGeometry args={[0.45, 14, 10]} />
+            <meshStandardMaterial color="#668562" roughness={0.88} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Modern Architectural Campus Street Lamps */}
+      {lampPositions.map((lp, idx) => (
+        <group key={`lamp-${idx}`} position={[lp.x, 0.02, lp.z]} rotation={[0, lp.rotY, 0]}>
+          {/* Pole base plinth */}
+          <mesh position={[0, 0.12, 0]} castShadow>
+            <cylinderGeometry args={[0.1, 0.13, 0.24, 10]} />
+            <meshStandardMaterial color="#334155" roughness={0.42} metalness={0.55} />
+          </mesh>
+          {/* Tapered dark metallic lamp pole */}
+          <mesh position={[0, 1.65, 0]} castShadow>
+            <cylinderGeometry args={[0.042, 0.065, 3.0, 10]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.34} metalness={0.68} />
+          </mesh>
+          {/* Cantilever arm */}
+          <mesh geometry={unitBox} position={[0, 3.12, 0.34]} scale={[0.06, 0.055, 0.72]} castShadow>
+            <meshStandardMaterial color="#1e293b" roughness={0.34} metalness={0.68} />
+          </mesh>
+          {/* Sleek LED luminaire housing */}
+          <mesh geometry={unitBox} position={[0, 3.1, 0.66]} scale={[0.24, 0.06, 0.36]} castShadow>
+            <meshStandardMaterial color="#334155" roughness={0.3} metalness={0.6} />
+          </mesh>
+          {/* Warm-white emissive LED diffuser */}
+          <mesh geometry={unitBox} position={[0, 3.065, 0.66]} scale={[0.19, 0.015, 0.28]}>
+            <meshStandardMaterial
+              color="#fef9c3"
+              emissive="#fde68a"
+              emissiveIntensity={1.6}
+              roughness={0.2}
+            />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+};
+
 class SilentGlbErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean }
@@ -305,16 +888,49 @@ const BuildingArchitecturalShellExtras: React.FC<{
   unitBox: THREE.BoxGeometry;
 }> = ({ floorCount, slabWidth, slabDepth, exploded, unitBox }) => {
   const floorPitch = exploded ? FLOOR_PITCH_EXPLODED : FLOOR_PITCH_NORMAL;
-  const roofY = Math.max(1, floorCount) * floorPitch;
+  // Seat the roof tightly on top of the highest floor's curtain wall (never floating with a gap)
+  const roofY = (Math.max(1, floorCount) - 1) * floorPitch + FLOOR_PITCH_NORMAL;
   const hvacScale = Math.min(1.05, Math.max(0.68, slabWidth / 13.5));
   const entranceScale = Math.min(0.95, Math.max(0.65, slabWidth / 13.5));
 
   return (
     <SilentGlbErrorBoundary>
       <React.Suspense fallback={null}>
+        {/* Ground-floor architectural granite plinth & entry steps */}
+        <group name="BUILDING_PLINTH" position={[0, -0.14, 0]}>
+          {/* Outer wide architectural plaza base */}
+          <mesh
+            geometry={unitBox}
+            position={[0, -0.05, 0]}
+            scale={[slabWidth + 1.9, 0.14, slabDepth + 1.9]}
+            receiveShadow
+          >
+            <meshStandardMaterial color="#cbd5e1" roughness={0.78} metalness={0.05} />
+          </mesh>
+          {/* Inner dark granite podium */}
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.03, 0]}
+            scale={[slabWidth + 0.72, 0.16, slabDepth + 0.72]}
+            receiveShadow
+            castShadow
+          >
+            <meshStandardMaterial color="#334155" roughness={0.62} metalness={0.18} />
+          </mesh>
+          {/* Front entrance walkway apron */}
+          <mesh
+            geometry={unitBox}
+            position={[0, -0.01, slabDepth / 2 + 0.62]}
+            scale={[Math.min(5.2, slabWidth * 0.42), 0.1, 0.95]}
+            receiveShadow
+          >
+            <meshStandardMaterial color="#94a3b8" roughness={0.7} metalness={0.08} />
+          </mesh>
+        </group>
+
         {/* Ground-floor architectural glass entrance canopy (+Z front) */}
         <group
-          position={[0, -0.11, slabDepth / 2 + 0.35]}
+          position={[0, -0.08, slabDepth / 2 + 0.42]}
           scale={[entranceScale, entranceScale, entranceScale]}
         >
           <GlbModelInstance url={BUILDING_GLB_URLS.entranceCanopy} />
@@ -322,54 +938,78 @@ const BuildingArchitecturalShellExtras: React.FC<{
 
         {/* Full-height weak-current / fiber riser core shaft */}
         <group
-          position={[-slabWidth / 2 + 0.85, -0.11, -slabDepth / 2 + 0.85]}
+          position={[-slabWidth / 2 + 0.85, -0.08, -slabDepth / 2 + 0.85]}
           scale={[0.78, Math.max(FLOOR_PITCH_NORMAL, roofY), 0.78]}
         >
           <GlbModelInstance url={BUILDING_GLB_URLS.riserShaft} />
         </group>
 
-        {/* Roof slab + low parapet + rooftop HVAC */}
+        {/* Roof slab + architectural parapet coping + maintenance walkway + rooftop HVAC */}
         <group position={[0, roofY, 0]}>
+          {/* Structural roof fascia overhang */}
           <mesh
             geometry={unitBox}
-            position={[0, -0.08, 0]}
-            scale={[slabWidth + 0.2, 0.16, slabDepth + 0.2]}
+            position={[0, -0.11, 0]}
+            scale={[slabWidth + 0.42, 0.18, slabDepth + 0.42]}
             receiveShadow
             castShadow
           >
-            <meshStandardMaterial color="#f1f5f9" roughness={0.55} metalness={0.06} />
+            <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.28} />
           </mesh>
+          {/* Waterproof architectural membrane roof deck */}
           <mesh
             geometry={unitBox}
-            position={[0, 0.1, slabDepth / 2 + 0.05]}
-            scale={[slabWidth + 0.2, 0.2, 0.12]}
+            position={[0, -0.005, 0]}
+            scale={[slabWidth + 0.06, 0.04, slabDepth + 0.06]}
+            receiveShadow
           >
-            <meshStandardMaterial color="#cbd5e1" roughness={0.5} metalness={0.1} />
+            <meshStandardMaterial color="#64748b" roughness={0.82} metalness={0.06} />
           </mesh>
+          {/* Roof safety maintenance walkway strip */}
           <mesh
             geometry={unitBox}
-            position={[0, 0.1, -slabDepth / 2 - 0.05]}
-            scale={[slabWidth + 0.2, 0.2, 0.12]}
+            position={[0, 0.02, slabDepth * 0.24]}
+            scale={[slabWidth * 0.72, 0.018, 0.85]}
+            receiveShadow
           >
-            <meshStandardMaterial color="#cbd5e1" roughness={0.5} metalness={0.1} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.72} metalness={0.08} />
           </mesh>
-          <mesh
-            geometry={unitBox}
-            position={[-slabWidth / 2 - 0.05, 0.1, 0]}
-            scale={[0.12, 0.2, slabDepth + 0.2]}
-          >
-            <meshStandardMaterial color="#cbd5e1" roughness={0.5} metalness={0.1} />
-          </mesh>
-          <mesh
-            geometry={unitBox}
-            position={[slabWidth / 2 + 0.05, 0.1, 0]}
-            scale={[0.12, 0.2, slabDepth + 0.2]}
-          >
-            <meshStandardMaterial color="#cbd5e1" roughness={0.5} metalness={0.1} />
-          </mesh>
+          {/* Architectural parapet walls with dark metallic coping */}
+          {[
+            { pos: [0, 0.15, slabDepth / 2 + 0.1] as [number, number, number], scl: [slabWidth + 0.34, 0.3, 0.14] as [number, number, number] },
+            { pos: [0, 0.15, -slabDepth / 2 - 0.1] as [number, number, number], scl: [slabWidth + 0.34, 0.3, 0.14] as [number, number, number] },
+            { pos: [-slabWidth / 2 - 0.1, 0.15, 0] as [number, number, number], scl: [0.14, 0.3, slabDepth + 0.34] as [number, number, number] },
+            { pos: [slabWidth / 2 + 0.1, 0.15, 0] as [number, number, number], scl: [0.14, 0.3, slabDepth + 0.34] as [number, number, number] },
+          ].map((p, idx) => (
+            <group key={`parapet-${idx}`}>
+              <mesh geometry={unitBox} position={p.pos} scale={p.scl} castShadow receiveShadow>
+                <meshStandardMaterial color="#e2e8f0" roughness={0.5} metalness={0.14} />
+              </mesh>
+              <mesh
+                geometry={unitBox}
+                position={[p.pos[0], p.pos[1] + 0.165, p.pos[2]]}
+                scale={[p.scl[0] + 0.04, 0.04, p.scl[2] + 0.04]}
+              >
+                <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.42} />
+              </mesh>
+            </group>
+          ))}
+          {/* Rooftop Architectural Crown Frame */}
+          <group position={[0, 0.42, 0]}>
+            {[
+              { pos: [0, 0, slabDepth / 2 + 0.1] as [number, number, number], scl: [slabWidth + 0.38, 0.07, 0.08] as [number, number, number] },
+              { pos: [0, 0, -slabDepth / 2 - 0.1] as [number, number, number], scl: [slabWidth + 0.38, 0.07, 0.08] as [number, number, number] },
+              { pos: [-slabWidth / 2 - 0.1, 0, 0] as [number, number, number], scl: [0.08, 0.07, slabDepth + 0.38] as [number, number, number] },
+              { pos: [slabWidth / 2 + 0.1, 0, 0] as [number, number, number], scl: [0.08, 0.07, slabDepth + 0.38] as [number, number, number] },
+            ].map((bar, bIdx) => (
+              <mesh key={`crown-${bIdx}`} geometry={unitBox} position={bar.pos} scale={bar.scl}>
+                <meshStandardMaterial color="#94a3b8" roughness={0.28} metalness={0.65} />
+              </mesh>
+            ))}
+          </group>
           <GlbModelInstance
             url={BUILDING_GLB_URLS.rooftopHvac}
-            position={[0.4, 0, -0.3]}
+            position={[0.4, 0.02, -0.35]}
             scale={[hvacScale, hvacScale, hvacScale]}
           />
         </group>
@@ -505,7 +1145,7 @@ const BuildingCameraRig: React.FC<{
     controlsRef,
   ]);
 
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     if (!targetPosRef.current || !targetLookRef.current) return;
     const t = Math.min(1, delta * 5.8);
     camera.position.lerp(targetPosRef.current, t);
@@ -514,9 +1154,15 @@ const BuildingCameraRig: React.FC<{
       controlsRef.current.update();
     }
     if (camera.position.distanceTo(targetPosRef.current) < 0.06) {
+      camera.position.copy(targetPosRef.current);
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(targetLookRef.current);
+        controlsRef.current.update();
+      }
       targetPosRef.current = null;
       targetLookRef.current = null;
     }
+    state.invalidate();
   });
 
   return null;
@@ -608,6 +1254,7 @@ const ArchitecturalFloorSlab: React.FC<{
   hoveredRoomId: string | null;
   zh: boolean;
   unitBox: THREE.BoxGeometry;
+  textures: BuildingProceduralTextures;
   onSelectFloor: (floorId: string) => void;
   onSelectRoom: (room: BuildingRoomTwinNode, floorId: string) => void;
   onHoverRoom: (roomId: string | null) => void;
@@ -625,6 +1272,7 @@ const ArchitecturalFloorSlab: React.FC<{
   hoveredRoomId,
   zh,
   unitBox,
+  textures,
   onSelectFloor,
   onSelectRoom,
   onHoverRoom,
@@ -649,14 +1297,27 @@ const ArchitecturalFloorSlab: React.FC<{
     state.invalidate();
   });
 
-  const slabOpacity = dimmed ? 0.34 : 1;
+  const slabOpacity = dimmed ? 0.3 : 1;
+  const trimColor = isActiveFloor
+    ? '#0ea5e9'
+    : floor.healthStatus === 'critical'
+      ? '#e11d48'
+      : floor.healthStatus === 'warning'
+        ? '#f59e0b'
+        : '#64748b';
+  const mullionCountX = Math.max(2, Math.min(8, Math.round(slabWidth / 2.6)));
+  const mullionCountZ = Math.max(2, Math.min(6, Math.round(slabDepth / 2.6)));
+  // Exact floor-to-floor structural clear height so adjacent stories lock tightly with zero gap
+  const glassWallHeight = FLOOR_PITCH_NORMAL - 0.21;
+  const spandrelHeight = 0.34;
 
   return (
     <group ref={groupRef} position={[0, targetY, 0]} name={`FLOOR_${floor.label}`}>
-      {/* Grounded architectural floor slab */}
+      {/* Lower dark structural concrete slab with architectural fascia overhang */}
       <mesh
         geometry={unitBox}
-        scale={[slabWidth, 0.22, slabDepth]}
+        position={[0, -0.045, 0]}
+        scale={[slabWidth + 0.24, 0.14, slabDepth + 0.24]}
         receiveShadow
         castShadow={!dimmed}
         onClick={(e) => {
@@ -665,146 +1326,390 @@ const ArchitecturalFloorSlab: React.FC<{
         }}
       >
         <meshStandardMaterial
-          color={isActiveFloor ? '#ffffff' : '#f8fafc'}
-          roughness={0.58}
-          metalness={0.04}
+          color={isActiveFloor ? '#1e293b' : '#334155'}
+          roughness={0.48}
+          metalness={0.28}
           transparent={dimmed}
           opacity={slabOpacity}
         />
       </mesh>
 
-      {/* Crisp front perimeter trim */}
+      {/* Upper raised anti-static architectural floor deck */}
       <mesh
         geometry={unitBox}
-        position={[0, 0.12, slabDepth / 2 - 0.04]}
-        scale={[slabWidth, 0.04, 0.08]}
+        position={[0, 0.07, 0]}
+        scale={[slabWidth, 0.09, slabDepth]}
+        receiveShadow
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectFloor(floor.id);
+        }}
       >
         <meshStandardMaterial
-          color={
-            isActiveFloor
-              ? '#2563eb'
-              : floor.healthStatus === 'critical'
-                ? '#e11d48'
-                : floor.healthStatus === 'warning'
-                  ? '#d97706'
-                  : '#cbd5e1'
-          }
-          roughness={0.4}
-          metalness={0.14}
+          color={isActiveFloor ? '#f8fafc' : '#eef2f6'}
+          map={textures.raisedFloor ?? undefined}
+          roughness={0.56}
+          metalness={0.08}
           transparent={dimmed}
-          opacity={dimmed ? 0.3 : 1}
+          opacity={slabOpacity}
         />
       </mesh>
 
-      {/* BLD-002/007: Far-side L-shaped cutaway architectural walls (-Z back & -X left) + low 0.18m baseboards on near (+Z, +X) sides */}
+      {/* Crisp front perimeter LED/anodized accent strip */}
+      <mesh
+        geometry={unitBox}
+        position={[0, 0.015, slabDepth / 2 + 0.125]}
+        scale={[slabWidth + 0.24, 0.045, 0.03]}
+      >
+        <meshStandardMaterial
+          color={trimColor}
+          emissive={isActiveFloor || floor.healthStatus === 'critical' ? trimColor : '#000000'}
+          emissiveIntensity={isActiveFloor ? 0.55 : floor.healthStatus === 'critical' ? 0.45 : 0}
+          roughness={0.32}
+          metalness={0.35}
+          transparent={dimmed}
+          opacity={dimmed ? 0.25 : 1}
+        />
+      </mesh>
+
+      {/* BLD-002/007: Cutaway architectural walls with glazing band & anodized mullions */}
       {isCutawayStyle ? (
         <group name="CUTAWAY_WALLS">
-          {/* Far Back Wall (-Z) */}
+          {/* Far Back Wall (-Z): lower solid cladding + upper architectural glazing strip */}
           <mesh
             geometry={unitBox}
-            position={[0, 0.11 + CUTAWAY_WALL_HEIGHT / 2, -slabDepth / 2 + WALL_THICKNESS / 2]}
-            scale={[slabWidth, CUTAWAY_WALL_HEIGHT, WALL_THICKNESS]}
+            position={[0, 0.115 + 0.52, -slabDepth / 2 + WALL_THICKNESS / 2]}
+            scale={[slabWidth, 1.04, WALL_THICKNESS]}
+            castShadow={!dimmed}
+            receiveShadow
+          >
+            <meshStandardMaterial
+              color="#dce4ee"
+              map={textures.facadePanel ?? undefined}
+              roughness={0.58}
+              metalness={0.1}
+              transparent={dimmed}
+              opacity={dimmed ? 0.2 : 0.98}
+            />
+          </mesh>
+          {/* Back wall lower dark scuff baseboard */}
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.115 + 0.06, -slabDepth / 2 + WALL_THICKNESS + 0.012]}
+            scale={[slabWidth - 0.16, 0.12, 0.025]}
+          >
+            <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.3} />
+          </mesh>
+          {/* Back wall upper panoramic glazing band */}
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.115 + 1.04 + (CUTAWAY_WALL_HEIGHT - 1.04) / 2, -slabDepth / 2 + WALL_THICKNESS / 2]}
+            scale={[slabWidth - 0.2, CUTAWAY_WALL_HEIGHT - 1.04, 0.05]}
+          >
+            <meshStandardMaterial
+              color="#bae6fd"
+              roughness={0.14}
+              metalness={0.38}
+              transparent
+              opacity={dimmed ? 0.08 : 0.34}
+              depthWrite={false}
+            />
+          </mesh>
+          {/* Back wall vertical mullions */}
+          {Array.from({ length: mullionCountX + 1 }).map((_, idx) => {
+            const x = -slabWidth / 2 + (slabWidth / mullionCountX) * idx;
+            return (
+              <mesh
+                key={`bm-${idx}`}
+                geometry={unitBox}
+                position={[x, 0.115 + CUTAWAY_WALL_HEIGHT / 2, -slabDepth / 2 + WALL_THICKNESS / 2]}
+                scale={[0.07, CUTAWAY_WALL_HEIGHT, WALL_THICKNESS + 0.03]}
+              >
+                <meshStandardMaterial color="#475569" roughness={0.38} metalness={0.42} />
+              </mesh>
+            );
+          })}
+          {/* Far Back Wall Dark Metallic Top Coping */}
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.115 + CUTAWAY_WALL_HEIGHT + 0.03, -slabDepth / 2 + WALL_THICKNESS / 2]}
+            scale={[slabWidth + 0.06, 0.06, WALL_THICKNESS + 0.06]}
+          >
+            <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.45} />
+          </mesh>
+
+          {/* Far Left Wall (-X): lower solid cladding + upper glazing band */}
+          <mesh
+            geometry={unitBox}
+            position={[-slabWidth / 2 + WALL_THICKNESS / 2, 0.115 + 0.52, 0]}
+            scale={[WALL_THICKNESS, 1.04, slabDepth]}
             castShadow={!dimmed}
             receiveShadow
           >
             <meshStandardMaterial
               color="#e2e8f0"
-              roughness={0.65}
-              metalness={0.05}
+              map={textures.facadePanel ?? undefined}
+              roughness={0.58}
+              metalness={0.1}
               transparent={dimmed}
-              opacity={dimmed ? 0.22 : 0.96}
+              opacity={dimmed ? 0.2 : 0.98}
             />
           </mesh>
-          {/* Far Back Wall Top Trim */}
           <mesh
             geometry={unitBox}
-            position={[0, 0.11 + CUTAWAY_WALL_HEIGHT + 0.025, -slabDepth / 2 + WALL_THICKNESS / 2]}
-            scale={[slabWidth + 0.02, 0.05, WALL_THICKNESS + 0.02]}
+            position={[-slabWidth / 2 + WALL_THICKNESS + 0.012, 0.115 + 0.06, 0]}
+            scale={[0.025, 0.12, slabDepth - 0.16]}
           >
-            <meshStandardMaterial color="#cbd5e1" roughness={0.45} metalness={0.12} />
+            <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.3} />
           </mesh>
-
-          {/* Far Left Wall (-X) */}
           <mesh
             geometry={unitBox}
-            position={[-slabWidth / 2 + WALL_THICKNESS / 2, 0.11 + CUTAWAY_WALL_HEIGHT / 2, 0]}
-            scale={[WALL_THICKNESS, CUTAWAY_WALL_HEIGHT, slabDepth]}
-            castShadow={!dimmed}
-            receiveShadow
+            position={[-slabWidth / 2 + WALL_THICKNESS / 2, 0.115 + 1.04 + (CUTAWAY_WALL_HEIGHT - 1.04) / 2, 0]}
+            scale={[0.05, CUTAWAY_WALL_HEIGHT - 1.04, slabDepth - 0.2]}
           >
             <meshStandardMaterial
-              color="#e6ebf2"
-              roughness={0.65}
-              metalness={0.05}
-              transparent={dimmed}
-              opacity={dimmed ? 0.22 : 0.96}
+              color="#bae6fd"
+              roughness={0.14}
+              metalness={0.38}
+              transparent
+              opacity={dimmed ? 0.08 : 0.34}
+              depthWrite={false}
             />
           </mesh>
-          {/* Far Left Wall Top Trim */}
+          {Array.from({ length: mullionCountZ + 1 }).map((_, idx) => {
+            const z = -slabDepth / 2 + (slabDepth / mullionCountZ) * idx;
+            return (
+              <mesh
+                key={`lm-${idx}`}
+                geometry={unitBox}
+                position={[-slabWidth / 2 + WALL_THICKNESS / 2, 0.115 + CUTAWAY_WALL_HEIGHT / 2, z]}
+                scale={[WALL_THICKNESS + 0.03, CUTAWAY_WALL_HEIGHT, 0.07]}
+              >
+                <meshStandardMaterial color="#475569" roughness={0.38} metalness={0.42} />
+              </mesh>
+            );
+          })}
+          {/* Far Left Wall Dark Metallic Top Coping */}
           <mesh
             geometry={unitBox}
-            position={[-slabWidth / 2 + WALL_THICKNESS / 2, 0.11 + CUTAWAY_WALL_HEIGHT + 0.025, 0]}
-            scale={[WALL_THICKNESS + 0.02, 0.05, slabDepth + 0.02]}
+            position={[-slabWidth / 2 + WALL_THICKNESS / 2, 0.115 + CUTAWAY_WALL_HEIGHT + 0.03, 0]}
+            scale={[WALL_THICKNESS + 0.06, 0.06, slabDepth + 0.06]}
           >
-            <meshStandardMaterial color="#cbd5e1" roughness={0.45} metalness={0.12} />
-          </mesh>
-
-          {/* Near Front (+Z) Low 0.18m Cutaway Baseboard */}
-          <mesh
-            geometry={unitBox}
-            position={[0, 0.11 + CUTAWAY_BASEBOARD_HEIGHT / 2, slabDepth / 2 - WALL_THICKNESS / 2]}
-            scale={[slabWidth, CUTAWAY_BASEBOARD_HEIGHT, WALL_THICKNESS]}
-            receiveShadow
-          >
-            <meshStandardMaterial
-              color="#cbd5e1"
-              roughness={0.55}
-              metalness={0.08}
-              transparent={dimmed}
-              opacity={dimmed ? 0.25 : 0.92}
-            />
+            <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.45} />
           </mesh>
 
-          {/* Near Right (+X) Low 0.18m Cutaway Baseboard */}
+          {/* Near Front (+Z) & Right (+X) sleek low glass parapet with dark aluminum rail */}
           <mesh
             geometry={unitBox}
-            position={[slabWidth / 2 - WALL_THICKNESS / 2, 0.11 + CUTAWAY_BASEBOARD_HEIGHT / 2, 0]}
-            scale={[WALL_THICKNESS, CUTAWAY_BASEBOARD_HEIGHT, slabDepth]}
-            receiveShadow
+            position={[0, 0.115 + 0.12, slabDepth / 2 - 0.04]}
+            scale={[slabWidth, 0.24, 0.035]}
           >
             <meshStandardMaterial
-              color="#cbd5e1"
-              roughness={0.55}
-              metalness={0.08}
-              transparent={dimmed}
-              opacity={dimmed ? 0.25 : 0.92}
+              color="#93c5fd"
+              roughness={0.15}
+              metalness={0.3}
+              transparent
+              opacity={dimmed ? 0.1 : 0.32}
+              depthWrite={false}
             />
+          </mesh>
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.115 + 0.25, slabDepth / 2 - 0.04]}
+            scale={[slabWidth + 0.04, 0.035, 0.06]}
+          >
+            <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.45} />
+          </mesh>
+          <mesh
+            geometry={unitBox}
+            position={[slabWidth / 2 - 0.04, 0.115 + 0.12, 0]}
+            scale={[0.035, 0.24, slabDepth]}
+          >
+            <meshStandardMaterial
+              color="#93c5fd"
+              roughness={0.15}
+              metalness={0.3}
+              transparent
+              opacity={dimmed ? 0.1 : 0.32}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            geometry={unitBox}
+            position={[slabWidth / 2 - 0.04, 0.115 + 0.25, 0]}
+            scale={[0.06, 0.035, slabDepth + 0.04]}
+          >
+            <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.45} />
           </mesh>
         </group>
       ) : (
-        /* Overview / Exploded multi-floor: light structural corner columns only (no obstructing dark walls) */
-        <group name="OVERVIEW_COLUMNS">
+        /* Overview / Exploded multi-floor: modern IDC glass curtain-wall tower with anodized mullions */
+        <group name="OVERVIEW_CURTAIN_WALL">
+          {/* 4 Structural Corner Columns */}
           {[
-            [-slabWidth / 2 + 0.35, -slabDepth / 2 + 0.35],
-            [slabWidth / 2 - 0.35, -slabDepth / 2 + 0.35],
-            [-slabWidth / 2 + 0.35, slabDepth / 2 - 0.35],
-            [slabWidth / 2 - 0.35, slabDepth / 2 - 0.35],
+            [-slabWidth / 2 + 0.18, -slabDepth / 2 + 0.18],
+            [slabWidth / 2 - 0.18, -slabDepth / 2 + 0.18],
+            [-slabWidth / 2 + 0.18, slabDepth / 2 - 0.18],
+            [slabWidth / 2 - 0.18, slabDepth / 2 - 0.18],
           ].map(([cx, cz], i) => (
             <mesh
               key={`col-${i}`}
               geometry={unitBox}
-              position={[cx, 1.61, cz]}
-              scale={[0.22, 3.0, 0.22]}
+              position={[cx, 0.115 + glassWallHeight / 2, cz]}
+              scale={[0.28, glassWallHeight, 0.28]}
+              castShadow={!dimmed}
             >
               <meshStandardMaterial
-                color="#cbd5e1"
-                roughness={0.5}
-                metalness={0.12}
-                transparent
-                opacity={dimmed ? 0.18 : 0.72}
+                color="#334155"
+                roughness={0.36}
+                metalness={0.42}
+                transparent={dimmed}
+                opacity={dimmed ? 0.22 : 0.96}
               />
             </mesh>
           ))}
+
+          {/* 4 Photorealistic Reflective Glass Curtain Wall Planes */}
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.115 + glassWallHeight / 2, slabDepth / 2 - 0.03]}
+            scale={[slabWidth - 0.36, glassWallHeight, 0.03]}
+          >
+            <meshPhysicalMaterial
+              color="#7dd3fc"
+              roughness={0.07}
+              metalness={0.14}
+              reflectivity={0.95}
+              clearcoat={1}
+              clearcoatRoughness={0.06}
+              envMapIntensity={1.85}
+              transparent
+              opacity={dimmed ? 0.06 : 0.24}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            geometry={unitBox}
+            position={[0, 0.115 + glassWallHeight / 2, -slabDepth / 2 + 0.03]}
+            scale={[slabWidth - 0.36, glassWallHeight, 0.03]}
+          >
+            <meshPhysicalMaterial
+              color="#7dd3fc"
+              roughness={0.07}
+              metalness={0.14}
+              reflectivity={0.95}
+              clearcoat={1}
+              clearcoatRoughness={0.06}
+              envMapIntensity={1.85}
+              transparent
+              opacity={dimmed ? 0.06 : 0.3}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            geometry={unitBox}
+            position={[slabWidth / 2 - 0.03, 0.115 + glassWallHeight / 2, 0]}
+            scale={[0.03, glassWallHeight, slabDepth - 0.36]}
+          >
+            <meshPhysicalMaterial
+              color="#7dd3fc"
+              roughness={0.07}
+              metalness={0.14}
+              reflectivity={0.95}
+              clearcoat={1}
+              clearcoatRoughness={0.06}
+              envMapIntensity={1.85}
+              transparent
+              opacity={dimmed ? 0.06 : 0.24}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh
+            geometry={unitBox}
+            position={[-slabWidth / 2 + 0.03, 0.115 + glassWallHeight / 2, 0]}
+            scale={[0.03, glassWallHeight, slabDepth - 0.36]}
+          >
+            <meshPhysicalMaterial
+              color="#7dd3fc"
+              roughness={0.07}
+              metalness={0.14}
+              reflectivity={0.95}
+              clearcoat={1}
+              clearcoatRoughness={0.06}
+              envMapIntensity={1.85}
+              transparent
+              opacity={dimmed ? 0.06 : 0.3}
+              depthWrite={false}
+            />
+          </mesh>
+
+          {/* Solid Aluminum Spandrel Band at top of each story (gives real architectural massing & crisp floor closure) */}
+          {[
+            { pos: [0, 0.115 + glassWallHeight - spandrelHeight / 2, slabDepth / 2 - 0.025] as [number, number, number], scl: [slabWidth + 0.04, spandrelHeight, 0.07] as [number, number, number] },
+            { pos: [0, 0.115 + glassWallHeight - spandrelHeight / 2, -slabDepth / 2 + 0.025] as [number, number, number], scl: [slabWidth + 0.04, spandrelHeight, 0.07] as [number, number, number] },
+            { pos: [slabWidth / 2 - 0.025, 0.115 + glassWallHeight - spandrelHeight / 2, 0] as [number, number, number], scl: [0.07, spandrelHeight, slabDepth + 0.04] as [number, number, number] },
+            { pos: [-slabWidth / 2 + 0.025, 0.115 + glassWallHeight - spandrelHeight / 2, 0] as [number, number, number], scl: [0.07, spandrelHeight, slabDepth + 0.04] as [number, number, number] },
+          ].map((sp, spIdx) => (
+            <mesh key={`spandrel-${spIdx}`} geometry={unitBox} position={sp.pos} scale={sp.scl} castShadow={!dimmed}>
+              <meshStandardMaterial color="#334155" roughness={0.38} metalness={0.46} transparent={dimmed} opacity={dimmed ? 0.2 : 0.96} />
+            </mesh>
+          ))}
+
+          {/* Horizontal Aluminum Sunshade Louver Fin around floor crown */}
+          {[
+            { pos: [0, 0.115 + glassWallHeight - spandrelHeight, slabDepth / 2 + 0.07] as [number, number, number], scl: [slabWidth + 0.18, 0.045, 0.18] as [number, number, number] },
+            { pos: [0, 0.115 + glassWallHeight - spandrelHeight, -slabDepth / 2 - 0.07] as [number, number, number], scl: [slabWidth + 0.18, 0.045, 0.18] as [number, number, number] },
+            { pos: [slabWidth / 2 + 0.07, 0.115 + glassWallHeight - spandrelHeight, 0] as [number, number, number], scl: [0.18, 0.045, slabDepth + 0.18] as [number, number, number] },
+            { pos: [-slabWidth / 2 - 0.07, 0.115 + glassWallHeight - spandrelHeight, 0] as [number, number, number], scl: [0.18, 0.045, slabDepth + 0.18] as [number, number, number] },
+          ].map((fin, fIdx) => (
+            <mesh key={`louver-${fIdx}`} geometry={unitBox} position={fin.pos} scale={fin.scl} castShadow={!dimmed}>
+              <meshStandardMaterial color="#64748b" roughness={0.32} metalness={0.55} transparent={dimmed} opacity={dimmed ? 0.16 : 0.92} />
+            </mesh>
+          ))}
+
+          {/* Architectural vertical aluminum mullions on front/back and left/right facades */}
+          {Array.from({ length: mullionCountX - 1 }).map((_, idx) => {
+            const x = -slabWidth / 2 + (slabWidth / mullionCountX) * (idx + 1);
+            return (
+              <React.Fragment key={`mx-${idx}`}>
+                <mesh
+                  geometry={unitBox}
+                  position={[x, 0.115 + glassWallHeight / 2, slabDepth / 2 - 0.025]}
+                  scale={[0.055, glassWallHeight, 0.06]}
+                >
+                  <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.48} transparent={dimmed} opacity={dimmed ? 0.14 : 0.78} />
+                </mesh>
+                <mesh
+                  geometry={unitBox}
+                  position={[x, 0.115 + glassWallHeight / 2, -slabDepth / 2 + 0.025]}
+                  scale={[0.055, glassWallHeight, 0.06]}
+                >
+                  <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.48} transparent={dimmed} opacity={dimmed ? 0.14 : 0.78} />
+                </mesh>
+              </React.Fragment>
+            );
+          })}
+          {Array.from({ length: mullionCountZ - 1 }).map((_, idx) => {
+            const z = -slabDepth / 2 + (slabDepth / mullionCountZ) * (idx + 1);
+            return (
+              <React.Fragment key={`mz-${idx}`}>
+                <mesh
+                  geometry={unitBox}
+                  position={[slabWidth / 2 - 0.025, 0.115 + glassWallHeight / 2, z]}
+                  scale={[0.06, glassWallHeight, 0.055]}
+                >
+                  <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.48} transparent={dimmed} opacity={dimmed ? 0.14 : 0.78} />
+                </mesh>
+                <mesh
+                  geometry={unitBox}
+                  position={[-slabWidth / 2 + 0.025, 0.115 + glassWallHeight / 2, z]}
+                  scale={[0.06, glassWallHeight, 0.055]}
+                >
+                  <meshStandardMaterial color="#475569" roughness={0.35} metalness={0.48} transparent={dimmed} opacity={dimmed ? 0.14 : 0.78} />
+                </mesh>
+              </React.Fragment>
+            );
+          })}
         </group>
       )}
 
@@ -865,7 +1770,7 @@ const ArchitecturalFloorSlab: React.FC<{
               onDoubleClickRoom(room);
             }}
           >
-            {/* Clean room floorplate */}
+            {/* Clean room raised floorplate */}
             <mesh
               geometry={unitBox}
               position={[0, 0.025, 0]}
@@ -873,35 +1778,55 @@ const ArchitecturalFloorSlab: React.FC<{
               receiveShadow
             >
               <meshStandardMaterial
-                color={isSelectedRoom ? '#e0ecff' : accent.pad}
-                roughness={0.62}
-                metalness={0.04}
+                color={isSelectedRoom ? '#dbeafe' : accent.pad}
+                map={textures.raisedFloor ?? undefined}
+                roughness={0.58}
+                metalness={0.08}
                 transparent={dimmed}
                 opacity={dimmed ? 0.25 : 0.98}
               />
             </mesh>
 
-            {/* Subtle aisle contrast bands between rack rows */}
+            {/* Cold-aisle containment glass canopy & subtle floor bands between rack rows */}
             {rowZCenters.length > 1 &&
               rowZCenters.slice(0, -1).map((zA, idx) => {
                 const midZ = (zA + rowZCenters[idx + 1]) / 2;
                 const aisleDepth = Math.max(0.28, Math.min(0.65, (rowZCenters[idx + 1] - zA) * 0.42));
+                const aisleW = Math.max(0.5, room.width - 0.5);
                 return (
-                  <mesh
-                    key={`aisle-${idx}`}
-                    geometry={unitBox}
-                    position={[0, 0.052, midZ]}
-                    scale={[Math.max(0.5, room.width - 0.5), 0.008, aisleDepth]}
-                    receiveShadow
-                  >
-                    <meshStandardMaterial
-                      color={accent.aisle}
-                      roughness={0.75}
-                      metalness={0.02}
-                      transparent={dimmed}
-                      opacity={dimmed ? 0.2 : 0.85}
-                    />
-                  </mesh>
+                  <group key={`aisle-${idx}`}>
+                    <mesh
+                      geometry={unitBox}
+                      position={[0, 0.052, midZ]}
+                      scale={[aisleW, 0.008, aisleDepth]}
+                      receiveShadow
+                    >
+                      <meshStandardMaterial
+                        color={lens === 'standard' ? '#dbeafe' : accent.aisle}
+                        roughness={0.68}
+                        metalness={0.08}
+                        transparent={dimmed}
+                        opacity={dimmed ? 0.2 : 0.9}
+                      />
+                    </mesh>
+                    {!dimmed && (
+                      <mesh
+                        geometry={unitBox}
+                        position={[0, RACK_HEIGHT_M + 0.05, midZ]}
+                        scale={[aisleW * 0.88, 0.02, aisleDepth]}
+                      >
+                        <meshPhysicalMaterial
+                          color="#bae6fd"
+                          roughness={0.12}
+                          metalness={0.15}
+                          clearcoat={0.8}
+                          transparent
+                          opacity={0.28}
+                          depthWrite={false}
+                        />
+                      </mesh>
+                    )}
+                  </group>
                 );
               })}
 
@@ -994,14 +1919,15 @@ const ArchitecturalFloorSlab: React.FC<{
                     <mesh
                       geometry={unitBox}
                       position={[0, RACK_HEIGHT_M / 2, frontOffset]}
-                      scale={[rk.width * 0.84, RACK_HEIGHT_M * 0.88, 0.014]}
+                      scale={[rk.width * 0.88, RACK_HEIGHT_M * 0.92, 0.016]}
                     >
                       <meshStandardMaterial
-                        color={visual.bezel}
-                        roughness={0.55}
-                        metalness={0.25}
+                        color={lens === 'standard' ? '#e2e8f0' : visual.bezel}
+                        map={textures.rackDoor ?? undefined}
+                        roughness={0.42}
+                        metalness={0.35}
                         transparent={dimmed}
-                        opacity={dimmed ? 0.2 : 0.95}
+                        opacity={dimmed ? 0.2 : 0.98}
                       />
                     </mesh>
                     {/* Top status indicator bar */}
@@ -1012,8 +1938,10 @@ const ArchitecturalFloorSlab: React.FC<{
                     >
                       <meshStandardMaterial
                         color={visual.cap}
-                        roughness={0.3}
-                        metalness={0.18}
+                        emissive={rk.healthStatus === 'critical' || rk.healthStatus === 'warning' ? visual.cap : '#000000'}
+                        emissiveIntensity={rk.healthStatus === 'critical' ? 0.55 : rk.healthStatus === 'warning' ? 0.35 : 0}
+                        roughness={0.28}
+                        metalness={0.25}
                         transparent={dimmed}
                         opacity={dimmed ? 0.2 : 1}
                       />
@@ -1090,6 +2018,7 @@ const Building2DCrossSection: React.FC<{
   zh: boolean;
   onSelectFloor: (floorId: string | null) => void;
   onSelectRoom: (room: BuildingRoomTwinNode, floorId: string) => void;
+  onFocusFloor3D: (floorId: string, room?: BuildingRoomTwinNode) => void;
   onDrillToRoomOverview: (locationId: string) => void;
   onDrillToRoom2D: (locationId: string) => void;
   onDrillToRoom3D: (locationId: string) => void;
@@ -1100,6 +2029,7 @@ const Building2DCrossSection: React.FC<{
   zh,
   onSelectFloor,
   onSelectRoom,
+  onFocusFloor3D,
   onDrillToRoomOverview,
   onDrillToRoom2D,
   onDrillToRoom3D,
@@ -1149,6 +2079,20 @@ const Building2DCrossSection: React.FC<{
                   {zh ? '柜' : 'R'} ·{' '}
                   {floor.uUtilizationPct !== null ? `${floor.uUtilizationPct.toFixed(1)}%` : 'N/A'}
                 </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onFocusFloor3D(floor.id);
+                  }}
+                  className={`mt-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                    isFocused
+                      ? 'bg-white/20 text-white hover:bg-white/30'
+                      : 'bg-blue-500/10 text-blue-600 hover:bg-blue-500/20 dark:text-blue-300'
+                  }`}
+                >
+                  {zh ? '3D 定位' : '3D Focus'}
+                </button>
               </div>
 
               <div className="flex flex-wrap items-stretch gap-2.5 p-3">
@@ -1227,39 +2171,65 @@ const Building2DCrossSection: React.FC<{
                         />
                       </div>
 
-                      <div className="mt-2.5 flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDrillToRoomOverview(room.locationId);
-                          }}
-                          className="rounded border px-2 py-0.5 text-[10px] font-medium hover:border-blue-500/50 hover:text-blue-600"
-                          style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
-                        >
-                          {zh ? '立面' : 'Elev'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDrillToRoom2D(room.locationId);
-                          }}
-                          className="rounded border px-2 py-0.5 text-[10px] font-medium hover:border-blue-500/50 hover:text-blue-600"
-                          style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
-                        >
-                          2D
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDrillToRoom3D(room.locationId);
-                          }}
-                          className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
-                        >
-                          3D
-                        </button>
+                      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
+                        {floor.locationId && room.locationId === floor.locationId && room.rackCount === 0 ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onFocusFloor3D(floor.id, room);
+                            }}
+                            className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
+                          >
+                            {zh ? '3D 楼层定位' : '3D Floor'}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onFocusFloor3D(floor.id, room);
+                              }}
+                              className="rounded border px-2 py-0.5 text-[10px] font-medium hover:border-blue-500/50 hover:text-blue-600"
+                              style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            >
+                              {zh ? '3D 定位' : '3D Locate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDrillToRoomOverview(room.locationId);
+                              }}
+                              className="rounded border px-2 py-0.5 text-[10px] font-medium hover:border-blue-500/50 hover:text-blue-600"
+                              style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            >
+                              {zh ? '立面' : 'Elev'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDrillToRoom2D(room.locationId);
+                              }}
+                              className="rounded border px-2 py-0.5 text-[10px] font-medium hover:border-blue-500/50 hover:text-blue-600"
+                              style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                            >
+                              {zh ? '机房 2D' : 'Room 2D'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDrillToRoom3D(room.locationId);
+                              }}
+                              className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
+                            >
+                              {zh ? '机房 3D' : 'Room 3D'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -1438,13 +2408,20 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
   const lastSyncedLocIdRef = useRef<string | undefined>(selectedLocationId);
   const prevScopeKeyRef = useRef<string>(`${activeScope?.id ?? ''}:${model.floors.length}`);
 
-  // BLD-012: Shared reusable unit BoxGeometry disposed cleanly on unmount
+  // BLD-012: Shared reusable unit BoxGeometry & procedural architectural textures disposed cleanly on unmount
   const unitBox = useMemo(() => new THREE.BoxGeometry(1, 1, 1), []);
+  const proceduralTextures = useMemo(() => createBuildingProceduralTextures(), []);
   useEffect(() => {
     return () => {
       unitBox.dispose();
+      proceduralTextures.raisedFloor?.dispose();
+      proceduralTextures.rackDoor?.dispose();
+      proceduralTextures.facadePanel?.dispose();
+      proceduralTextures.groundPlaza?.dispose();
+      proceduralTextures.grass?.dispose();
+      proceduralTextures.asphalt?.dispose();
     };
-  }, [unitBox]);
+  }, [unitBox, proceduralTextures]);
 
   // BLD-006: Default view mode adapts when building scope or floor count changes
   useEffect(() => {
@@ -1864,6 +2841,19 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
           zh={zh}
           onSelectFloor={handleSelectFloor}
           onSelectRoom={handleSelectRoom}
+          onFocusFloor3D={(floorId, room) => {
+            setSubView('3d');
+            setActiveFloorId(floorId);
+            setSelectedRoomId(room?.id ?? null);
+            setCameraView('cutaway');
+            setFocusNonce((n) => n + 1);
+            if (room?.locationId) {
+              onSelectLocation?.(room.locationId);
+            } else {
+              const fl = model.floors.find((f) => f.id === floorId);
+              if (fl?.locationId) onSelectLocation?.(fl.locationId);
+            }
+          }}
           onDrillToRoomOverview={onDrillToRoomOverview}
           onDrillToRoom2D={onDrillToRoom2D}
           onDrillToRoom3D={onDrillToRoom3D}
@@ -1877,31 +2867,50 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
             frameloop="demand"
             shadows
             dpr={[1, 2]}
+            gl={{
+              antialias: true,
+              toneMapping: THREE.ACESFilmicToneMapping,
+              toneMappingExposure: 1.08,
+            }}
             camera={{ position: [14, 13, 14], fov: 38, near: 0.2, far: 260 }}
             onPointerMissed={() => {
               setSelectedRoomId(null);
             }}
           >
-            <color attach="background" args={['#eef3f8']} />
-            <fog attach="fog" args={['#eef3f8', 48, 150]} />
+            <color attach="background" args={['#dce8f5']} />
+            <fog attach="fog" args={['#dce8f5', 62, 185]} />
+            <BuildingPhotorealEnvironment />
 
-            {/* Soft studio lighting */}
-            <ambientLight intensity={0.72} />
-            <hemisphereLight args={['#ffffff', '#cbd5e1', 0.58]} />
+            {/* Architectural studio 3-point lighting */}
+            <ambientLight intensity={0.56} />
+            <hemisphereLight args={['#f8fafc', '#94a3b8', 0.65]} />
             <directionalLight
-              position={[16, 26, 14]}
-              intensity={1.08}
+              position={[18, 28, 16]}
+              intensity={1.22}
+              color="#fffdf8"
               castShadow
-              shadow-mapSize-width={1024}
-              shadow-mapSize-height={1024}
-              shadow-bias={-0.0004}
+              shadow-mapSize-width={2048}
+              shadow-mapSize-height={2048}
+              shadow-camera-left={-32}
+              shadow-camera-right={32}
+              shadow-camera-top={32}
+              shadow-camera-bottom={-32}
+              shadow-camera-near={2}
+              shadow-camera-far={95}
+              shadow-bias={-0.0003}
             />
-            <directionalLight position={[-14, 16, -12]} intensity={0.32} color="#dbeafe" />
+            <directionalLight position={[-16, 18, -14]} intensity={0.44} color="#bae6fd" />
+            <directionalLight position={[0, 10, -24]} intensity={0.26} color="#e0f2fe" />
 
-            {/* Subtle muted studio ground plane (no loud competing grid) */}
-            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.14, 0]} receiveShadow>
+            {/* Subtle architectural stone plaza ground plane */}
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.22, 0]} receiveShadow>
               <planeGeometry args={[180, 180]} />
-              <meshStandardMaterial color="#e8eef5" roughness={0.95} metalness={0.0} />
+              <meshStandardMaterial
+                color="#e5ecf4"
+                map={proceduralTextures.groundPlaza ?? undefined}
+                roughness={0.92}
+                metalness={0.02}
+              />
             </mesh>
 
             <BuildingCameraRig
@@ -1931,6 +2940,7 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
                   hoveredRoomId={hoveredRoomId}
                   zh={zh}
                   unitBox={unitBox}
+                  textures={proceduralTextures}
                   onSelectFloor={(fId) => {
                     handleSelectFloor(activeFloorId === fId ? null : fId);
                   }}
@@ -1948,6 +2958,16 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
                   slabDepth={model.slabDepth}
                   exploded={cameraView === 'exploded'}
                   unitBox={unitBox}
+                />
+              )}
+
+              {/* Photorealistic Campus Grounds: Landscaping, Trees, Street Lamps, Roads & Utility Yard */}
+              {cameraView !== 'top' && (
+                <BuildingCampusGrounds
+                  slabWidth={model.slabWidth}
+                  slabDepth={model.slabDepth}
+                  unitBox={unitBox}
+                  textures={proceduralTextures}
                 />
               )}
             </group>

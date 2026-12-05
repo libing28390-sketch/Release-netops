@@ -290,7 +290,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
   const [overviewKeyword, setOverviewKeyword] = useState('');
   const [treeSearch, setTreeSearch] = useState('');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
-  const [collapsedTreeKeys, setCollapsedTreeKeys] = useState<Set<string>>(() => new Set());
+  const [expandedTreeKeys, setExpandedTreeKeys] = useState<Set<string>>(() => new Set());
   const [rackPage, setRackPage] = useState(1);
   const [overviewFilterDraft, setOverviewFilterDraft] = useState({ floor: '', room: '', row: '', health: '' });
   const [overviewFilters, setOverviewFilters] = useState({ floor: '', room: '', row: '', health: '' });
@@ -524,6 +524,29 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     () => new Map(locations.map(loc => [loc.id, loc])),
     [locations],
   );
+  const collapsedTreeKeys = useMemo(() => {
+    const collapsed = new Set<string>();
+    const addIfNotExpanded = (key: string) => {
+      if (!expandedTreeKeys.has(key)) collapsed.add(key);
+    };
+    for (const site of siteOptions) {
+      if (!site.id) continue;
+      addIfNotExpanded(`site:${site.id}`);
+      addIfNotExpanded(`unassigned:${site.id}`);
+    }
+    for (const loc of locations) {
+      const sid = loc.site_id || 'default';
+      addIfNotExpanded(`site:${sid}`);
+      addIfNotExpanded(`unassigned:${sid}`);
+      addIfNotExpanded(`loc:${loc.id}`);
+    }
+    for (const rack of racks) {
+      const sid = rack.site_id || rack.datacenter || 'default';
+      addIfNotExpanded(`site:${sid}`);
+      addIfNotExpanded(`unassigned:${sid}`);
+    }
+    return collapsed;
+  }, [siteOptions, locations, racks, expandedTreeKeys]);
   const unifiedTreeRows = useMemo(
     () => buildUnifiedInfraTree(siteOptions, locations, racks, collapsedTreeKeys, treeSearch),
     [siteOptions, locations, racks, collapsedTreeKeys, treeSearch],
@@ -550,7 +573,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     return chain;
   }, [locationById, selectedLocationId]);
   const toggleTreeKey = useCallback((key: string) => {
-    setCollapsedTreeKeys(prev => {
+    setExpandedTreeKeys(prev => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -1713,6 +1736,9 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
 
   const formatLocationDeleteError = (err: any) => {
     const raw = err?.message || String(err || '');
+    if (/installed device\(s\) remain/i.test(raw)) {
+      return zh ? '该空间下的机柜内仍有已上架设备，请先下架设备后再删除。' : raw;
+    }
     if (/child locations still exist/i.test(raw)) {
       return zh ? '该节点下仍有下级空间节点，请先移除或删除子节点后再试。' : raw;
     }
@@ -1731,7 +1757,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
     setDeletingLocation(true);
     setDeleteLocationError('');
     try {
-      await apiRequest(`${API}/locations/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
+      await apiRequest(`${API}/locations/${encodeURIComponent(targetId)}?cascade_empty=true`, { method: 'DELETE' });
       if (selectedLocationId === targetId) {
         selectRoomLocation('');
       }
@@ -1985,8 +2011,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
         await loadLayout('');
       }
       invalidateLayout(rackId);
-      reloadSummaries();
-      loadStats();
+      await Promise.all([reloadSummaries(), loadSpatialCatalog(), loadStats()]);
     } catch (e: any) {
       setError(e.message);
     }
@@ -3005,7 +3030,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                     setTreeDragSource(null);
                   }}
                   style={{
-                    paddingLeft: `${6 + row.depth * 12}px`,
+                    paddingLeft: `${8 + row.depth * 14}px`,
                     background: isValidDropHover
                       ? 'rgba(16, 185, 129, 0.14)'
                       : isInvalidDropHover
@@ -3015,7 +3040,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                           : 'transparent',
                     color: 'var(--body-text)',
                   }}
-                  className={`group relative w-full rounded-lg pr-1.5 py-1.5 transition-all ${
+                  className={`group relative my-0.5 w-full rounded-lg pr-1.5 py-1.5 transition-all ${
                     isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
                   } ${
                     isValidDropHover
@@ -3027,6 +3052,15 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                           : 'hover:bg-slate-500/5'
                   }`}
                 >
+                  {row.depth > 0 &&
+                    Array.from({ length: row.depth }).map((_, dIdx) => (
+                      <span
+                        key={`guide-${dIdx}`}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-slate-300/65 dark:bg-slate-700/65"
+                        style={{ left: `${10 + dIdx * 14}px` }}
+                      />
+                    ))}
                   {isValidDropHover && (
                     <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 z-10 rounded bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-sm">
                       {dropEval?.isCrossSite ? (zh ? '跨站搬迁至此' : 'Relocate here') : (zh ? '移至此下' : 'Move here')}
@@ -3582,13 +3616,23 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                       { id: 'room-overview', label: zh ? '总览' : 'List', title: zh ? '机房立面总览' : 'Room Overview', icon: Building2 },
                       { id: 'building', label: zh ? '楼栋' : 'Bldg', title: zh ? '楼栋 3D/2D 分层孪生' : 'Building 3D/2D Twin', icon: Layers },
                       { id: 'room-layout', label: '2D', title: zh ? '机房 2D 平面图' : '2D Room Plan', icon: MapIcon },
-                      { id: 'overview', label: '3D', title: zh ? '3D 机房实景' : '3D Room Hall', icon: LayoutGrid },
+                      { id: 'overview', label: '3D', title: zh ? '3D 实景（楼栋节点进3D建筑，机房节点进3D机房）' : '3D View (Building or Room)', icon: LayoutGrid },
                     ] as const).map(({ id, label, title, icon: Icon }) => (
                       <button
                         key={id}
                         type="button"
                         title={title}
                         onClick={() => {
+                          const selLoc = selectedLocationId ? locationById.get(selectedLocationId) : null;
+                          if (
+                            id === 'overview' &&
+                            selLoc &&
+                            (selLoc.location_type === 'building' || selLoc.location_type === 'floor')
+                          ) {
+                            setViewMode('building');
+                            syncDcimRoomUrl('building', selLoc.id);
+                            return;
+                          }
                           if (id === 'overview') setRackPage(1);
                           setViewMode(id);
                           syncDcimRoomUrl(id);
@@ -5171,8 +5215,8 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
                   </h3>
                   <p className="mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--body-text)' }}>
                     {zh
-                      ? `确认删除「${confirmDeleteLocation.name}」吗？仅支持删除不含下级节点、已绑定机柜及非空 2D 平面图元的空机房。`
-                      : `Delete "${confirmDeleteLocation.name}"? Only empty rooms without child locations, racks, or 2D items can be deleted.`}
+                      ? `确认删除「${confirmDeleteLocation.name}」吗？将自动清理其下属空子节点、空机柜及 2D 平面图元；若机柜内仍有已上架设备，系统将拦截删除。`
+                      : `Delete "${confirmDeleteLocation.name}"? Empty child spaces, empty racks, and 2D floorplan items will be cleaned up automatically; deletion is blocked if any rack still holds installed devices.`}
                   </p>
                   {deleteLocationError && (
                     <p className="mt-2 rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
@@ -6148,6 +6192,15 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({
         defaultSiteId={selectedSiteId}
         onClose={() => setShowQuickRoomModal(false)}
         onCreated={async (res) => {
+          setTreeSearch('');
+          setExpandedTreeKeys((prev) => {
+            const next = new Set(prev);
+            if (res?.site?.id) next.add(`site:${res.site.id}`);
+            if (res?.building?.id) next.add(`loc:${res.building.id}`);
+            if (res?.floor?.id) next.add(`loc:${res.floor.id}`);
+            if (res?.room?.id) next.add(`loc:${res.room.id}`);
+            return next;
+          });
           await Promise.all([loadSites(), loadSpatialCatalog(), reloadSummaries(), loadStats()]);
           if (res?.site?.id) setSelectedSiteId(res.site.id);
           setUnassignedOnlySiteId('');

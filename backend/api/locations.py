@@ -36,6 +36,22 @@ class LocationCreate(BaseModel):
     initial_plan: Optional[InitialSpatialPlanInput] = None
 
 
+class CustomRackGroupInput(BaseModel):
+    prefix: str = Field(default="R", min_length=1, max_length=32)
+    count: int = Field(default=1, ge=1, le=64)
+    total_u: int = Field(default=42, ge=6, le=60)
+    width_mm: int = Field(default=600, ge=300, le=1600)
+    depth_mm: int = Field(default=1000, ge=400, le=1600)
+    power_capacity_watts: Optional[int] = Field(default=None, ge=0, le=100000)
+    row_label: Optional[str] = Field(default=None, max_length=16)
+    description: str = Field(default="", max_length=200)
+
+
+class QuickFloorRoomSpec(BaseModel):
+    floor_name: str = Field(..., min_length=1, max_length=128)
+    room_names: list[str] = Field(default_factory=list, max_length=24)
+
+
 class QuickRoomCreate(BaseModel):
     site_id: Optional[str] = Field(default=None, max_length=128)
     new_site_name: Optional[str] = Field(default=None, max_length=100)
@@ -44,7 +60,11 @@ class QuickRoomCreate(BaseModel):
     building_name: Optional[str] = Field(default=None, max_length=128)
     floor_id: Optional[str] = Field(default=None, max_length=128)
     floor_name: Optional[str] = Field(default=None, max_length=128)
-    room_name: str = Field(..., min_length=1, max_length=128)
+    extra_floor_names: list[str] = Field(default_factory=list, max_length=32)
+    floor_rooms: list[QuickFloorRoomSpec] = Field(default_factory=list, max_length=32)
+    apply_to_all_new_floors: bool = False
+    attach_to_floor: bool = False
+    room_name: Optional[str] = Field(default="", max_length=128)
     location_type: str = Field(default="server_room", max_length=64)
     width_m: float = Field(default=16.0, gt=0, le=5000)
     depth_m: float = Field(default=12.0, gt=0, le=5000)
@@ -52,6 +72,7 @@ class QuickRoomCreate(BaseModel):
     rack_rows: int = Field(default=2, ge=1, le=8)
     rack_prefix: str = Field(default="R", max_length=32)
     rack_total_u: int = Field(default=42, ge=6, le=60)
+    custom_racks: list[CustomRackGroupInput] = Field(default_factory=list, max_length=16)
 
 
 class LocationUpdate(BaseModel):
@@ -243,6 +264,7 @@ def api_quick_create_room(body: QuickRoomCreate, user=require_role("Operator")):
                 contact_phone="",
                 contact_email="",
                 tenant_id=tenant_id,
+                commit=False,
             )
             resolved_site = created_site
         else:
@@ -322,100 +344,335 @@ def api_quick_create_room(body: QuickRoomCreate, user=require_role("Operator")):
                     commit=False,
                 )
 
-        # 3. Create Room + Initial Spatial Plan
+        # 2b. Optionally create any additional auto-incremented floors in the same building
+        extra_floors: list[dict[str, Any]] = []
+        seen_floor_names = {str(floor.get("name") or "").strip().lower()}
+        for raw_extra in (body.extra_floor_names or [])[:32]:
+            clean_extra = str(raw_extra or "").strip()[:128]
+            if not clean_extra or clean_extra.lower() in seen_floor_names:
+                continue
+            seen_floor_names.add(clean_extra.lower())
+            existing_extra = _find_child_location_by_name(
+                conn,
+                site_id=site_id,
+                location_type="floor",
+                name=clean_extra,
+                parent_id=str(building["id"]),
+            )
+            if existing_extra is not None:
+                extra_floors.append(existing_extra)
+            else:
+                extra_floors.append(
+                    location_service.create_location(
+                        conn,
+                        site_id=site_id,
+                        location_type="floor",
+                        name=clean_extra,
+                        parent_id=str(building["id"]),
+                        actor_id=actor,
+                        commit=False,
+                    )
+                )
+
+        # 3 & 4. Create Room(s) + Initial Spatial Plan(s) + Optional Racks
+        # Build unified list of (floor_dict, room_name_or_none_for_attach) tasks
+        room_tasks: list[tuple[dict[str, Any], str | None]] = []
+        if body.floor_rooms and not body.attach_to_floor:
+            floor_by_lower: dict[str, dict[str, Any]] = {
+                str(floor.get("name") or "").strip().lower(): floor,
+            }
+            for ef in extra_floors:
+                floor_by_lower[str(ef.get("name") or "").strip().lower()] = ef
+
+            for spec in body.floor_rooms:
+                fl_key = spec.floor_name.strip()
+                if not fl_key:
+                    continue
+                target_fl = floor_by_lower.get(fl_key.lower())
+                if target_fl is None:
+                    existing_fl = _find_child_location_by_name(
+                        conn,
+                        site_id=site_id,
+                        location_type="floor",
+                        name=fl_key,
+                        parent_id=str(building["id"]),
+                    )
+                    if existing_fl is not None:
+                        target_fl = existing_fl
+                    else:
+                        target_fl = location_service.create_location(
+                            conn,
+                            site_id=site_id,
+                            location_type="floor",
+                            name=fl_key,
+                            parent_id=str(building["id"]),
+                            actor_id=actor,
+                            commit=False,
+                        )
+                    floor_by_lower[fl_key.lower()] = target_fl
+                    if target_fl["id"] != floor["id"] and all(e["id"] != target_fl["id"] for e in extra_floors):
+                        extra_floors.append(target_fl)
+
+                seen_rm_in_fl: set[str] = set()
+                for raw_rm in spec.room_names:
+                    clean_rm = str(raw_rm or "").strip()[:128]
+                    if not clean_rm or clean_rm.lower() in seen_rm_in_fl:
+                        continue
+                    seen_rm_in_fl.add(clean_rm.lower())
+                    room_tasks.append((target_fl, clean_rm))
+
+            if not room_tasks:
+                raise location_service.LocationError(
+                    "ROOM_NAME_REQUIRED",
+                    "At least one room name is required",
+                    status_code=422,
+                )
+        else:
+            target_floors: list[dict[str, Any]] = [floor]
+            if body.apply_to_all_new_floors and extra_floors:
+                target_floors.extend(extra_floors)
+            multi_floor_apply = len(target_floors) > 1
+
+            if not body.attach_to_floor and not (body.room_name or "").strip():
+                raise location_service.LocationError(
+                    "ROOM_NAME_REQUIRED",
+                    "room_name is required when attach_to_floor is false",
+                    status_code=422,
+                )
+
+            for target_fl in target_floors:
+                if body.attach_to_floor:
+                    room_tasks.append((target_fl, None))
+                else:
+                    fl_label = str(target_fl.get("name") or "1F").strip() or "1F"
+                    base_room_name = (body.room_name or "").strip()
+                    effective_room_name = (
+                        f"{fl_label}-{base_room_name}" if multi_floor_apply else base_room_name
+                    )[:128]
+                    room_tasks.append((target_fl, effective_room_name))
+
+        multi_room_batch = len(room_tasks) > 1
+        created_rooms: list[dict[str, Any]] = []
+        created_plans: list[dict[str, Any]] = []
+        created_racks: list[dict[str, Any]] = []
+        primary_room: dict[str, Any] | None = None
+        primary_plan: dict[str, Any] | None = None
+
         room_type = (body.location_type or "server_room").strip().lower()
         if room_type not in {"server_room", "telecom_closet", "workshop", "zone"}:
             room_type = "server_room"
-        room = location_service.create_location(
-            conn,
-            site_id=site_id,
-            location_type=room_type,
-            name=body.room_name.strip(),
-            parent_id=str(floor["id"]),
-            actor_id=actor,
-            commit=False,
-        )
-        plan = spatial_layout_service.create_plan(
-            conn,
-            site_id=site_id,
-            location_id=str(room["id"]),
-            plan_kind="room",
-            name=room["name"],
-            width_m=body.width_m,
-            depth_m=body.depth_m,
-            actor_id=actor,
-            commit=False,
-        )
 
-        # 4. Optionally batch-create preset racks & auto-place into 2D layout
-        created_racks: list[dict[str, Any]] = []
-        layout_items: list[dict[str, Any]] = []
-        if body.rack_count > 0:
-            rows_count = max(1, min(body.rack_rows, body.rack_count))
-            per_row = (body.rack_count + rows_count - 1) // rows_count
-            rack_w = 0.6
-            rack_d = 1.0
-            rack_h = round(max(1.2, body.rack_total_u * 0.04445 + 0.15), 2)
-            pitch_x = 0.72
-            aisle_y = 2.6
-            total_row_w = per_row * pitch_x
-            start_x = max(1.2, (body.width_m - total_row_w) / 2.0 + rack_w / 2.0)
-            total_rows_d = (rows_count - 1) * aisle_y + rack_d
-            start_y = max(1.5, (body.depth_m - total_rows_d) / 2.0 + rack_d / 2.0)
-            prefix = (body.rack_prefix or "R").strip() or "R"
-
-            for idx in range(body.rack_count):
-                r_idx = idx // per_row
-                c_idx = idx % per_row
-                row_label = chr(ord("A") + (r_idx % 26))
-                rack_name = f"{prefix}-{row_label}{c_idx + 1:02d}"
-                created_rack = rack_service.create_rack(
+        for task_idx, (target_fl, requested_room_name) in enumerate(room_tasks):
+            fl_label = str(target_fl.get("name") or "1F").strip() or "1F"
+            if requested_room_name is None:
+                cur_room = target_fl
+                existing_plan_row = conn.execute(
+                    "SELECT * FROM spatial_plans WHERE location_id = ? ORDER BY created_at ASC LIMIT 1",
+                    (str(target_fl["id"]),),
+                ).fetchone()
+                if existing_plan_row is not None:
+                    cur_plan = dict(existing_plan_row)
+                else:
+                    cur_plan = spatial_layout_service.create_plan(
+                        conn,
+                        site_id=site_id,
+                        location_id=str(target_fl["id"]),
+                        plan_kind="room",
+                        name=fl_label,
+                        width_m=body.width_m,
+                        depth_m=body.depth_m,
+                        actor_id=actor,
+                        commit=False,
+                    )
+            else:
+                cur_room = location_service.create_location(
                     conn,
-                    name=rack_name,
-                    datacenter=site_name,
-                    floor=str(floor.get("name") or ""),
-                    room=str(room.get("name") or ""),
-                    row=row_label,
-                    total_u=body.rack_total_u,
                     site_id=site_id,
-                    location_id=str(room["id"]),
-                    width_mm=600,
-                    depth_mm=1000,
+                    location_type=room_type,
+                    name=requested_room_name,
+                    parent_id=str(target_fl["id"]),
+                    actor_id=actor,
                     commit=False,
                 )
-                created_racks.append(created_rack)
-                x_m = round(min(body.width_m - 0.8, start_x + c_idx * pitch_x), 2)
-                y_m = round(min(body.depth_m - 0.8, start_y + r_idx * aisle_y), 2)
-                # Alternate rows face each other for cold-aisle layout
-                rotation_deg = 180.0 if (r_idx % 2 == 1) else 0.0
-                layout_items.append(
-                    {
-                        "item_type": "rack",
-                        "label": rack_name,
-                        "rack_id": str(created_rack["id"]),
-                        "x_m": x_m,
-                        "y_m": y_m,
-                        "z_m": 0.0,
-                        "width_m": rack_w,
-                        "depth_m": rack_d,
-                        "height_m": rack_h,
-                        "rotation_deg": rotation_deg,
-                        "mount_surface": "floor",
-                        "is_authoritative": 1,
-                        "metadata": {},
-                    }
+                cur_plan = spatial_layout_service.create_plan(
+                    conn,
+                    site_id=site_id,
+                    location_id=str(cur_room["id"]),
+                    plan_kind="room",
+                    name=cur_room["name"],
+                    width_m=body.width_m,
+                    depth_m=body.depth_m,
+                    actor_id=actor,
+                    commit=False,
                 )
+
+            created_rooms.append({**cur_room, "plan": cur_plan})
+            created_plans.append(cur_plan)
+            if primary_room is None:
+                primary_room = cur_room
+                primary_plan = cur_plan
+
+            # Distinguish rack prefixes cleanly when generating across multiple rooms/floors
+            scope_prefix_tag = ""
+            if multi_room_batch:
+                if requested_room_name is None:
+                    scope_prefix_tag = fl_label
+                else:
+                    scope_prefix_tag = f"{fl_label}-M{task_idx + 1}"
+
+            layout_items: list[dict[str, Any]] = []
+            if body.custom_racks:
+                expanded_specs: list[dict[str, Any]] = []
+                for g_idx, grp in enumerate(body.custom_racks):
+                    grp_prefix = (grp.prefix or "R").strip() or "R"
+                    if scope_prefix_tag:
+                        grp_prefix = f"{scope_prefix_tag}-{grp_prefix}"
+                    grp_row = (grp.row_label or "").strip() or chr(ord("A") + (g_idx % 26))
+                    for item_i in range(grp.count):
+                        if len(expanded_specs) >= 64:
+                            break
+                        expanded_specs.append(
+                            {
+                                "name": f"{grp_prefix}-{grp_row}{item_i + 1:02d}",
+                                "row": grp_row,
+                                "row_idx": g_idx,
+                                "col_idx": item_i,
+                                "total_u": grp.total_u,
+                                "width_mm": grp.width_mm,
+                                "depth_mm": grp.depth_mm,
+                                "power_capacity_watts": grp.power_capacity_watts,
+                                "description": (grp.description or "").strip(),
+                            }
+                        )
+                    if len(expanded_specs) >= 64:
+                        break
+
+                aisle_y = 2.6
+                row_groups: dict[int, list[dict[str, Any]]] = {}
+                for sp in expanded_specs:
+                    row_groups.setdefault(sp["row_idx"], []).append(sp)
+                total_rows = max(1, len(row_groups))
+                total_rows_d = (total_rows - 1) * aisle_y + 1.1
+                start_y = max(1.5, (body.depth_m - total_rows_d) / 2.0 + 0.55)
+
+                for r_order, (_, grp_items) in enumerate(sorted(row_groups.items())):
+                    cursor_x = 0.0
+                    widths_m = [max(0.4, round(it["width_mm"] / 1000.0, 2)) for it in grp_items]
+                    total_w = sum(w + 0.12 for w in widths_m)
+                    base_x = max(1.0, (body.width_m - total_w) / 2.0)
+                    y_m = round(min(body.depth_m - 0.8, start_y + r_order * aisle_y), 2)
+                    rotation_deg = 180.0 if (r_order % 2 == 1) else 0.0
+
+                    for idx_in_row, sp in enumerate(grp_items):
+                        rack_w = widths_m[idx_in_row]
+                        rack_d = max(0.4, round(sp["depth_mm"] / 1000.0, 2))
+                        rack_h = round(max(1.2, sp["total_u"] * 0.04445 + 0.15), 2)
+                        created_rack = rack_service.create_rack(
+                            conn,
+                            name=sp["name"],
+                            datacenter=site_name,
+                            floor=fl_label,
+                            room=str(cur_room.get("name") or ""),
+                            row=sp["row"],
+                            total_u=sp["total_u"],
+                            power_capacity_watts=sp["power_capacity_watts"],
+                            description=sp["description"],
+                            site_id=site_id,
+                            location_id=str(cur_room["id"]),
+                            width_mm=sp["width_mm"],
+                            depth_mm=sp["depth_mm"],
+                            commit=False,
+                        )
+                        created_racks.append(created_rack)
+                        x_m = round(min(body.width_m - 0.6, base_x + cursor_x + rack_w / 2.0), 2)
+                        cursor_x += rack_w + 0.12
+                        layout_items.append(
+                            {
+                                "item_type": "rack",
+                                "label": sp["name"],
+                                "rack_id": str(created_rack["id"]),
+                                "x_m": x_m,
+                                "y_m": y_m,
+                                "z_m": 0.0,
+                                "width_m": rack_w,
+                                "depth_m": rack_d,
+                                "height_m": rack_h,
+                                "rotation_deg": rotation_deg,
+                                "mount_surface": "floor",
+                                "is_authoritative": 1,
+                                "metadata": {},
+                            }
+                        )
+            elif body.rack_count > 0:
+                rows_count = max(1, min(body.rack_rows, body.rack_count))
+                per_row = (body.rack_count + rows_count - 1) // rows_count
+                rack_w = 0.6
+                rack_d = 1.0
+                rack_h = round(max(1.2, body.rack_total_u * 0.04445 + 0.15), 2)
+                pitch_x = 0.72
+                aisle_y = 2.6
+                total_row_w = per_row * pitch_x
+                start_x = max(1.2, (body.width_m - total_row_w) / 2.0 + rack_w / 2.0)
+                total_rows_d = (rows_count - 1) * aisle_y + rack_d
+                start_y = max(1.5, (body.depth_m - total_rows_d) / 2.0 + rack_d / 2.0)
+                prefix = (body.rack_prefix or "R").strip() or "R"
+                if scope_prefix_tag:
+                    prefix = f"{scope_prefix_tag}-{prefix}"
+
+                for idx in range(body.rack_count):
+                    r_idx = idx // per_row
+                    c_idx = idx % per_row
+                    row_label = chr(ord("A") + (r_idx % 26))
+                    rack_name = f"{prefix}-{row_label}{c_idx + 1:02d}"
+                    created_rack = rack_service.create_rack(
+                        conn,
+                        name=rack_name,
+                        datacenter=site_name,
+                        floor=fl_label,
+                        room=str(cur_room.get("name") or ""),
+                        row=row_label,
+                        total_u=body.rack_total_u,
+                        site_id=site_id,
+                        location_id=str(cur_room["id"]),
+                        width_mm=600,
+                        depth_mm=1000,
+                        commit=False,
+                    )
+                    created_racks.append(created_rack)
+                    x_m = round(min(body.width_m - 0.8, start_x + c_idx * pitch_x), 2)
+                    y_m = round(min(body.depth_m - 0.8, start_y + r_idx * aisle_y), 2)
+                    rotation_deg = 180.0 if (r_idx % 2 == 1) else 0.0
+                    layout_items.append(
+                        {
+                            "item_type": "rack",
+                            "label": rack_name,
+                            "rack_id": str(created_rack["id"]),
+                            "x_m": x_m,
+                            "y_m": y_m,
+                            "z_m": 0.0,
+                            "width_m": rack_w,
+                            "depth_m": rack_d,
+                            "height_m": rack_h,
+                            "rotation_deg": rotation_deg,
+                            "mount_surface": "floor",
+                            "is_authoritative": 1,
+                            "metadata": {},
+                        }
+                    )
 
             if layout_items:
                 spatial_layout_service.save_plan_layout(
                     conn,
-                    str(plan["id"]),
-                    int(plan.get("revision") or 1),
+                    str(cur_plan["id"]),
+                    int(cur_plan.get("revision") or 1),
                     layout_items,
                     allow_collisions=True,
                     actor_id=actor,
                     commit=False,
                 )
+
+        room = primary_room or floor
+        plan = primary_plan or created_plans[0]
 
         conn.commit()
         invalidate_read_cache("rack_page")
@@ -426,8 +683,11 @@ def api_quick_create_room(body: QuickRoomCreate, user=require_role("Operator")):
                 "site": resolved_site,
                 "building": building,
                 "floor": floor,
+                "extra_floors": extra_floors,
                 "room": {**room, "plan": plan},
+                "rooms": created_rooms,
                 "plan": plan,
+                "plans": created_plans,
                 "racks": created_racks,
                 "created_site": created_site is not None,
             },
@@ -685,12 +945,21 @@ def api_move_location(location_id: str, body: LocationMove, user=require_role("O
 
 
 @router.delete("/locations/{location_id}")
-def api_delete_location(location_id: str, user=require_role("Operator")):
+def api_delete_location(
+    location_id: str,
+    cascade_empty: bool = Query(False),
+    user=require_role("Operator"),
+):
     conn = get_db_connection()
     try:
         existing = location_service.get_location(conn, location_id)
         rack_scope_service.enforce_loaded_resource(user, existing, "rack", "delete", conn=conn)
-        location_service.delete_location(conn, location_id, actor_id=_actor_id(user))
+        location_service.delete_location(
+            conn,
+            location_id,
+            actor_id=_actor_id(user),
+            cascade_empty=cascade_empty,
+        )
         invalidate_read_cache("rack_page")
         return {"success": True, "data": None, "message": "Location deleted"}
     except HTTPException:
