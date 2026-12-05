@@ -1,0 +1,38 @@
+name: Agent context mechanical gates
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [audit/agent-context-governance]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Exercise guard
+        run: python scripts/check_agent_hygiene.py --self-test
+      - name: Reject tracked local artifacts and oversized root instructions
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '05733f659735e21f74165f5b6b14257e764162a5' }}
+        run: python scripts/check_agent_hygiene.py --base "$BASE_SHA"
+  frontend-types:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
