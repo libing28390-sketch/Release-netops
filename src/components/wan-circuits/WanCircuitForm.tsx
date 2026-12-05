@@ -5,6 +5,7 @@ import { SelectField, TextField } from '../ui/FormField';
 import { primaryActionBtnClass, secondaryActionBtnClass } from '../shared';
 import type { WanCircuitEndpoint, WanCircuitFormPayload, WanCircuitItem, WanCircuitOptionQuery, WanCircuitOptions } from '../../types/wan-circuits';
 import type { WanLinkOptionsResponse } from '../../types/wan';
+import { WanCandidateSelect } from './WanCandidateSelect';
 
 interface Props {
   item: WanCircuitItem | null;
@@ -133,6 +134,10 @@ const isValidPeerIp = (value: string) => {
 type EndpointSide = 'A' | 'Z';
 type OptionDevice = WanLinkOptionsResponse['devices'][number];
 type OptionInterface = WanLinkOptionsResponse['interfaces'][number];
+const matchesDeviceSearch = (device: OptionDevice, keyword: string) => {
+  const search = keyword.trim().toLowerCase();
+  return [device.hostname, device.ip_address].some((field) => (field || '').toLowerCase().includes(search));
+};
 interface QueryStatus {
   page: number;
   total: number;
@@ -168,6 +173,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
   const refreshSequence = useRef({ A: 0, Z: 0 });
 
   const selectedDeviceId = (side: EndpointSide) => side === 'A' ? form.device_id : String(form.zEndpoint.device_id || '');
+  const selectedInterfaceId = (side: EndpointSide) => side === 'A' ? form.interface_id : form.zEndpoint.interface_id;
   const selectedSiteId = (side: EndpointSide) => side === 'A' ? form.site_id : form.zEndpoint.site_id;
 
   const loadDevices = async (side: EndpointSide, args: { siteId?: string; keyword?: string; page?: number; deviceId?: string }) => {
@@ -188,7 +194,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
           device_id: args.deviceId || undefined,
           page,
           page_size: 50,
-          keyword: args.keyword || '',
+          keyword: args.keyword?.trim() || '',
           service_type: form.service_type,
           recommended_only: false,
         }, controller.signal);
@@ -199,7 +205,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
         const filtered = options.devices.filter((device) =>
           (!args.siteId || device.site_id === args.siteId)
           && (!args.deviceId || device.id === args.deviceId)
-          && (!args.keyword || `${device.hostname || ''} ${device.ip_address || ''}`.toLowerCase().includes(args.keyword.toLowerCase())),
+          && matchesDeviceSearch(device, args.keyword || ''),
         );
         total = filtered.length;
         incoming = filtered.slice((page - 1) * 50, page * 50);
@@ -258,10 +264,11 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
         hasMore = page * 100 < total;
       }
       if (requestSequence.current.interfaces[side] !== sequence) return;
-      setInterfaceOptions((current) => ({
-        ...current,
-        [side]: args.reset || page === 1 ? incoming : mergeById(current[side], incoming),
-      }));
+      setInterfaceOptions((current) => {
+        const selected = current[side].filter((entry) => args.keyword && entry.device_id === deviceId && entry.id === selectedInterfaceId(side));
+        const previous = args.reset || page === 1 ? selected : current[side];
+        return { ...current, [side]: mergeById(previous, incoming) };
+      });
       setInterfaceQueryStatus((current) => ({ ...current, [side]: { page, total, hasMore, loading: false, error: '' } }));
       setVerifiedInterfaces((current) => {
         const prior = current[side].deviceId === deviceId ? current[side].ids : [];
@@ -284,7 +291,10 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     setDeviceOptions({ A: options.devices, Z: options.devices });
     setInterfaceOptions({ A: options.interfaces, Z: options.interfaces });
     setDeviceSearch({ A: '', Z: '' });
-    setInterfaceSearch({ A: '', Z: '' });
+    setInterfaceSearch({
+      A: onLoadOptions && next.device_id ? item?.interface_name || '' : '',
+      Z: onLoadOptions && next.zEndpoint.endpoint_type === 'managed' && next.zEndpoint.device_id ? next.zEndpoint.endpoint_name || '' : '',
+    });
     setVerifiedDeviceIds({ A: '', Z: '' });
     setVerifiedInterfaces({ A: { deviceId: '', ids: [] }, Z: { deviceId: '', ids: [] } });
     setDeviceQueryStatus({ A: emptyQueryStatus(), Z: emptyQueryStatus() });
@@ -330,6 +340,20 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     : [{ id: String(form.zEndpoint.device_id), site_id: form.zEndpoint.site_id, hostname: String(form.zEndpoint.device_id) }, ...zDevices];
   const aInterfaceChoices = visibleInterfaces.some((entry) => entry.id === form.interface_id) || !aInterface ? visibleInterfaces : [aInterface, ...visibleInterfaces];
   const zInterfaceChoices = zInterfaces.some((entry) => entry.id === form.zEndpoint.interface_id) || !zInterface ? zInterfaces : [zInterface, ...zInterfaces];
+  const deviceChoiceLabel = (side: EndpointSide, device: OptionDevice) => {
+    const label = device.hostname || device.ip_address || device.id;
+    const retained = device.id === selectedDeviceId(side) && !matchesDeviceSearch(device, deviceSearch[side]);
+    if (retained) return `${label} · ${zh ? '当前已选，不匹配搜索' : 'Selected, outside search results'}`;
+    return `${label}${device.recommended ? (zh ? ' · 推荐' : ' · Recommended') : ''}${device.has_monitorable_interfaces === false ? (zh ? ' · 暂无可验证接口' : ' · No verified interfaces') : ''}`;
+  };
+  const deviceSearchHelp = (side: EndpointSide, fallback: string) => {
+    const status = deviceQueryStatus[side];
+    if (status.error) return status.error;
+    if (status.loading) return zh ? '正在搜索设备…' : 'Searching devices…';
+    if (!deviceSearch[side].trim()) return fallback;
+    if (status.total === 0) return zh ? '当前站点没有匹配的设备。' : 'No matching devices at this site.';
+    return zh ? `匹配 ${status.total} 台设备` : `${status.total} matching devices`;
+  };
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -384,6 +408,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     setVerifiedDeviceIds((current) => ({ ...current, [side]: '' }));
     setVerifiedInterfaces((current) => ({ ...current, [side]: { deviceId: '', ids: [] } }));
     setDeviceSearch((current) => ({ ...current, [side]: '' }));
+    setInterfaceSearch((current) => ({ ...current, [side]: '' }));
     setDeviceQueryStatus((current) => ({ ...current, [side]: emptyQueryStatus() }));
     setInterfaceQueryStatus((current) => ({ ...current, [side]: emptyQueryStatus() }));
     if (siteId) void loadDevices(side, { siteId });
@@ -406,6 +431,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
   const searchDevices = (side: EndpointSide, value: string) => {
     requestControllers.current.devices[side]?.abort();
     setDeviceSearch((current) => ({ ...current, [side]: value }));
+    setDeviceQueryStatus((current) => ({ ...current, [side]: { ...current[side], loading: true, error: '', hasMore: false } }));
     requestSequence.current.devices[side] += 1;
     if (deviceSearchTimers.current[side]) clearTimeout(deviceSearchTimers.current[side]);
     deviceSearchTimers.current[side] = setTimeout(() => {
@@ -415,6 +441,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
   const searchInterfaces = (side: EndpointSide, value: string) => {
     requestControllers.current.interfaces[side]?.abort();
     setInterfaceSearch((current) => ({ ...current, [side]: value }));
+    setInterfaceQueryStatus((current) => ({ ...current, [side]: { ...current[side], loading: true, error: '', hasMore: false } }));
     requestSequence.current.interfaces[side] += 1;
     if (interfaceSearchTimers.current[side]) clearTimeout(interfaceSearchTimers.current[side]);
     interfaceSearchTimers.current[side] = setTimeout(() => {
@@ -715,54 +742,45 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                   options={options.sites.map((site) => ({ value: site.id, label: site.site_name }))}
                   language={language}
                 />
-                <TextField
-                  label={zh ? '搜索本端设备' : 'Search local devices'}
-                  value={deviceSearch.A}
-                  onChange={(value) => searchDevices('A', value)}
-                  disabled={!form.site_id}
-                  placeholder={zh ? '按设备名称或 IP 搜索' : 'Search by hostname or IP'}
-                />
-                <SelectField
+                <WanCandidateSelect
                   label={zh ? '本端设备 *' : 'Local device *'}
+                  query={deviceSearch.A}
+                  onSearch={(value) => searchDevices('A', value)}
+                  placeholder={zh ? '搜索名称或 IP 并选择设备' : 'Search by name or IP'}
+                  loading={deviceQueryStatus.A.loading}
+                  onMore={deviceQueryStatus.A.hasMore ? () => loadNextDevices('A') : undefined}
                   value={form.device_id}
                   onChange={(value) => changeEndpointDevice('A', value)}
                   options={aDeviceChoices.map((device) => ({
                     value: device.id,
-                    label: `${device.hostname || device.ip_address || device.id}${device.recommended ? (zh ? ' · 推荐' : ' · Recommended') : ''}${device.has_monitorable_interfaces === false ? (zh ? ' · 暂无可验证接口' : ' · No verified interfaces') : ''}`,
+                    label: deviceChoiceLabel('A', device),
                   }))}
                   language={language}
-                  disabled={!form.site_id || deviceQueryStatus.A.loading}
-                  helperText={deviceQueryStatus.A.error || (zh ? '按需搜索并分页加载；设备角色只用于推荐，不会限制合法候选。' : 'Search and page through candidates. Device roles affect recommendations, not eligibility.')}
-                  helperTone={deviceQueryStatus.A.error ? 'warning' : 'neutral'}
-                  helperRole={deviceQueryStatus.A.error ? 'alert' : undefined}
+                  disabled={!form.site_id}
+                  helperText={deviceSearchHelp('A', zh ? '输入设备名称或 IP 筛选当前站点的设备。' : 'Filter devices at this site by hostname or IP.')}
+                  warning={Boolean(deviceQueryStatus.A.error)}
                 />
-                {deviceQueryStatus.A.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={deviceQueryStatus.A.loading} onClick={() => loadNextDevices('A')}>{deviceQueryStatus.A.loading ? (zh ? '加载中…' : 'Loading…') : (zh ? '加载更多设备' : 'Load more devices')}</button>}
-                <div className="flex flex-wrap items-center gap-2">
-                  <TextField
-                    className="min-w-0 flex-1"
-                    label={zh ? '搜索本端接口' : 'Search local interfaces'}
-                    value={interfaceSearch.A}
-                    onChange={(value) => searchInterfaces('A', value)}
-                    disabled={!form.device_id || interfaceQueryStatus.A.loading}
-                    placeholder={zh ? '输入接口名或描述筛选' : 'Filter by interface or description'}
+                <div className="flex items-start gap-2">
+                  <WanCandidateSelect
+                      label={zh ? '本端连接专线的端口 *' : 'Local circuit port *'}
+                    query={interfaceSearch.A}
+                    onSearch={(value) => searchInterfaces('A', value)}
+                    placeholder={zh ? '搜索接口名或描述并选择端口' : 'Search by port name or description'}
+                    loading={interfaceQueryStatus.A.loading}
+                    onMore={interfaceQueryStatus.A.hasMore ? () => loadNextInterfaces('A') : undefined}
+                    value={form.interface_id}
+                    onChange={(value) => setForm((current) => ({
+                      ...current, interface_id: value,
+                      aVrfName: visibleInterfaces.find((entry) => entry.id === value)?.vrf_name || '',
+                    }))}
+                    options={aInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
+                    language={language}
+                    disabled={interfaceRefreshing.A || !form.device_id}
+                    helperText={aInterfaceHelp}
+                    warning={Boolean(interfaceQueryStatus.A.error || interfaceRefreshErrors.A)}
                   />
-                  {form.device_id && <button type="button" className="mt-5 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)] disabled:opacity-50" disabled={interfaceRefreshing.A} onClick={() => void refreshDeviceInterfaces('A', form.device_id)}>{interfaceRefreshing.A ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新本端端口' : 'Refresh local interfaces')}</button>}
+                  {form.device_id && <button type="button" className="mt-5 shrink-0 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)] disabled:opacity-50" disabled={interfaceRefreshing.A} onClick={() => void refreshDeviceInterfaces('A', form.device_id)}>{interfaceRefreshing.A ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新本端端口' : 'Refresh local interfaces')}</button>}
                 </div>
-                <SelectField
-                    label={zh ? '本端连接专线的端口 *' : 'Local circuit port *'}
-                  value={form.interface_id}
-                  onChange={(value) => setForm((current) => ({
-                    ...current, interface_id: value,
-                    aVrfName: visibleInterfaces.find((entry) => entry.id === value)?.vrf_name || '',
-                  }))}
-                  options={aInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
-                  language={language}
-                  disabled={interfaceRefreshing.A || interfaceQueryStatus.A.loading || !form.device_id}
-                  helperText={aInterfaceHelp}
-                  helperTone={interfaceRefreshErrors.A || interfaceQueryStatus.A.error || deviceQueryStatus.A.error || noAInterfaces ? 'warning' : 'neutral'}
-                  helperRole={interfaceRefreshErrors.A || interfaceQueryStatus.A.error || deviceQueryStatus.A.error ? 'alert' : noAInterfaces ? 'status' : undefined}
-                />
-                {interfaceQueryStatus.A.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={interfaceQueryStatus.A.loading} onClick={() => loadNextInterfaces('A')}>{zh ? '加载更多接口' : 'Load more interfaces'}</button>}
               </div>
               <p className="mt-3 rounded-md bg-[var(--ui-surface)] px-2.5 py-2 text-[10px] text-[var(--muted-text)]">
                 {options.sites.find((site) => site.id === form.site_id)?.site_name || (zh ? '未选择站点' : 'No site selected')}
@@ -802,54 +820,45 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                     options={options.sites.map((site) => ({ value: site.id, label: site.site_name }))}
                     language={language}
                   />
-                  <TextField
-                    label={zh ? '搜索对端设备' : 'Search remote devices'}
-                    value={deviceSearch.Z}
-                    onChange={(value) => searchDevices('Z', value)}
-                    disabled={!form.zEndpoint.site_id}
-                    placeholder={zh ? '按设备名称或 IP 搜索' : 'Search by hostname or IP'}
-                  />
-                  <SelectField
+                  <WanCandidateSelect
                     label={zh ? '对端设备 *' : 'Remote device *'}
+                    query={deviceSearch.Z}
+                    onSearch={(value) => searchDevices('Z', value)}
+                    placeholder={zh ? '搜索名称或 IP 并选择设备' : 'Search by name or IP'}
+                    loading={deviceQueryStatus.Z.loading}
+                    onMore={deviceQueryStatus.Z.hasMore ? () => loadNextDevices('Z') : undefined}
                     value={form.zEndpoint.device_id || ''}
                     onChange={(value) => changeEndpointDevice('Z', value)}
                     options={zDeviceChoices.map((device) => ({
                       value: device.id,
-                      label: `${device.hostname || device.ip_address || device.id}${device.recommended ? (zh ? ' · 推荐' : ' · Recommended') : ''}${device.has_monitorable_interfaces === false ? (zh ? ' · 暂无可验证接口' : ' · No verified interfaces') : ''}`,
+                      label: deviceChoiceLabel('Z', device),
                     }))}
                     language={language}
-                    disabled={!form.zEndpoint.site_id || deviceQueryStatus.Z.loading}
-                    helperText={deviceQueryStatus.Z.error || (zh ? '对端设备也按站点授权筛选；角色只影响推荐顺序。' : 'Remote candidates use the same site authorization. Roles only affect recommendation order.')}
-                    helperTone={deviceQueryStatus.Z.error ? 'warning' : 'neutral'}
-                    helperRole={deviceQueryStatus.Z.error ? 'alert' : undefined}
+                    disabled={!form.zEndpoint.site_id}
+                    helperText={deviceSearchHelp('Z', zh ? '输入设备名称或 IP 筛选对端站点的设备。' : 'Filter devices at the remote site by hostname or IP.')}
+                    warning={Boolean(deviceQueryStatus.Z.error)}
                   />
-                  {deviceQueryStatus.Z.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={deviceQueryStatus.Z.loading} onClick={() => loadNextDevices('Z')}>{zh ? '加载更多设备' : 'Load more devices'}</button>}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <TextField
-                      className="min-w-0 flex-1"
-                      label={zh ? '搜索对端接口' : 'Search remote interfaces'}
-                      value={interfaceSearch.Z}
-                      onChange={(value) => searchInterfaces('Z', value)}
-                      disabled={!form.zEndpoint.device_id || interfaceQueryStatus.Z.loading}
-                      placeholder={zh ? '输入接口名或描述筛选' : 'Filter by interface or description'}
+                  <div className="flex items-start gap-2">
+                    <WanCandidateSelect
+                      label={zh ? '对端连接专线的端口 *' : 'Remote circuit port *'}
+                      query={interfaceSearch.Z}
+                      onSearch={(value) => searchInterfaces('Z', value)}
+                      placeholder={zh ? '搜索接口名或描述并选择端口' : 'Search by port name or description'}
+                      loading={interfaceQueryStatus.Z.loading}
+                      onMore={interfaceQueryStatus.Z.hasMore ? () => loadNextInterfaces('Z') : undefined}
+                      value={form.zEndpoint.interface_id || ''}
+                      onChange={(value) => {
+                        const selected = zInterfaces.find((entry) => entry.id === value);
+                        updateZ({ interface_id: value, if_index: selected?.if_index ?? null, vrf_name: selected?.vrf_name ?? null });
+                      }}
+                      options={zInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
+                      language={language}
+                      disabled={interfaceRefreshing.Z || !form.zEndpoint.device_id}
+                      helperText={zInterfaceHelp}
+                      warning={Boolean(interfaceQueryStatus.Z.error || interfaceRefreshErrors.Z)}
                     />
-                    {form.zEndpoint.device_id && <button type="button" className="mt-5 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)] disabled:opacity-50" disabled={interfaceRefreshing.Z} onClick={() => void refreshDeviceInterfaces('Z', String(form.zEndpoint.device_id || ''))}>{interfaceRefreshing.Z ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新对端端口' : 'Refresh remote interfaces')}</button>}
+                    {form.zEndpoint.device_id && <button type="button" className="mt-5 shrink-0 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)] disabled:opacity-50" disabled={interfaceRefreshing.Z} onClick={() => void refreshDeviceInterfaces('Z', String(form.zEndpoint.device_id || ''))}>{interfaceRefreshing.Z ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新对端端口' : 'Refresh remote interfaces')}</button>}
                   </div>
-                  <SelectField
-                    label={zh ? '对端连接专线的端口 *' : 'Remote circuit port *'}
-                    value={form.zEndpoint.interface_id || ''}
-                    onChange={(value) => {
-                      const selected = zInterfaces.find((entry) => entry.id === value);
-                      updateZ({ interface_id: value, if_index: selected?.if_index ?? null, vrf_name: selected?.vrf_name ?? null });
-                    }}
-                    options={zInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
-                    language={language}
-                    disabled={interfaceRefreshing.Z || interfaceQueryStatus.Z.loading || !form.zEndpoint.device_id}
-                    helperText={zInterfaceHelp}
-                    helperTone={interfaceRefreshErrors.Z || interfaceQueryStatus.Z.error || deviceQueryStatus.Z.error || (Boolean(form.zEndpoint.device_id) && zInterfaces.length === 0) ? 'warning' : 'neutral'}
-                    helperRole={interfaceRefreshErrors.Z || interfaceQueryStatus.Z.error || deviceQueryStatus.Z.error ? 'alert' : Boolean(form.zEndpoint.device_id) && zInterfaces.length === 0 ? 'status' : undefined}
-                  />
-                  {interfaceQueryStatus.Z.hasMore && <button type="button" className="text-left text-xs font-semibold text-[var(--ui-accent)] disabled:opacity-50" disabled={interfaceQueryStatus.Z.loading} onClick={() => loadNextInterfaces('Z')}>{zh ? '加载更多接口' : 'Load more interfaces'}</button>}
                 </div>
               ) : (
                 <div className="space-y-3">

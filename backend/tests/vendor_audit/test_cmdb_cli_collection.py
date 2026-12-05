@@ -587,6 +587,44 @@ def test_cmdb_ip_action_keeps_multiple_addresses_and_rejects_unparsed_data(monke
         cmdb_cli_collection_service._collect_cli_ip_addresses(_device(), session)
 
 
+def test_cmdb_ip_action_adds_h3c_secondary_addresses_from_interface_config(monkeypatch):
+    class ConfigActionSession(_FakeActionSession):
+        def send_command(self, command):
+            assert command == "display current-configuration interface"
+            return """interface Vlan-interface254
+ description NETWORK-MANAGEMENT
+ ip address 10.254.1.15 255.255.255.0
+ ip address 10.254.1.254 255.255.255.0 sub
+#
+return
+"""
+
+    monkeypatch.setattr(cmdb_cli_collection_service, "_action_record_limit", lambda _action: 2000)
+    monkeypatch.setattr(
+        cmdb_cli_collection_service,
+        "_collect_cli_ip_action_result",
+        lambda *_args: {
+            "success": True,
+            "parse_status": "matched",
+            "parser_platform": "h3c_comware_v7",
+            "records": [{
+                "INTERFACE": "Vlan-interface254",
+                "IP_ADDRESS": "10.254.1.15/24",
+            }],
+        },
+    )
+
+    addresses, metadata = cmdb_cli_collection_service._collect_cli_ip_addresses(
+        _device(), ConfigActionSession(),
+    )
+
+    assert [(item["ip_address"], item["prefix_length"], item["context_type"]) for item in addresses] == [
+        ("10.254.1.15", 24, "global"),
+        ("10.254.1.254", 24, "global"),
+    ]
+    assert metadata["interface_config_addresses"]["secondary_address_count"] == 1
+
+
 def test_cmdb_ip_action_explains_prefixless_brief_output(monkeypatch):
     raw_output = """Interface Physical Protocol IP Address Description
 Vlan-interface1 up up 192.0.2.1 gateway

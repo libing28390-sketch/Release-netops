@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Edit2, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import Pagination from '../Pagination';
 import { ActionButton } from '../ui/ActionIconButton';
 import { alertPanelClass } from '../shared';
@@ -80,7 +81,7 @@ const serviceStatusLabel = (value: string | null | undefined, zh: boolean) => ({
 
 const slaStatusLabel = (value: string | null | undefined, zh: boolean) => {
   const normalized = String(value || '').trim().toLowerCase();
-  if (normalized === 'insufficient_data') return zh ? '数据不足' : 'Insufficient data';
+  if (normalized === 'insufficient_data') return zh ? '不可评估' : 'Not evaluable';
   if (!normalized || normalized === 'unknown') return zh ? '未知' : 'Unknown';
   return value || (zh ? '未知' : 'Unknown');
 };
@@ -88,15 +89,28 @@ const slaStatusLabel = (value: string | null | undefined, zh: boolean) => {
 const pathStatusLabel = (value: string | null | undefined, zh: boolean) => {
   const normalized = String(value || '').trim().toLowerCase();
   if (!normalized || normalized === 'unknown' || normalized === 'insufficient_data') return zh ? '未知' : 'Unknown';
-  return value || (zh ? '未知' : 'Unknown');
+  return ({
+    healthy: zh ? '正常' : 'Healthy',
+    degraded: zh ? '需关注' : 'Degraded',
+    unhealthy: zh ? '异常' : 'Unhealthy',
+  } as Record<string, string>)[normalized] || value || (zh ? '未知' : 'Unknown');
 };
 
-const slaReasonLabel = (status: string | null | undefined, reason: string | null | undefined, zh: boolean) => {
-  const normalized = String(status || '').trim().toLowerCase();
-  const unknown = !normalized || normalized === 'unknown' || normalized === 'insufficient_data';
-  if (reason === 'policy_and_coverage_unavailable') return zh ? '服务级路径采集器、SLA 策略与覆盖率计算尚未配置。' : 'Service path collection, SLA policy and coverage calculation are not configured.';
-  if (unknown && (!reason || reason === 'insufficient_data')) return zh ? '暂无独立路径证据' : 'No independent path evidence';
-  return reason || (zh ? '未提供 SLA 原因' : 'No SLA reason supplied');
+const evidenceReason = (reason: string | null | undefined, zh: boolean) => ({
+  insufficient_data: zh ? '暂无可用路径样本' : 'No usable path samples',
+  stale_evidence: zh ? '最近样本已过期' : 'Latest sample is stale',
+  future_evidence: zh ? '样本时间异常，请检查采集端时钟' : 'Invalid sample timestamp. Check the collector clock.',
+  collection_failed: zh ? '采集失败，请检查采集器' : 'Collection failed. Check the collector.',
+  insufficient_coverage: zh ? '覆盖不足，请检查观测范围和采样周期' : 'Insufficient coverage. Check the observed scope and sampling interval.',
+  policy_missing: zh ? '缺少服务级 SLA 策略' : 'Service SLA policy is missing',
+  policy_and_coverage_unavailable: zh ? '缺少服务级 SLA 策略和覆盖率计算' : 'Service SLA policy and coverage calculation are unavailable',
+}[reason || ''] || reason || '');
+
+const servicePathLabel = (service: WanLogicalServiceItem, zh: boolean) => {
+  if (service.status === 'inactive' || service.status === 'retired') return zh ? '未监控 · 服务未启用' : 'Not monitored · Service is inactive';
+  const status = pathStatusLabel(service.service_path_status, zh);
+  const reason = evidenceReason(service.service_path_reason, zh);
+  return reason ? `${status} · ${reason}` : status;
 };
 
 const pathScopeLabel = (value: WanServicePathScope, zh: boolean) => ({
@@ -175,10 +189,6 @@ const summaryCards: Array<{ key: keyof WanLogicalServiceSummary; label: (zh: boo
   { key: 'active_services', label: (zh) => zh ? '启用服务' : 'Active services' },
   { key: 'inactive_services', label: (zh) => zh ? '停用服务' : 'Inactive services' },
   { key: 'retired_services', label: (zh) => zh ? '已退役服务' : 'Retired services' },
-  { key: 'path_healthy_services', label: (zh) => zh ? '路径状态正常' : 'Path status healthy' },
-  { key: 'path_degraded_services', label: (zh) => zh ? '路径状态需关注' : 'Path status degraded' },
-  { key: 'path_unhealthy_services', label: (zh) => zh ? '路径状态异常' : 'Path status unhealthy' },
-  { key: 'path_unknown_services', label: (zh) => zh ? '路径状态未知' : 'Path status unknown' },
 ];
 
 export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, sites, showToast }) => {
@@ -260,7 +270,8 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
       }
       setServices(body.items);
       setTotal(body.total);
-      setSelectedServiceId((current) => (current && body.items.some((item) => item.id === current) ? current : ''));
+      setSelectedServiceId((current) => (current && body.items.some((item) => item.id === current)
+        ? current : body.items.length === 1 ? body.items[0].id : ''));
     } catch (cause) {
       if (signal.aborted) return;
       setServices([]);
@@ -395,7 +406,7 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
 
     void Promise.all([loadCorrelations(), ...PATH_SCOPES.map(loadScope)]);
     return () => controller.abort();
-  }, [selectedServiceId, zh]);
+  }, [reloadToken, selectedServiceId, zh]);
 
   const loadCircuitCandidates = async () => {
     if (!canEdit || candidatesLoaded || candidatesLoading) return;
@@ -625,16 +636,16 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
   };
 
   const overviewSummary: WanLogicalServiceSummary = overview?.summary || overview || {};
+  const pathCounts = [overviewSummary.path_healthy_services, overviewSummary.path_degraded_services, overviewSummary.path_unhealthy_services];
+  const observed = pathCounts.every((count) => typeof count === 'number')
+    ? pathCounts.reduce<number>((total, count) => total + (count ?? 0), 0)
+    : undefined;
 
   return (
     <section className={`${alertPanelClass} p-4 md:p-5`} aria-label={zh ? '逻辑服务总览' : 'Logical service overview'}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-700">WAN services</p>
           <h2 className="mt-1 text-lg font-extrabold text-[var(--heading-text)]">{zh ? '逻辑服务总览' : 'Logical services overview'}</h2>
-          <p className="mt-1 max-w-3xl text-xs text-[var(--muted-text)]">
-            {zh ? '逻辑服务与接入线路分别管理；总览展示服务端路径状态，不从成员线路状态推算。' : 'Logical services are separate from access circuits. The overview shows server-side path status and never infers it from member circuit status.'}
-          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <ActionButton icon={RefreshCw} size="sm" onClick={() => setReloadToken((value) => value + 1)} disabled={overviewLoading || listLoading}>
@@ -645,11 +656,20 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
       </div>
 
       <div className="mt-4">
-        <h3 className="text-xs font-bold text-[var(--heading-text)]">{zh ? '服务端汇总' : 'Server summary'}</h3>
         {overviewForbidden ? <div className="mt-2"><ForbiddenState message={zh ? '当前账号无权读取逻辑服务总览。' : 'Your account cannot view the logical service overview.'} /></div>
           : overviewError ? <div className="mt-2"><ErrorState title={zh ? '逻辑服务总览加载失败' : 'Logical service overview failed'} message={overviewError} onAction={() => setReloadToken((value) => value + 1)} actionLabel={zh ? '重试' : 'Retry'} /></div>
             : overviewLoading ? <div className="mt-2"><LoadingState label={zh ? '加载逻辑服务总览…' : 'Loading logical service summary…'} /></div>
               : <>
+                <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-3 py-2 text-xs" role="status">
+                  <p className="font-semibold text-[var(--heading-text)]">
+                    {observed == null ? (zh ? '暂无监控汇总' : 'Monitoring summary unavailable')
+                      : observed === 0 ? (zh ? '暂无可判定路径状态的服务' : 'No services with a determinable path status')
+                      : (zh ? `路径可判定 ${observed} 项 · 待判定 ${overviewSummary.path_unknown_services ?? '—'} 项`
+                        : `${observed} path statuses known · ${overviewSummary.path_unknown_services ?? '—'} undetermined`)}
+                  </p>
+                  {observed === 0 && <p className="mt-1 text-[var(--muted-text)]">{zh ? '打开服务查看未监控原因、路径样本和 SLA 评估条件。' : 'Open a service to check monitoring gaps, path samples and SLA requirements.'}</p>}
+                  {typeof observed === 'number' && observed > 0 && <p className="mt-1 text-[var(--muted-text)]">{zh ? `正常 ${pathCounts[0]} · 需关注 ${pathCounts[1]} · 异常 ${pathCounts[2]}` : `Healthy ${pathCounts[0]} · Degraded ${pathCounts[1]} · Unhealthy ${pathCounts[2]}`}</p>}
+                </div>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                   {summaryCards.map(({ key, label }) => {
                     const value = overviewSummary[key];
@@ -667,7 +687,6 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '逻辑服务列表' : 'Logical service list'}</h3>
-            <p className="mt-1 text-[10px] text-[var(--muted-text)]">{zh ? '列表总数和分页来自完整服务端结果。' : 'Total and pagination come from the server-side list response.'}</p>
           </div>
           <form onSubmit={applySearch} className="flex flex-wrap gap-2">
             <input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={zh ? '搜索名称或编号' : 'Search name or code'} aria-label={zh ? '搜索逻辑服务' : 'Search logical services'} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" />
@@ -683,12 +702,10 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
           : listLoading ? <div className="mt-3"><LoadingState label={zh ? '加载逻辑服务…' : 'Loading logical services…'} /></div>
             : listError ? <div className="mt-3"><ErrorState title={zh ? '逻辑服务列表加载失败' : 'Logical service list failed'} message={listError} onAction={() => setReloadToken((value) => value + 1)} actionLabel={zh ? '重试' : 'Retry'} /></div>
               : services.length === 0 ? <div className="mt-3"><EmptyState title={zh ? '暂无逻辑服务' : 'No logical services'} message={zh ? '当前筛选条件没有匹配的服务。' : 'No services match the current filters.'} /></div>
-                : <div className="mt-3 grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-                  <div className="space-y-2">
+                : <div className={`mt-3 grid items-start gap-3 ${services.length > 1 ? 'xl:grid-cols-[minmax(14rem,1fr)_minmax(0,3fr)]' : ''}`}>
+                  <div className="min-w-0 space-y-2">
                     {services.map((service) => {
                       const isSelected = selectedServiceId === service.id;
-                      const pathStatus = pathStatusLabel(service.service_path_status, zh);
-                      const pathReason = service.service_path_reason || (pathStatus === (zh ? '未知' : 'Unknown') ? (zh ? '暂无独立路径证据' : 'No independent path evidence') : (zh ? '未提供路径状态原因' : 'No path status reason supplied'));
                       return <article key={service.id} className={`rounded-xl border p-3 ${isSelected ? 'border-cyan-500 bg-cyan-50/40' : 'border-[var(--ui-border)] bg-[var(--ui-surface)]'}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <button type="button" onClick={() => setSelectedServiceId(service.id)} aria-pressed={isSelected} className="min-w-0 flex-1 text-left">
@@ -697,8 +714,7 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
                           </button>
                         </div>
                         <p className="mt-2 text-[10px] text-[var(--muted-text)]">
-                          {zh ? '服务路径状态' : 'Service path status'}：<span className="font-semibold text-[var(--heading-text)]">{pathStatus}</span>
-                          {' · '}{pathReason}
+                          {zh ? '路径监控' : 'Path monitoring'}：<span className="font-semibold text-[var(--heading-text)]">{servicePathLabel(service, zh)}</span>
                         </p>
                       </article>;
                     })}
@@ -837,6 +853,9 @@ const ServiceDetail: React.FC<ServiceDetailProps> = ({ item, language, canEdit, 
   const zh = language === 'zh';
   const endpoints = item.endpoints || [];
   const members = [...(item.members || [])].sort((left, right) => (left.sort_order ?? 0) - (right.sort_order ?? 0));
+  const serviceDisabled = item.status === 'inactive' || item.status === 'retired';
+  const unmanagedOnly = endpoints.length > 0 && endpoints.every((endpoint) => endpoint.endpoint_type === 'unmanaged');
+  const policyUnavailable = PATH_SCOPES.some((scope) => slaEvidence[scope].item?.sla_reason === 'policy_and_coverage_unavailable');
   return <div>
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0">
@@ -848,43 +867,44 @@ const ServiceDetail: React.FC<ServiceDetailProps> = ({ item, language, canEdit, 
         {canEdit && <ActionButton icon={Edit2} size="sm" onClick={onEdit}>{zh ? '编辑服务' : 'Edit service'}</ActionButton>}
       </div>
     </div>
-    {item.description && <p className="mt-3 whitespace-pre-wrap text-xs text-[var(--muted-text)]">{item.description}</p>}
-    <div className="mt-4 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3">
-      <p className="text-[11px] font-bold text-[var(--heading-text)]">{zh ? '服务路径状态' : 'Service path status'}</p>
-      <p className="mt-1 text-xs font-semibold text-[var(--heading-text)]">{pathStatusLabel(item.service_path_status, zh)}</p>
-      <p className="mt-1 text-[10px] text-[var(--muted-text)]">{item.service_path_reason || (pathStatusLabel(item.service_path_status, zh) === (zh ? '未知' : 'Unknown') ? (zh ? '暂无独立路径证据' : 'No independent path evidence') : (zh ? '未提供路径状态原因' : 'No path status reason supplied'))}</p>
-      <p className="mt-2 text-[10px] text-amber-700">{zh ? '路径状态不代表 SLA 达标；成员接入线路状态不会合并推算服务状态。' : 'Path status does not mean SLA compliance; member circuit status is never aggregated into service status.'}</p>
-    </div>
-    <section className="mt-4" aria-label={zh ? '独立服务路径证据' : 'Independent service path evidence'}>
-      <h4 className="text-[11px] font-bold text-[var(--heading-text)]">{zh ? '独立服务路径证据' : 'Independent service path evidence'}</h4>
+    <section className="mt-3" aria-label={zh ? '路径监控与 SLA' : 'Path monitoring and SLA'}>
+      <h4 className="text-xs font-bold text-[var(--heading-text)]">{zh ? '路径监控与 SLA' : 'Path monitoring and SLA'}</h4>
+      <div className="mt-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-3 py-2 text-xs text-[var(--heading-text)]">
+        <p className="font-semibold">{servicePathLabel(item, zh)}</p>
+        {unmanagedOnly && <p className="mt-1 text-[var(--muted-text)]">{zh ? '当前端点均为非托管端点。需要设备侧监控时，请核对端点的设备与接口绑定。' : 'All endpoints are unmanaged. For device monitoring, check the endpoint device and interface bindings.'}</p>}
+        {policyUnavailable && <p className="mt-1 text-[var(--muted-text)]">{zh ? '当前缺少服务级路径采集、SLA 策略和覆盖率计算。' : 'Service path collection, SLA policy and coverage calculation are unavailable.'}{members.length > 0 && (zh ? '可先查看下方的成员线路监控。' : ' Open a member circuit below to see its monitoring.')}</p>}
+      </div>
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
         {PATH_SCOPES.map((pathScope) => {
           const state = slaEvidence[pathScope];
-          const evidence = state.item;
+          const evidence = state.item?.service_id === item.id
+            && (state.item.configuration_version == null || state.item.configuration_version === item.configuration_version)
+            ? state.item : null;
           const latestPathStatus = evidence?.latest_path_status;
-          const latestPathReason = evidence?.latest_path_reason || (pathStatusLabel(latestPathStatus, zh) === (zh ? '未知' : 'Unknown') ? (zh ? '暂无独立路径证据' : 'No independent path evidence') : '--');
+          const latestPathReason = evidenceReason(evidence?.latest_path_reason, zh);
           return <div key={pathScope} className="rounded-lg border border-[var(--ui-border)] p-3">
             <p className="text-[10px] font-bold text-[var(--heading-text)]">{pathScopeLabel(pathScope, zh)}</p>
             {state.forbidden ? <p className="mt-2 text-[10px] text-amber-700">{zh ? '无权查看该路径范围证据。' : 'You cannot view this path scope evidence.'}</p>
-              : state.error ? <p role="alert" className="mt-2 text-[10px] text-rose-700">{state.error}</p>
+              : state.error ? <p role="alert" className="mt-2 text-[10px] text-rose-700">{zh ? '读取监控证据失败，请刷新重试。' : 'Could not load monitoring evidence. Refresh to retry.'} {state.error}</p>
                 : state.loading ? <p className="mt-2 text-[10px] text-[var(--muted-text)]">{zh ? '加载证据…' : 'Loading evidence…'}</p>
-                  : <>
-                    <p className="mt-2 text-[10px] font-semibold text-[var(--heading-text)]">{zh ? 'SLA 状态' : 'SLA status'}：{slaStatusLabel(evidence?.sla_status, zh)}{evidence?.sla_status ? ` · ${evidence.sla_status}` : ''}</p>
-                    <p className="mt-1 text-[10px] text-[var(--muted-text)]">{slaReasonLabel(evidence?.sla_status, evidence?.sla_reason, zh)}{evidence?.sla_reason === 'policy_and_coverage_unavailable' ? ' · policy_and_coverage_unavailable' : ''}</p>
-                    <p className="mt-2 text-xs font-semibold text-[var(--heading-text)]">{zh ? '最新路径状态' : 'Latest path status'}：{pathStatusLabel(latestPathStatus, zh)}</p>
-                    <p className="mt-1 text-[10px] text-[var(--muted-text)]">{latestPathReason}</p>
-                    <p className="mt-2 text-[10px] text-[var(--muted-text)]">{zh ? '路径样本数' : 'Path sample count'}：{evidence?.evidence_count ?? '--'}</p>
-                    <p className="text-[10px] text-[var(--muted-text)]">{zh ? '最近观测' : 'Last observed'}：{formatTimestamp(evidence?.last_observed_at, zh)}</p>
+                  : evidence ? <>
+                    <p className="mt-1 text-xs font-semibold text-[var(--heading-text)]">SLA：{slaStatusLabel(evidence.sla_status, zh)}</p>
+                    {evidence.sla_reason !== 'policy_and_coverage_unavailable' && evidence.sla_reason !== 'insufficient_data' && <p className="mt-1 text-xs text-[var(--muted-text)]">{evidenceReason(evidence.sla_reason, zh)}</p>}
+                    <p className="mt-2 text-xs text-[var(--heading-text)]">{zh ? '路径' : 'Path'}：{serviceDisabled ? (zh ? '未监控' : 'Not monitored') : pathStatusLabel(latestPathStatus, zh)}</p>
+                    {!serviceDisabled && latestPathReason && <p className="mt-1 text-xs text-[var(--muted-text)]">{latestPathReason}</p>}
+                    {evidence.evidence_count != null && <p className="mt-1 text-xs text-[var(--muted-text)]">{zh ? `最近 ${evidence.window_hours ?? 24} 小时 · ${evidence.evidence_count} 个有效样本` : `${evidence.evidence_count} valid samples in the last ${evidence.window_hours ?? 24} hours`}</p>}
+                    {evidence.last_observed_at && <p className="text-xs text-[var(--muted-text)]">{zh ? '最近观测' : 'Last observed'}：{formatTimestamp(evidence.last_observed_at, zh)}</p>}
                     {evidence?.samples?.slice(0, 2).map((sample, index) => <div key={sample.id || `${pathScope}-${index}`} className="mt-2 border-t border-[var(--ui-border)] pt-2 text-[10px] text-[var(--muted-text)]">
-                      <p>{pathStatusLabel(sample.latest_path_status || sample.path_status || sample.effective_status || sample.status, zh)} · {formatTimestamp(sample.observed_at, zh)}</p>
-                      <p>{sample.latest_path_reason || sample.path_reason || sample.effective_reason || sample.reason || '--'}{sample.latency_ms != null ? ` · ${sample.latency_ms} ms` : ''}{sample.packet_loss_percent != null ? ` · ${sample.packet_loss_percent}%` : ''}</p>
+                      <p>{pathStatusLabel(sample.effective_path_status || sample.latest_path_status || sample.effective_status || sample.path_status || sample.status, zh)} · {formatTimestamp(sample.observed_at, zh)}</p>
+                      <p>{evidenceReason(sample.effective_path_reason || sample.latest_path_reason || sample.effective_reason || sample.path_reason || sample.reason, zh)}</p>
+                      <p>{sample.latency_ms != null && <span className="mr-2">{zh ? '延迟' : 'Latency'} {sample.latency_ms} ms</span>}{sample.packet_loss_percent != null && <span>{zh ? '丢包' : 'Packet loss'} {sample.packet_loss_percent}%</span>}</p>
                     </div>)}
-                    <p className="mt-2 text-[9px] text-amber-700">{zh ? '服务级路径采集器、SLA 策略与覆盖率计算尚未配置；单次路径样本不代表 SLA 达标。' : 'Service path collection, SLA policy and coverage are not configured; a single path sample is not SLA compliance.'}</p>
-                  </>}
+                  </> : <p className="mt-2 text-xs text-[var(--muted-text)]">{zh ? '暂未取得路径证据。' : 'Path evidence is unavailable.'}</p>}
           </div>;
         })}
       </div>
     </section>
+    {item.description && <p className="mt-3 whitespace-pre-wrap text-xs text-[var(--muted-text)]">{item.description}</p>}
     <div className="mt-4">
       <h4 className="text-[11px] font-bold text-[var(--heading-text)]">{zh ? '站点端点' : 'Site endpoints'} · {endpoints.length}</h4>
       {endpoints.length ? <div className="mt-2 grid gap-3 sm:grid-cols-2">{endpoints.map((endpoint, index) => <div key={`${endpoint.endpoint_key}-${index}`} className="rounded-lg border border-[var(--ui-border)] p-3">
@@ -901,8 +921,8 @@ const ServiceDetail: React.FC<ServiceDetailProps> = ({ item, language, canEdit, 
     <div className="mt-4">
       <h4 className="text-[11px] font-bold text-[var(--heading-text)]">{zh ? '成员接入线路' : 'Member access circuits'} · {members.length}</h4>
       {members.length ? <ul className="mt-2 space-y-1">{members.map((member, index) => <li key={`${member.circuit_id}-${index}`} className="flex flex-wrap justify-between gap-2 rounded-md bg-[var(--ui-surface-muted)] px-3 py-2 text-[10px]">
-        <span className="text-[var(--heading-text)]">{member.link_name || member.circuit_name || member.circuit_id}</span>
-        <span className="text-[var(--muted-text)]">{member.membership_role || '--'}</span>
+        <span className="text-[var(--heading-text)]">{member.link_name || member.circuit_name || member.circuit_id} · {member.membership_role || '—'}</span>
+        <Link className="font-semibold text-[var(--ui-accent)] underline" to={`/monitor/circuits/${encodeURIComponent(member.circuit_id)}`}>{zh ? '查看线路监控' : 'View circuit monitoring'}</Link>
       </li>)}</ul> : <p className="mt-2 text-[10px] text-[var(--muted-text)]">{zh ? '暂无成员线路。' : 'No member circuits.'}</p>}
     </div>
     <section className="mt-4" aria-label={zh ? '成员线路关联事件' : 'Member circuit correlations'}>

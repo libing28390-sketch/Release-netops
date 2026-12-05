@@ -2663,6 +2663,7 @@ def _current_endpoint_identity(item: dict[str, Any]) -> tuple[str, ...]:
 def _collapse_pending_current_endpoint_duplicates(
     items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    """Merge identical current ARP identities from multiple devices, keeping all sources."""
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     collapsed: list[dict[str, Any]] = []
     for item in items:
@@ -2671,19 +2672,27 @@ def _collapse_pending_current_endpoint_duplicates(
         vlan = _normalize_vlan_number(item.get("vlan"))
         tenant_id = str(item.get("tenant_id") or DEFAULT_TENANT_ID)
         site_id = str(item.get("site_id") or "")
+        scope_status = str(item.get("scope_status") or "")
+        address_space_id = str(item.get("address_space_id") or "")
+        resolved_scope = scope_status == "resolved" and bool(address_space_id)
+        pending_scope = scope_status == "scope_pending" and not address_space_id
         if (
             item.get("source_type") != "arp"
-            or item.get("scope_status") != "scope_pending"
-            or item.get("address_space_id")
+            or not (resolved_scope or pending_scope)
             or not site_id or not address or not mac or not vlan
             or not item.get("source_device_id")
         ):
             collapsed.append(item)
             continue
-        identity = (
-            tenant_id, site_id, str(item.get("vrf_id") or ""),
-            str(item.get("context_type") or ""), address, mac, vlan,
-        )
+        if resolved_scope:
+            identity = (
+                "resolved", *_current_endpoint_identity(item), mac, vlan,
+            )
+        else:
+            identity = (
+                "pending", tenant_id, site_id, str(item.get("vrf_id") or ""),
+                str(item.get("context_type") or ""), address, mac, vlan,
+            )
         grouped.setdefault(identity, []).append(item)
 
     for group in grouped.values():

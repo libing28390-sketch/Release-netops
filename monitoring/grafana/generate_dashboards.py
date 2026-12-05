@@ -2,6 +2,7 @@ import argparse
 import difflib
 import json
 import os
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -210,6 +211,69 @@ INTERFACE_ROLE_VALUE_MAPPINGS = [
         },
     },
 ]
+DEVICE_ROLE_VALUE_LABELS = {
+    role: label
+    for label, roles in (
+        ("核心层", ("core", "Core", "core_switch", "core switch", "Core Switch")),
+        ("汇聚层", (
+            "distribution", "Distribution", "dist", "Dist", "aggregation", "Aggregation", "aggregation_switch",
+            "aggregation switch", "distribution_switch", "distribution switch",
+            "Aggregation Switch", "Distribution Switch",
+        )),
+        ("接入层", ("access", "Access", "access_switch", "access switch", "Access Switch")),
+        ("边缘设备", ("edge", "edge_device", "edge device", "Edge Device")),
+        ("交换机", ("switch", "Switch")),
+        ("路由器", ("router", "Router")),
+        ("网关", ("gateway", "Gateway")),
+        ("防火墙", ("firewall", "Firewall")),
+        ("无线控制器", (
+            "wireless_controller", "wireless controller", "wireless_ac",
+            "Wireless Controller", "wireless ac", "Wireless AC", "wlc", "WLC",
+        )),
+        ("无线接入点", (
+            "wireless_ap", "wireless ap", "Wireless AP", "access point",
+            "Access Point", "ap", "AP",
+        )),
+        ("负载均衡", (
+            "load_balancer", "load-balancer", "load balancer", "Load Balancer",
+        )),
+        ("WAF", ("waf", "WAF")),
+        ("VPN 网关", ("vpn", "vpn_gateway", "VPN Gateway")),
+        ("SD-WAN 边缘", (
+            "sdwan_edge", "sd_wan_edge", "sd-wan_edge", "sdwan edge", "SD-WAN Edge",
+        )),
+        ("带外管理交换机", ("oob_switch", "oob switch", "OOB Switch")),
+        ("服务器交换机", ("server_switch", "server switch", "Server Switch")),
+        ("服务器", ("server", "Server", "host")),
+        ("应用服务器", ("application_server", "Application Server", "app")),
+        ("数据库服务器", ("database_server", "Database Server", "database", "db")),
+        ("Web 服务器", ("web_server", "Web Server", "web")),
+        ("文件服务器", ("file_server", "File Server", "file")),
+        ("中间件服务器", ("middleware_server", "Middleware Server")),
+        ("备份服务器", ("backup_server", "Backup Server", "backup")),
+        ("虚拟机", ("vm", "virtual-machine", "virtual machine")),
+        ("虚拟化宿主机", ("hypervisor",)),
+        ("存储设备", ("storage",)),
+        ("配线架", ("patch_panel",)),
+        ("PDU", ("pdu", "PDU")),
+        ("UPS", ("ups", "UPS")),
+        ("其他网络设备", ("other_network",)),
+        ("其他", ("other", "Other")),
+        ("未分配", ("unassigned",)),
+        ("未分类", ("unclassified",)),
+        ("未知", ("unknown", "Unknown")),
+    )
+    for role in roles
+}
+DEVICE_ROLE_VALUE_MAPPINGS = [
+    {
+        "type": "value",
+        "options": {
+            role: {"text": label}
+            for role, label in DEVICE_ROLE_VALUE_LABELS.items()
+        },
+    },
+]
 INTERFACE_PROFILE_LABELS = "interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
 
 DEV_JOIN = ""
@@ -294,6 +358,16 @@ def counter_rate_expr(high_capacity_metric, legacy_metric, selector):
     high = f"rate({high_capacity_metric}{{{selector}}}[5m])"
     legacy = f"rate({legacy_metric}{{{selector}}}[5m])"
     return f"({high} or on({INTERFACE_JOIN_LABELS}) {legacy})"
+
+
+def interface_speed_bps_expr(selector):
+    """Use ifHighSpeed where available; reject saturated 32-bit ifSpeed."""
+    high_capacity = f'((ifHighSpeed{{{selector}}} > 0) * 1000000)'
+    legacy = (
+        f'((ifSpeed{{{selector}}} > 0) and '
+        f'(ifSpeed{{{selector}}} < 4294967295))'
+    )
+    return f"({high_capacity} or on({INTERFACE_JOIN_LABELS}) {legacy})"
 
 
 def filtered_interface_join(selector, *, alias_selector=None, fallback_status=True):
@@ -2202,7 +2276,7 @@ def build_interface_dashboard():
     packet_denominator = f"(({total_packets}) > 0)"
     error_pct = f"(100 * ({error_rate}) / {packet_denominator})"
     discard_pct = f"(100 * ({discard_rate}) / {packet_denominator})"
-    speed_bps = f'(((ifHighSpeed{{{if_metric_filter}}} > 0) * 1000000) or (ifSpeed{{{if_metric_filter}}} > 0))'
+    speed_bps = interface_speed_bps_expr(if_metric_filter)
     util_in = f'(({in_rate} * 8) / {speed_bps} * 100)'
     util_out = f'(({out_rate} * 8) / {speed_bps} * 100)'
     profile_labels = "tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
@@ -2214,14 +2288,11 @@ def build_interface_dashboard():
         return f"max by ({profile_labels}) ({tagged})"
 
     current_util = max_across_directions(f"{util_in} {if_join}", f"{util_out} {if_join}")
-    peak_util = max_across_directions(
-        f"max_over_time(({util_in} {if_join})[24h:])",
-        f"max_over_time(({util_out} {if_join})[24h:])",
-    )
-    p95_util = max_across_directions(
-        f"quantile_over_time(0.95, ({util_in} {if_join})[24h:])",
-        f"quantile_over_time(0.95, ({util_out} {if_join})[24h:])",
-    )
+    peak_util = f"max_over_time(({current_util})[24h:])"
+    # Select the busier direction at each instant before the percentile. Taking
+    # max(P95(in), P95(out)) can understate the tail when each direction peaks
+    # at different times.
+    p95_util = f"quantile_over_time(0.95, ({current_util})[24h:])"
     capacity_bps = f"max by ({profile_labels}) ({speed_bps} {if_join})"
     capacity_rows = " or ".join(
         f'label_replace(({expr}), "capacity_stat", "{label}", "", "")'
@@ -2461,13 +2532,13 @@ def build_interface_detail_dashboard():
     packet_denominator = f"(({total_packets}) > 0)"
     error_pct = f"(100 * ({error_rate}) / {packet_denominator})"
     discard_pct = f"(100 * ({discard_rate}) / {packet_denominator})"
-    speed = f'(((ifHighSpeed{{{sel}}} > 0) * 1000000) or (ifSpeed{{{sel}}} > 0))'
+    speed = interface_speed_bps_expr(sel)
     util_in = f'(({in_rate} * 8) / {speed} * 100)'
     util_out = f'(({out_rate} * 8) / {speed} * 100)'
     labels = "tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
     current = f"max by ({labels}) (label_replace({util_in} {join}, \"direction\", \"in\", \"\", \"\") or label_replace({util_out} {join}, \"direction\", \"out\", \"\", \"\"))"
-    peak = f"max by ({labels}) (label_replace(max_over_time(({util_in} {join})[24h:]), \"direction\", \"in\", \"\", \"\") or label_replace(max_over_time(({util_out} {join})[24h:]), \"direction\", \"out\", \"\", \"\"))"
-    p95 = f"max by ({labels}) (label_replace(quantile_over_time(0.95, ({util_in} {join})[24h:]), \"direction\", \"in\", \"\", \"\") or label_replace(quantile_over_time(0.95, ({util_out} {join})[24h:]), \"direction\", \"out\", \"\", \"\"))"
+    peak = f"max_over_time(({current})[24h:])"
+    p95 = f"quantile_over_time(0.95, ({current})[24h:])"
     packets_by_type = " or ".join(
         f'label_replace(({expr}), "packet_type", "{name}", "", "")'
         for expr, name in (
@@ -2748,7 +2819,7 @@ def build_outbound_dashboard():
         sel,
         if_join,
     )
-    speed_bps = f'(((ifHighSpeed{{{sel}}} > 0) * 1000000) or (ifSpeed{{{sel}}} > 0))'
+    speed_bps = interface_speed_bps_expr(sel)
     util_in = f'(({in_rate} * 8) / {speed_bps} * 100)'
     util_out = f'(({out_rate} * 8) / {speed_bps} * 100)'
     oldest_sample_age = (
@@ -5112,6 +5183,87 @@ def apply_dashboard_navigation_defaults(dashboards, navigation):
         time_config["to"] = "now"
 
 
+def apply_device_role_value_mappings(dashboards):
+    """Translate device-role values only in Grafana table display fields."""
+    mapping_options = DEVICE_ROLE_VALUE_MAPPINGS[0]["options"]
+    role_source_fields = {"role", "device_role", "deviceRole", "nexora_role"}
+
+    for _, dashboard in dashboards:
+        for panel in iter_panels(dashboard.get("panels")):
+            if panel.get("type") != "table":
+                continue
+
+            # Only add an override when the table actually exposes a role field.
+            # This keeps generated dashboards without role columns unchanged.
+            field_names = set()
+            for transformation in panel.get("transformations") or []:
+                options = transformation.get("options") or {}
+                rename_by_name = options.get("renameByName") or {}
+                if not isinstance(rename_by_name, dict):
+                    continue
+                field_names.update(
+                    str(target)
+                    for source, target in rename_by_name.items()
+                    if source in role_source_fields and target
+                )
+                index_by_name = options.get("indexByName") or {}
+                excluded = options.get("excludeByName") or {}
+                field_names.update(
+                    source
+                    for source in role_source_fields
+                    if source in index_by_name
+                    and source not in rename_by_name
+                    and not excluded.get(source)
+                )
+
+            if not field_names:
+                expressions = " ".join(
+                    str(target.get("expr") or "")
+                    for target in panel.get("targets") or []
+                )
+                if re.search(r"\b(?:by|without)\s*\([^)]*\b(?:role|device_role)\b", expressions):
+                    field_names.add("role")
+            if not field_names:
+                continue
+
+            field_config = panel.setdefault("fieldConfig", {})
+            overrides = field_config.setdefault("overrides", [])
+            for field_name in sorted(field_names):
+                matcher = {"id": "byName", "options": field_name}
+                override = next(
+                    (item for item in overrides if item.get("matcher") == matcher),
+                    None,
+                )
+                if override is None:
+                    override = {"matcher": matcher, "properties": []}
+                    overrides.append(override)
+
+                properties = override.setdefault("properties", [])
+                mappings_property = next(
+                    (item for item in properties if item.get("id") == "mappings"),
+                    None,
+                )
+                if mappings_property is None:
+                    properties.append({
+                        "id": "mappings",
+                        "value": deepcopy(DEVICE_ROLE_VALUE_MAPPINGS),
+                    })
+                    continue
+
+                mappings = mappings_property.get("value")
+                if not isinstance(mappings, list):
+                    mappings = []
+                    mappings_property["value"] = mappings
+                value_mapping = next(
+                    (item for item in mappings if item.get("type") == "value"),
+                    None,
+                )
+                if value_mapping is None:
+                    mappings.append(deepcopy(DEVICE_ROLE_VALUE_MAPPINGS[0]))
+                else:
+                    value_mapping.setdefault("options", {}).update(mapping_options)
+
+
 def build_dashboard_catalog(frontend_navigation=None):
     dashboard_sources = {
         "nexora-network-overview": ("nexora-network-overview.json", build_overview_dashboard),
@@ -5169,6 +5321,7 @@ def build_dashboard_catalog(frontend_navigation=None):
         dashboards,
         frontend_navigation or build_frontend_dashboard_navigation(),
     )
+    apply_device_role_value_mappings(dashboards)
     return dashboards
 
 

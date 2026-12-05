@@ -39,14 +39,12 @@ describe('WanCircuitForm structured WAN model', () => {
 
     fireEvent.change(screen.getByLabelText('线路名称 *'), { target: { value: 'Branch MPLS' } });
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
-    await screen.findByRole('option', { name: /edge-a/ });
-    fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
-    await waitFor(() => expect(
-      Array.from((screen.getByLabelText('本端连接专线的端口 *') as HTMLSelectElement).options).some((option) => option.value === 'interface-a'),
-    ).toBe(true));
+    fireEvent.click(screen.getByLabelText('本端设备 *'));
+    fireEvent.click(await screen.findByRole('option', { name: /edge-a/ }));
     expect(onRefreshDeviceInterfaces).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText('本端连接专线的端口 *'), { target: { value: 'interface-a' } });
+    fireEvent.click(screen.getByLabelText('本端连接专线的端口 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'GigabitEthernet0/0' }));
     fireEvent.change(screen.getByLabelText('接入服务类型 *'), { target: { value: 'mpls_l3vpn' } });
     fireEvent.change(screen.getByLabelText('双向对称带宽（Mbps）'), { target: { value: '200' } });
     fireEvent.change(screen.getByLabelText('对端名称 *'), { target: { value: 'Carrier PE' } });
@@ -116,7 +114,7 @@ describe('WanCircuitForm structured WAN model', () => {
       />,
     );
 
-    await waitFor(() => expect((screen.getByLabelText('本端连接专线的端口 *') as HTMLSelectElement).value).toBe('interface-a'));
+    await waitFor(() => expect((screen.getByLabelText('本端连接专线的端口 *') as HTMLInputElement).value).toBe('GigabitEthernet0/0'));
     fireEvent.click(screen.getByRole('button', { name: '保存线路' }));
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());

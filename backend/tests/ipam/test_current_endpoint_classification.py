@@ -2,6 +2,7 @@
 
 from services.ipam_discovery_service import (
     _classify_current_endpoint_rows,
+    _collapse_pending_current_endpoint_duplicates,
     _current_infrastructure_ip_keys,
     _endpoint_inventory_observations,
 )
@@ -88,6 +89,44 @@ def test_core_gateway_arp_does_not_claim_a_disconnected_access_fdb_path():
     assert arp['source_device_id'] == 'core-1'
     assert arp.get('switch_id', '') == ''
     assert arp.get('switch_port', '') == ''
+
+
+def test_resolved_same_endpoint_observations_merge_sources_but_keep_conflicting_macs():
+    first = _arp('10.254.1.254', '1c:06:e5:ef:12:02', '254')
+    first.update({
+        'id': 'obs-dist', 'source_device_id': 'dist-19', 'source_device_name': 's6850_19',
+        'scope_status': 'resolved', 'address_space_id': 'global-space',
+        'vrf_id': '', 'context_source': 'snmp', 'context_type': 'global',
+        'local_context_key': 'global', 'source_type': 'arp', 'endpoint_class': 'candidate',
+        'coverage_complete': True, 'observed_at': '2026-12-05T19:55:24+08:00',
+    })
+    second = {
+        **first, 'id': 'obs-access', 'source_device_id': 'access-20',
+        'source_device_name': 's6850_20',
+    }
+    conflicting = {
+        **first, 'id': 'obs-other-mac', 'source_device_id': 'access-21',
+        'source_device_name': 's6850_21', 'mac': '1c:06:e5:ef:12:03',
+    }
+    different_scope = {
+        **first, 'id': 'obs-other-space', 'source_device_id': 'access-blue',
+        'source_device_name': 's6850_blue', 'address_space_id': 'blue-space',
+    }
+
+    rows = _collapse_pending_current_endpoint_duplicates([
+        first, second, conflicting, different_scope,
+    ])
+
+    assert len(rows) == 3
+    merged = next(row for row in rows if row['mac'] == '1c:06:e5:ef:12:02')
+    assert merged['source_device_names'] == ['s6850_20', 's6850_19']
+    assert merged['source_device_ids'] == ['access-20', 'dist-19']
+    assert next(
+        row for row in rows if row['mac'] == '1c:06:e5:ef:12:03'
+    )['source_device_id'] == 'access-21'
+    assert next(
+        row for row in rows if row.get('address_space_id') == 'blue-space'
+    )['source_device_id'] == 'access-blue'
 
 
 def test_core_gateway_arp_kept_while_non_edge_mac_rows_are_hidden():

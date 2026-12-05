@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronRight, Eye, Pencil } from 'lucide-react';
+import { Eye, Pencil } from 'lucide-react';
 import { ActionIconButton } from '../ui/ActionIconButton';
 import { TableActionCell, TableActionHeader } from '../ui/TableActionColumn';
 import { DataTable, DataTableFrame } from '../DataTable';
@@ -96,7 +96,6 @@ export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, 
                   <TableActionCell label={`${item.link_name} ${zh ? '操作' : 'actions'}`}>
                     <ActionIconButton icon={Eye} label={zh ? '查看详情' : 'View details'} variant="accent" onClick={() => onSelect(item)} />
                     {canEdit && <ActionIconButton icon={Pencil} label={zh ? '编辑线路' : 'Edit circuit'} onClick={() => onEdit(item)} />}
-                    <ActionIconButton icon={ChevronRight} label={zh ? '打开线路' : 'Open circuit'} onClick={() => onSelect(item)} />
                   </TableActionCell>
                 </tr>
               );

@@ -758,6 +758,345 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "角色"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "core": {
+                        "text": "核心层"
+                      },
+                      "core_switch": {
+                        "text": "核心层"
+                      },
+                      "core switch": {
+                        "text": "核心层"
+                      },
+                      "Core Switch": {
+                        "text": "核心层"
+                      },
+                      "distribution": {
+                        "text": "汇聚层"
+                      },
+                      "dist": {
+                        "text": "汇聚层"
+                      },
+                      "aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "aggregation_switch": {
+                        "text": "汇聚层"
+                      },
+                      "aggregation switch": {
+                        "text": "汇聚层"
+                      },
+                      "distribution_switch": {
+                        "text": "汇聚层"
+                      },
+                      "distribution switch": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation Switch": {
+                        "text": "汇聚层"
+                      },
+                      "Distribution Switch": {
+                        "text": "汇聚层"
+                      },
+                      "access": {
+                        "text": "接入层"
+                      },
+                      "access_switch": {
+                        "text": "接入层"
+                      },
+                      "access switch": {
+                        "text": "接入层"
+                      },
+                      "Access Switch": {
+                        "text": "接入层"
+                      },
+                      "edge": {
+                        "text": "边缘设备"
+                      },
+                      "edge_device": {
+                        "text": "边缘设备"
+                      },
+                      "edge device": {
+                        "text": "边缘设备"
+                      },
+                      "Edge Device": {
+                        "text": "边缘设备"
+                      },
+                      "switch": {
+                        "text": "交换机"
+                      },
+                      "Switch": {
+                        "text": "交换机"
+                      },
+                      "router": {
+                        "text": "路由器"
+                      },
+                      "Router": {
+                        "text": "路由器"
+                      },
+                      "gateway": {
+                        "text": "网关"
+                      },
+                      "Gateway": {
+                        "text": "网关"
+                      },
+                      "firewall": {
+                        "text": "防火墙"
+                      },
+                      "Firewall": {
+                        "text": "防火墙"
+                      },
+                      "wireless_controller": {
+                        "text": "无线控制器"
+                      },
+                      "wireless controller": {
+                        "text": "无线控制器"
+                      },
+                      "wireless_ac": {
+                        "text": "无线控制器"
+                      },
+                      "wireless ac": {
+                        "text": "无线控制器"
+                      },
+                      "Wireless AC": {
+                        "text": "无线控制器"
+                      },
+                      "wlc": {
+                        "text": "无线控制器"
+                      },
+                      "wireless_ap": {
+                        "text": "无线接入点"
+                      },
+                      "wireless ap": {
+                        "text": "无线接入点"
+                      },
+                      "Wireless AP": {
+                        "text": "无线接入点"
+                      },
+                      "access point": {
+                        "text": "无线接入点"
+                      },
+                      "ap": {
+                        "text": "无线接入点"
+                      },
+                      "load_balancer": {
+                        "text": "负载均衡"
+                      },
+                      "load-balancer": {
+                        "text": "负载均衡"
+                      },
+                      "load balancer": {
+                        "text": "负载均衡"
+                      },
+                      "Load Balancer": {
+                        "text": "负载均衡"
+                      },
+                      "waf": {
+                        "text": "WAF"
+                      },
+                      "WAF": {
+                        "text": "WAF"
+                      },
+                      "vpn": {
+                        "text": "VPN 网关"
+                      },
+                      "vpn_gateway": {
+                        "text": "VPN 网关"
+                      },
+                      "VPN Gateway": {
+                        "text": "VPN 网关"
+                      },
+                      "sdwan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd-wan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sdwan edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "SD-WAN Edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "oob_switch": {
+                        "text": "带外管理交换机"
+                      },
+                      "oob switch": {
+                        "text": "带外管理交换机"
+                      },
+                      "OOB Switch": {
+                        "text": "带外管理交换机"
+                      },
+                      "server_switch": {
+                        "text": "服务器交换机"
+                      },
+                      "server switch": {
+                        "text": "服务器交换机"
+                      },
+                      "Server Switch": {
+                        "text": "服务器交换机"
+                      },
+                      "server": {
+                        "text": "服务器"
+                      },
+                      "Server": {
+                        "text": "服务器"
+                      },
+                      "host": {
+                        "text": "服务器"
+                      },
+                      "application_server": {
+                        "text": "应用服务器"
+                      },
+                      "Application Server": {
+                        "text": "应用服务器"
+                      },
+                      "app": {
+                        "text": "应用服务器"
+                      },
+                      "database_server": {
+                        "text": "数据库服务器"
+                      },
+                      "Database Server": {
+                        "text": "数据库服务器"
+                      },
+                      "database": {
+                        "text": "数据库服务器"
+                      },
+                      "db": {
+                        "text": "数据库服务器"
+                      },
+                      "web_server": {
+                        "text": "Web 服务器"
+                      },
+                      "Web Server": {
+                        "text": "Web 服务器"
+                      },
+                      "web": {
+                        "text": "Web 服务器"
+                      },
+                      "file_server": {
+                        "text": "文件服务器"
+                      },
+                      "File Server": {
+                        "text": "文件服务器"
+                      },
+                      "file": {
+                        "text": "文件服务器"
+                      },
+                      "middleware_server": {
+                        "text": "中间件服务器"
+                      },
+                      "Middleware Server": {
+                        "text": "中间件服务器"
+                      },
+                      "backup_server": {
+                        "text": "备份服务器"
+                      },
+                      "Backup Server": {
+                        "text": "备份服务器"
+                      },
+                      "backup": {
+                        "text": "备份服务器"
+                      },
+                      "vm": {
+                        "text": "虚拟机"
+                      },
+                      "virtual-machine": {
+                        "text": "虚拟机"
+                      },
+                      "virtual machine": {
+                        "text": "虚拟机"
+                      },
+                      "hypervisor": {
+                        "text": "虚拟化宿主机"
+                      },
+                      "storage": {
+                        "text": "存储设备"
+                      },
+                      "patch_panel": {
+                        "text": "配线架"
+                      },
+                      "pdu": {
+                        "text": "PDU"
+                      },
+                      "PDU": {
+                        "text": "PDU"
+                      },
+                      "ups": {
+                        "text": "UPS"
+                      },
+                      "UPS": {
+                        "text": "UPS"
+                      },
+                      "other_network": {
+                        "text": "其他网络设备"
+                      },
+                      "other": {
+                        "text": "其他"
+                      },
+                      "Other": {
+                        "text": "其他"
+                      },
+                      "unassigned": {
+                        "text": "未分配"
+                      },
+                      "unclassified": {
+                        "text": "未分类"
+                      },
+                      "unknown": {
+                        "text": "未知"
+                      },
+                      "Unknown": {
+                        "text": "未知"
+                      },
+                      "Core": {
+                        "text": "核心层"
+                      },
+                      "Distribution": {
+                        "text": "汇聚层"
+                      },
+                      "Dist": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "Access": {
+                        "text": "接入层"
+                      },
+                      "Wireless Controller": {
+                        "text": "无线控制器"
+                      },
+                      "WLC": {
+                        "text": "无线控制器"
+                      },
+                      "Access Point": {
+                        "text": "无线接入点"
+                      },
+                      "AP": {
+                        "text": "无线接入点"
+                      },
+                      "sd_wan_edge": {
+                        "text": "SD-WAN 边缘"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -1095,6 +1434,345 @@
                     }
                   }
                 ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "角色"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "core": {
+                            "text": "核心层"
+                          },
+                          "core_switch": {
+                            "text": "核心层"
+                          },
+                          "core switch": {
+                            "text": "核心层"
+                          },
+                          "Core Switch": {
+                            "text": "核心层"
+                          },
+                          "distribution": {
+                            "text": "汇聚层"
+                          },
+                          "dist": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation_switch": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation switch": {
+                            "text": "汇聚层"
+                          },
+                          "distribution_switch": {
+                            "text": "汇聚层"
+                          },
+                          "distribution switch": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation Switch": {
+                            "text": "汇聚层"
+                          },
+                          "Distribution Switch": {
+                            "text": "汇聚层"
+                          },
+                          "access": {
+                            "text": "接入层"
+                          },
+                          "access_switch": {
+                            "text": "接入层"
+                          },
+                          "access switch": {
+                            "text": "接入层"
+                          },
+                          "Access Switch": {
+                            "text": "接入层"
+                          },
+                          "edge": {
+                            "text": "边缘设备"
+                          },
+                          "edge_device": {
+                            "text": "边缘设备"
+                          },
+                          "edge device": {
+                            "text": "边缘设备"
+                          },
+                          "Edge Device": {
+                            "text": "边缘设备"
+                          },
+                          "switch": {
+                            "text": "交换机"
+                          },
+                          "Switch": {
+                            "text": "交换机"
+                          },
+                          "router": {
+                            "text": "路由器"
+                          },
+                          "Router": {
+                            "text": "路由器"
+                          },
+                          "gateway": {
+                            "text": "网关"
+                          },
+                          "Gateway": {
+                            "text": "网关"
+                          },
+                          "firewall": {
+                            "text": "防火墙"
+                          },
+                          "Firewall": {
+                            "text": "防火墙"
+                          },
+                          "wireless_controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless_ac": {
+                            "text": "无线控制器"
+                          },
+                          "wireless ac": {
+                            "text": "无线控制器"
+                          },
+                          "Wireless AC": {
+                            "text": "无线控制器"
+                          },
+                          "wlc": {
+                            "text": "无线控制器"
+                          },
+                          "wireless_ap": {
+                            "text": "无线接入点"
+                          },
+                          "wireless ap": {
+                            "text": "无线接入点"
+                          },
+                          "Wireless AP": {
+                            "text": "无线接入点"
+                          },
+                          "access point": {
+                            "text": "无线接入点"
+                          },
+                          "ap": {
+                            "text": "无线接入点"
+                          },
+                          "load_balancer": {
+                            "text": "负载均衡"
+                          },
+                          "load-balancer": {
+                            "text": "负载均衡"
+                          },
+                          "load balancer": {
+                            "text": "负载均衡"
+                          },
+                          "Load Balancer": {
+                            "text": "负载均衡"
+                          },
+                          "waf": {
+                            "text": "WAF"
+                          },
+                          "WAF": {
+                            "text": "WAF"
+                          },
+                          "vpn": {
+                            "text": "VPN 网关"
+                          },
+                          "vpn_gateway": {
+                            "text": "VPN 网关"
+                          },
+                          "VPN Gateway": {
+                            "text": "VPN 网关"
+                          },
+                          "sdwan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd-wan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sdwan edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "SD-WAN Edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "oob_switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "oob switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "OOB Switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "server_switch": {
+                            "text": "服务器交换机"
+                          },
+                          "server switch": {
+                            "text": "服务器交换机"
+                          },
+                          "Server Switch": {
+                            "text": "服务器交换机"
+                          },
+                          "server": {
+                            "text": "服务器"
+                          },
+                          "Server": {
+                            "text": "服务器"
+                          },
+                          "host": {
+                            "text": "服务器"
+                          },
+                          "application_server": {
+                            "text": "应用服务器"
+                          },
+                          "Application Server": {
+                            "text": "应用服务器"
+                          },
+                          "app": {
+                            "text": "应用服务器"
+                          },
+                          "database_server": {
+                            "text": "数据库服务器"
+                          },
+                          "Database Server": {
+                            "text": "数据库服务器"
+                          },
+                          "database": {
+                            "text": "数据库服务器"
+                          },
+                          "db": {
+                            "text": "数据库服务器"
+                          },
+                          "web_server": {
+                            "text": "Web 服务器"
+                          },
+                          "Web Server": {
+                            "text": "Web 服务器"
+                          },
+                          "web": {
+                            "text": "Web 服务器"
+                          },
+                          "file_server": {
+                            "text": "文件服务器"
+                          },
+                          "File Server": {
+                            "text": "文件服务器"
+                          },
+                          "file": {
+                            "text": "文件服务器"
+                          },
+                          "middleware_server": {
+                            "text": "中间件服务器"
+                          },
+                          "Middleware Server": {
+                            "text": "中间件服务器"
+                          },
+                          "backup_server": {
+                            "text": "备份服务器"
+                          },
+                          "Backup Server": {
+                            "text": "备份服务器"
+                          },
+                          "backup": {
+                            "text": "备份服务器"
+                          },
+                          "vm": {
+                            "text": "虚拟机"
+                          },
+                          "virtual-machine": {
+                            "text": "虚拟机"
+                          },
+                          "virtual machine": {
+                            "text": "虚拟机"
+                          },
+                          "hypervisor": {
+                            "text": "虚拟化宿主机"
+                          },
+                          "storage": {
+                            "text": "存储设备"
+                          },
+                          "patch_panel": {
+                            "text": "配线架"
+                          },
+                          "pdu": {
+                            "text": "PDU"
+                          },
+                          "PDU": {
+                            "text": "PDU"
+                          },
+                          "ups": {
+                            "text": "UPS"
+                          },
+                          "UPS": {
+                            "text": "UPS"
+                          },
+                          "other_network": {
+                            "text": "其他网络设备"
+                          },
+                          "other": {
+                            "text": "其他"
+                          },
+                          "Other": {
+                            "text": "其他"
+                          },
+                          "unassigned": {
+                            "text": "未分配"
+                          },
+                          "unclassified": {
+                            "text": "未分类"
+                          },
+                          "unknown": {
+                            "text": "未知"
+                          },
+                          "Unknown": {
+                            "text": "未知"
+                          },
+                          "Core": {
+                            "text": "核心层"
+                          },
+                          "Distribution": {
+                            "text": "汇聚层"
+                          },
+                          "Dist": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "Access": {
+                            "text": "接入层"
+                          },
+                          "Wireless Controller": {
+                            "text": "无线控制器"
+                          },
+                          "WLC": {
+                            "text": "无线控制器"
+                          },
+                          "Access Point": {
+                            "text": "无线接入点"
+                          },
+                          "AP": {
+                            "text": "无线接入点"
+                          },
+                          "sd_wan_edge": {
+                            "text": "SD-WAN 边缘"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
               }
             ]
           },
@@ -1243,6 +1921,345 @@
                     "value": {
                       "type": "color-text"
                     }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "角色"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "core": {
+                            "text": "核心层"
+                          },
+                          "core_switch": {
+                            "text": "核心层"
+                          },
+                          "core switch": {
+                            "text": "核心层"
+                          },
+                          "Core Switch": {
+                            "text": "核心层"
+                          },
+                          "distribution": {
+                            "text": "汇聚层"
+                          },
+                          "dist": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation_switch": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation switch": {
+                            "text": "汇聚层"
+                          },
+                          "distribution_switch": {
+                            "text": "汇聚层"
+                          },
+                          "distribution switch": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation Switch": {
+                            "text": "汇聚层"
+                          },
+                          "Distribution Switch": {
+                            "text": "汇聚层"
+                          },
+                          "access": {
+                            "text": "接入层"
+                          },
+                          "access_switch": {
+                            "text": "接入层"
+                          },
+                          "access switch": {
+                            "text": "接入层"
+                          },
+                          "Access Switch": {
+                            "text": "接入层"
+                          },
+                          "edge": {
+                            "text": "边缘设备"
+                          },
+                          "edge_device": {
+                            "text": "边缘设备"
+                          },
+                          "edge device": {
+                            "text": "边缘设备"
+                          },
+                          "Edge Device": {
+                            "text": "边缘设备"
+                          },
+                          "switch": {
+                            "text": "交换机"
+                          },
+                          "Switch": {
+                            "text": "交换机"
+                          },
+                          "router": {
+                            "text": "路由器"
+                          },
+                          "Router": {
+                            "text": "路由器"
+                          },
+                          "gateway": {
+                            "text": "网关"
+                          },
+                          "Gateway": {
+                            "text": "网关"
+                          },
+                          "firewall": {
+                            "text": "防火墙"
+                          },
+                          "Firewall": {
+                            "text": "防火墙"
+                          },
+                          "wireless_controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless_ac": {
+                            "text": "无线控制器"
+                          },
+                          "wireless ac": {
+                            "text": "无线控制器"
+                          },
+                          "Wireless AC": {
+                            "text": "无线控制器"
+                          },
+                          "wlc": {
+                            "text": "无线控制器"
+                          },
+                          "wireless_ap": {
+                            "text": "无线接入点"
+                          },
+                          "wireless ap": {
+                            "text": "无线接入点"
+                          },
+                          "Wireless AP": {
+                            "text": "无线接入点"
+                          },
+                          "access point": {
+                            "text": "无线接入点"
+                          },
+                          "ap": {
+                            "text": "无线接入点"
+                          },
+                          "load_balancer": {
+                            "text": "负载均衡"
+                          },
+                          "load-balancer": {
+                            "text": "负载均衡"
+                          },
+                          "load balancer": {
+                            "text": "负载均衡"
+                          },
+                          "Load Balancer": {
+                            "text": "负载均衡"
+                          },
+                          "waf": {
+                            "text": "WAF"
+                          },
+                          "WAF": {
+                            "text": "WAF"
+                          },
+                          "vpn": {
+                            "text": "VPN 网关"
+                          },
+                          "vpn_gateway": {
+                            "text": "VPN 网关"
+                          },
+                          "VPN Gateway": {
+                            "text": "VPN 网关"
+                          },
+                          "sdwan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd-wan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sdwan edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "SD-WAN Edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "oob_switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "oob switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "OOB Switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "server_switch": {
+                            "text": "服务器交换机"
+                          },
+                          "server switch": {
+                            "text": "服务器交换机"
+                          },
+                          "Server Switch": {
+                            "text": "服务器交换机"
+                          },
+                          "server": {
+                            "text": "服务器"
+                          },
+                          "Server": {
+                            "text": "服务器"
+                          },
+                          "host": {
+                            "text": "服务器"
+                          },
+                          "application_server": {
+                            "text": "应用服务器"
+                          },
+                          "Application Server": {
+                            "text": "应用服务器"
+                          },
+                          "app": {
+                            "text": "应用服务器"
+                          },
+                          "database_server": {
+                            "text": "数据库服务器"
+                          },
+                          "Database Server": {
+                            "text": "数据库服务器"
+                          },
+                          "database": {
+                            "text": "数据库服务器"
+                          },
+                          "db": {
+                            "text": "数据库服务器"
+                          },
+                          "web_server": {
+                            "text": "Web 服务器"
+                          },
+                          "Web Server": {
+                            "text": "Web 服务器"
+                          },
+                          "web": {
+                            "text": "Web 服务器"
+                          },
+                          "file_server": {
+                            "text": "文件服务器"
+                          },
+                          "File Server": {
+                            "text": "文件服务器"
+                          },
+                          "file": {
+                            "text": "文件服务器"
+                          },
+                          "middleware_server": {
+                            "text": "中间件服务器"
+                          },
+                          "Middleware Server": {
+                            "text": "中间件服务器"
+                          },
+                          "backup_server": {
+                            "text": "备份服务器"
+                          },
+                          "Backup Server": {
+                            "text": "备份服务器"
+                          },
+                          "backup": {
+                            "text": "备份服务器"
+                          },
+                          "vm": {
+                            "text": "虚拟机"
+                          },
+                          "virtual-machine": {
+                            "text": "虚拟机"
+                          },
+                          "virtual machine": {
+                            "text": "虚拟机"
+                          },
+                          "hypervisor": {
+                            "text": "虚拟化宿主机"
+                          },
+                          "storage": {
+                            "text": "存储设备"
+                          },
+                          "patch_panel": {
+                            "text": "配线架"
+                          },
+                          "pdu": {
+                            "text": "PDU"
+                          },
+                          "PDU": {
+                            "text": "PDU"
+                          },
+                          "ups": {
+                            "text": "UPS"
+                          },
+                          "UPS": {
+                            "text": "UPS"
+                          },
+                          "other_network": {
+                            "text": "其他网络设备"
+                          },
+                          "other": {
+                            "text": "其他"
+                          },
+                          "Other": {
+                            "text": "其他"
+                          },
+                          "unassigned": {
+                            "text": "未分配"
+                          },
+                          "unclassified": {
+                            "text": "未分类"
+                          },
+                          "unknown": {
+                            "text": "未知"
+                          },
+                          "Unknown": {
+                            "text": "未知"
+                          },
+                          "Core": {
+                            "text": "核心层"
+                          },
+                          "Distribution": {
+                            "text": "汇聚层"
+                          },
+                          "Dist": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "Access": {
+                            "text": "接入层"
+                          },
+                          "Wireless Controller": {
+                            "text": "无线控制器"
+                          },
+                          "WLC": {
+                            "text": "无线控制器"
+                          },
+                          "Access Point": {
+                            "text": "无线接入点"
+                          },
+                          "AP": {
+                            "text": "无线接入点"
+                          },
+                          "sd_wan_edge": {
+                            "text": "SD-WAN 边缘"
+                          }
+                        }
+                      }
+                    ]
                   }
                 ]
               }

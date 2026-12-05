@@ -66,6 +66,8 @@ describe('WanCircuitsPage deep links', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存策略' }));
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/sla-policy') && init?.method === 'PUT' && JSON.parse(String(init.body)).expected_version === 0)).toBe(true));
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/wan-links/deep-circuit'))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '关闭详情' }));
+    expect(screen.queryByRole('complementary', { name: '线路详情' })).toBeNull();
   });
 });
 
@@ -87,9 +89,11 @@ describe('WanCircuitForm measurement scope', () => {
     fireEvent.change(screen.getByLabelText('接入服务类型 *'), { target: { value: 'dia' } });
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
     expect(screen.getByText(/当前线路时区：Asia\/Tokyo/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
-    await waitFor(() => expect((screen.getByLabelText('本端连接专线的端口 *') as HTMLSelectElement).disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText('本端连接专线的端口 *'), { target: { value: 'interface-a' } });
+    fireEvent.click(screen.getByLabelText('本端设备 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'router-a' }));
+    await waitFor(() => expect((screen.getByLabelText('本端连接专线的端口 *') as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(screen.getByLabelText('本端连接专线的端口 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gi0/0' }));
     expect(screen.queryByRole('option', { name: /Et0\/1/ })).toBeNull();
     expect(screen.getByText(/Site A · router-a · Gi0\/0/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('双向对称带宽（Mbps）'), { target: { value: '100' } });
@@ -124,8 +128,10 @@ describe('WanCircuitForm measurement scope', () => {
     fireEvent.change(screen.getByLabelText('接入服务类型 *'), { target: { value: 'mpls_l3vpn' } });
     fireEvent.change(screen.getByLabelText('冗余角色'), { target: { value: 'backup' } });
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
-    fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
-    fireEvent.change(screen.getByLabelText('本端连接专线的端口 *'), { target: { value: 'interface-a' } });
+    fireEvent.click(screen.getByLabelText('本端设备 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'router-a' }));
+    fireEvent.click(screen.getByLabelText('本端连接专线的端口 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Gi0/0' }));
     fireEvent.change(screen.getByLabelText('对端名称 *'), { target: { value: 'Carrier handoff' } });
     fireEvent.click(screen.getByLabelText('上下行合同带宽不同（非对称）'));
     fireEvent.change(screen.getByLabelText('对端 → 本端（Z→A，下行 Mbps）'), { target: { value: '200' } });
@@ -149,7 +155,8 @@ describe('WanCircuitForm measurement scope', () => {
     const onRefreshDeviceInterfaces = vi.fn().mockResolvedValue(undefined);
     render(<WanCircuitForm item={null} options={options} language="zh" onRefreshDeviceInterfaces={onRefreshDeviceInterfaces} onSubmit={vi.fn()} onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
-    fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
+    fireEvent.click(screen.getByLabelText('本端设备 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'router-a' }));
 
     expect(onRefreshDeviceInterfaces).not.toHaveBeenCalled();
     expect((await screen.findByText(/没有可验证的接口/)).textContent).toContain('可手动刷新端口');
@@ -178,11 +185,11 @@ describe('WanCircuitForm measurement scope', () => {
     expect(screen.getByLabelText('对端（Z 端）端口计数方向')).toBeTruthy();
     expect(screen.getByLabelText('对端（Z 端）接口是否只承载本专线？')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('对端站点 *'), { target: { value: 'site-a' } });
-    fireEvent.change(screen.getByLabelText('对端设备 *'), { target: { value: 'device-a' } });
+    fireEvent.click(screen.getByLabelText('对端设备 *'));
+    fireEvent.click(await screen.findByRole('option', { name: 'router-a' }));
     expect(onRefreshDeviceInterfaces).not.toHaveBeenCalled();
-    await waitFor(() => expect(
-      Array.from((screen.getByLabelText('对端连接专线的端口 *') as HTMLSelectElement).options).some((option) => option.value === 'interface-a'),
-    ).toBe(true));
+    fireEvent.click(screen.getByLabelText('对端连接专线的端口 *'));
+    expect(await screen.findByRole('option', { name: 'Gi0/0' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '刷新对端端口' }));
     await waitFor(() => expect(onRefreshDeviceInterfaces).toHaveBeenCalledWith('device-a', 'create'));
   });
@@ -228,11 +235,19 @@ describe('WanCircuitsPage explicit interface refresh', () => {
     render(<MemoryRouter initialEntries={['/monitor/circuits']}><WanCircuitsPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '注册线路' }));
     fireEvent.change(screen.getByLabelText('本端站点 *'), { target: { value: 'site-a' } });
+    const devicePicker = screen.getByLabelText('本端设备 *');
+    fireEvent.click(devicePicker);
+    fireEvent.change(devicePicker, { target: { value: 'edge' } });
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('keyword=edge'))).toBe(true));
     await screen.findByRole('option', { name: 'edge-router' });
-    fireEvent.change(screen.getByLabelText('本端设备 *'), { target: { value: 'device-a' } });
+    fireEvent.keyDown(devicePicker, { key: 'ArrowDown' });
+    fireEvent.keyDown(devicePicker, { key: 'Enter' });
 
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/interfaces/refresh') && init?.method === 'POST')).toBe(false));
     fireEvent.click(await screen.findByRole('button', { name: '刷新本端端口' }));
+    const portPicker = screen.getByLabelText('本端连接专线的端口 *') as HTMLInputElement;
+    await waitFor(() => expect(portPicker.disabled).toBe(false));
+    fireEvent.click(portPicker);
     expect(await screen.findByRole('option', { name: 'Gi0/0' })).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/interfaces/refresh?action=create') && init?.method === 'POST')).toBe(true);
   });

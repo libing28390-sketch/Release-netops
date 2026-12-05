@@ -98,8 +98,10 @@ export interface WanServicePathEvidenceSample {
   path_scope?: WanServicePathScope | string | null;
   status?: string | null;
   effective_status?: string | null;
+  effective_path_status?: string | null;
   reason?: string | null;
   effective_reason?: string | null;
+  effective_path_reason?: string | null;
   source?: string | null;
   observed_at?: string | null;
   is_stale?: boolean;

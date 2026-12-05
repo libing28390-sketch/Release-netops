@@ -123,6 +123,15 @@ def test_interfaces_mode_requires_visible_device_and_only_returns_its_valid_page
     assert all(item["device_id"] == "wan-opt-edge" for item in page_one["interfaces"] + page_two["interfaces"])
     assert "wan-opt-if-invalid" not in {item["id"] for item in page_one["interfaces"] + page_two["interfaces"]}
 
+    for keyword, expected_ids in [("gigabitethernet0/1", ["wan-opt-if-1"]), ("no-such-port", [])]:
+        filtered = list_wan_link_options(
+            tenant_id="wan-opt-a", device_id="wan-opt-edge", mode="interfaces",
+            device_scopes=(scope,), keyword=keyword,
+        )
+        assert filtered["device"]["id"] == "wan-opt-edge"
+        assert filtered["total"] == len(expected_ids)
+        assert [port["id"] for port in filtered["interfaces"]] == expected_ids
+
     with pytest.raises(ValueError, match="device_id is required"):
         list_wan_link_options(tenant_id="wan-opt-a", mode="interfaces", device_scopes=(scope,))
     with pytest.raises(ValueError, match="outside the authorized scope"):

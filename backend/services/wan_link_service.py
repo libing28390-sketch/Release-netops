@@ -1062,7 +1062,7 @@ def list_wan_link_options(
         device_params.append(str(device_id).strip())
 
     search = str(keyword or "").strip()
-    if search:
+    if search and normalized_mode != "interfaces":
         # Use ! as the LIKE escape so % and _ in operator input stay literal.
         escaped_search = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         search_pattern = f"%{escaped_search.lower()}%"

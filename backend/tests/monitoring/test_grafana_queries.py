@@ -9,10 +9,12 @@ import pytest
 
 from monitoring.grafana.generate_dashboards import (
     DASHBOARD_VERSION,
+    INTERFACE_JOIN_LABELS,
     WIRELESS_DEVICE_LABELS,
     build_dashboard_catalog,
     counter_rate_expr,
     filtered_interface_join,
+    interface_speed_bps_expr,
     interface_rate_sum,
     iter_panels,
     validate_dashboard,
@@ -60,6 +62,46 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         validate_dashboard(filename, dashboard)
 
     assert panel_count == 297
+
+
+def test_interface_utilization_prefers_high_speed_and_rejects_saturated_legacy_speed():
+    expression = interface_speed_bps_expr('job="network_snmp"')
+
+    assert "(ifHighSpeed{job=\"network_snmp\"} > 0) * 1000000" in expression
+    assert f"or on({INTERFACE_JOIN_LABELS})" in expression
+    assert "ifSpeed{job=\"network_snmp\"} < 4294967295" in expression
+
+
+def test_interface_24h_p95_uses_pointwise_maximum_of_in_and_out(catalog):
+    for uid, panel_id in (
+        ("nexora-network-interface", 6),
+        ("nexora-interface-detail", 8),
+    ):
+        dashboard = catalog[uid][1]
+        panel = _panels_by_id(dashboard)[panel_id]
+        expression = panel["targets"][0]["expr"]
+
+        assert "quantile_over_time(0.95, (max by (" in expression
+        assert '"direction", "in"' in expression
+        assert '"direction", "out"' in expression
+
+
+def test_dashboard_device_role_tables_map_english_roles_to_chinese(catalog):
+    dashboard = catalog["nexora-network-interface"][1]
+    panel = _panels_by_id(dashboard)[6]
+    role_override = next(
+        override
+        for override in panel["fieldConfig"]["overrides"]
+        if override["matcher"] == {"id": "byName", "options": "设备角色"}
+    )
+    mapping = next(
+        prop["value"]
+        for prop in role_override["properties"]
+        if prop["id"] == "mappings"
+    )
+    role_values = next(item["options"] for item in mapping if item["type"] == "value")
+
+    assert role_values["distribution"]["text"] == "汇聚层"
 
 
 def test_outbound_dashboard_reports_sample_age_and_capacity_coverage(catalog):

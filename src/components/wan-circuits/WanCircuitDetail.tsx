@@ -63,8 +63,8 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
     time: formatDate(sample.sampled_at, zh),
     download: sample.download_util_pct,
     upload: sample.upload_util_pct,
-    collection: sample.collection_status,
   })), [history, zh]);
+  const hasUtilisation = chartData.some((sample) => Number.isFinite(sample.download) || Number.isFinite(sample.upload));
   const [editingSlaPolicy, setEditingSlaPolicy] = useState(false);
   const [policyForm, setPolicyForm] = useState<PolicyForm>(() => defaultPolicyForm(sla));
   useEffect(() => { if (!editingSlaPolicy) setPolicyForm(defaultPolicyForm(sla)); }, [editingSlaPolicy, sla]);
@@ -98,7 +98,7 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
   const slots = sla?.slots;
   const slotDistribution = typeof slots === 'object' && slots !== null ? slots : null;
   return (
-    <section className="space-y-4" aria-label={zh ? '线路详情' : 'Circuit details'}>
+    <section className="space-y-3" aria-label={zh ? '线路监控' : 'Circuit monitoring'}>
       <div className={`${alertPanelClass} p-4`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -108,7 +108,7 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
           </div>
           <div className="flex flex-wrap gap-2">{grafanaUrl && <ActionLink href={grafanaUrl} target="_blank" rel="noreferrer" icon={ExternalLink} variant="default" size="sm">Grafana</ActionLink>}{diagnosticsUrl && <ActionLink href={diagnosticsUrl} target="_blank" rel="noreferrer" icon={Network} variant="default" size="sm">{zh ? '设备诊断' : 'Diagnostics'}</ActionLink>}</div>
         </div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
           <Metric icon={Link2} label={zh ? '线路编号' : 'Circuit number'} value={item.circuit_number || '--'} />
           <Metric icon={Gauge} label={zh ? 'A 端口状态' : 'A endpoint port'} value={`${showSignal(current?.admin_status || item.admin_status)} / ${showSignal(current?.oper_status || item.oper_status)}`} />
           <Metric icon={Gauge} label={zh ? 'Z 端口状态' : 'Z endpoint port'} value={`${showSignal(current?.z_admin_status || item.z_admin_status)} / ${showSignal(current?.z_oper_status || item.z_oper_status)}`} />
@@ -119,10 +119,10 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
         </div>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(300px,1fr)]">
+      <div className="grid gap-3">
         <div className={`${alertPanelClass} p-4`}>
           <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '历史趋势与采集证据' : 'History and collection evidence'}</h3><p className="mt-1 text-[11px] text-[var(--muted-text)]">{history ? `${formatDate(history.start_time, zh)} – ${formatDate(history.end_time, zh)}` : (historyError || (zh ? '历史数据不可用' : 'History unavailable'))}</p></div>{historyLoading && <span className="text-xs text-[var(--muted-text)]">{zh ? '加载中…' : 'Loading…'}</span>}</div>
-          <div className="mt-3 h-56 w-full min-w-0">{historyLoading ? <LoadingState label={zh ? '加载历史样本…' : 'Loading samples…'} /> : chartData.length > 0 ? <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1} initialDimension={{ width: 320, height: 224 }}><AreaChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" stroke="var(--ui-border)" /><XAxis dataKey="time" tick={{ fontSize: 10 }} minTickGap={28} /><YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 10 }} /><Tooltip /><Area type="monotone" dataKey="download" name={zh ? '下行利用率' : 'Download utilisation'} stroke="var(--ui-accent)" fill="var(--ui-accent)" fillOpacity={0.14} connectNulls={false} /><Area type="monotone" dataKey="upload" name={zh ? '上行利用率' : 'Upload utilisation'} stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.1} connectNulls={false} /></AreaChart></ResponsiveContainer> : <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-[var(--ui-border)] px-4 text-center text-xs text-[var(--muted-text)]">{zh ? '暂无有效历史样本；当前状态不能推导端到端可用性。' : 'No valid history samples; interface status cannot establish end-to-end availability.'}</div>}</div>
+          <div className={hasUtilisation ? "mt-3 h-44 w-full min-w-0" : "mt-3"}>{historyLoading ? <LoadingState label={zh ? '加载历史样本…' : 'Loading samples…'} /> : hasUtilisation ? <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1} initialDimension={{ width: 320, height: 224 }}><AreaChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" stroke="var(--ui-border)" /><XAxis dataKey="time" tick={{ fontSize: 10 }} minTickGap={28} /><YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 10 }} /><Tooltip /><Area type="monotone" dataKey="download" name={zh ? '下行利用率' : 'Download utilisation'} stroke="var(--ui-accent)" fill="var(--ui-accent)" fillOpacity={0.14} connectNulls={false} /><Area type="monotone" dataKey="upload" name={zh ? '上行利用率' : 'Upload utilisation'} stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.1} connectNulls={false} /></AreaChart></ResponsiveContainer> : <div className="flex items-center justify-center rounded-lg border border-dashed border-[var(--ui-border)] px-3 py-2 text-center text-xs text-[var(--muted-text)]">{zh ? '当前时间范围内暂无有效利用率数据。' : 'No valid utilisation data in this time range.'}</div>}</div>
           {history && <div className="mt-3 grid gap-2 text-[11px] text-[var(--muted-text)] sm:grid-cols-3"><span>{zh ? '样本' : 'Samples'}：{history.history?.length || 0}</span><span>{zh ? '分辨率' : 'Resolution'}：{history.resolution ? `${history.resolution}s` : '--'}</span><span>{zh ? '事件' : 'Events'}：{history.events?.length || 0}</span></div>}
           {history?.events?.length ? <div className="mt-3 space-y-1">{history.events.slice(0, 5).map((event) => <div key={event.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--ui-surface-muted)] px-3 py-2 text-[11px]"><span className={`rounded-full px-2 py-0.5 font-semibold ${circuitSeverityClass(event.status)}`}>{event.status}</span><span className="font-medium text-[var(--heading-text)]">{event.title}</span><span className="text-[var(--muted-text)]">{formatDate(event.started_at, zh)}</span></div>)}</div> : null}
         </div>
@@ -139,7 +139,7 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
   );
 };
 
-const Metric: React.FC<{ icon: React.ComponentType<{ size?: number; className?: string }>; label: string; value: string }> = ({ icon: Icon, label, value }) => <div className="rounded-lg bg-[var(--ui-surface-muted)] p-3"><div className="flex items-center gap-1.5 text-[10px] text-[var(--muted-text)]"><Icon size={13} />{label}</div><div className="mt-1 truncate text-xs font-semibold text-[var(--heading-text)]" title={value}>{value}</div></div>;
+const Metric: React.FC<{ icon: React.ComponentType<{ size?: number; className?: string }>; label: string; value: string }> = ({ icon: Icon, label, value }) => <div className="rounded-lg bg-[var(--ui-surface-muted)] px-2 py-1.5"><div className="flex items-center gap-1.5 text-[10px] text-[var(--muted-text)]"><Icon size={13} />{label}</div><div className="mt-1 truncate text-xs font-semibold text-[var(--heading-text)]" title={value}>{value}</div></div>;
 
 const EndpointCard: React.FC<{ endpoint: NonNullable<WanCircuitItem['endpoints']>[number]; language: 'zh' | 'en' }> = ({ endpoint, language }) => {
   const zh = language === 'zh';
