@@ -1164,6 +1164,12 @@ def _upsert_interfaces(
     interface_rows: list[dict[str, Any]],
     *,
     status_source: str = "snmp",
+    # P0-05 (doc ch.2.1/2.5/7.2): True preserves every existing caller's exact
+    # current behavior. Pass False only when the caller KNOWS this round's
+    # interface list may be an incomplete view of the device (e.g. an SNMP
+    # walk that finished cleanly under a restrictive SNMP View) -- that round
+    # must not be trusted to decide that an absent interface is really gone.
+    coverage_verified: bool = True,
 ) -> int:
     if not interface_rows:
         return 0
@@ -1193,8 +1199,22 @@ def _upsert_interfaces(
         # (SNMP IP-MIB frequently removes down interfaces from operational tables),
         # while still clearing stale IPs from active UP interfaces that genuinely
         # dropped their IP configuration.
+        #
+        # P0-05 safety note: "missing from this round's records" is NOT the same
+        # guarantee for every collection round. A full CLI snapshot (``display
+        # interface brief``-style output) enumerates every interface the device
+        # has, so an interface absent from it really is absent. An SNMP-sourced
+        # round can report walk_status="complete" (collect_interface_status_data
+        # finished cleanly) while an SNMP View restriction still silently hides
+        # a subset of real interfaces -- exactly doc ch.2.1/2.5's canonical risk.
+        # ``coverage_verified`` defaults to True so every existing caller (and
+        # the existing test contract in test_collection_regressions.py) keeps
+        # today's exact behavior unless a caller EXPLICITLY asserts that this
+        # round's completeness is unverified -- the real production call site
+        # in collect_interface_status_target() does this for the SNMP path.
+        safe_to_clear_missing_ips = coverage_verified
         down_states = {"down", "admin_down", "administratively down", "shutdown", "notpresent", "lowerlayerdown"}
-        for row in existing_rows:
+        for row in (existing_rows if safe_to_clear_missing_ips else ()):
             if normalize_interface_name(row["interface_name"]) not in current_keys:
                 row_admin = str(row["admin_status"] or "").strip().lower()
                 row_oper = str(row["oper_status"] or "").strip().lower()
@@ -1468,7 +1488,17 @@ def _collect_interface_status_target(
         address_snapshot_available=bool(snmp_addresses),
     ) if collect_interfaces else ({}, [])
 
-    updated = _upsert_interfaces(device, rows, status_source=status_source) if collect_interfaces else 0
+    # P0-05: collect_interface_status_data() finishing without raising only
+    # proves the required IF-MIB tables agreed with each other -- it does NOT
+    # independently confirm the device's full interface list was captured (no
+    # ifNumber/CLI cross-check is wired into that path). An SNMP View that
+    # consistently restricts all three tables to the same subset would still
+    # look "complete" here. Only trust IP-clearing-on-absence when this
+    # round's source is the full CLI snapshot.
+    updated = _upsert_interfaces(
+        device, rows, status_source=status_source,
+        coverage_verified=(status_source != "snmp"),
+    ) if collect_interfaces else 0
     description_updated = 0
     if description_category.get("success") and description_category.get("parse_status") == "matched":
         description_updated = _upsert_interface_descriptions(device_id, descriptions)

@@ -268,7 +268,11 @@ def test_interface_inventory_outer_failures_are_counted_once(monkeypatch, error,
     async def fail_walk(*_args, **_kwargs):
         raise error
 
+    async def no_if_number(*_args, **_kwargs):
+        return None
+
     monkeypatch.setattr(snmp_service, "_snmp_bulk_walk", fail_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_get_versioned", no_if_number)
     SNMP_OBSERVABILITY.reset()
     try:
         result = asyncio.run(snmp_service.collect_interface_inventory(
@@ -352,7 +356,11 @@ def test_adapting_already_recorded_walk_does_not_double_count(monkeypatch) -> No
     async def completed_walk(*_args, **_kwargs):
         return walk
 
+    async def no_if_number(*_args, **_kwargs):
+        return None
+
     monkeypatch.setattr(snmp_service, "_snmp_bulk_walk", completed_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_get_versioned", no_if_number)
     try:
         result = asyncio.run(snmp_service.collect_interface_inventory(
             "192.0.2.82",

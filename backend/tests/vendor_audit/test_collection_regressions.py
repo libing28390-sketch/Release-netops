@@ -78,6 +78,60 @@ def test_interface_snapshot_clears_missing_current_rows(monkeypatch):
     assert current['last_seen']
 
 
+def test_interface_snapshot_does_not_clear_missing_rows_when_coverage_unverified(monkeypatch):
+    """P0-05 (doc ch.2.1/2.5/7.2): an SNMP-sourced round that completed its
+    walk cleanly can still be hiding real interfaces behind an SNMP View
+    restriction. coverage_verified=False must stop IP-clearing-on-absence
+    from treating that round as authoritative decommission evidence, while
+    still persisting the interfaces it did observe."""
+    connection = postgresql_test_driver.connect()
+    connection.row_factory = postgresql_test_driver.Row
+    connection.executescript(
+        """
+        CREATE TABLE interfaces (
+            id TEXT PRIMARY KEY, device_id TEXT, interface_name TEXT, description TEXT,
+            admin_status TEXT, oper_status TEXT, primary_ip TEXT,
+            ip_address TEXT, ip_prefix_length INTEGER, ip_version INTEGER, is_l3 BOOLEAN,
+            ip_enabled INTEGER, switchport_mode TEXT, interface_type TEXT,
+            last_seen TEXT, status_observed_at TEXT,
+            status_observation_source TEXT NOT NULL DEFAULT '',
+            certified_admin_status TEXT, certified_oper_status TEXT
+        );
+        INSERT INTO interfaces (
+            id, device_id, interface_name, description, admin_status, oper_status,
+            primary_ip, ip_address, ip_prefix_length, is_l3, ip_enabled,
+            switchport_mode, interface_type, last_seen
+        ) VALUES
+            ('hidden-by-view', 'dev-1', 'Ethernet0/2', '', 'up', 'up', '10.0.0.2', '10.0.0.2', 24, TRUE, 1, 'routed', 'physical', NULL),
+            ('current', 'dev-1', 'LoopBack0', '', 'down', 'down', '10.0.0.9', '10.0.0.9', 32, TRUE, 1, 'routed', 'physical', NULL);
+        """
+    )
+    monkeypatch.setattr(interfaces, 'get_db_connection', lambda: _ConnectionProxy(connection))
+
+    updated = interfaces._upsert_interfaces(
+        {'id': 'dev-1'},
+        [{
+            'interface_name': 'Loop0',
+            'interface_ip': '10.0.0.10',
+            'prefix_length': 32,
+            'admin_status': 'up',
+            'oper_status': 'up',
+        }],
+        status_source='snmp',
+        coverage_verified=False,
+    )
+
+    assert updated == 1
+    # The interface absent from this round's SNMP-sourced records (because an
+    # SNMP View could be hiding it, not because it's actually gone) must keep
+    # its previously observed IP -- it must NOT be silently decommissioned.
+    hidden = dict(connection.execute("SELECT * FROM interfaces WHERE id = 'hidden-by-view'").fetchone())
+    assert hidden['primary_ip'] == '10.0.0.2'
+    assert hidden['ip_enabled'] == 1
+    current = dict(connection.execute("SELECT * FROM interfaces WHERE id = 'current'").fetchone())
+    assert current['primary_ip'] == '10.0.0.10'
+
+
 def test_interface_snapshot_uses_boolean_flags_for_postgresql_compatibility(monkeypatch):
     connection = postgresql_test_driver.connect()
     connection.row_factory = postgresql_test_driver.Row

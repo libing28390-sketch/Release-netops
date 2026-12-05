@@ -517,6 +517,18 @@ DEFAULT_INTERFACE_CONFIG = {
     'dot3_hc_symbol_errors_oid': DOT3_HC_SYMBOL_ERRORS,
     'dot3_fcs_errors_oid': DOT3_FCS_ERRORS_32,
     'counter_mode': 'auto',
+    # --- Large-interface Walk capacity knobs (doc ch.5.2/P1-01). These stay
+    # in the SAME device/model interface-config override system used for
+    # OID overrides above -- never read from .env. Defaults below are the
+    # existing, already-proven-safe hardcoded values (SNMP_WALK_DEFAULT_MAX_ROWS
+    # / max_repetitions=20 / SNMP_COLLECTION_TIMEOUT_SECONDS); a profile may
+    # override them per vendor/model/collection strategy but every value is
+    # range-validated in normalize_interface_config() and an invalid or
+    # missing override falls back to these safe defaults, never to 0 or
+    # unbounded.
+    'max_rows': None,
+    'max_repetitions': None,
+    'walk_timeout_seconds': None,
 }
 
 # A live template validation should fail fast for optional OIDs that are not
@@ -525,9 +537,41 @@ DEFAULT_INTERFACE_CONFIG = {
 # two full walk timeouts before the validation response is returned.
 INTERFACE_PROBE_OID_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 SNMP_WALK_DEFAULT_MAX_ROWS = 5_000
+# IF-MIB::ifNumber.0 -- an independent interface-table COUNT REFERENCE only.
+# Never a physical port count; never proof of inventory completeness on its
+# own (doc ch.4.1/4.2). See _read_if_number() near _snmp_get_versioned().
+IF_NUMBER_OID = '1.3.6.1.2.1.2.1.0'
 # Composite interface tasks use explicit phase budgets while each individual
 # table walk stays bounded by SNMP_COLLECTION_TIMEOUT_SECONDS.
 INTERFACE_DATA_TOTAL_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS * 3
+
+# Range-validated bounds for the large-interface Walk capacity knobs added
+# in DEFAULT_INTERFACE_CONFIG above (doc ch.5.2/5.4/P1-01): (minimum,
+# maximum, hardcoded_safe_default). The maximum is a service-side hard
+# ceiling -- a profile can tune within this range after load testing, but
+# can never request an unbounded or unproven-at-scale value (doc ch.5.1
+# explicitly forbids simply raising the cap to e.g. 1_000_000).
+_WALK_CAPACITY_BOUNDS: dict[str, tuple[int, int, int]] = {
+    'max_rows': (1, 50_000, SNMP_WALK_DEFAULT_MAX_ROWS),
+    'max_repetitions': (1, 200, 20),
+    'walk_timeout_seconds': (1, 300, SNMP_COLLECTION_TIMEOUT_SECONDS),
+}
+
+
+def resolve_walk_capacity(config: Mapping[str, Any] | None) -> dict[str, int]:
+    """Effective (max_rows, max_repetitions, walk_timeout_seconds) for a walk.
+
+    ``config`` is the already-normalized interface config (or None). A
+    missing/None override falls back to the hardcoded safe default -- never
+    to 0 or an unbounded value -- so a caller with no device/model override
+    on file keeps exactly today's behavior.
+    """
+    source = config if isinstance(config, Mapping) else {}
+    effective: dict[str, int] = {}
+    for key, (_minimum, _maximum, hardcoded_default) in _WALK_CAPACITY_BOUNDS.items():
+        value = source.get(key)
+        effective[key] = int(value) if isinstance(value, int) and not isinstance(value, bool) else hardcoded_default
+    return effective
 INTERFACE_HEALTH_TOTAL_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS * 2
 INTERFACE_INVENTORY_TOTAL_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS * 2
 INTERFACE_PROBE_TOTAL_TIMEOUT_SECONDS = INTERFACE_PROBE_OID_TIMEOUT_SECONDS * 3
@@ -672,6 +716,23 @@ def normalize_interface_config(value: Any = None) -> dict[str, Any]:
         raise ValueError('counter_mode 64 requires both high-capacity octet OIDs')
     if mode == '32' and (not normalized['if_in_octets_oid'] or not normalized['if_out_octets_oid']):
         raise ValueError('counter_mode 32 requires both legacy octet OIDs')
+
+    # Large-interface Walk capacity overrides (doc ch.5.2/P1-01). Omitted or
+    # explicit None keeps today's hardcoded safe default; an out-of-range
+    # value is rejected rather than silently clamped, so a bad profile fails
+    # fast at save time instead of degrading collection quietly.
+    for numeric_key, (minimum, maximum, _hardcoded_default) in _WALK_CAPACITY_BOUNDS.items():
+        submitted = raw.get(numeric_key)
+        if submitted is None:
+            normalized[numeric_key] = None
+            continue
+        try:
+            parsed = int(submitted)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f'{numeric_key} must be an integer') from exc
+        if not (minimum <= parsed <= maximum):
+            raise ValueError(f'{numeric_key} must be between {minimum} and {maximum}')
+        normalized[numeric_key] = parsed
     return normalized
 
 
@@ -1113,6 +1174,59 @@ def _snmp_walk_exception_kind(value: Any) -> str:
     return ""
 
 
+def _cross_validate_interface_indices(
+    name_ifindices: "set[int]",
+    admin_ifindices: "set[int]",
+    oper_ifindices: "set[int]",
+) -> dict[str, Any]:
+    """Cross-validate ifIndex sets across the identity/admin/oper tables (doc ch.4.2/4.3).
+
+    Pure, independently unit-testable: no device I/O, no database access, no
+    API-layer concerns. Every required IF-MIB table (ifName/ifDescr,
+    ifAdminStatus, ifOperStatus) must be compared by ifIndex -- a walk that
+    "completes" at the protocol level does not by itself prove the three
+    tables describe the same interface set (SNMP View restrictions, agent
+    bugs, or partial reloads can all desynchronize them).
+
+    Returns a dict with:
+      - ``index_sets_consistent``: True only when all three sets are equal.
+        A caller with only one or two tables available should pass the same
+        set twice (or an empty set) and treat the result accordingly; this
+        function itself never guesses a missing table's membership.
+      - ``missing_ifindices``: sorted ifIndex values present in the identity
+        table (``name_ifindices``) but absent from at least one status
+        table -- i.e. indices IF-MIB claims exist that a status table did
+        not return a row for.
+      - ``unexpected_ifindices``: sorted ifIndex values present in a status
+        table but absent from the identity table -- i.e. indices with
+        status but no name, which should never happen on a healthy agent.
+      - ``duplicate_ifindices``: sorted ifIndex values that could not be
+        used as a unique set key for any of the three inputs (the caller
+        passes sets, so this is always empty; kept for forward
+        compatibility with callers that later pass raw row lists).
+      - ``invalid_ifindices``: always empty for this pure-set contract;
+        callers are responsible for filtering non-positive/non-integer
+        ifIndex values before building the sets (see
+        ``collect_interface_inventory``/``_collect_interface_data_uncached``,
+        which already drop ``if_index <= 0`` and non-numeric suffixes).
+    """
+    name_set = {int(v) for v in (name_ifindices or set())}
+    admin_set = {int(v) for v in (admin_ifindices or set())}
+    oper_set = {int(v) for v in (oper_ifindices or set())}
+
+    missing = (name_set - admin_set) | (name_set - oper_set)
+    unexpected = (admin_set - name_set) | (oper_set - name_set)
+    index_sets_consistent = not missing and not unexpected and (admin_set == oper_set)
+
+    return {
+        "index_sets_consistent": index_sets_consistent,
+        "missing_ifindices": sorted(missing),
+        "unexpected_ifindices": sorted(unexpected),
+        "duplicate_ifindices": [],
+        "invalid_ifindices": [],
+    }
+
+
 def _uniform_walk_failure_status(
     walk_results: Mapping[str, "SnmpWalkResult"],
     oids: list[str],
@@ -1428,6 +1542,44 @@ async def _snmp_get_versioned(
             security_level=str(community.get('security_level') or ''),
         )
     return await _snmp_get(ip, community, oid, port, version=version_key)
+
+
+async def _read_if_number(
+    ip: str,
+    community: str | Mapping[str, Any],
+    port: int,
+    version: str,
+) -> dict[str, Any]:
+    """Read IF-MIB::ifNumber.0 as an independent interface-table count
+    *reference* (doc ch.4.1/4.2) -- NOT a physical port count, and NEVER
+    coerced to 0 on failure. Callers must branch on ``status`` and only
+    trust ``value`` when ``status == "ok"``.
+
+    Reuses the existing versioned GET path, so SNMP v2c/v3 auth, per-device
+    rate limiting and timeout handling all apply exactly as for any other
+    scalar GET; a failed read never blocks the rest of interface collection.
+    """
+    version_key = _normalize_snmp_version(version)
+    try:
+        raw = await _snmp_get_versioned(ip, community, IF_NUMBER_OID, port, version_key)
+    except asyncio.TimeoutError:
+        return {'status': 'timeout', 'value': None, 'raw': None, 'error': 'timeout'}
+    except Exception as exc:
+        return {
+            'status': _snmp_walk_failure_status(type(exc).__name__),
+            'value': None,
+            'raw': None,
+            'error': type(exc).__name__,
+        }
+    if raw is None:
+        return {'status': 'unsupported', 'value': None, 'raw': None, 'error': 'no_such_object'}
+    try:
+        parsed = int(str(raw).strip())
+    except (TypeError, ValueError, OverflowError):
+        return {'status': 'invalid', 'value': None, 'raw': str(raw), 'error': 'non_integer_value'}
+    if parsed < 0:
+        return {'status': 'invalid', 'value': None, 'raw': str(raw), 'error': 'negative_value'}
+    return {'status': 'ok', 'value': parsed, 'raw': str(raw), 'error': ''}
 
 
 class _SnmpBatchGetResult(dict[str, Optional[str]]):
@@ -2080,8 +2232,20 @@ async def collect_interface_status_data(
     oper_by_index = {str(index): value for index, value in oper_rows}
     if not admin_by_index or not oper_by_index:
         raise RuntimeError('IF-MIB status tables returned no rows')
-    if set(admin_by_index) != set(oper_by_index):
-        raise RuntimeError('IF-MIB admin and operational status tables do not match')
+
+    name_ifindex_set = {int(index) for index in interface_names}
+    admin_ifindex_set = {int(index) for index in admin_by_index if str(index).lstrip('-').isdigit()}
+    oper_ifindex_set = {int(index) for index in oper_by_index if str(index).lstrip('-').isdigit()}
+    cross_validation = _cross_validate_interface_indices(
+        name_ifindex_set, admin_ifindex_set, oper_ifindex_set,
+    )
+    if not cross_validation["index_sets_consistent"]:
+        raise RuntimeError(
+            'IF-MIB identity/admin/operational status tables do not agree on ifIndex '
+            f'(missing={cross_validation["missing_ifindices"]}, '
+            f'unexpected={cross_validation["unexpected_ifindices"]}); '
+            'retaining the previous interface snapshot'
+        )
 
     missing_names = set(admin_by_index) - set(interface_names)
     if missing_names:
@@ -2172,7 +2336,6 @@ async def collect_interface_status_data(
             'mtu_available': mtu_complete,
         })
     return interfaces
-
 
 def _parse_ip_mib_address_index(suffix: Any) -> tuple[int, str]:
     """Decode the RFC 4001 InetAddressType/length/octet table index."""
@@ -2941,7 +3104,11 @@ async def collect_arp_table(
         result.status == 'unsupported' and not result
         for result in rfc4293_by_oid.values()
     )
-    if not rfc4293_explicitly_unsupported:
+    rfc4293_complete_empty = all(
+        result.complete and result.status == 'complete_empty' and len(result) == 0
+        for result in rfc4293_by_oid.values()
+    )
+    if not (rfc4293_explicitly_unsupported or rfc4293_complete_empty):
         for oid, result in rfc4293_by_oid.items():
             if not result.complete or result.status not in {'success', 'complete_empty'}:
                 raise RuntimeError(
@@ -3061,8 +3228,10 @@ async def collect_arp_table(
             item['interface'].casefold(), item['ip_address'], item['mac_address'],
         ))
 
-    # Keep the existing IPv4 ARP implementation for agents that explicitly
-    # reject all three RFC 4293 columns.
+    # Keep the IPv4 ARP implementation for agents that explicitly reject the
+    # RFC 4293 columns or return a complete empty table. The legacy walk still
+    # has to provide complete, matching rows; if it is also empty or partial,
+    # fail closed so an unverified empty snapshot cannot erase prior evidence.
     phys_rows, type_rows = await asyncio.gather(
         _snmp_bulk_walk_complete(
             ip, community, IP_NET_TO_MEDIA_PHYS_ADDRESS, port,
@@ -4726,6 +4895,9 @@ async def collect_interface_inventory(
 
     walk_results: dict[str, SnmpWalkResult] = {}
     deadline = _time.monotonic() + INTERFACE_INVENTORY_TOTAL_TIMEOUT_SECONDS
+    # Device/model-scoped override of Walk capacity (doc ch.5.2/P1-01); falls
+    # back to today's hardcoded safe defaults when no profile override exists.
+    walk_capacity = resolve_walk_capacity(config)
 
     async def _identity_walk(oid: str) -> SnmpWalkResult:
         if not oid:
@@ -4740,7 +4912,13 @@ async def collect_interface_inventory(
         else:
             try:
                 rows = await asyncio.wait_for(
-                    _snmp_bulk_walk(ip, community, oid, port, version=version_key),
+                    _snmp_bulk_walk(
+                        ip, community, oid, port,
+                        timeout=walk_capacity['walk_timeout_seconds'],
+                        max_repetitions=walk_capacity['max_repetitions'],
+                        max_rows=walk_capacity['max_rows'],
+                        version=version_key,
+                    ),
                     timeout=remaining,
                 )
                 result = _as_snmp_walk_result(rows, oid)
@@ -4791,6 +4969,43 @@ async def collect_interface_inventory(
                 'admin_status': 'unknown',
                 'description': '',
             })
+    observed_interface_count = len({iface['if_index'] for iface in interfaces})
+
+    # P2-01 (doc ch.2.4): classify each observed interface by name into the
+    # independent physical/logical/unknown buckets reserved on
+    # SnmpInterfaceResult since P0-01 -- an unrecognized name is never
+    # silently folded into the physical count.
+    from services.normalizers.common import classify_interface_category
+    physical_interface_count = 0
+    logical_interface_count = 0
+    unknown_interface_count = 0
+    for iface in interfaces:
+        category = classify_interface_category(iface['name'])
+        if category == 'physical':
+            physical_interface_count += 1
+        elif category == 'logical':
+            logical_interface_count += 1
+        else:
+            unknown_interface_count += 1
+
+    # ifNumber.0 is an independent count *reference* (doc ch.4.1/4.2) -- a
+    # failed/unsupported read must never block the identity walk above, and
+    # must never be coerced into an expected count of 0.
+    remaining = deadline - _time.monotonic()
+    if remaining <= 0:
+        if_number_reading: dict[str, Any] = {
+            'status': 'timeout', 'value': None, 'raw': None, 'error': 'collection_budget_exhausted',
+        }
+    else:
+        try:
+            if_number_reading = await asyncio.wait_for(
+                _read_if_number(ip, community, port, version_key), timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            if_number_reading = {'status': 'timeout', 'value': None, 'raw': None, 'error': 'timeout'}
+    expected_interface_count = (
+        if_number_reading['value'] if if_number_reading['status'] == 'ok' else None
+    )
     incomplete_oids = [
         oid for oid, result in walk_results.items()
         if not result.complete
@@ -4805,7 +5020,23 @@ async def collect_interface_inventory(
         else 'empty_unverified' if not interfaces
         else 'success'
     )
-    return SnmpInterfaceResult(
+    # P0-03 cross-validation (doc ch.4.2/4.3): this endpoint deliberately
+    # walks only the identity table (ifName/ifDescr) to stay lean for an
+    # on-demand inventory refresh -- it does not also walk ifAdminStatus/
+    # ifOperStatus. With a single table there is nothing for it to disagree
+    # with, so index_sets_consistent is trivially true; this call keeps that
+    # fact explicit and traceable instead of leaving it implicit, and gives
+    # determine_coverage_status() the same evidence it would get from any
+    # other caller. Callers that *do* have independent admin/oper ifIndex
+    # sets (e.g. collect_interface_status_data, _collect_interface_data_uncached)
+    # must call _cross_validate_interface_indices() themselves with their own
+    # three sets -- this function has no way to fabricate evidence it never
+    # collected.
+    name_ifindex_set = {iface['if_index'] for iface in interfaces}
+    cross_validation = _cross_validate_interface_indices(
+        name_ifindex_set, name_ifindex_set, name_ifindex_set,
+    )
+    result = SnmpInterfaceResult(
         interfaces,
         collection_status=collection_status,
         incomplete_oids=incomplete_oids,
@@ -4817,7 +5048,17 @@ async def collect_interface_inventory(
             oid for oid, result in walk_results.items() if result.truncated
         ],
         walk_results=walk_results,
+        expected_interface_count=expected_interface_count,
+        observed_interface_count=observed_interface_count,
+        physical_interface_count=physical_interface_count,
+        logical_interface_count=logical_interface_count,
+        unknown_interface_count=unknown_interface_count,
+        missing_ifindices=cross_validation["missing_ifindices"],
+        unexpected_ifindices=cross_validation["unexpected_ifindices"],
     )
+    # P1-07 (doc ch.9.1): low-cardinality coverage outcome counter only.
+    SNMP_OBSERVABILITY.record_interface_coverage(result.coverage_status)
+    return result
 
 
 async def collect_interface_data(
@@ -5160,6 +5401,30 @@ async def _collect_interface_data_uncached(
                 interfaces[idx]['admin_status_quality'] = _interface_status_quality_from_if_mib(
                     val, admin=True,
                 )
+
+        # P0-03 cross-validation (doc ch.4.2/4.3): compare ifIndex sets across
+        # the identity (ifName/ifDescr), ifAdminStatus and ifOperStatus tables
+        # *before* the loops above silently drop any admin/oper row whose
+        # index is absent from the identity table. A walk that "completes"
+        # at the protocol level for all three tables does not by itself
+        # prove they describe the same interface set.
+        def _ifindex_set_from_rows(rows: Any) -> set[int]:
+            parsed: set[int] = set()
+            for raw_idx, _value in rows:
+                try:
+                    parsed_idx = int(str(raw_idx).strip('.'))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if parsed_idx > 0:
+                    parsed.add(parsed_idx)
+            return parsed
+
+        identity_ifindex_set = {int(idx) for idx in interfaces if str(idx).lstrip('-').isdigit()}
+        oper_ifindex_set = _ifindex_set_from_rows(status_rows)
+        admin_ifindex_set = _ifindex_set_from_rows(admin_status_rows)
+        cross_validation = _cross_validate_interface_indices(
+            identity_ifindex_set, admin_ifindex_set, oper_ifindex_set,
+        )
 
         for idx, iface in interfaces.items():
             if 'admin_status' not in iface:
@@ -5519,6 +5784,8 @@ async def _collect_interface_data_uncached(
         optional_incomplete_oids=optional_incomplete_oids,
         truncated_oids=truncated_oids,
         walk_results=walk_results,
+        missing_ifindices=cross_validation["missing_ifindices"],
+        unexpected_ifindices=cross_validation["unexpected_ifindices"],
     )
     return result
 

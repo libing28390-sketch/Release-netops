@@ -86,6 +86,43 @@ def interface_type(name: str) -> str:
     return "physical"
 
 
+# P2-01 (doc ch.2.4): known PHYSICAL interface name prefixes across vendors.
+# Mirrors the prefix set already used by interface_collection_service's
+# _INTERFACE_PREFIXES name-validity filter, restricted to the physical-port
+# subset only (that filter's logical/management entries are excluded here
+# since classify_interface_category() already special-cases those via
+# interface_type()).
+_KNOWN_PHYSICAL_PREFIXES = (
+    "ge", "gigabitethernet", "gi", "eth", "ethernet", "et", "fa", "fastethernet",
+    "xge", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
+    "ten-gigabitethernet", "tengigabitethernet", "twenty-fivegige", "twentyfivegige",
+    "twenty-five-gigabitethernet", "twentyfivegigabitethernet", "fortygige",
+    "fortygigabitethernet", "hundredgige", "hundredgigabitethernet", "200ge", "400ge",
+    "m-gigabitethernet", "mgigabitethernet", "m-ge", "mge", "meth",
+    "serial", "pos", "atm", "wlan-ess", "wlan-bss",
+)
+
+
+def classify_interface_category(name: str) -> str:
+    """Classify an interface name into physical/logical/unknown (doc ch.2.4).
+
+    Additive, non-breaking companion to interface_type(): that function's
+    historical default of "physical" for an unrecognized name stays
+    unchanged (callers depending on it keep today's exact behavior).  This
+    function instead makes the P0-01 three-way distinction explicit and
+    never silently calls an unrecognized name "physical" -- an unmatched
+    name is reported as "unknown" so it can be surfaced as such rather than
+    inflating a physical-port count.
+    """
+    detailed = interface_type(name)
+    if detailed in {"loopback", "svi", "tunnel", "port_channel", "sub_interface"}:
+        return "logical"
+    normalized = str(name or "").strip().lower().replace(" ", "")
+    if normalized.startswith(_KNOWN_PHYSICAL_PREFIXES):
+        return "physical"
+    return "unknown"
+
+
 def neighbor_from_record(device_id: str, record: dict[str, Any]) -> Neighbor | None:
     local = record_value(record, "local_interface", "local_port", "local_intf", "interface")
     remote_port = record_value(

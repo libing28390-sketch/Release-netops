@@ -13,6 +13,7 @@ _WALK_STATUSES = frozenset({
     "invalid_response", "other",
 })
 _QUEUE_OUTCOMES = frozenset({"acquired", "timeout", "cancelled", "error"})
+_COVERAGE_STATUSES = frozenset({"verified", "unverified", "mismatch", "partial", "unknown"})
 
 
 class SnmpObservability:
@@ -33,6 +34,10 @@ class SnmpObservability:
         self._queue_wait_seconds: Counter[str] = Counter()
         self._queue_wait_count: Counter[str] = Counter()
         self._queue_timeouts = 0
+        # P1-07 (doc ch.9.1/9.2): interface-coverage observability, counted by
+        # coverage_status only -- never per-device, per-ifIndex, or per-OID,
+        # so cardinality stays bounded regardless of fleet size.
+        self._interface_coverage: Counter[str] = Counter()
 
     def record_walk(
         self,
@@ -80,6 +85,19 @@ class SnmpObservability:
             if normalized_outcome == "timeout":
                 self._queue_timeouts += 1
 
+    def record_interface_coverage(self, coverage_status: str) -> None:
+        """Count one interface-inventory collection round by its coverage
+        outcome (doc ch.3.1's verified/unverified/mismatch/partial/unknown).
+        Intentionally has no expected/observed-count labels: per-device
+        counts belong in structured logs/DB diagnostics (doc ch.9.2), never
+        as a high-cardinality metric label.
+        """
+        normalized = str(coverage_status or "unknown").casefold()
+        if normalized not in _COVERAGE_STATUSES:
+            normalized = "unknown"
+        with self._lock:
+            self._interface_coverage[normalized] += 1
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -96,6 +114,7 @@ class SnmpObservability:
                 "queue_wait_seconds": dict(self._queue_wait_seconds),
                 "queue_wait_count": dict(self._queue_wait_count),
                 "queue_timeouts": self._queue_timeouts,
+                "interface_coverage": dict(self._interface_coverage),
             }
 
     def reset(self) -> None:
@@ -113,6 +132,7 @@ class SnmpObservability:
             self._queue_wait_seconds.clear()
             self._queue_wait_count.clear()
             self._queue_timeouts = 0
+            self._interface_coverage.clear()
 
 
 SNMP_OBSERVABILITY = SnmpObservability()
@@ -188,6 +208,15 @@ def render_snmp_observability_metrics(
             f'nexora_network_access_limit{{operation="{operation}",scope="per_device"}} '
             f'{int(limiter.get(device_key, 0))}',
         ))
+    lines.extend((
+        "# HELP nexora_snmp_interface_coverage_total Interface-inventory collection rounds by coverage_status (doc ch.3.1).",
+        "# TYPE nexora_snmp_interface_coverage_total counter",
+    ))
+    for status in sorted(_COVERAGE_STATUSES):
+        lines.append(
+            f'nexora_snmp_interface_coverage_total{{coverage_status="{status}"}} '
+            f'{int(snapshot["interface_coverage"].get(status, 0))}'
+        )
     return lines
 
 

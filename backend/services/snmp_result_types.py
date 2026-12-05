@@ -19,6 +19,61 @@ _STRUCTURED_WALK_STATUSES = frozenset({
 })
 
 
+# ---------------------------------------------------------------------------
+# Coverage status (device interface-inventory completeness) is intentionally
+# modeled as an axis independent from walk_status (protocol-level OID
+# traversal completeness). A walk finishing cleanly ("success"/"complete_empty")
+# proves the *protocol exchange* ended normally; it does NOT by itself prove
+# the device's full interface list was captured (SNMP View restrictions,
+# unreadable ifNumber, cross-table index mismatches, etc. can all still hide
+# interfaces). See: Nexora SNMP Large Interface Collection Remediation V1.0,
+# ch. 0.2 / 3.1 / 4.2-4.3. `complete` walk_status must never be silently
+# treated as "verified" coverage_status.
+# ---------------------------------------------------------------------------
+
+_WALK_COMPLETE_STATUSES = frozenset({"success", "complete_empty"})
+
+COVERAGE_STATUSES = frozenset({"verified", "unverified", "mismatch", "partial", "unknown"})
+
+
+def determine_coverage_status(
+    *,
+    walk_status: str | None,
+    required_oids_complete: bool = True,
+    index_sets_consistent: bool = True,
+    expected_count: int | None,
+    observed_count: int | None,
+    expected_count_readable: bool = True,
+) -> str:
+    """Pure, independently unit-testable coverage decision (doc ch.4.3).
+
+    Returns one of COVERAGE_STATUSES. Never returns "verified" unless an
+    independent expected-count reference agrees with the observed count AND
+    the required walks finished AND cross-table indices agree.
+    """
+    status = str(walk_status or "").casefold()
+    walk_complete = status in _WALK_COMPLETE_STATUSES
+
+    # A required-table walk that did not finish cleanly can only ever yield
+    # partial coverage evidence, regardless of any count data available.
+    if not walk_complete or not required_oids_complete:
+        return "partial"
+
+    # Disagreeing index sets across required tables (ifName/ifAdminStatus/
+    # ifOperStatus/...) mean the data can't be trusted as one consistent
+    # inventory, but already-collected rows must still be kept.
+    if not index_sets_consistent:
+        return "mismatch"
+
+    if expected_count is None or not expected_count_readable:
+        return "unverified"
+
+    if observed_count is None:
+        return "unknown"
+
+    return "verified" if expected_count == observed_count else "mismatch"
+
+
 def _snmp_walk_failure_status(reason_code: str, *, timed_out: bool = False) -> str:
     """Classify explicit protocol evidence; ambiguous failures stay transport errors."""
     code = re.sub(r"[^a-z0-9]", "", str(reason_code or "").casefold())
@@ -192,9 +247,21 @@ class SnmpInterfaceResult(list[dict[str, Any]]):
         optional_incomplete_oids: Optional[list[str]] = None,
         truncated_oids: Optional[list[str]] = None,
         walk_results: Optional[Mapping[str, SnmpWalkResult]] = None,
+        coverage_status: str | None = None,
+        expected_interface_count: int | None = None,
+        observed_interface_count: int | None = None,
+        physical_interface_count: int | None = None,
+        logical_interface_count: int | None = None,
+        unknown_interface_count: int | None = None,
+        missing_ifindices: Optional[list[int]] = None,
+        unexpected_ifindices: Optional[list[int]] = None,
     ) -> None:
         super().__init__(values or [])
         self.collection_status = str(collection_status or "unknown")
+        # `walk_status` is the explicit, documented name for this axis
+        # (protocol-level OID traversal completeness). Kept as an alias of
+        # collection_status so existing call sites are untouched.
+        self.walk_status = self.collection_status
         self.status = self.collection_status
         self.complete = self.collection_status == "success"
         self.incomplete_oids = list(dict.fromkeys(incomplete_oids or []))
@@ -202,6 +269,29 @@ class SnmpInterfaceResult(list[dict[str, Any]]):
         self.optional_incomplete_oids = list(dict.fromkeys(optional_incomplete_oids or []))
         self.truncated_oids = list(dict.fromkeys(truncated_oids or []))
         self.walk_results = dict(walk_results or {})
+
+        # --- Coverage axis (device interface-inventory completeness). See
+        # module-level note above determine_coverage_status(): a caller that
+        # doesn't pass these explicitly gets a computed, non-fabricated
+        # default -- never an implicit "verified".
+        self.expected_interface_count = expected_interface_count
+        self.observed_interface_count = observed_interface_count
+        self.physical_interface_count = physical_interface_count
+        self.logical_interface_count = logical_interface_count
+        self.unknown_interface_count = unknown_interface_count
+        self.missing_ifindices = list(dict.fromkeys(missing_ifindices or []))
+        self.unexpected_ifindices = list(dict.fromkeys(unexpected_ifindices or []))
+        self.coverage_status = str(
+            coverage_status
+            if coverage_status is not None
+            else determine_coverage_status(
+                walk_status=self.walk_status,
+                required_oids_complete=not self.required_incomplete_oids,
+                index_sets_consistent=not (self.missing_ifindices or self.unexpected_ifindices),
+                expected_count=self.expected_interface_count,
+                observed_count=self.observed_interface_count,
+            )
+        )
 
     @property
     def rows(self) -> list[dict[str, Any]]:
