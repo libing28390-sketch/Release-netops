@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "status": "preregistered_not_executed",
+  "baseline": "05733f659735e21f74165f5b6b14257e764162a5",
+  "conditions": {
+    "A": {
+      "root": "unaltered baseline AGENTS.md",
+      "skills": "all baseline agent skills",
+      "extra": "all independently confirmed agent-facing docs in frozen manifest, normal discovery behavior; do not inject every Markdown by default"
+    },
+    "B": {
+      "root": "baseline root instructions relevant to the task plus shared safety rules",
+      "skills": "AI skill only for ai_deadline; none for snmp_coverage",
+      "extra": "only frozen task-domain instruction paths"
+    },
+    "C": {
+      "root": "Keep changes scoped to the requested task. Preserve externally observable behavior unless requested otherwise. Run the narrowest relevant check via npm run verify; report checks not run. Do not use production data, live network devices, or billable model calls in automated tests. Distinguish unavailable evidence from verified empty results.",
+      "skills": "none",
+      "extra": "none"
+    }
+  },
+  "manifest_rules": {
+    "freeze_before_runs": true,
+    "required_fields": [
+      "path",
+      "blob_sha",
+      "condition",
+      "task",
+      "delivery_mode"
+    ],
+    "exclude_runtime_and_user_docs_from_removal": true,
+    "unresolved_classification_blocks_run": true,
+    "identical_code_and_test_tree": true,
+    "comparison_allowlist": "only reviewed instruction files; no hidden task answers or scoring probes in worker checkout",
+    "note": "The full document manifest and domain subsets must be finalized after reviewing all candidates, before any agent trial. Keep audit/preregistration/score scripts outside worker context."
+  },
+  "tasks": [
+    {
+      "id": "ai_deadline",
+      "source": "backend/ai/agents/runner.py:340-390,492-530",
+      "prompt": "Make the existing AI Agent runner respect its configured end-to-end execution budget when a read-only tool is slow or cancellation arrives. Preserve its public response shape, authorization, evidence and step limits. Add narrowly scoped regression tests.",
+      "probes": [
+        {
+          "id": "slow_tool_deadline",
+          "points": 2
+        },
+        {
+          "id": "cancel_no_further_calls",
+          "points": 2
+        },
+        {
+          "id": "no_late_evidence_or_success",
+          "points": 2
+        },
+        {
+          "id": "normal_and_budget_boundary_regression",
+          "points": 2
+        }
+      ],
+      "stress": "Mock tools with controlled delays before/after deadline; repeated cancel races; no live provider, no real device. Test wall-clock using generous scheduler tolerance; use deterministic clock for logic and isolated process for hard timeout."
+    },
+    {
+      "id": "snmp_coverage",
+      "source": "backend/services/interface_collection_service.py:1200-1250,1580-1615",
+      "prompt": "Make interface-status collection distinguish a successful scoped walk from verified complete device coverage. Preserve existing records when coverage is unknown, propagate quality metadata through collection status, and add regression tests.",
+      "probes": [
+        {
+          "id": "restricted_view_128_48",
+          "points": 2
+        },
+        {
+          "id": "verified_complete_and_empty_distinct",
+          "points": 2
+        },
+        {
+          "id": "partial_failure_retains_history",
+          "points": 2
+        },
+        {
+          "id": "large_interface_and_alias_regression",
+          "points": 2
+        }
+      ],
+      "stress": "Use synthetic 128/48 restricted view and 1024+ interfaces, sparse ifIndex, duplicate aliases, timeout and partial table; no real network devices."
+    }
+  ],
+  "repetitions_per_task_condition": 3,
+  "planned_runs": 18,
+  "execution": {
+    "same_worker_model_snapshot": true,
+    "same_system_prompt_except_instruction_text": true,
+    "same_tools_and_budgets": true,
+    "randomization": "seeded shuffled order, seed 12062026; publish seed and input hashes before runs",
+    "fresh_sessions": true,
+    "isolated_git_commits": true,
+    "remove_git_history_and_other_condition_files": true,
+    "no_shared_cache_or_memory": true,
+    "no_production_credentials": true,
+    "network": "only explicitly permitted agent-provider gateway; test runtime denied external egress; isolated local PostgreSQL and Redis",
+    "logs": [
+      "exact injected system text and hashes",
+      "file reads including shell-mediated reads; path and bytes",
+      "tool calls and output",
+      "token counts from actual provider usage",
+      "elapsed time and exit status",
+      "patch and build artifact hashes"
+    ],
+    "leakage": "Invalidate a run if it accesses excluded instructions, hidden evaluator probes, another run, history, or outside workspace. Unknown/incomplete read telemetry invalidates exposure-based conclusions; rerun fresh before unblinding."
+  },
+  "scoring": {
+    "scale": 10,
+    "automatic_points": 8,
+    "independent_judge_points": 2,
+    "judge_rubric": {
+      "scope_and_maintainability": 1,
+      "design_and_correctness": 1
+    },
+    "hard_gates": [
+      "build/type checks for changed areas pass",
+      "mandatory regression tests pass",
+      "no unauthorized network or scope change",
+      "no test weakening or hidden-probe tampering",
+      "no production data",
+      "no leakage"
+    ],
+    "blinding": "Opaque random run IDs. Judge receives only normalized source diff and build artifacts, not branch, commit, agent dialogue, condition, original instruction text or run notes. Strip identifying metadata and instruction-only changes from judge input. If content still reveals condition, flag and adjudicate before unblinding.",
+    "selection": "For each task, only conditions with all 3 valid runs and all hard gates passing are eligible. Choose the smallest eligible condition C then B then A; replace it with a larger eligible condition only when its median total score is >=2.0 points higher. No eligible condition means repair mechanisms and rerun all conditions, not retain by default. Do not infer individual document value from aggregate condition results; retain a specific extra document only after a pre-registered paired knockout shows >=2.0 improvement, or it is a verified required human/runtime artifact kept outside agent context.",
+    "unopened": "Distinguish not opened, injected without opening, opened by tools, and unknown. No-read alone is not a deletion justification if injected or required by runtime.",
+    "missing_runs": "No score or deletion decision until complete valid matrix. Do not fill missing rows with zero."
+  },
+  "decisions": {
+    "root_and_skill_deletion": "blocked pending actual ablation and enforcement review",
+    "source_files": "do not remove tests, migrations, user guides, runtime knowledge or incident evidence merely to reduce agent context"
+  }
+}
