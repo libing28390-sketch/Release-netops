@@ -22,6 +22,7 @@ from openpyxl.utils import get_column_letter
 from database import get_db_connection
 from services.rack_scope_service import RackScope, device_scope_predicate
 from services.report_metric_resolver import MetricIdentity, MetricQuality, MetricQuerySpec, ReportMetricResolver
+from services.normalizers.common import classify_interface_category, interface_type as normalized_interface_type
 
 def _report_scope_filter(filters: dict[str, Any], *, device_alias: str = "d") -> tuple[str, tuple[Any, ...]]:
     tenant_id = str(filters.get("tenant_id") or "").strip() or None
@@ -315,7 +316,7 @@ def fetch_interfaces_report_data(
             SELECT i.id, i.device_id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS telemetry_asset_id,
                    COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') AS tenant_id,
                    i.if_index, i.interface_name, i.description, i.admin_status,
-                   i.oper_status, i.speed, i.mac_address,
+                   i.oper_status, i.speed, i.mac_address, i.interface_type,
                    d.hostname, d.ip_address, d.vendor, d.role,
                    COALESCE(s.site_name, d.site, '默认站点') as site_name
               FROM interfaces i
@@ -350,6 +351,13 @@ def fetch_interfaces_report_data(
         site = r["site_name"] or "默认站点"
         ifname = r["interface_name"] or "--"
         desc = r["description"] or ""
+        stored_interface_type = str(r.get("interface_type") or "").strip().lower()
+        detected_interface_type = normalized_interface_type(ifname)
+        utilization_eligible = (
+            classify_interface_category(ifname) == "physical"
+            or stored_interface_type == "port_channel"
+            or detected_interface_type == "port_channel"
+        )
 
         identity = identities[row_index]
         metric_results = resolved_metrics[identity]
@@ -385,11 +393,13 @@ def fetch_interfaces_report_data(
         out_bps_result = metric_results["out_bps"]
         in_bps = _metric_value(in_bps_result)
         out_bps = _metric_value(out_bps_result)
-        in_pct = round((in_bps / speed) * 100, 2) if in_bps is not None and speed is not None else None
-        out_pct = round((out_bps / speed) * 100, 2) if out_bps is not None and speed is not None else None
+        in_pct = round((in_bps / speed) * 100, 2) if utilization_eligible and in_bps is not None and speed is not None else None
+        out_pct = round((out_bps / speed) * 100, 2) if utilization_eligible and out_bps is not None and speed is not None else None
         utilization_values = [value for value in (in_pct, out_pct) if value is not None]
         utilization_quality = _combined_quality((in_bps_result, out_bps_result))
-        if speed is None and (in_bps is not None or out_bps is not None):
+        if not utilization_eligible:
+            utilization_quality = "not_applicable"
+        elif speed is None and (in_bps is not None or out_bps is not None):
             utilization_quality = MetricQuality.PARTIAL.value
         elif len(utilization_values) == 1:
             utilization_quality = MetricQuality.PARTIAL.value
@@ -437,7 +447,7 @@ def fetch_interfaces_report_data(
             out_disc_result,
         )
         sample_quality = _combined_quality(core_results)
-        if speed is None and sample_quality == MetricQuality.CURRENT.value:
+        if utilization_eligible and speed is None and sample_quality == MetricQuality.CURRENT.value:
             sample_quality = MetricQuality.PARTIAL.value
         core_sample_times = [
             result.sampled_at for result in core_results
@@ -445,7 +455,8 @@ def fetch_interfaces_report_data(
         ]
         sample_time = min(core_sample_times).isoformat() if core_sample_times else None
         complete_sample = (
-            sample_quality == MetricQuality.CURRENT.value
+            utilization_eligible
+            and sample_quality == MetricQuality.CURRENT.value
             and speed is not None
             and len(utilization_values) == 2
         )
@@ -457,7 +468,10 @@ def fetch_interfaces_report_data(
             metric_interval_sources,
         ) = _metric_metadata(metric_results)
 
-        if max_pct is not None and max_pct >= 85.0:
+        if not utilization_eligible:
+            level = "NOT_APPLICABLE"
+            advice = "接口类型不参与物理链路利用率统计"
+        elif max_pct is not None and max_pct >= 85.0:
             level = "CRITICAL"
             advice = "立即排查异常突发流量并考虑扩容或链路分流"
         elif max_pct is not None and max_pct >= 70.0:
@@ -505,6 +519,9 @@ def fetch_interfaces_report_data(
             "role": role,
             "site_name": site,
             "interface_name": ifname,
+            "interface_type": stored_interface_type or detected_interface_type,
+            "utilization_eligible": utilization_eligible,
+            "utilization_reason": "" if utilization_eligible else "interface_not_eligible_for_link_utilization",
             "description": desc,
             "admin_status": admin,
             "oper_status": oper,
@@ -601,6 +618,7 @@ def fetch_interfaces_report_data(
         filtered = [x for x in filtered if x["total_errors"] is not None and x["total_errors"] > 0]
 
     # Global & filtered KPIs
+    eligible_items = [x for x in filtered if x["utilization_eligible"]]
     up_cnt = sum(1 for x in filtered if x["oper_status"] == "UP")
     down_cnt = sum(1 for x in filtered if x["oper_status"] == "DOWN")
     unknown_cnt = sum(1 for x in filtered if x["oper_status"] not in {"UP", "DOWN"})
@@ -609,20 +627,21 @@ def fetch_interfaces_report_data(
     err_cnt = sum(1 for x in filtered if x["total_errors"] is not None and x["total_errors"] > 0)
     available_util = [
         x["max_util"] for x in filtered
-        if x["max_util"] is not None and x["complete_sample"]
+        if x["utilization_eligible"] and x["max_util"] is not None and x["complete_sample"]
     ]
-    eligible_interfaces = len(filtered)
-    complete_interfaces = sum(1 for x in filtered if x["complete_sample"])
-    partial_interfaces = sum(1 for x in filtered if x["sample_quality"] == "partial")
+    eligible_interfaces = len(eligible_items)
+    complete_interfaces = sum(1 for x in eligible_items if x["complete_sample"])
+    speed_unknown_interfaces = sum(1 for x in eligible_items if x["speed"] is None)
+    partial_interfaces = sum(1 for x in eligible_items if x["sample_quality"] == "partial")
     stale_interfaces = sum(
-        1 for x in filtered
+        1 for x in eligible_items
         if x["sample_quality"] == "stale"
         or "stale" in x["metric_quality"].values()
     )
     unknown_interfaces = sum(
-        1 for x in filtered if x["sample_quality"] in {"no_data", "ambiguous"}
+        1 for x in eligible_items if x["sample_quality"] in {"no_data", "ambiguous"}
     )
-    error_interfaces = sum(1 for x in filtered if x["sample_quality"] == "error")
+    error_interfaces = sum(1 for x in eligible_items if x["sample_quality"] == "error")
     avg_util = round(sum(available_util) / len(available_util), 2) if available_util else None
 
     return {
@@ -630,7 +649,9 @@ def fetch_interfaces_report_data(
         "summary": {
             "total_interfaces": len(filtered),
             "eligible_interfaces": eligible_interfaces,
+            "excluded_interfaces": len(filtered) - eligible_interfaces,
             "complete_interfaces": complete_interfaces,
+            "speed_unknown_interfaces": speed_unknown_interfaces,
             "partial_interfaces": partial_interfaces,
             "stale_interfaces": stale_interfaces,
             "unknown_interfaces": unknown_interfaces,

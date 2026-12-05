@@ -4,6 +4,7 @@ import inspect
 
 import pytest
 
+from drivers.base import CommandResult
 from services import cmdb_cli_collection_service, interface_collection_service
 
 
@@ -623,6 +624,70 @@ return
         ("10.254.1.254", 24, "global"),
     ]
     assert metadata["interface_config_addresses"]["secondary_address_count"] == 1
+
+
+def test_config_interface_address_parser_uses_driver_command_result_output():
+    config = """<HUAWEI>display current-configuration interface
+#
+interface Vlanif2102
+ ip binding vpn-instance SHDX
+ ip address 202.101.51.126 255.255.255.252
+#
+return
+"""
+
+    class ConfigResultSession(_FakeActionSession):
+        def send_command(self, command):
+            assert command == "display current-configuration interface"
+            return CommandResult(
+                success=True,
+                output=config,
+                hostname="huawei-vrp5",
+                command=command,
+            )
+
+    addresses, metadata = cmdb_cli_collection_service._collect_config_interface_addresses(
+        {**_device(), "platform": "huawei_vrp"},
+        ConfigResultSession(),
+        parser_platform="huawei_vrp5",
+    )
+
+    assert [(item["interface"], item["ip_address"], item["prefix_length"]) for item in addresses] == [
+        ("Vlanif2102", "202.101.51.126", 30),
+    ]
+    assert metadata["interface_count"] == 1
+    assert metadata["address_count"] == 1
+
+
+def test_huawei_vrp5_vlan_template_merges_membership_and_detail_tables():
+    from core.textfsm import smart_parse_cli
+
+    output = """<S6730>display vlan
+VID  Type    Ports
+-------------------------------
+1    common  UT:100GE0/0/1(D) XGE0/0/9(D)
+                 XGE0/0/10(D) XGE0/0/11(D)
+2    common  UT:XGE0/0/1(U) XGE0/0/44(U)
+                 TG:XGE0/0/5(U) Eth-Trunk0(U)
+1999 common
+
+VID  Status  Property      MAC-LRN Statistics Description
+----------------------------------------------------------
+1    enable  default       enable  disable    VLAN 0001
+2    enable  default       enable  disable    To-JiFang-GuanLi
+1999 enable  default       enable  disable    VLAN 1999
+"""
+    parsed = smart_parse_cli(output, "display vlan", "huawei_vrp5")
+    assert parsed["success"] is True
+    assert parsed["template"] == "huawei_vrp5_display_vlan.textfsm"
+
+    records = cmdb_cli_collection_service._merge_huawei_vrp5_vlan_table_records(parsed["data"])
+    by_vlan = {record["VLAN_ID"]: record for record in records}
+    assert by_vlan["2"]["VLAN_NAME"] == "To-JiFang-GuanLi"
+    assert "UT:XGE0/0/1(U)" in by_vlan["2"]["PORTS"]
+    assert "TG:XGE0/0/5(U)" in by_vlan["2"]["PORTS"]
+    assert by_vlan["1999"]["VLAN_NAME"] == "VLAN 1999"
+    assert by_vlan["1999"]["PORTS"] == ""
 
 
 def test_cmdb_ip_action_explains_prefixless_brief_output(monkeypatch):

@@ -1,0 +1,28 @@
+Value Filldown VLAN_ID (\d+)
+Value VLAN_TYPE (\S+)
+Value VLAN_NAME (.*)
+Value VLAN_STATUS (\S+)
+Value VLAN_PROPERTY (\S+)
+Value MAC_LRN (\S+)
+Value STATISTICS (\S+)
+Value PORTS (.*)
+
+Start
+  ^\s*VID\s+Type\s+Ports\s*$$ -> MEMBERS
+  ^\s*VID\s+Status\s+Property\s+MAC-LRN\s+Statistics\s+Description\s*$$ -> DETAILS
+  ^.*$$
+
+MEMBERS
+  ^\s*VID\s+Status\s+Property\s+MAC-LRN\s+Statistics\s+Description\s*$$ -> DETAILS
+  ^\s*$$
+  ^\s*-{3,}\s*$$
+  ^\s*${VLAN_ID}\s+${VLAN_TYPE}\s+${PORTS}\s*$$ -> Record
+  ^\s*${VLAN_ID}\s+${VLAN_TYPE}\s*$$ -> Record
+  ^\s+${PORTS}\s*$$ -> Record
+  ^.*$$
+
+DETAILS
+  ^\s*${VLAN_ID}\s+${VLAN_STATUS}\s+${VLAN_PROPERTY}\s+${MAC_LRN}\s+${STATISTICS}\s+${VLAN_NAME}\s*$$ -> Record
+  ^\s*$$
+  ^\s*-{3,}\s*$$
+  ^.*$$

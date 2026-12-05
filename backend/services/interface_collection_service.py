@@ -126,8 +126,8 @@ def _normalize_status(value: Any) -> str:
 
 _INTERFACE_PREFIXES = (
     "ge", "gigabitethernet", "gi", "eth", "ethernet", "et", "fa", "fastethernet",
-    "xge", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
-    # Long IF-MIB ifName spellings (H3C/Comware, Cisco). Without these the
+    "xge", "xgigabitethernet", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
+    # Long IF-MIB ifName spellings (Huawei, H3C/Comware, Cisco). Without these the
     # SNMP status/MAC of 10G/25G/40G/100G ports was silently skipped.
     "ten-gigabitethernet", "tengigabitethernet", "twenty-fivegige", "twentyfivegige",
     "twenty-five-gigabitethernet", "twentyfivegigabitethernet", "fortygige",
@@ -723,6 +723,19 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
             "SNMP 接口表读取不完整，已保留现有设备接口清单；请稍后重试。",
         )
 
+    coverage_status = str(getattr(collected, "coverage_status", "") or "").strip().lower()
+    expected_interface_count = getattr(collected, "expected_interface_count", None)
+    observed_interface_count = getattr(collected, "observed_interface_count", None)
+    if coverage_status and coverage_status != "verified":
+        expected_text = str(expected_interface_count) if expected_interface_count is not None else "unknown"
+        observed_text = str(observed_interface_count) if observed_interface_count is not None else "unknown"
+        raise InterfaceInventorySyncError(
+            "snmp_interface_coverage_unverified",
+            "SNMP 接口清单覆盖未验证 "
+            f"(coverage_status={coverage_status}, ifNumber={expected_text}, observed={observed_text})；"
+            "已保留现有设备接口清单。",
+        )
+
     _log_skipped_interface_names(device, collected, "SNMP interface inventory")
     valid_interfaces = []
     for item in collected or []:
@@ -752,6 +765,13 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
         "device_id": device_id,
         "interface_count": len(valid_interfaces),
         "updated_count": updated_count,
+        "coverage_status": coverage_status or "unknown",
+        "expected_interface_count": expected_interface_count,
+        "observed_interface_count": (
+            observed_interface_count
+            if observed_interface_count is not None
+            else len({item["if_index"] for item in valid_interfaces})
+        ),
     }
 
 

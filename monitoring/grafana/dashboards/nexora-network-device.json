@@ -2193,14 +2193,14 @@
           "text": "",
           "value": ""
         },
-        "definition": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\", \"asset_id\"))",
+        "definition": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\"))",
         "includeAll": false,
         "label": "设备",
         "multi": false,
         "name": "asset_id",
         "options": [],
         "query": {
-          "query": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\", \"asset_id\"))",
+          "query": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\"))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,

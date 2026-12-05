@@ -1,0 +1,33 @@
+# nexora-action-code: get_interfaces
+Value Required INTERFACE (\S+)
+Value DESCRIPTION (\S+(?:\s+\S+)*)
+Value SHUTDOWN (shutdown)
+Value VPN_INSTANCE (\S+)
+Value IP_ADDRESS (\d+\.\d+\.\d+\.\d+)
+Value NETMASK (\d+\.\d+\.\d+\.\d+)
+Value VSI (\S+)
+Value ETH_TRUNK (\d+)
+Value LINK_TYPE (\S+)
+Value DEFAULT_VLAN (\d+)
+Value List TRUNK_VLANS (\S+(?:\s+\S+)*)
+Value TRAFFIC_POLICY_IN (\S+)
+Value TRAFFIC_POLICY_OUT (\S+)
+Value TUNNEL_PROTOCOL (\S+(?:\s+\S+)*)
+Value TUNNEL_DEST (\d+\.\d+\.\d+\.\d+)
+
+Start
+  ^\s*interface\s+ -> Continue.Record
+  ^\s*interface\s+${INTERFACE}
+  ^\s*description\s+${DESCRIPTION}
+  ^\s*${SHUTDOWN}
+  ^\s*ip\s+binding\s+vpn-instance\s+${VPN_INSTANCE}
+  ^\s*ip\s+address\s+${IP_ADDRESS}\s+${NETMASK}
+  ^\s*l2\s+binding\s+vsi\s+${VSI}
+  ^\s*eth-trunk\s+${ETH_TRUNK}
+  ^\s*port\s+link-type\s+${LINK_TYPE}
+  ^\s*port\s+default\s+vlan\s+${DEFAULT_VLAN}
+  ^\s*port\s+trunk\s+allow-pass\s+vlan\s+${TRUNK_VLANS}
+  ^\s*traffic-policy\s+${TRAFFIC_POLICY_IN}\s+inbound
+  ^\s*traffic-policy\s+${TRAFFIC_POLICY_OUT}\s+outbound
+  ^\s*tunnel-protocol\s+${TUNNEL_PROTOCOL}
+  ^\s*destination\s+${TUNNEL_DEST}

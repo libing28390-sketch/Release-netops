@@ -51,12 +51,17 @@ def _collect_config_interface_addresses(
         return [], {}
 
     try:
-        raw_output = send_command(command)
+        command_result = send_command(command)
     except Exception as exc:
         raise RuntimeError(
             f"接口配置地址补充失败 ({type(exc).__name__})"
         ) from exc
-    raw_text = str(raw_output or "")
+    if isinstance(command_result, str):
+        raw_text = command_result
+    else:
+        if getattr(command_result, "success", True) is False:
+            raise RuntimeError("接口配置地址补充命令执行失败")
+        raw_text = str(getattr(command_result, "output", "") or "")
     if not raw_text.strip() or _has_truncation_marker(raw_text):
         raise RuntimeError("接口配置地址补充结果为空、分页或已截断")
 
@@ -153,6 +158,40 @@ def _validate_cli_category(category: dict[str, Any], action_code: str, *, allow_
     if any(not isinstance(item, dict) for item in records):
         raise RuntimeError(f"{action_code} CLI记录格式无效")
     return list(records)
+
+
+def _merge_huawei_vrp5_vlan_table_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join Huawei VRP5 VLAN membership and detail tables on VLAN ID."""
+    by_vlan: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            raise RuntimeError("华为 VRP5 VLAN 解析记录格式无效")
+        vlan_id = _cmdb_record_value(record, "vlan_id", "vid")
+        if not vlan_id:
+            raise RuntimeError("华为 VRP5 VLAN 记录缺少 VLAN ID")
+        row = by_vlan.setdefault(vlan_id, {
+            "VLAN_ID": vlan_id,
+            "VLAN_NAME": "",
+            "VLAN_STATUS": "",
+            "PORT_LINES": [],
+        })
+        vlan_name = _cmdb_record_value(record, "vlan_name", "description")
+        if vlan_name:
+            row["VLAN_NAME"] = vlan_name
+        vlan_status = _cmdb_record_value(record, "vlan_status", "status")
+        if vlan_status:
+            row["VLAN_STATUS"] = vlan_status
+        row["PORT_LINES"].extend(_cmdb_record_values(record, "ports"))
+
+    return [
+        {
+            "VLAN_ID": vlan_id,
+            "VLAN_NAME": str(row["VLAN_NAME"] or "").strip(),
+            "VLAN_STATUS": str(row["VLAN_STATUS"] or "").strip(),
+            "PORTS": " ".join(str(value).strip() for value in row["PORT_LINES"] if str(value).strip()),
+        }
+        for vlan_id, row in sorted(by_vlan.items(), key=lambda item: int(item[0]))
+    ]
 
 
 def _collect_cli_ip_addresses(
@@ -890,6 +929,9 @@ def collect_cmdb_interface_status_target(
             vlan_category = by_category.get("vlan") or {}
             try:
                 vlan_records = _validate_cli_category(vlan_category, "get_vlan_table")
+                template_name = str(vlan_category.get("template") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                if template_name == "huawei_vrp5_display_vlan.textfsm":
+                    vlan_records = _merge_huawei_vrp5_vlan_table_records(vlan_records)
                 results["vlans"] = _persist_vlan_snapshot(
                     device_id,
                     vlan_records,

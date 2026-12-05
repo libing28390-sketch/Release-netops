@@ -91,6 +91,13 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
 
   const current = item.current;
   const status = item.health_status || current?.health_status || 'unknown';
+  const sharedEndpointSides = (item.endpoints || [])
+    .filter((endpoint) => endpoint.measurement_scope === 'shared_interface')
+    .map((endpoint) => endpoint.side);
+  const downEndpointSides = [
+    { side: 'A', status: current?.oper_status || item.oper_status },
+    { side: 'Z', status: current?.z_oper_status || item.z_oper_status },
+  ].filter((endpoint) => String(endpoint.status || '').toLowerCase() === 'down').map((endpoint) => endpoint.side);
   const showSignal = (value?: string | null) => !value || value === 'unknown' ? (zh ? '未知' : 'Unknown') : value;
   const grafanaUrl = safeExternalUrl(item.grafana_url);
   const diagnosticsUrl = safeExternalUrl(item.diagnostics_url);
@@ -118,6 +125,17 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
           <Metric icon={Network} label={zh ? '最新采集' : 'Last collection'} value={formatDate(current?.last_success_at || item.last_success_at || current?.sampled_at || item.sampled_at, zh)} />
         </div>
       </div>
+
+      {(sharedEndpointSides.length > 0 || downEndpointSides.length > 0) && <div className="space-y-2">
+        {sharedEndpointSides.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-200">
+          {zh
+            ? `${sharedEndpointSides.join('、')} 端口与其他业务共享。设备只提供端口合计流量，无法分摊到本线路，因此线路级流量、利用率和容量告警不可用。`
+            : `Endpoint ${sharedEndpointSides.join(', ')} shares its port with other traffic. The device reports aggregate port traffic, so circuit-level rates, utilization and capacity alerts are unavailable.`}
+        </div>}
+        {downEndpointSides.length > 0 && <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-200">
+          {zh ? `${downEndpointSides.join('、')} 端口当前为 DOWN，端到端线路可用性无法判为正常。` : `Endpoint ${downEndpointSides.join(', ')} is DOWN, so end-to-end circuit availability cannot be reported as healthy.`}
+        </div>}
+      </div>}
 
       <div className="grid gap-3">
         <div className={`${alertPanelClass} p-4`}>

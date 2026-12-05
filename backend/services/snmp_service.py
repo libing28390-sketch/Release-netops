@@ -4971,23 +4971,6 @@ async def collect_interface_inventory(
             })
     observed_interface_count = len({iface['if_index'] for iface in interfaces})
 
-    # P2-01 (doc ch.2.4): classify each observed interface by name into the
-    # independent physical/logical/unknown buckets reserved on
-    # SnmpInterfaceResult since P0-01 -- an unrecognized name is never
-    # silently folded into the physical count.
-    from services.normalizers.common import classify_interface_category
-    physical_interface_count = 0
-    logical_interface_count = 0
-    unknown_interface_count = 0
-    for iface in interfaces:
-        category = classify_interface_category(iface['name'])
-        if category == 'physical':
-            physical_interface_count += 1
-        elif category == 'logical':
-            logical_interface_count += 1
-        else:
-            unknown_interface_count += 1
-
     # ifNumber.0 is an independent count *reference* (doc ch.4.1/4.2) -- a
     # failed/unsupported read must never block the identity walk above, and
     # must never be coerced into an expected count of 0.
@@ -5006,13 +4989,66 @@ async def collect_interface_inventory(
     expected_interface_count = (
         if_number_reading['value'] if if_number_reading['status'] == 'ok' else None
     )
+
+    # Some agents expose a partial ifName column while ifDescr still contains
+    # the complete IF-MIB index set. When ifNumber proves that ifName is short,
+    # walk ifDescr and fill only missing indexes; preserve ifName as the
+    # preferred label wherever both columns returned the same index.
+    descr_oid = str(config.get('if_descr_oid') or '').strip()
+    recovery_oid = ''
+    if_descr_recovery: SnmpWalkResult | None = None
+    if (
+        descr_oid
+        and descr_oid != name_oid
+        and expected_interface_count is not None
+        and (observed_interface_count < expected_interface_count or not name_walk.complete)
+    ):
+        recovery_oid = descr_oid
+        if_descr_recovery = await _identity_walk(recovery_oid)
+        known_ifindices = {iface['if_index'] for iface in interfaces}
+        for raw_index, raw_name in if_descr_recovery:
+            name = str(raw_name or '').strip()
+            try:
+                if_index = int(raw_index)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if name and if_index > 0 and if_index not in known_ifindices:
+                interfaces.append({
+                    'name': name,
+                    'if_index': if_index,
+                    'status': 'unknown',
+                    'admin_status': 'unknown',
+                    'description': '',
+                })
+                known_ifindices.add(if_index)
+        observed_interface_count = len(known_ifindices)
+
+    # P2-01 (doc ch.2.4): classify the merged identity snapshot into the
+    # independent physical/logical/unknown buckets. Unrecognized names stay
+    # explicit instead of being silently folded into the physical count.
+    from services.normalizers.common import classify_interface_category
+    physical_interface_count = 0
+    logical_interface_count = 0
+    unknown_interface_count = 0
+    for iface in interfaces:
+        category = classify_interface_category(iface['name'])
+        if category == 'physical':
+            physical_interface_count += 1
+        elif category == 'logical':
+            logical_interface_count += 1
+        else:
+            unknown_interface_count += 1
+
     incomplete_oids = [
         oid for oid, result in walk_results.items()
         if not result.complete
     ]
+    required_identity_oid = recovery_oid or name_oid
     required_incomplete_oids = [
-        name_oid
-    ] if name_oid and (name_oid not in walk_results or not walk_results[name_oid].complete) else []
+        required_identity_oid
+    ] if required_identity_oid and (
+        required_identity_oid not in walk_results or not walk_results[required_identity_oid].complete
+    ) else []
     incomplete_status = _uniform_walk_failure_status(walk_results, required_incomplete_oids)
     collection_status = (
         incomplete_status if required_incomplete_oids and not interfaces and incomplete_status

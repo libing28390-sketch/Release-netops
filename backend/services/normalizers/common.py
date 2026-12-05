@@ -94,7 +94,7 @@ def interface_type(name: str) -> str:
 # interface_type()).
 _KNOWN_PHYSICAL_PREFIXES = (
     "ge", "gigabitethernet", "gi", "eth", "ethernet", "et", "fa", "fastethernet",
-    "xge", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
+    "xge", "xgigabitethernet", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
     "ten-gigabitethernet", "tengigabitethernet", "twenty-fivegige", "twentyfivegige",
     "twenty-five-gigabitethernet", "twentyfivegigabitethernet", "fortygige",
     "fortygigabitethernet", "hundredgige", "hundredgigabitethernet", "200ge", "400ge",

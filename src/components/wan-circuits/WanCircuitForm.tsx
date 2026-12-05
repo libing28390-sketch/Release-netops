@@ -282,6 +282,13 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     }
   };
 
+  const loadInitialInterfaces = async (side: EndpointSide, deviceId: string, selectedInterfaceName?: string) => {
+    if (selectedInterfaceName) {
+      await loadInterfaces(side, deviceId, { keyword: selectedInterfaceName, reset: true });
+    }
+    await loadInterfaces(side, deviceId, { reset: true });
+  };
+
   useEffect(() => {
     const next = initialState(item);
     setForm(next);
@@ -291,10 +298,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     setDeviceOptions({ A: options.devices, Z: options.devices });
     setInterfaceOptions({ A: options.interfaces, Z: options.interfaces });
     setDeviceSearch({ A: '', Z: '' });
-    setInterfaceSearch({
-      A: onLoadOptions && next.device_id ? item?.interface_name || '' : '',
-      Z: onLoadOptions && next.zEndpoint.endpoint_type === 'managed' && next.zEndpoint.device_id ? next.zEndpoint.endpoint_name || '' : '',
-    });
+    setInterfaceSearch({ A: '', Z: '' });
     setVerifiedDeviceIds({ A: '', Z: '' });
     setVerifiedInterfaces({ A: { deviceId: '', ids: [] }, Z: { deviceId: '', ids: [] } });
     setDeviceQueryStatus({ A: emptyQueryStatus(), Z: emptyQueryStatus() });
@@ -306,11 +310,11 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     if (onLoadOptions) {
       if (next.device_id) {
         void loadDevices('A', { siteId: next.site_id, deviceId: next.device_id });
-        void loadInterfaces('A', next.device_id, { keyword: item?.interface_name || undefined });
+        void loadInitialInterfaces('A', next.device_id, item?.interface_name || undefined);
       }
       if (next.zEndpoint.endpoint_type === 'managed' && next.zEndpoint.device_id) {
         void loadDevices('Z', { siteId: next.zEndpoint.site_id, deviceId: next.zEndpoint.device_id });
-        void loadInterfaces('Z', next.zEndpoint.device_id, { keyword: next.zEndpoint.endpoint_name || undefined });
+        void loadInitialInterfaces('Z', next.zEndpoint.device_id, next.zEndpoint.endpoint_name || undefined);
       }
     }
   }, [item, language]);

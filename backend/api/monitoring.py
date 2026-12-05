@@ -2845,9 +2845,23 @@ def refresh_monitoring_wan_device_interfaces(
         target_type='device',
         target_id=device_id,
         target_name=device.get('hostname') or device.get('ip_address') or device_id,
-        details={'interface_count': len(interfaces), 'updated_count': refresh_result.get('updated_count')},
+        details={
+            'interface_count': len(interfaces),
+            'candidate_interface_count': len(interfaces),
+            'walk_interface_count': refresh_result.get('interface_count'),
+            'updated_count': refresh_result.get('updated_count'),
+            'coverage_status': refresh_result.get('coverage_status'),
+            'expected_interface_count': refresh_result.get('expected_interface_count'),
+            'observed_interface_count': refresh_result.get('observed_interface_count'),
+        },
     )
-    return {'success': True, 'device_id': device_id, 'interfaces': interfaces, 'total': len(interfaces)}
+    return {
+        'success': True,
+        'device_id': device_id,
+        'interfaces': interfaces,
+        'total': len(interfaces),
+        'refresh': refresh_result,
+    }
 
 
 @router.get('/monitoring/wan-links/summary')

@@ -50,7 +50,7 @@ describe('RackImportPreviewDialog', () => {
     const table = within(dialog).getByRole('table', { name: 'Rack target locations and new spaces by workbook row' });
     expect(within(table).getByText('4')).toBeTruthy();
     expect(within(table).getByText('7')).toBeTruthy();
-    expect(within(table).getByRole('cell', { name: 'Harbor DC / Building A / 2F / Network Room', exact: true })).toBeTruthy();
+    expect(within(table).getByRole('cell', { name: /^Harbor DC \/ Building A \/ 2F \/ Network Room$/ })).toBeTruthy();
     expect(within(table).getByText('Harbor DC / Building A / 2F')).toBeTruthy();
     expect(within(table).getByText('Unassigned (no location)')).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' })));

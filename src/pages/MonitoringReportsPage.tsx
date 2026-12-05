@@ -92,6 +92,8 @@ const qualityClassName = (quality: string): string => {
     case 'PARTIAL_DATA':
     case 'STALE':
       return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300';
+    case 'NOT_APPLICABLE':
+      return 'border-slate-200 bg-slate-50 text-slate-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400';
     case 'NO_DATA':
     case 'ERROR':
     case 'AMBIGUOUS':
@@ -106,6 +108,7 @@ const qualityLabel = (quality: string, language: 'zh' | 'en'): string => {
   const labels: Record<string, [string, string]> = {
     CURRENT: ['当前有效', 'Current'],
     GOOD: ['当前有效', 'Current'],
+    NOT_APPLICABLE: ['不适用', 'Not applicable'],
     PARTIAL: ['部分数据', 'Partial'],
     PARTIAL_DATA: ['部分数据', 'Partial'],
     STALE: ['样本过期', 'Stale'],
@@ -613,8 +616,18 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                   : `${((toNullableNumber(summary.complete_interfaces)! / toNullableNumber(summary.eligible_interfaces)!) * 100).toFixed(1)}%`}
               </div>
               <div className="text-[11px] text-violet-600/70 mt-0.5">
-                {`${summary.complete_interfaces ?? UNAVAILABLE_VALUE}/${summary.eligible_interfaces ?? UNAVAILABLE_VALUE} ${zh ? '接口' : 'interfaces'} · ${summary.partial_interfaces ?? 0} ${zh ? '部分' : 'partial'} · ${summary.stale_interfaces ?? 0} ${zh ? '过期' : 'stale'} · ${summary.unknown_interfaces ?? 0} ${zh ? '质量未知' : 'quality unknown'}`}
+                {`${summary.complete_interfaces ?? UNAVAILABLE_VALUE}/${summary.eligible_interfaces ?? UNAVAILABLE_VALUE} ${zh ? '统计端口' : 'eligible ports'} · ${summary.excluded_interfaces ?? 0} ${zh ? '逻辑/非流量接口已排除' : 'logical or non-traffic interfaces excluded'}`}
               </div>
+              <div className="text-[10px] leading-4 text-violet-600/70">
+                {`${summary.partial_interfaces ?? 0} ${zh ? '部分' : 'partial'} · ${summary.stale_interfaces ?? 0} ${zh ? '过期' : 'stale'} · ${summary.unknown_interfaces ?? 0} ${zh ? '未知' : 'unknown'}`}
+              </div>
+              {Number(summary.speed_unknown_interfaces) > 0 && (
+                <div className="mt-1 text-[10px] leading-4 text-amber-700 dark:text-amber-300">
+                  {zh
+                    ? `${summary.speed_unknown_interfaces} 个接口缺少物理速率，利用率无法计算`
+                    : `${summary.speed_unknown_interfaces} interfaces have no reported speed, so utilization cannot be calculated`}
+                </div>
+              )}
             </div>
 
             <div className="rounded-2xl border border-cyan-500/20 dark:border-cyan-500/20 bg-cyan-50/40 dark:bg-cyan-950/20 p-4 shadow-2xs col-span-2 sm:col-span-1">
@@ -1211,7 +1224,9 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                               >
                                 {maxUtil === null ? UNAVAILABLE_VALUE : `${maxUtil.toFixed(1)}%`}
                               </span>
-                              <span className="mt-0.5 block text-[9px] font-medium text-slate-400">
+                              <span className="mt-0.5 block text-[9px] font-medium text-slate-400" title={!item.utilization_eligible
+                                ? (zh ? '该逻辑、管理或未识别接口不纳入链路利用率统计。' : 'Logical, management and unclassified interfaces are excluded from link utilization statistics.')
+                                : undefined}>
                                 {qualityLabel(utilizationQuality, language)}
                               </span>
                             </div>
@@ -1248,13 +1263,15 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           </td>
 
                           <td className="py-3 px-3 text-[10px] font-bold">
-                            {maxUtil === null ? <span className="text-slate-500">{zh ? '未评估' : 'NOT ASSESSED'}</span> : item.alert_level === 'CRITICAL'
+                            {!item.utilization_eligible ? <span className="text-slate-400">{zh ? '不统计' : 'NOT COUNTED'}</span> : maxUtil === null ? <span className="text-slate-500">{zh ? '未评估' : 'NOT ASSESSED'}</span> : item.alert_level === 'CRITICAL'
                               ? <span className="text-rose-700 dark:text-rose-300">{zh ? '严重' : 'Critical'}</span>
                               : item.alert_level === 'WARNING' ? <span className="text-amber-700 dark:text-amber-300">{zh ? '预警' : 'Warning'}</span> : '—'}
                           </td>
-                          <td className="py-3 px-3 text-[11px] text-slate-500 dark:text-zinc-400">{maxUtil === null ? (zh ? '利用率暂不可评估' : 'Utilization not assessed') : item.advice}</td>
+                          <td className="py-3 px-3 text-[11px] text-slate-500 dark:text-zinc-400">{!item.utilization_eligible ? (zh ? '不纳入链路利用率统计' : 'Excluded from link utilization statistics') : maxUtil === null ? (zh ? '利用率暂不可评估' : 'Utilization not assessed') : item.advice}</td>
                           <td className="py-3 px-3 text-[10px] text-slate-400">
-                            <span className={`inline-flex rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(sampleQuality)}`} title={Object.values(item.metric_reason_codes || {}).join(', ')}>
+                            <span className={`inline-flex shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(sampleQuality)}`} title={item.speed == null && sampleQuality === 'PARTIAL'
+                              ? (zh ? '缺少接口物理速率，无法计算利用率；其他指标按样本情况显示。' : 'Interface speed is missing, so utilization cannot be calculated. Other metrics reflect their own sample quality.')
+                              : Object.values(item.metric_reason_codes || {}).join(', ')}>
                               {qualityLabel(sampleQuality, language)}
                             </span>
                           </td>

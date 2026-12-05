@@ -1083,8 +1083,18 @@ def make_interface_variables(
     multi_interface=True,
     include_threshold_values=False,
     include_admin_down_selector=False,
+    only_devices_with_interface_counters=False,
 ):
     vars = make_network_variables(multi_device=multi_device, include_all_device=include_all_device, device_label=device_label)
+    if only_devices_with_interface_counters:
+        device_variable = next(variable for variable in vars if variable["name"] == "device")
+        counter_selector = (
+            f'{{__name__=~"^(ifHCInOctets|ifInOctets)$",{NETWORK_JOB},'
+            'site_name=~"$site",vendor=~"$vendor",role=~"$role"}'
+        )
+        device_query = f"query_result(count by (hostname) ({counter_selector}))"
+        device_variable["definition"] = device_query
+        device_variable["query"]["query"] = device_query
     vars.append(
         make_query_variable(
             "interface_role",
@@ -1930,7 +1940,7 @@ def build_device_dashboard():
     )
     asset_query = (
         'query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) '
-        f'{asset_targets}, "device_label", " · ", "hostname", "site_name", "vendor", "asset_id"))'
+        f'{asset_targets}, "device_label", " · ", "hostname", "site_name", "vendor"))'
     )
     variables = make_network_variables(include_hardware_inventory=True)[:3]
     variables.extend([
@@ -2536,6 +2546,8 @@ def build_interface_detail_dashboard():
     util_in = f'(({in_rate} * 8) / {speed} * 100)'
     util_out = f'(({out_rate} * 8) / {speed} * 100)'
     labels = "tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
+    interface_detail_labels = labels
+    deduplicate_interface_series = lambda expression: f"max by ({interface_detail_labels}) ({expression})"
     current = f"max by ({labels}) (label_replace({util_in} {join}, \"direction\", \"in\", \"\", \"\") or label_replace({util_out} {join}, \"direction\", \"out\", \"\", \"\"))"
     peak = f"max_over_time(({current})[24h:])"
     p95 = f"quantile_over_time(0.95, ({current})[24h:])"
@@ -2553,15 +2565,15 @@ def build_interface_detail_dashboard():
         f'label_replace(({error_pct}), "quality_type", "错误包百分比", "", "") or '
         f'label_replace(({discard_pct}), "quality_type", "丢弃包百分比", "", "")'
     )
-    observed_changes_24h = f"changes(ifOperStatus{{{sel}}}[24h]) {join}"
-    observed_changes_7d = f"changes(ifOperStatus{{{sel}}}[7d]) {join}"
+    observed_changes_24h = deduplicate_interface_series(f"changes(ifOperStatus{{{sel}}}[24h]) {join}")
+    observed_changes_7d = deduplicate_interface_series(f"changes(ifOperStatus{{{sel}}}[7d]) {join}")
     uptime_sel = f'{NETWORK_JOB},site_name=~"$site",vendor=~"$vendor",role=~"$role",hostname=~"$device"'
     last_change_age_raw = (
         f"((({_current_sys_uptime_ticks(uptime_sel)} "
         f"- on(tenant_id, asset_id, instance) group_right(ifIndex, ifName, ifAlias) ifLastChange{{{sel}}}) "
         f"+ 4294967296) % 4294967296) / 100"
     )
-    last_change_age = f"({last_change_age_raw}) {join}"
+    last_change_age = deduplicate_interface_series(f"({last_change_age_raw}) {join}")
     warn = "$utilization_warn_pct"
     high = "$utilization_high_pct"
     critical = "$utilization_critical_pct"
@@ -2638,15 +2650,15 @@ def build_interface_detail_dashboard():
         stat_panel(5, "错误包速率", f"sum({error_rate})", 16, 1, 4, 3, unit="pps", color=ERROR_COLOR),
         stat_panel(6, "丢弃包速率", f"sum({discard_rate})", 20, 1, 4, 3, unit="pps", color=DISCARD_COLOR),
         timeseries_panel(7, "接口流量走势", [
-            {"expr": f"{in_rate} * 8 {join}", "legendFormat": "入向带宽", "refId": "A"},
-            {"expr": f"{out_rate} * 8 {join}", "legendFormat": "出向带宽", "refId": "B"},
+            {"expr": deduplicate_interface_series(f"{in_rate} * 8 {join}"), "legendFormat": "入向带宽", "refId": "A"},
+            {"expr": deduplicate_interface_series(f"{out_rate} * 8 {join}"), "legendFormat": "出向带宽", "refId": "B"},
         ], 0, 4, 24, 7, unit="bps", color_overrides=[
             timeseries_color_override("byName", "入向带宽", INBOUND_COLOR),
             timeseries_color_override("byName", "出向带宽", OUTBOUND_COLOR),
         ]),
         timeseries_panel(15, "入向 / 出向利用率走势", [
-            {"expr": f"{util_in} {join}", "legendFormat": "入向利用率", "refId": "A"},
-            {"expr": f"{util_out} {join}", "legendFormat": "出向利用率", "refId": "B"},
+            {"expr": deduplicate_interface_series(f"{util_in} {join}"), "legendFormat": "入向利用率", "refId": "A"},
+            {"expr": deduplicate_interface_series(f"{util_out} {join}"), "legendFormat": "出向利用率", "refId": "B"},
         ], 0, 11, 24, 7, unit="percent", color_overrides=[
             timeseries_color_override("byName", "入向利用率", INBOUND_COLOR),
             timeseries_color_override("byName", "出向利用率", OUTBOUND_COLOR),
@@ -2707,7 +2719,7 @@ def build_interface_detail_dashboard():
             value_col_name="距上次变化 (秒)",
         ),
         table_panel(
-            14, "接口运行状态", f"ifOperStatus{{{sel}}} {join}", 12, 42, 12, 7,
+            14, "接口运行状态", deduplicate_interface_series(f"ifOperStatus{{{sel}}} {join}"), 12, 42, 12, 7,
             transformations=clean_organize_transformation("运行状态", interface_description_label="ifAlias"),
             value_col_name="运行状态", value_mappings=STATUS_VALUE_MAPPINGS, color_mapped_cells=True,
         ),
@@ -2745,7 +2757,14 @@ def build_interface_detail_dashboard():
         "graphTooltip": 1, "id": None, "links": [], "panels": panels,
         "refresh": "1m", "schemaVersion": 39,
         "tags": ["nexora", "network", "interface", "detail"],
-        "templating": {"list": make_interface_variables(multi_device=False, include_all_device=False, include_all_interface=False, multi_interface=False, include_threshold_values=True)},
+        "templating": {"list": make_interface_variables(
+            multi_device=False,
+            include_all_device=False,
+            include_all_interface=False,
+            multi_interface=False,
+            include_threshold_values=True,
+            only_devices_with_interface_counters=True,
+        )},
         "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
         "title": "09 接口详情（Interface Detail）",
         "description": "从网络总览或接口排行进入，链接会携带站点、设备、接口筛选和时间范围。“用途待确认”表示 CMDB 尚未配置该端口的用途，不代表接口异常。",
