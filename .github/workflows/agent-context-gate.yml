@@ -48,6 +48,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python scripts/scan_agent_text.py --self-test
+      - run: python scripts/agent_context_score.py --self-test
       - name: Extract all baseline document blocks
         run: python scripts/scan_agent_text.py --ref 05733f659735e21f74165f5b6b14257e764162a5 --inventory audit/agent_context/inventory.csv --output /tmp/agent-context/statement-ledger.jsonl
       - uses: actions/upload-artifact@v4
