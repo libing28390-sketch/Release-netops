@@ -379,7 +379,7 @@ def test_huawei_vrp_cross_band_ssid_and_controller_sums_poll_from_both_tables(mo
         walk_func=_walk_from(raw_rows),
     ))
 
-    assert poll_result == {"good": 3, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert poll_result == {"good": 3, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     samples_by_key = {sample["sensor_key"]: sample for sample in persisted}
     sensors_by_source = {sensor["source_id"]: sensor for sensor in aggregate_sensors}
     assert samples_by_key[sensors_by_source["huawei:wireless:ssid:total:Corp"]["sensor_key"]]["value"] == 14
@@ -503,7 +503,7 @@ def test_cisco_ios_cellular_trait_collects_all_pinned_wireless_sensor_types(monk
         [poll_sensors["rsrq"], poll_sensors["snr"]],
     ))
 
-    assert poll_result == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert poll_result == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     samples_by_sensor = {sample["sensor_key"]: sample for sample in persisted}
     assert samples_by_sensor[poll_sensors["rsrq"]["sensor_key"]]["raw_value"] == "-97"
     assert abs(samples_by_sensor[poll_sensors["rsrq"]["sensor_key"]]["value"] - (-9.7)) < 1e-9
@@ -1126,7 +1126,7 @@ def test_ruckus_hotzone_scalar_oids_units_and_poll_samples(monkeypatch):
         walk_func=_walk_from({}),
     ))
 
-    assert poll_result == {"good": 8, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert poll_result == {"good": 8, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     samples_by_key = {sample["sensor_key"]: sample for sample in persisted}
     sensors_by_key = {sensor["sensor_key"]: sensor for sensor in poll_sensors}
     assert {
@@ -1327,7 +1327,7 @@ def test_airos_wireless_units_signed_values_and_poll_samples(monkeypatch):
         walk_func=_walk_from(table_rows),
     ))
 
-    assert poll_result == {"good": 14, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert poll_result == {"good": 14, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     samples_by_key = {sample["sensor_key"]: sample for sample in persisted}
     sensors_by_class = {sensor["metadata"]["wireless_sensor_class"]: sensor for sensor in poll_sensors}
     expected_samples = {

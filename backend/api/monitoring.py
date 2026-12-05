@@ -24,6 +24,7 @@ from services.snmp_hardware_status_service import (
     current_hardware_component_statuses,
     summarize_hardware_component_statuses as _summarize_hardware_component_statuses,
 )
+from services.snmp_counter_service import serialize_counter_value
 from services.monitoring_incident_service import (
     append_incident_timeline,
     assign_incident,
@@ -38,6 +39,21 @@ from services.rack_scope_service import RackScope, allowed_resource_scope, devic
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _serialize_api_counters(item: dict[str, Any], fields: tuple[str, ...]) -> None:
+    invalid_fields: list[str] = []
+    for field in fields:
+        value = item.get(field)
+        if value is not None:
+            serialized = serialize_counter_value(value)
+            item[field] = serialized
+            if serialized is None:
+                invalid_fields.append(field)
+    if invalid_fields:
+        if item.get('counter_quality') not in {'suspicious_uniform', 'stale', 'partial'}:
+            item['counter_quality'] = 'invalid'
+        item['counter_quality_reason'] = 'counter value is not exactly representable: ' + ', '.join(invalid_fields)
 
 
 def _require_monitoring_session(request: Request) -> dict:
@@ -1278,6 +1294,24 @@ def monitoring_device_realtime(
             summary['errors'] += int(item.get('in_errors') or 0) + int(item.get('out_errors') or 0)
             summary['drops'] += int(item.get('in_discards') or 0) + int(item.get('out_discards') or 0)
             summary['crc_errors'] += int(item.get('fcs_errors') or 0)
+
+        counter_fields = (
+            'in_octets', 'out_octets', 'in_pkts', 'out_pkts',
+            'in_packets_total', 'out_packets_total', 'in_errors', 'out_errors',
+            'in_discards', 'out_discards', 'fcs_errors', 'frame_too_long_errors',
+            'mac_rx_errors', 'symbol_errors',
+        )
+        for item in latest_interfaces:
+            _serialize_api_counters(item, counter_fields)
+        for item in series:
+            _serialize_api_counters(
+                item,
+                ('in_pkts', 'out_pkts', 'errors', 'drops', 'crc_errors'),
+            )
+        _serialize_api_counters(
+            summary,
+            ('in_pkts', 'out_pkts', 'errors', 'drops', 'crc_errors'),
+        )
 
         return {
             'device': {

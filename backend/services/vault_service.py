@@ -14,7 +14,7 @@ Each secret contains keys:
 """
 
 import logging
-from typing import Any
+from typing import Any, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -484,6 +484,35 @@ def resolve_device_credentials(
     return resolved
 
 
+def snmpv3_profile_configuration_error(profile: Mapping[str, Any]) -> str:
+    """Return a safe reason code when an SNMPv3 profile is incomplete/invalid."""
+    username = str(profile.get("username") or profile.get("snmp_username") or "").strip()
+    security_level = str(profile.get("security_level") or profile.get("snmp_security_level") or "authPriv").strip()
+    auth_protocol = str(profile.get("auth_protocol") or profile.get("snmp_auth_protocol") or "SHA").strip()
+    auth_password = profile.get("auth_password") or profile.get("snmp_auth_password") or ""
+    priv_protocol = str(profile.get("priv_protocol") or profile.get("snmp_priv_protocol") or "AES").strip()
+    priv_password = profile.get("priv_password") or profile.get("snmp_priv_password") or ""
+    level_key = security_level.casefold()
+
+    if not username:
+        return "username_missing"
+    if level_key not in {"noauthnopriv", "authnopriv", "authpriv"}:
+        return "security_level_invalid"
+    if level_key != "noauthnopriv" and not auth_password:
+        return "auth_password_missing"
+    if level_key != "noauthnopriv" and auth_protocol.casefold() not in {
+        "md5", "sha", "sha1", "sha-1",
+        "sha224", "sha-224", "sha256", "sha-256",
+        "sha384", "sha-384", "sha512", "sha-512",
+    }:
+        return "auth_protocol_unsupported"
+    if level_key == "authpriv" and not priv_password:
+        return "priv_password_missing"
+    if level_key == "authpriv" and priv_protocol.casefold() not in {"aes", "aes-128", "des"}:
+        return "priv_protocol_unsupported"
+    return ""
+
+
 def resolve_collector_credentials(device: dict, *, ssh_role: str = 'normal') -> dict[str, object]:
     """Return the stable credential contract consumed by network collectors.
 
@@ -517,27 +546,16 @@ def resolve_collector_credentials(device: dict, *, ssh_role: str = 'normal') -> 
     snmp_auth_password = resolved.get('snmp_auth_password') or ''
     snmp_priv_password = resolved.get('snmp_priv_password') or ''
     snmp_context_name = str(resolved.get('snmp_context_name') or '')
-    security_level_key = snmp_security_level.casefold()
     if snmp_profile_type == 'snmpv3' or snmp_version in {'3', 'v3', 'snmpv3'}:
         snmp_version = '3'
-        if not snmp_username:
-            configuration_error = 'username_missing'
-        elif security_level_key not in {'noauthnopriv', 'authnopriv', 'authpriv'}:
-            configuration_error = 'security_level_invalid'
-        elif security_level_key != 'noauthnopriv' and not snmp_auth_password:
-            configuration_error = 'auth_password_missing'
-        elif security_level_key != 'noauthnopriv' and snmp_auth_protocol.casefold() not in {
-            'md5', 'sha', 'sha1', 'sha-1',
-            'sha224', 'sha-224', 'sha256', 'sha-256',
-            'sha384', 'sha-384', 'sha512', 'sha-512',
-        }:
-            configuration_error = 'auth_protocol_unsupported'
-        elif security_level_key == 'authpriv' and not snmp_priv_password:
-            configuration_error = 'priv_password_missing'
-        elif security_level_key == 'authpriv' and snmp_priv_protocol.casefold() not in {'aes', 'aes-128', 'des'}:
-            configuration_error = 'priv_protocol_unsupported'
-        else:
-            configuration_error = ''
+        configuration_error = snmpv3_profile_configuration_error({
+            "username": snmp_username,
+            "security_level": snmp_security_level,
+            "auth_protocol": snmp_auth_protocol,
+            "auth_password": snmp_auth_password,
+            "priv_protocol": snmp_priv_protocol,
+            "priv_password": snmp_priv_password,
+        })
         snmp_configured = not configuration_error
     else:
         configuration_error = ''

@@ -115,8 +115,6 @@ def _resolve_mib_symbol(
             cache[cache_key] = ""
         return ""
     if conn is None:
-        if cache is not None:
-            cache[cache_key] = ""
         return ""
     try:
         rows = conn.execute(
@@ -131,8 +129,6 @@ def _resolve_mib_symbol(
             (PINNED_LIBRENMS_COMMIT, symbol),
         ).fetchall()
     except Exception:
-        if cache is not None:
-            cache[cache_key] = ""
         return ""
 
     resolved_oids: set[str] = set()
@@ -758,7 +754,10 @@ def _resolve_pinned_librenms_mib_symbol(
         ).fetchone()
         resolved = _numeric_oid(row[0]) if row else ""
     except Exception:
-        resolved = ""
+        # A database/source lookup error is transient evidence, not proof that
+        # this pinned MIB symbol is absent. Leave the per-probe cache untouched
+        # so a later lookup can retry after recovery.
+        return ""
     if cache is not None:
         cache[key] = resolved
     return resolved
@@ -2772,139 +2771,142 @@ async def probe_librenms_hardware(
             )],
         }
 
-    db_conn = None
-    try:
-        db_conn = get_db_connection()
-    except Exception:
+    def _resolve_probe_oids() -> tuple[list[dict[str, Any]], set[str]]:
         db_conn = None
-    try:
-        resolved: list[dict[str, Any]] = []
-        needed_oids: set[str] = set()
-        mib_cache: dict[tuple[str, str], str] = {}
-        for definition in definitions:
-            item = dict(definition)
-            oid = _resolve_definition_oid(
-                db_conn,
-                item,
-                vendor=vendor,
-                cache=mib_cache,
-            )
-            item["_probe_oid"] = oid
-            if oid:
-                needed_oids.add(oid)
-            template_oids: dict[str, str] = {}
-            for template in (item.get("descr"), item.get("index")):
-                for match in re.finditer(r"\{\{\s*([A-Za-z0-9_-]+::[A-Za-z0-9_-]+(?::[0-9]+(?:\.[0-9]+)*)?)\s*\}\}", str(template or "")):
-                    token = match.group(1)
-                    mib_symbol = re.sub(r":[0-9]+(?:\.[0-9]+)*$", "", token)
-                    template_oid = _resolve_mib_symbol(
-                        db_conn,
-                        mib_symbol,
-                        vendor=vendor,
-                        cache=mib_cache,
-                    ) if db_conn is not None else ""
-                    if template_oid:
-                        template_oids[token] = template_oid
-                        needed_oids.add(template_oid)
-            item["_template_oids"] = template_oids
-            compiled_limits, limit_oids = _resolve_definition_limits(
-                db_conn,
-                item.get("limits"),
-                vendor=vendor,
-                cache=mib_cache,
-            )
-            item["_compiled_limits"] = compiled_limits
-            needed_oids.update(limit_oids)
-            skip_conditions, skip_oids, skip_supported = _compile_skip_conditions(
-                item.get("skip_values"), db_conn=db_conn, vendor=vendor,
-                identity=identity,
-                cache=mib_cache,
-            )
-            for condition in skip_conditions:
-                if (
-                    isinstance(condition, dict)
-                    and condition.get("_oid") == oid
-                    and str(item.get("source_module") or "").casefold() != "mempools"
-                ):
-                    condition["_value_oid"] = True
-            item["_skip_conditions"] = skip_conditions
-            item["_skip_conditions_supported"] = skip_supported
-            needed_oids.update(skip_oids)
-            memory = item.get("memory") if isinstance(item.get("memory"), Mapping) else {}
-            memory_relations = _memory_relations_for_definition(item)
-            resolved_relations: dict[str, dict[str, Any]] = {}
-            for key, relation in memory_relations.items():
-                if relation.get("kind") == "constant":
-                    resolved_relations[key] = {"kind": "constant", "value": relation.get("value")}
-                    continue
-                if relation.get("kind") != "oid":
-                    resolved_relations[key] = {"kind": "unsupported", "source": relation.get("value")}
-                    continue
-                relation_token = relation.get("value")
-                memory_oid = _numeric_oid(relation_token)
-                if not memory_oid and db_conn is not None:
-                    memory_oid = _resolve_mib_symbol(
-                        db_conn,
-                        relation_token,
-                        vendor=vendor,
-                        cache=mib_cache,
-                    )
-                if memory_oid:
-                    resolved_relations[key] = {"kind": "oid", "oid": memory_oid}
-                    item[f"_{key}_oid"] = memory_oid
-                    needed_oids.add(memory_oid)
-                else:
-                    resolved_relations[key] = {"kind": "unsupported", "source": relation_token}
-                item.setdefault(f"_{key}_oid", "")
-            for key in ("used", "total", "free", "percent_used"):
-                item.setdefault(f"_{key}_oid", "")
-            item["_memory_relations"] = resolved_relations
-            item["_memory_relations_supported"] = all(
-                relation.get("kind") in {"oid", "constant"}
-                for relation in resolved_relations.values()
-            )
-            item["_allocation_unit"] = memory.get("allocation_unit")
-            item["_allocation_unit_oid"] = ""
-            item["_allocation_unit_factor"] = 1.0
-            item["_allocation_unit_supported"] = True
-            unit_token = memory.get("allocation_unit")
-            unit_number = _number(unit_token)
-            unit_name = str(unit_token or "").strip().casefold()
-            unit_factors = {
-                "byte": 1.0, "bytes": 1.0, "b": 1.0,
-                "kilobyte": 1024.0, "kilobytes": 1024.0, "kb": 1024.0,
-                "kib": 1024.0, "kibibyte": 1024.0, "kibibytes": 1024.0,
-                "megabyte": 1048576.0, "megabytes": 1048576.0, "mb": 1048576.0,
-                "mib": 1048576.0, "mebibyte": 1048576.0, "mebibytes": 1048576.0,
-            }
-            if unit_token in (None, ""):
-                pass
-            elif unit_number is not None:
-                item["_allocation_unit_factor"] = unit_number
-            elif unit_name in unit_factors:
-                item["_allocation_unit_factor"] = unit_factors[unit_name]
-            elif isinstance(unit_token, str):
-                unit_oid = _numeric_oid(unit_token)
-                if not unit_oid and db_conn is not None:
-                    unit_oid = _resolve_mib_symbol(
-                        db_conn,
-                        unit_token,
-                        vendor=vendor,
-                        cache=mib_cache,
-                    )
-                item["_allocation_unit_oid"] = unit_oid
-                if unit_oid:
-                    needed_oids.add(unit_oid)
+        try:
+            db_conn = get_db_connection()
+        except Exception:
+            db_conn = None
+        try:
+            resolved: list[dict[str, Any]] = []
+            needed_oids: set[str] = set()
+            mib_cache: dict[tuple[str, str], str] = {}
+            for definition in definitions:
+                item = dict(definition)
+                oid = _resolve_definition_oid(
+                    db_conn,
+                    item,
+                    vendor=vendor,
+                    cache=mib_cache,
+                )
+                item["_probe_oid"] = oid
+                if oid:
+                    needed_oids.add(oid)
+                template_oids: dict[str, str] = {}
+                for template in (item.get("descr"), item.get("index")):
+                    for match in re.finditer(r"\{\{\s*([A-Za-z0-9_-]+::[A-Za-z0-9_-]+(?::[0-9]+(?:\.[0-9]+)*)?)\s*\}\}", str(template or "")):
+                        token = match.group(1)
+                        mib_symbol = re.sub(r":[0-9]+(?:\.[0-9]+)*$", "", token)
+                        template_oid = _resolve_mib_symbol(
+                            db_conn,
+                            mib_symbol,
+                            vendor=vendor,
+                            cache=mib_cache,
+                        ) if db_conn is not None else ""
+                        if template_oid:
+                            template_oids[token] = template_oid
+                            needed_oids.add(template_oid)
+                item["_template_oids"] = template_oids
+                compiled_limits, limit_oids = _resolve_definition_limits(
+                    db_conn,
+                    item.get("limits"),
+                    vendor=vendor,
+                    cache=mib_cache,
+                )
+                item["_compiled_limits"] = compiled_limits
+                needed_oids.update(limit_oids)
+                skip_conditions, skip_oids, skip_supported = _compile_skip_conditions(
+                    item.get("skip_values"), db_conn=db_conn, vendor=vendor,
+                    identity=identity,
+                    cache=mib_cache,
+                )
+                for condition in skip_conditions:
+                    if (
+                        isinstance(condition, dict)
+                        and condition.get("_oid") == oid
+                        and str(item.get("source_module") or "").casefold() != "mempools"
+                    ):
+                        condition["_value_oid"] = True
+                item["_skip_conditions"] = skip_conditions
+                item["_skip_conditions_supported"] = skip_supported
+                needed_oids.update(skip_oids)
+                memory = item.get("memory") if isinstance(item.get("memory"), Mapping) else {}
+                memory_relations = _memory_relations_for_definition(item)
+                resolved_relations: dict[str, dict[str, Any]] = {}
+                for key, relation in memory_relations.items():
+                    if relation.get("kind") == "constant":
+                        resolved_relations[key] = {"kind": "constant", "value": relation.get("value")}
+                        continue
+                    if relation.get("kind") != "oid":
+                        resolved_relations[key] = {"kind": "unsupported", "source": relation.get("value")}
+                        continue
+                    relation_token = relation.get("value")
+                    memory_oid = _numeric_oid(relation_token)
+                    if not memory_oid and db_conn is not None:
+                        memory_oid = _resolve_mib_symbol(
+                            db_conn,
+                            relation_token,
+                            vendor=vendor,
+                            cache=mib_cache,
+                        )
+                    if memory_oid:
+                        resolved_relations[key] = {"kind": "oid", "oid": memory_oid}
+                        item[f"_{key}_oid"] = memory_oid
+                        needed_oids.add(memory_oid)
+                    else:
+                        resolved_relations[key] = {"kind": "unsupported", "source": relation_token}
+                    item.setdefault(f"_{key}_oid", "")
+                for key in ("used", "total", "free", "percent_used"):
+                    item.setdefault(f"_{key}_oid", "")
+                item["_memory_relations"] = resolved_relations
+                item["_memory_relations_supported"] = all(
+                    relation.get("kind") in {"oid", "constant"}
+                    for relation in resolved_relations.values()
+                )
+                item["_allocation_unit"] = memory.get("allocation_unit")
+                item["_allocation_unit_oid"] = ""
+                item["_allocation_unit_factor"] = 1.0
+                item["_allocation_unit_supported"] = True
+                unit_token = memory.get("allocation_unit")
+                unit_number = _number(unit_token)
+                unit_name = str(unit_token or "").strip().casefold()
+                unit_factors = {
+                    "byte": 1.0, "bytes": 1.0, "b": 1.0,
+                    "kilobyte": 1024.0, "kilobytes": 1024.0, "kb": 1024.0,
+                    "kib": 1024.0, "kibibyte": 1024.0, "kibibytes": 1024.0,
+                    "megabyte": 1048576.0, "megabytes": 1048576.0, "mb": 1048576.0,
+                    "mib": 1048576.0, "mebibyte": 1048576.0, "mebibytes": 1048576.0,
+                }
+                if unit_token in (None, ""):
+                    pass
+                elif unit_number is not None:
+                    item["_allocation_unit_factor"] = unit_number
+                elif unit_name in unit_factors:
+                    item["_allocation_unit_factor"] = unit_factors[unit_name]
+                elif isinstance(unit_token, str):
+                    unit_oid = _numeric_oid(unit_token)
+                    if not unit_oid and db_conn is not None:
+                        unit_oid = _resolve_mib_symbol(
+                            db_conn,
+                            unit_token,
+                            vendor=vendor,
+                            cache=mib_cache,
+                        )
+                    item["_allocation_unit_oid"] = unit_oid
+                    if unit_oid:
+                        needed_oids.add(unit_oid)
+                    else:
+                        item["_allocation_unit_supported"] = False
                 else:
                     item["_allocation_unit_supported"] = False
-            else:
-                item["_allocation_unit_supported"] = False
-            resolved.append(item)
-        reads = await _walk_many(ip, community, needed_oids, port, version, walk_func=walk_func)
-    finally:
-        if db_conn is not None:
-            db_conn.close()
+                resolved.append(item)
+            return resolved, needed_oids
+        finally:
+            if db_conn is not None:
+                db_conn.close()
 
+    resolved, needed_oids = await asyncio.to_thread(_resolve_probe_oids)
+    reads = await _walk_many(ip, community, needed_oids, port, version, walk_func=walk_func)
     rows_by_oid = {oid: _row_map(read) for oid, read in reads.items()}
     complete_oids = {
         oid for oid, read in reads.items()
@@ -3428,9 +3430,14 @@ async def poll_hardware_inventory(
     sensors = [
         sensor for sensor in sensors
         if is_sensor_poll_and_export_allowed(sensor)
+        and not (
+            isinstance(sensor.get("metadata"), Mapping)
+            and isinstance(sensor["metadata"].get("poll_plan"), Mapping)
+            and str(sensor["metadata"]["poll_plan"].get("kind") or "").strip().casefold() == "snapshot_only"
+        )
     ]
     if not sensors:
-        return {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+        return {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
 
     plans: dict[str, dict[str, Any]] = {}
     for sensor in sensors:
@@ -3591,13 +3598,17 @@ async def poll_hardware_inventory(
         elif plan["kind"] == "table_multi_sum":
             table_walk_oids.update(plan["oids"])
 
-    def request_instance(base_oid: Any, suffix: Any = "") -> None:
+    requested_by_sensor: dict[str, set[str]] = {}
+
+    def request_instance(base_oid: Any, suffix: Any = "", *, sensor_key: str | None = None) -> None:
         oid = _clean_oid(base_oid)
         index = str(suffix or "").strip().strip(".")
         if not oid or (index and not re.fullmatch(r"\d+(?:\.\d+)*", index)):
             return
         instance_oid = f"{oid}.{index}" if index else oid
         requested_instances.setdefault(instance_oid, set()).add((oid, index))
+        if sensor_key:
+            requested_by_sensor.setdefault(sensor_key, set()).add(instance_oid)
 
     def plan_index(plan: Mapping[str, Any], sensor: Mapping[str, Any]) -> str:
         if plan.get("index") not in (None, ""):
@@ -3616,24 +3627,24 @@ async def poll_hardware_inventory(
         kind = plan["kind"]
         suffix = plan_index(plan, sensor)
         if kind == "direct":
-            request_instance(plan.get("oid"), suffix)
+            request_instance(plan.get("oid"), suffix, sensor_key=sensor_key)
         elif kind == "get":
-            request_instance(plan.get("oid"))
+            request_instance(plan.get("oid"), sensor_key=sensor_key)
         elif kind in {"memory_ratio", "memory_component", "memory_sum"}:
             for name in ("used", "total", "free"):
                 dependency = plan.get(name)
                 if isinstance(dependency, Mapping):
-                    request_instance(dependency.get("oid"), dependency.get("index") or suffix)
+                    request_instance(dependency.get("oid"), dependency.get("index") or suffix, sensor_key=sensor_key)
         elif kind == "memory_pool":
             for relation in plan.get("relations", {}).values():
                 if isinstance(relation, Mapping) and relation.get("kind") == "oid":
-                    request_instance(relation.get("oid"), relation.get("index") or suffix)
+                    request_instance(relation.get("oid"), relation.get("index") or suffix, sensor_key=sensor_key)
             if plan.get("unit_oid"):
-                request_instance(plan.get("unit_oid"), suffix)
+                request_instance(plan.get("unit_oid"), suffix, sensor_key=sensor_key)
         elif kind == "ucd_memory":
             for field in ("total_oid", "avail_oid", "buffer_oid", "cached_oid"):
                 if plan.get(field):
-                    request_instance(plan[field])
+                    request_instance(plan[field], sensor_key=sensor_key)
 
 
         raw_conditions = plan.get("skip_values")
@@ -3646,11 +3657,13 @@ async def poll_hardware_inventory(
             request_instance(
                 condition.get("_oid"),
                 condition.get("_target_index") or suffix,
+                sensor_key=sensor_key,
             )
 
     maps: dict[str, dict[str, str]] = {}
     complete_oids: set[str] = set()
     scalar_values: dict[str, str | None] = {}
+    failed_oids: set[str] = set()
     if walk_func is not None:
         # Keep the injectable walker contract for deterministic table fixtures.
         oids = {base_oid for pairs in requested_instances.values() for base_oid, _ in pairs}
@@ -3681,6 +3694,7 @@ async def poll_hardware_inventory(
                         return oid, await _snmp_get_versioned(ip, community, oid, port, version)
                     except Exception as exc:
                         logger.debug("Hardware scalar GET %s failed: %s", oid, type(exc).__name__)
+                        failed_oids.add(oid)
                         return oid, None
 
             scalar_values = dict(await asyncio.gather(*(read_scalar(oid) for oid in sorted(get_oids))))
@@ -3690,6 +3704,7 @@ async def poll_hardware_inventory(
         raw_instances = await _snmp_get_many_versioned(
             ip, community, sorted(requested_instances), port, version,
         )
+        failed_oids.update(getattr(raw_instances, "failed_oids", ()))
         requested_by_base: dict[str, list[str]] = {}
         for instance_oid, pairs in requested_instances.items():
             raw_value = raw_instances.get(instance_oid)
@@ -3728,7 +3743,12 @@ async def poll_hardware_inventory(
             if read.complete and not read.reason
         )
     now = datetime.now(timezone.utc)
-    good = missing = invalid = unsupported = 0
+    good = missing = invalid = unsupported = failed = 0
+    failed_sensor_keys = {
+        sensor_key
+        for sensor_key, sensor_oids in requested_by_sensor.items()
+        if sensor_oids.intersection(failed_oids)
+    }
     samples_to_persist: list[dict[str, Any]] = []
     for sensor in sensors:
             sensor_key = str(sensor.get("sensor_key") or "")
@@ -4049,7 +4069,10 @@ async def poll_hardware_inventory(
             if quality == "good":
                 good += 1
             elif quality == "missing":
-                missing += 1
+                if sensor_key in failed_sensor_keys:
+                    failed += 1
+                else:
+                    missing += 1
             elif quality == "unsupported_mapping":
                 unsupported += 1
             else:
@@ -4068,7 +4091,13 @@ async def poll_hardware_inventory(
                 )
             samples_to_persist.append(sample)
     await asyncio.to_thread(_persist_hardware_sensor_samples, samples_to_persist)
-    return {"good": good, "missing": missing, "invalid": invalid, "unsupported_mapping": unsupported}
+    return {
+        "good": good,
+        "missing": missing,
+        "invalid": invalid,
+        "unsupported_mapping": unsupported,
+        "failed": failed,
+    }
 
 
 def _persist_hardware_sensor_samples(samples: list[dict[str, Any]]) -> None:

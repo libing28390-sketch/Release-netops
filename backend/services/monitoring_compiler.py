@@ -964,8 +964,16 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
             continue
         if collector_id and str(assignment.get("collector_id")) != collector_id:
             continue
-        interval = int(assignment.get("interval_seconds") or 60)
-        timeout = int(assignment.get("scrape_timeout_seconds") or SNMP_COLLECTION_TIMEOUT_SECONDS)
+        interval_value = assignment.get("interval_seconds")
+        timeout_value = assignment.get("scrape_timeout_seconds")
+        interval = duration_seconds(
+            60 if interval_value is None else interval_value,
+            field="interval",
+        )
+        timeout = duration_seconds(
+            SNMP_COLLECTION_TIMEOUT_SECONDS if timeout_value is None else timeout_value,
+            field="scrape_timeout",
+        )
         if timeout >= interval:
             raise CompileError("TIMEOUT_INVALID: scrape timeout must be less than interval")
         hostname = str(assignment.get("hostname") or "").strip()
@@ -1013,7 +1021,10 @@ def render_server_targets(servers: Iterable[Mapping[str, Any]] = ()) -> tuple[li
 
         is_windows = "windows" in platform or "win" in platform
         port = 9182 if is_windows else 9100
-        target_addr = f"{ip}:{port}"
+        ip_host = ip
+        if ":" in ip and not (ip.startswith("[") and ip.endswith("]")):
+            ip_host = f"[{ip}]"
+        target_addr = f"{ip_host}:{port}"
 
         labels: dict[str, str] = {
             "instance": target_addr,
@@ -1038,6 +1049,18 @@ def render_server_targets(servers: Iterable[Mapping[str, Any]] = ()) -> tuple[li
         priority = (status_rank, tenant_rank, asset_id)
         targets_by_addr = windows_targets_by_addr if is_windows else linux_targets_by_addr
         existing = targets_by_addr.get(target_addr)
+        if existing is not None:
+            existing_labels = existing[1].get("labels") or {}
+            existing_asset = str(existing_labels.get("asset_id") or "").strip()
+            same_asset = bool(asset_id and existing_asset and asset_id == existing_asset)
+            conflicting_scope = any(
+                existing_labels.get(scope_label)
+                and labels.get(scope_label)
+                and existing_labels[scope_label] != labels[scope_label]
+                for scope_label in ("tenant_id", "site_id")
+            )
+            if conflicting_scope and not same_asset:
+                raise CompileError("SERVER_TARGET_SCOPE_CONFLICT: duplicate address has conflicting scope")
         if existing is None or priority > existing[0]:
             targets_by_addr[target_addr] = (priority, entry)
 
@@ -1079,12 +1102,12 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
     """Attach CMDB interface profile labels after SNMP exporter lookup labels exist."""
     default_rules = [
         {
-            "source_labels": ["ifName"], "regex": ".+", "target_label": "interface_role",
+            "source_labels": ["__name__"], "regex": "^ifName$", "target_label": "interface_role",
             "replacement": "unclassified", "action": "replace",
         },
         *[
             {
-                "source_labels": ["ifName"], "regex": ".+", "target_label": label,
+                "source_labels": ["__name__"], "regex": "^ifName$", "target_label": label,
                 "replacement": value, "action": "replace",
             }
             for label, value in (
@@ -1094,13 +1117,27 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
             )
         ],
     ]
-    grouped: dict[tuple[str, str, str, str], list[tuple[str, str]]] = {}
+    profiles_by_identity: dict[tuple[str, str, int], set[tuple[str, str, str, str]]] = {}
     for value in interface_profiles:
         profile = _row(value)
+        tenant_id = str(profile.get("tenant_id") or "").strip()
         asset_id = str(profile.get("asset_id") or "").strip()
-        interface_name = str(profile.get("interface_name") or "").strip()
-        if not asset_id or not interface_name:
+        if_index_value = profile.get("if_index")
+        if isinstance(if_index_value, bool):
             continue
+        if isinstance(if_index_value, int):
+            if_index = int(if_index_value)
+        elif isinstance(if_index_value, float) and if_index_value.is_integer():
+            if_index = int(if_index_value)
+        elif isinstance(if_index_value, str) and re.fullmatch(r"\+?\d+", if_index_value.strip()):
+            if_index = int(if_index_value.strip())
+        else:
+            continue
+        if if_index <= 0:
+            continue
+        if not tenant_id or not asset_id or ";" in tenant_id or ";" in asset_id:
+            continue
+
         role = str(profile.get("interface_role") or "unclassified").strip().lower() or "unclassified"
         try:
             warn = f"{float(profile.get('utilization_warn_pct', 60)):g}"
@@ -1108,13 +1145,23 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
             critical = f"{float(profile.get('utilization_critical_pct', 90)):g}"
         except (TypeError, ValueError):
             warn, high, critical = "60", "75", "90"
-        grouped.setdefault((role, warn, high, critical), []).append((asset_id, interface_name))
+        identity = (tenant_id, asset_id, if_index)
+        profiles_by_identity.setdefault(identity, set()).add((role, warn, high, critical))
+
+    grouped: dict[tuple[str, str, str, str], list[tuple[str, str, int]]] = {}
+    for identity, profiles in profiles_by_identity.items():
+        # Duplicate CMDB rows with different policy are ambiguous.  Leave the
+        # ifName metadata series on the existing default labels in that case.
+        if len(profiles) != 1:
+            continue
+        profile = next(iter(profiles))
+        grouped.setdefault(profile, []).append(identity)
 
     configured_rules: list[dict[str, Any]] = []
     for (role, warn, high, critical), identities in sorted(grouped.items()):
         alternatives = [
-            f"{re.escape(asset_id)};{re.escape(interface_name)}"
-            for asset_id, interface_name in sorted(set(identities))
+            f"ifName;{re.escape(tenant_id)};{re.escape(asset_id)};{if_index}"
+            for tenant_id, asset_id, if_index in sorted(set(identities))
         ]
         # Bound each RE2 expression while reducing relabel rule count for common profiles.
         for offset in range(0, len(alternatives), 128):
@@ -1126,7 +1173,7 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
                 ("utilization_critical_pct", critical),
             ):
                 configured_rules.append({
-                    "source_labels": ["asset_id", "ifName"],
+                    "source_labels": ["__name__", "tenant_id", "asset_id", "ifIndex"],
                     "separator": ";",
                     "regex": regex,
                     "target_label": label,

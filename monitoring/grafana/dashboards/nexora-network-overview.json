@@ -108,7 +108,7 @@
     },
     {
       "id": 1,
-      "title": "纳管设备数",
+      "title": "SNMP 抓取目标数",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -186,11 +186,12 @@
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "当前 SNMP 抓取配置中的目标端点数，按 instance 去重；不代表 CMDB 全量纳管设备数。"
     },
     {
       "id": 2,
-      "title": "监控站点数",
+      "title": "配置 SNMP 目标的站点数",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -268,11 +269,12 @@
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "至少配置一个 SNMP 抓取目标的站点数，不代表 CMDB 全量站点数。"
     },
     {
       "id": 3,
-      "title": "全网在线数",
+      "title": "SNMP抓取成功目标数",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -350,7 +352,8 @@
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "最近一次成功 scrape 的 SNMP 目标数；不等同设备真实可达。"
     },
     {
       "id": 4,
@@ -510,7 +513,7 @@
       },
       "targets": [
         {
-          "expr": "count(count by (instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
+          "expr": "count(count by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
           "refId": "A",
           "instant": true
         }
@@ -600,7 +603,7 @@
       },
       "targets": [
         {
-          "expr": "count(((changes(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[24h]) > 0) and on(instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 2) and on(instance, ifIndex) max by (instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 1)) * on(instance, ifIndex) group_left(ifName) (max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on() ((count(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}) > 0) * 0)",
+          "expr": "count(((changes(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[24h]) > 0) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 2) and on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on() ((count(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}) > 0) * 0)",
           "refId": "A",
           "instant": true
         }
@@ -622,7 +625,7 @@
     },
     {
       "id": 7,
-      "title": "接口总流量趋势",
+      "title": "采集接口吞吐合计趋势",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -706,16 +709,17 @@
       },
       "targets": [
         {
-          "expr": "sum((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))) * 8",
+          "expr": "sum((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))) * 8",
           "legendFormat": "入流量",
           "refId": "A"
         },
         {
-          "expr": "sum((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))) * 8",
+          "expr": "sum((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))) * 8",
           "legendFormat": "出流量",
           "refId": "B"
         }
-      ]
+      ],
+      "description": "采集接口双向吞吐之和；边界链路与 LAG 可能重复，不代表业务净流量。"
     },
     {
       "id": 8,
@@ -1186,7 +1190,7 @@
       },
       "targets": [
         {
-          "expr": "topk(10, max by (tenant_id, asset_id, hostname, site_name, vendor, role) (nexora_hw_cpu_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
+          "expr": "topk(10, max by (tenant_id, asset_id, hostname, site_name, vendor, role, source_type, data_origin, component_class, window) (nexora_hw_cpu_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -1218,8 +1222,8 @@
               "nexora_interface_role": true,
               "device_id": true,
               "sensor_key": true,
-              "component_class": true,
-              "source_type": true,
+              "component_class": false,
+              "source_type": false,
               "source_id": true,
               "rule_version": true,
               "measurement_type": true
@@ -1236,7 +1240,11 @@
               "utilization_warn_pct": 8,
               "utilization_high_pct": 9,
               "utilization_critical_pct": 10,
-              "Value": 4
+              "Value": 8,
+              "source_type": 4,
+              "data_origin": 5,
+              "component_class": 6,
+              "window": 7
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1251,7 +1259,11 @@
               "utilization_warn_pct": "预警阈值 (%)",
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
-              "Value": "CPU 使用率 (%)"
+              "Value": "CPU 使用率 (%)",
+              "source_type": "指标来源",
+              "data_origin": "数据来源",
+              "component_class": "组件范围",
+              "window": "采样窗口"
             }
           }
         }
@@ -1728,7 +1740,7 @@
       },
       "targets": [
         {
-          "expr": "topk(10, (sum by (hostname, site_name, instance, vendor) ((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) + sum by (hostname, site_name, instance, vendor) ((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8)))",
+          "expr": "topk(10, (sum by (tenant_id, asset_id, hostname, site_name, instance, vendor) ((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) + sum by (tenant_id, asset_id, hostname, site_name, instance, vendor) ((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8)))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -2028,7 +2040,7 @@
           },
           "targets": [
             {
-              "expr": "topk(20, ((changes(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[24h]) > 0) and on(instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 2) and on(instance, ifIndex) max by (instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 1)) * on(instance, ifIndex) group_left(ifName) (max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or label_replace((((count(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}) or vector(0)) > 0) and on() ((count(((changes(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[24h]) > 0) and on(instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 2) and on(instance, ifIndex) max by (instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 1)) * on(instance, ifIndex) group_left(ifName) (max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or vector(0)) == 0)) * 0, \"ifName\", \"近24h无近期变化\", \"\", \"\")",
+              "expr": "topk(20, ((changes(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[24h]) > 0) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 2) and on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or label_replace((((count(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}) or vector(0)) > 0) and on() ((count(((changes(ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[24h]) > 0) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 2) and on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} == 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or vector(0)) == 0)) * 0, \"ifName\", \"近24h无近期变化\", \"\", \"\")",
               "format": "table",
               "instant": true,
               "refId": "A"
@@ -2096,7 +2108,7 @@
       ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 39,
   "tags": [
     "nexora",
@@ -2213,7 +2225,7 @@
   },
   "timezone": "browser",
   "title": "01 网络总览（Network Overview）",
-  "description": "全网核心运行态势一屏总览：汇集设备规模、总吞吐波形、无线终端规模及 CPU/内存/温度热点排行。点击排行中的设备名可直接下钻至单设备详情。",
+  "description": "全网核心运行态势一屏总览：汇集 SNMP 抓取目标规模、总吞吐波形、无线终端规模及 CPU/内存/温度热点排行。点击排行中的设备名可直接下钻至单设备详情。",
   "uid": "nexora-network-overview",
   "version": 33
 }

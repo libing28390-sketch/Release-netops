@@ -651,6 +651,12 @@ def _validate_template_mappings(mappings: list[Any]) -> list[dict[str, Any]]:
                 raise TelemetryServiceError("TELEMETRY_TEMPLATE_INVALID", "counter_bits must be between 1 and 64") from None
             if not 1 <= counter_bits <= 64 or str(item.get("value_type") or "").casefold() != "counter":
                 raise TelemetryServiceError("TELEMETRY_TEMPLATE_INVALID", "counter_bits is valid only for counters and must be between 1 and 64")
+        declared_type = str(item.get("value_type") or "").strip().casefold()
+        item["value_type"] = declared_type if declared_type in {"gauge", "counter"} else "unknown"
+        declared_unit = str(item.get("unit") or "").strip()
+        item["unit"] = declared_unit[:64] if declared_unit else "unknown"
+        timestamp_semantics = str(item.get("source_timestamp_semantics") or "").strip().casefold()
+        item["source_timestamp_semantics"] = timestamp_semantics[:64] if timestamp_semantics else "unknown"
         item["metric_key"] = key
         item["source_path"] = source_path
         item["source_field"] = source_field

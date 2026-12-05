@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from database import get_db_connection
 
 
 VALID_COUNTER_BITS = (32, 64)
+MAX_SAFE_JS_INTEGER = (1 << 53) - 1
 MIN_COUNTER_INTERVAL_SEC = 1.0
 MAX_COUNTER_INTERVAL_SEC = 24 * 60 * 60.0
 
@@ -27,6 +30,66 @@ def _finite_number(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def parse_counter_value(value: Any, counter_bits: Any = None) -> int | None:
+    """Return an exact non-negative counter integer, or ``None`` if unsafe.
+
+    Counter values may arrive as Python integers, PostgreSQL ``Decimal``
+    values, or decimal strings. Floats are accepted only below 2**53, where
+    every integer is exactly representable; larger floats may already have
+    lost low bits and cannot be repaired here.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, Decimal):
+        if not value.is_finite() or value != value.to_integral_value():
+            return None
+        number = int(value)
+    elif isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer() or abs(value) >= (1 << 53):
+            return None
+        number = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not re.fullmatch(r"\+?\d+", text):
+            wrapped = re.fullmatch(
+                r"(?:[A-Za-z_][A-Za-z0-9_]*\(\s*(\+?\d+)\s*\)|"
+                r"[A-Za-z_][A-Za-z0-9_]*:\s*(\+?\d+))",
+                text,
+            )
+            if not wrapped:
+                return None
+            text = wrapped.group(1) or wrapped.group(2)
+        try:
+            number = int(text, 10)
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if number < 0:
+        return None
+    if counter_bits is not None:
+        bits = validate_counter_bits(counter_bits)
+        if number >= (1 << bits):
+            return None
+    return number
+
+
+def serialize_counter_value(value: Any, counter_bits: Any = None) -> int | str | None:
+    """Keep JSON counters exact for JavaScript consumers.
+
+    Safe integers remain JSON numbers for compatibility. Larger exact values
+    use a decimal string; values whose original integer cannot be recovered
+    from their input representation are omitted.
+    """
+    number = parse_counter_value(value, counter_bits)
+    if number is None:
+        return None
+    return str(number) if number > MAX_SAFE_JS_INTEGER else number
 
 
 def _utc_now() -> str:
@@ -52,6 +115,8 @@ def calculate_counter_delta(
     max_rate_per_sec: float | None = None,
     current_uptime_cs: int | None = None,
     previous_uptime_cs: int | None = None,
+    current_discontinuity_time: Any = None,
+    previous_discontinuity_time: Any = None,
 ) -> dict[str, Any]:
     """Calculate one counter delta with explicit wrap/reset quality.
 
@@ -62,14 +127,14 @@ def calculate_counter_delta(
     baseline sample instead of a false spike.
     """
     bits = validate_counter_bits(counter_bits)
-    now = _finite_number(current)
-    old = _finite_number(previous)
+    now = parse_counter_value(current, bits)
+    old = None if previous is None else parse_counter_value(previous, bits)
     elapsed = _finite_number(elapsed_sec)
-    if now is None or now < 0:
+    if now is None:
         return {"status": "invalid", "delta": None, "rate_per_sec": None, "counter_bits": bits}
-    if old is None:
+    if previous is None:
         return {"status": "baseline", "delta": None, "rate_per_sec": None, "counter_bits": bits}
-    if old < 0:
+    if old is None:
         return {"status": "invalid", "delta": None, "rate_per_sec": None, "counter_bits": bits}
     if elapsed is None or elapsed < MIN_COUNTER_INTERVAL_SEC or elapsed > MAX_COUNTER_INTERVAL_SEC:
         return {"status": "interval_abnormal", "delta": None, "rate_per_sec": None, "counter_bits": bits}
@@ -83,29 +148,68 @@ def calculate_counter_delta(
         except (TypeError, ValueError):
             pass
 
+    current_discontinuity = (
+        parse_counter_value(current_discontinuity_time, 32)
+        if current_discontinuity_time is not None
+        else None
+    )
+    previous_discontinuity = (
+        parse_counter_value(previous_discontinuity_time, 32)
+        if previous_discontinuity_time is not None
+        else None
+    )
+    discontinuity_known = current_discontinuity is not None and previous_discontinuity is not None
+    if discontinuity_known and current_discontinuity != previous_discontinuity:
+        return {
+            "status": "counter_discontinuity",
+            "delta": None,
+            "rate_per_sec": None,
+            "counter_bits": bits,
+            "counter_discontinuity_quality": "changed",
+        }
+
     delta = now - old
+    modulus = 1 << bits
+    max_rate = _finite_number(max_rate_per_sec)
+    max_delta = max_rate * elapsed if max_rate is not None and max_rate >= 0 else None
     wrapped = False
-    if delta < 0:
-        modulus = float(1 << bits)
-        candidate = now + modulus - old
-        max_rate = _finite_number(max_rate_per_sec)
-        if max_rate is not None and max_rate >= 0 and max_rate * elapsed >= modulus:
-            # More than one wrap could have occurred between samples.  There
-            # is no information in two values alone to distinguish that from
-            # a reset, so fail closed instead of manufacturing a rate.
+    if delta >= 0:
+        # The observed positive delta is only one of several possible
+        # increments when physical capacity permits an additional full wrap.
+        if max_delta is not None and delta + modulus <= max_delta:
             return {
                 "status": "multiple_wraps_possible",
                 "delta": None,
                 "rate_per_sec": None,
                 "counter_bits": bits,
             }
-        plausible_by_rate = (
-            max_rate is not None
-            and max_rate >= 0
-            and candidate <= max_rate * elapsed * 1.25
-        )
+    else:
+        candidate = delta + modulus
+        if max_delta is not None and candidate + modulus <= max_delta:
+            return {
+                "status": "multiple_wraps_possible",
+                "delta": None,
+                "rate_per_sec": None,
+                "counter_bits": bits,
+            }
         plausible_by_position = old >= modulus * 0.75 and now <= modulus * 0.25
-        if not plausible_by_rate and not plausible_by_position:
+        plausible_by_rate = max_delta is not None and candidate <= max_delta * 1.25
+        if not discontinuity_known:
+            return {
+                "status": "ambiguous_wrap_or_reset",
+                "delta": None,
+                "rate_per_sec": None,
+                "counter_bits": bits,
+                "counter_discontinuity_quality": "unknown",
+            }
+        if max_delta is not None and not plausible_by_rate:
+            return {
+                "status": "implausible_rate",
+                "delta": None,
+                "rate_per_sec": None,
+                "counter_bits": bits,
+            }
+        if max_delta is None and not plausible_by_position:
             return {
                 "status": "ambiguous_wrap_or_reset",
                 "delta": None,
@@ -115,18 +219,19 @@ def calculate_counter_delta(
         delta = candidate
         wrapped = True
 
-    if max_rate_per_sec is not None:
-        max_rate = _finite_number(max_rate_per_sec)
-        if max_rate is not None and max_rate >= 0 and delta > max_rate * elapsed * 1.25:
+    if max_delta is not None:
+        if delta > max_delta * 1.25:
             return {"status": "implausible_rate", "delta": None, "rate_per_sec": None, "counter_bits": bits}
 
-    return {
+    result = {
         "status": "wrapped" if wrapped else "ok",
-        "delta": int(delta),
+        "delta": delta,
         "rate_per_sec": float(delta / elapsed),
         "counter_bits": bits,
         "wrapped": wrapped,
+        "counter_discontinuity_quality": "observed" if discontinuity_known else "unknown",
     }
+    return result
 
 
 def load_counter_sample(device_id: str, profile_id: str, metric_name: str) -> dict[str, Any] | None:
@@ -186,6 +291,7 @@ def save_counter_sample(
                 sampled_at = excluded.sampled_at,
                 device_uptime_cs = excluded.device_uptime_cs,
                 updated_at = excluded.updated_at
+            WHERE EXCLUDED.sampled_at::timestamptz > snmp_metric_counter_samples.sampled_at::timestamptz
             """,
             (
                 device_id,
@@ -268,6 +374,7 @@ def save_interface_counter_sample(
                 sampled_at = excluded.sampled_at,
                 device_uptime_cs = excluded.device_uptime_cs,
                 updated_at = excluded.updated_at
+            WHERE EXCLUDED.sampled_at::timestamptz > snmp_interface_counter_samples.sampled_at::timestamptz
             """,
             (
                 device_id,
@@ -291,10 +398,13 @@ def save_interface_counter_sample(
 
 
 __all__ = [
+    "MAX_SAFE_JS_INTEGER",
     "VALID_COUNTER_BITS",
     "calculate_counter_delta",
     "load_interface_counter_sample",
     "load_counter_sample",
+    "parse_counter_value",
+    "serialize_counter_value",
     "save_interface_counter_sample",
     "save_counter_sample",
     "validate_counter_bits",

@@ -40,6 +40,7 @@ from services.librenms_mib_service import (
 )
 from services.librenms_rule_service import sync_rules_from_repository
 from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
+from services.snmp_counter_service import serialize_counter_value
 from services.snmp_vendor_registry import ASSET_NETWORK_VENDORS, ASSET_SECURITY_VENDORS
 from services.snmp_preset_service import (
     seed_builtin_mibs,
@@ -96,15 +97,19 @@ def _snmp_request_transport(
     requested_version: Any = None,
 ) -> tuple[str, str | Mapping[str, Any]]:
     """Select a read-only SNMP transport without exposing secrets to clients."""
-    configured_version = str(snmp_credentials.get('version') or '').strip().casefold()
+    configured_key = str(snmp_credentials.get('version') or '').strip().casefold()
     requested_key = str(requested_version or '').strip().casefold()
     version_aliases = {
         '1': '1', 'v1': '1',
         '2': '2c', '2c': '2c', 'v2c': '2c',
         '3': '3', 'v3': '3', 'snmpv3': '3',
     }
-    configured_version = version_aliases.get(configured_version, '')
-    requested_version_key = version_aliases.get(requested_key, '')
+    configured_version = version_aliases.get(configured_key)
+    requested_version_key = version_aliases.get(requested_key)
+    if configured_key and configured_version is None:
+        raise HTTPException(status_code=400, detail='Configured SNMP version is unsupported')
+    if requested_key and requested_version_key is None:
+        raise HTTPException(status_code=400, detail='Requested SNMP version is unsupported')
 
     # The bound credential profile is authoritative for v3, even when older
     # clients still submit their default UI value of "2c".
@@ -1014,6 +1019,21 @@ def _fetch_interface_data_by_device_ids(conn, device_ids: list[str]) -> dict[str
     result: dict[str, list[dict]] = {device_id: [] for device_id in unique_ids}
     for row in rows:
         row_dict = dict(row)
+        invalid_counter_fields: list[str] = []
+        for counter_field in (
+            'in_packets_total', 'out_packets_total', 'in_ucast_pkts', 'out_ucast_pkts',
+            'fcs_errors', 'frame_too_long_errors', 'mac_rx_errors', 'symbol_errors',
+        ):
+            if row_dict.get(counter_field) is not None:
+                serialized = serialize_counter_value(row_dict[counter_field])
+                row_dict[counter_field] = serialized
+                if serialized is None:
+                    invalid_counter_fields.append(counter_field)
+        if invalid_counter_fields:
+            row_dict['counter_quality'] = 'invalid'
+            row_dict['counter_quality_reason'] = (
+                'counter value is not exactly representable: ' + ', '.join(invalid_counter_fields)
+            )
         device_id = str(row_dict.pop('device_id'))
         result.setdefault(device_id, []).append(row_dict)
 
@@ -2133,7 +2153,10 @@ def delete_device(device_id: str):
         asset_id = str(row['asset_id'] or '').strip() if row else ''
         # Clean up all non-cascading (NO ACTION / RESTRICT) FK references and
         # delete the devices row BEFORE deleting the linked physical_asset.
-        from api.assets import cleanup_device_fk_references
+        from api.assets import (
+            _invalidate_deleted_device_snmp_result_cache,
+            cleanup_device_fk_references,
+        )
         cleanup_device_fk_references(conn, device_id, asset_id=asset_id or None)
         conn.execute('DELETE FROM devices WHERE id = ?', (device_id,))
 
@@ -2185,6 +2208,7 @@ def delete_device(device_id: str):
         # deletion. They can only be removed explicitly from the credential
         # center after all normal/admin device references are cleared.
         conn.commit()
+        _invalidate_deleted_device_snmp_result_cache([device_id])
         try:
             from services.collector_sync_service import trigger_async_monitoring_sync
             trigger_async_monitoring_sync()

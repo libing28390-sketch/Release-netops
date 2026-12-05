@@ -568,7 +568,7 @@
       },
       "targets": [
         {
-          "expr": "1000 * sum(rate(pg_stat_statements_seconds_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[5m])) / sum(rate(pg_stat_statements_calls_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[5m]))",
+          "expr": "1000 * (sum(rate(pg_stat_statements_seconds_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[5m]))) / (sum(rate(pg_stat_statements_calls_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[5m])) > 0)",
           "refId": "A",
           "instant": true
         }
@@ -732,7 +732,7 @@
       },
       "targets": [
         {
-          "expr": "100 * sum(rate(pg_stat_database_blks_hit{job=\"platform_postgres_exporter\",datname=~\"$datname\"}[5m])) / (sum(rate(pg_stat_database_blks_hit{job=\"platform_postgres_exporter\",datname=~\"$datname\"}[5m])) + sum(rate(pg_stat_database_blks_read{job=\"platform_postgres_exporter\",datname=~\"$datname\"}[5m])))",
+          "expr": "100 * (sum(rate(pg_stat_database_blks_hit{job=\"platform_postgres_exporter\",datname=~\"$datname\"}[5m]))) / ((sum(rate(pg_stat_database_blks_hit{job=\"platform_postgres_exporter\",datname=~\"$datname\"}[5m])) + sum(rate(pg_stat_database_blks_read{job=\"platform_postgres_exporter\",datname=~\"$datname\"}[5m]))) > 0)",
           "refId": "A",
           "instant": true
         }
@@ -1094,7 +1094,7 @@
       ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 39,
   "tags": [
     "nexora",

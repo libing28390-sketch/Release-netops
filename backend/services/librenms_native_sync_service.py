@@ -8,6 +8,7 @@ native timestamps it receives.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import re
 import uuid
@@ -384,11 +385,14 @@ def snapshot_to_inventory_records(
     sensors: list[dict[str, Any]] = []
     row_counts: dict[str, int] = {}
     omitted_by_class: dict[str, int] = {}
+    missing_identity_by_class: dict[str, int] = {}
+    ambiguous_duplicate_by_class: dict[str, int] = {}
 
     def add(record: dict[str, Any] | None, component_class: str) -> None:
         row_counts[component_class] = row_counts.get(component_class, 0) + 1
         if record is None:
             omitted_by_class[component_class] = omitted_by_class.get(component_class, 0) + 1
+            missing_identity_by_class[component_class] = missing_identity_by_class.get(component_class, 0) + 1
         else:
             sensors.append(record)
 
@@ -463,21 +467,39 @@ def snapshot_to_inventory_records(
             "transceiver",
         )
 
-    # A duplicate native ID is malformed upstream data. Keep the most recent
-    # timestamp deterministically so the inventory's stable key remains unique.
-    by_sensor_key: dict[str, dict[str, Any]] = {}
+    # A duplicate native ID is malformed upstream data. Keep a uniquely newest
+    # sample; conflicting rows at the same newest timestamp are ambiguous and
+    # must not be selected by input order.
+    by_sensor_key: dict[str, list[dict[str, Any]]] = {}
     for sensor in sensors:
         key = build_sensor_key(
             sensor["source_type"], sensor["component_class"], sensor["measurement_type"],
             sensor["index"], sensor.get("series_variant", ""),
         )
-        previous = by_sensor_key.get(key)
-        if previous is None or (
-            sensor["sample_at"] is not None
-            and (previous["sample_at"] is None or sensor["sample_at"] >= previous["sample_at"])
-        ):
-            by_sensor_key[key] = sensor
-    sensors = list(by_sensor_key.values())
+        by_sensor_key.setdefault(key, []).append(sensor)
+
+    deduplicated_sensors: list[dict[str, Any]] = []
+    for candidates in by_sensor_key.values():
+        timestamped = [sensor for sensor in candidates if sensor.get("sample_at") is not None]
+        if timestamped:
+            latest_at = max(sensor["sample_at"] for sensor in timestamped)
+            latest = [sensor for sensor in timestamped if sensor["sample_at"] == latest_at]
+        else:
+            latest = candidates
+        signatures = {
+            json.dumps(sensor, sort_keys=True, separators=(",", ":"), default=str)
+            for sensor in latest
+        }
+        if len(signatures) == 1:
+            deduplicated_sensors.append(latest[0])
+            continue
+
+        component_class = str(latest[0]["component_class"])
+        omitted_by_class[component_class] = omitted_by_class.get(component_class, 0) + len(latest)
+        ambiguous_duplicate_by_class[component_class] = (
+            ambiguous_duplicate_by_class.get(component_class, 0) + 1
+        )
+    sensors = deduplicated_sensors
     for sensor in sensors:
         metadata = sensor.get("metadata")
         if isinstance(metadata, dict):
@@ -500,8 +522,17 @@ def snapshot_to_inventory_records(
         omitted = omitted_by_class.get(component_class, 0)
         if omitted:
             status, coverage_complete = "partial", False
-            reason_code = "native_row_identity_missing"
-            reason = "Some native rows had no stable row identifier and were skipped."
+            has_missing_identity = missing_identity_by_class.get(component_class, 0) > 0
+            has_ambiguous_duplicate = ambiguous_duplicate_by_class.get(component_class, 0) > 0
+            if has_missing_identity and has_ambiguous_duplicate:
+                reason_code = "native_rows_omitted"
+                reason = "Some native rows lacked stable identity or conflicted at the same sample timestamp."
+            elif has_ambiguous_duplicate:
+                reason_code = "native_duplicate_ambiguous"
+                reason = "Conflicting native rows shared a stable key and latest sample timestamp; the key was omitted."
+            else:
+                reason_code = "native_row_identity_missing"
+                reason = "Some native rows had no stable row identifier and were skipped."
         elif row_counts.get(component_class, 0) or sensors_by_class.get(component_class, 0):
             status, coverage_complete = "success", True
             reason_code, reason = "", ""

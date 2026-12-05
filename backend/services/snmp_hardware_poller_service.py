@@ -109,6 +109,25 @@ def _version_key(value: Any) -> str:
     return ""
 
 
+def _collector_credentials_state(credentials: Mapping[str, Any], version: str) -> tuple[bool, str]:
+    """Apply Vault's SNMPv3 validation even to legacy profiles without a flag."""
+    community = str(credentials.get("community") or "").strip()
+    configuration_error = str(credentials.get("configuration_error") or "").strip()
+    configured = credentials.get("configured")
+    if version == "3":
+        from services.vault_service import snmpv3_profile_configuration_error
+
+        validation_error = snmpv3_profile_configuration_error(credentials)
+        if validation_error:
+            configuration_error = configuration_error or validation_error
+            configured = False
+        elif configured is None:
+            configured = True
+    elif configured is None:
+        configured = bool(community)
+    return bool(configured) and not configuration_error, configuration_error
+
+
 def _seconds_since(value: Any, now: datetime) -> float | None:
     if value is None:
         return None
@@ -283,7 +302,7 @@ def _load_due_presence_reprobe_sensors(device_id: str, now: datetime) -> list[di
         trust_by_provenance: dict[tuple[Any, ...], bool] = {}
         due_sensors: list[dict[str, Any]] = []
         for row in rows:
-            if not is_sensor_poll_and_export_allowed(row):
+            if not is_sensor_poll_and_export_allowed(row) or _is_snapshot_only_sensor(row):
                 continue
             trust_key = hardware_sensor_trust_cache_key(row)
             trusted = trust_by_provenance.get(trust_key)
@@ -299,11 +318,20 @@ def _load_due_presence_reprobe_sensors(device_id: str, now: datetime) -> list[di
         conn.close()
 
 
+def _is_snapshot_only_sensor(sensor: Mapping[str, Any]) -> bool:
+    metadata = sensor.get("metadata")
+    plan = metadata.get("poll_plan") if isinstance(metadata, Mapping) else None
+    return (
+        isinstance(plan, Mapping)
+        and str(plan.get("kind") or "").strip().casefold() == "snapshot_only"
+    )
+
+
 def _poll_due(sensors: list[Mapping[str, Any]], now: datetime) -> bool:
     if not sensors:
         return False
     for sensor in sensors:
-        if not is_sensor_poll_and_export_allowed(sensor):
+        if not is_sensor_poll_and_export_allowed(sensor) or _is_snapshot_only_sensor(sensor):
             continue
         age = _seconds_since(sensor.get("last_sample_at"), now)
         if age is None or age >= hardware_sample_interval_seconds():
@@ -328,6 +356,7 @@ def _device_sensor_poll_state(device_id: str, now: datetime) -> tuple[bool, bool
               FROM snmp_hardware_sensors
              WHERE device_id = ?
                AND enabled IS TRUE
+               AND LOWER(TRIM(COALESCE(metadata_json->'poll_plan'->>'kind', ''))) <> 'snapshot_only'
                AND (
                    LOWER(TRIM(COALESCE(measurement_type, ''))) NOT IN (
                        'voltage_volts', 'current_amperes', 'sensor_value'
@@ -499,7 +528,6 @@ async def _resolve_identity_and_rule_live(
             sys_location=sys_location,
         )
 
-    from services.librenms_rule_service import identity_snmp_probe_plan, resolve_rule
     from services.snmp_discovery_service import _resolve_live_librenms_rule
 
     identity_probe = {
@@ -512,35 +540,25 @@ async def _resolve_identity_and_rule_live(
         "sys_location": sys_location,
     }
     live_rule: dict[str, Any] | None = None
-    conn = get_db_connection()
     try:
-        static_rule = resolve_rule(conn, identity_probe)
-        best_score = int(((static_rule or {}).get("identity_match") or {}).get("score") or 0)
-        if identity_snmp_probe_plan(conn, identity_probe, minimum_score=best_score):
-            try:
-                live_rule = await asyncio.wait_for(
-                    _resolve_live_librenms_rule(
-                        conn,
-                        ip=ip,
-                        community=community,
-                        port=port,
-                        snmp_version=version,
-                        identity=identity_probe,
-                    ),
-                    timeout=LIVE_RULE_PROBE_BUDGET_SECONDS,
-                )
-            except asyncio.TimeoutError:
-                logger.debug(
-                    "Live LibreNMS identity probe timed out after %.1fs for %s",
-                    LIVE_RULE_PROBE_BUDGET_SECONDS,
-                    ip,
-                )
-            except Exception as exc:
-                logger.debug("Live LibreNMS identity probe failed for %s (%s)", ip, type(exc).__name__)
-        if live_rule is None:
-            live_rule = static_rule
-    finally:
-        conn.close()
+        live_rule = await asyncio.wait_for(
+            _resolve_live_librenms_rule(
+                ip=ip,
+                community=community,
+                port=port,
+                snmp_version=version,
+                identity=identity_probe,
+            ),
+            timeout=LIVE_RULE_PROBE_BUDGET_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.debug(
+            "Live LibreNMS identity probe timed out after %.1fs for %s",
+            LIVE_RULE_PROBE_BUDGET_SECONDS,
+            ip,
+        )
+    except Exception as exc:
+        logger.debug("Live LibreNMS identity probe failed for %s (%s)", ip, type(exc).__name__)
 
     return await asyncio.to_thread(
         _resolve_identity_and_rule,
@@ -1052,10 +1070,7 @@ async def inspect_librenms_hardware_rules(device_row: Any) -> dict[str, Any]:
         return {"status": "unsupported_version", "sensor_count": 0, "category_results": [], "sensors": []}
     if not 1 <= port <= 65535:
         return {"status": "invalid_port", "sensor_count": 0, "category_results": [], "sensors": []}
-    configuration_error = str(credentials.get("configuration_error") or "").strip()
-    configured = credentials.get("configured")
-    if configured is None:
-        configured = bool(credentials.get("community")) or version == "3"
+    configured, configuration_error = _collector_credentials_state(credentials, version)
     if not configured or configuration_error:
         return {
             "status": "invalid_credentials" if configuration_error else "not_configured",
@@ -1106,12 +1121,12 @@ async def collect_device_hardware(
             )
         except Exception as exc:
             logger.warning("SNMP hardware poll schedule lookup failed for device %s (%s)", device_id, type(exc).__name__)
-            return {"status": "poll_failed", "discovery": None}
+            return {"status": "failed", "reason_code": "poll_schedule_lookup_failed", "discovery": None}
         if not has_active_sensors or not has_due_sensors:
             return {
                 "status": "idle",
                 "discovery": None,
-                "sample": {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0},
+                "sample": {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0},
             }
 
     try:
@@ -1120,7 +1135,7 @@ async def collect_device_hardware(
         credentials = resolve_collector_credentials(device).get("snmp") or {}
     except Exception as exc:
         logger.warning("SNMP credential lookup failed for device %s (%s)", device_id, type(exc).__name__)
-        return {"status": "credential_error"}
+        return {"status": "failed", "reason_code": "credential_lookup_failed"}
 
     community = str(credentials.get("community") or "")
     ip = str(credentials.get("server") or device.get("ip_address") or "").strip()
@@ -1130,26 +1145,23 @@ async def collect_device_hardware(
     except (TypeError, ValueError):
         port = 161
     if not ip:
-        return {"status": "not_configured"}
+        return {"status": "failed", "reason_code": "snmp_server_missing"}
     if not version:
-        return {"status": "unsupported_version"}
-    configuration_error = str(credentials.get("configuration_error") or "").strip()
-    configured = credentials.get("configured")
-    if configured is None:
-        configured = bool(community)
+        return {"status": "failed", "reason_code": "snmp_version_unsupported"}
+    configured, configuration_error = _collector_credentials_state(credentials, version)
     if not configured or configuration_error:
         return {
-            "status": "invalid_credentials" if configuration_error else "not_configured",
+            "status": "failed",
             "reason_code": configuration_error or "snmp_credentials_missing",
         }
     if version == "3":
         community_or_profile: str | Mapping[str, Any] = credentials
     else:
         if not community:
-            return {"status": "not_configured"}
+            return {"status": "failed", "reason_code": "snmp_credentials_missing"}
         community_or_profile = community
     if not 1 <= port <= 65535:
-        return {"status": "invalid_port"}
+        return {"status": "failed", "reason_code": "snmp_port_invalid"}
 
     now = datetime.now(timezone.utc)
     discovery: dict[str, Any] | None = None
@@ -1234,12 +1246,15 @@ async def collect_device_hardware(
                     device_id,
                     type(reprobe_exc).__name__,
                 )
-        poll_targets: list[dict[str, Any]] = list(sensors) if active_due else []
+        poll_targets: list[dict[str, Any]] = [
+            dict(sensor) for sensor in sensors
+            if active_due and not _is_snapshot_only_sensor(sensor)
+        ]
         if reprobe_sensors:
             seen_keys = {str(item.get("sensor_key") or "") for item in poll_targets}
             for item in reprobe_sensors:
                 key = str(item.get("sensor_key") or "")
-                if key and key not in seen_keys:
+                if key and key not in seen_keys and not _is_snapshot_only_sensor(item):
                     poll_targets.append(item)
                     seen_keys.add(key)
         from services.collection_plan_service import parse_collection_policy
@@ -1263,15 +1278,36 @@ async def collect_device_hardware(
                 poll_targets,
             )
         else:
-            sample_result = {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+            sample_result = {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     except Exception as exc:
         logger.warning("SNMP hardware polling failed for device %s (%s)", device_id, type(exc).__name__)
-        return {"status": "poll_failed", "discovery": discovery}
+        return {"status": "failed", "reason_code": "hardware_poll_failed", "discovery": discovery}
 
-    if discovery and discovery.get("status") == "failed" and not sample_result.get("good"):
-        collection_status = "discovery_failed"
+    sample_result = dict(sample_result)
+    for key in ("good", "missing", "invalid", "unsupported_mapping", "failed"):
+        sample_result[key] = max(0, int(sample_result.get(key) or 0))
+    sample_count = sum(
+        sample_result[key]
+        for key in ("good", "missing", "invalid", "unsupported_mapping", "failed")
+    )
+    good_count = sample_result["good"]
+    has_sample_errors = any(
+        sample_result[key]
+        for key in ("missing", "invalid", "unsupported_mapping", "failed")
+    )
+    discovery_status = str((discovery or {}).get("status") or "").strip().casefold()
+    discovery_failed = discovery_status == "failed"
+    discovery_partial = discovery_status == "partial"
+    if sample_count == 0:
+        collection_status = "failed" if discovery_failed else "partial" if discovery_partial else "idle"
+    elif good_count > 0:
+        collection_status = "partial" if has_sample_errors or discovery_failed or discovery_partial else "success"
+    elif discovery_failed or sample_result["failed"] or sample_result["invalid"] or sample_result["unsupported_mapping"]:
+        collection_status = "failed"
+    elif sample_result["missing"]:
+        collection_status = "no_data"
     else:
-        collection_status = "collected" if discovery or sensors else "idle"
+        collection_status = "idle"
     return {
         "status": collection_status,
         "discovery": discovery,

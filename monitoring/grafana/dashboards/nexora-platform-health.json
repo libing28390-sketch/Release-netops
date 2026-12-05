@@ -194,7 +194,7 @@
       },
       "targets": [
         {
-          "expr": "count(up{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"} == 1)",
+          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"} == 1)",
           "refId": "A",
           "instant": true
         }
@@ -281,7 +281,7 @@
       },
       "targets": [
         {
-          "expr": "sum(up{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"} == bool 0)",
+          "expr": "sum(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"} == bool 0)",
           "refId": "A",
           "instant": true
         }
@@ -364,7 +364,7 @@
       },
       "targets": [
         {
-          "expr": "count(up{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
           "refId": "A",
           "instant": true
         }
@@ -454,7 +454,7 @@
       },
       "targets": [
         {
-          "expr": "max(scrape_duration_seconds{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "max(scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
           "refId": "A",
           "instant": true
         }
@@ -623,7 +623,7 @@
       },
       "targets": [
         {
-          "expr": "avg(scrape_duration_seconds{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "avg(scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
           "refId": "A",
           "instant": true
         }
@@ -693,7 +693,7 @@
       },
       "targets": [
         {
-          "expr": "max by (job) (up{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "max by (job) (up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
           "legendFormat": "{{job}}",
           "refId": "A"
         }
@@ -751,7 +751,7 @@
       },
       "targets": [
         {
-          "expr": "scrape_duration_seconds{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"}",
+          "expr": "scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"}",
           "legendFormat": "{{job}}",
           "refId": "A"
         }
@@ -837,7 +837,7 @@
       },
       "targets": [
         {
-          "expr": "up{job=~\"platform_api|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"}",
+          "expr": "up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"}",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -1781,9 +1781,419 @@
           "description": "展示各应用容器的最近观测时间戳与基础元数据。"
         }
       ]
+    },
+    {
+      "id": 904,
+      "title": "应用指标源健康",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "title": "应用指标域 SQL 查询状态",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "状态"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "可用",
+                        "color": "#22C55E"
+                      },
+                      "0": {
+                        "text": "降级",
+                        "color": "#F43F5E"
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null",
+                      "result": {
+                        "text": "暂无采集数据",
+                        "color": "#64748B"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        },
+        "enablePagination": true
+      },
+      "targets": [
+        {
+          "expr": "nexora_metrics_source_up",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "source": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "source": "指标域",
+              "Value": "状态"
+            }
+          }
+        }
+      ],
+      "description": "区分数据库连接成功与各业务指标域查询成功；0 表示该域有 SQL 查询失败。"
+    },
+    {
+      "id": 905,
+      "title": "应用指标源质量",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 53
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "title": "应用指标域错误分类",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 54
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        },
+        "enablePagination": true
+      },
+      "targets": [
+        {
+          "expr": "nexora_metrics_source_error",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "source": 0,
+              "category": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "source": "指标域",
+              "category": "错误分类",
+              "Value": "错误"
+            }
+          }
+        }
+      ],
+      "description": "只显示有限分类，不输出 SQL 文本或异常详情。无行表示当前没有报告查询错误。"
+    },
+    {
+      "id": 23,
+      "title": "应用指标域最近成功时间",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 8,
+        "y": 54
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "最近成功时间"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "尚未成功",
+                        "color": "#64748B"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        },
+        "enablePagination": true
+      },
+      "targets": [
+        {
+          "expr": "nexora_metrics_source_last_success_timestamp_seconds * 1000",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "source": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "source": "指标域",
+              "Value": "最近成功时间"
+            }
+          }
+        }
+      ],
+      "description": "进程启动后尚未成功查询的来源返回 0 时间戳。"
+    },
+    {
+      "id": 906,
+      "title": "应用指标源查询指标",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 62
+      },
+      "panels": []
+    },
+    {
+      "id": 24,
+      "title": "应用指标域 SQL 查询覆盖率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 63
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_metrics_source_query_coverage_ratio",
+          "legendFormat": "{{source}}",
+          "refId": "A"
+        }
+      ],
+      "description": "成功执行的 SQL 投影占比，不代表源表行级数据完整性。"
+    },
+    {
+      "id": 25,
+      "title": "应用指标域投影耗时",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 63
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_metrics_source_duration_seconds",
+          "legendFormat": "{{source}}",
+          "refId": "A"
+        }
+      ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 39,
   "tags": [
     "nexora",

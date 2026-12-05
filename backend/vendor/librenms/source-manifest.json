@@ -5973,6 +5973,14 @@
       "size_bytes": 55767
     },
     {
+      "module": "BDCOM-SMI",
+      "platform_vendor_scope": "BDCOM",
+      "bundle_path": "mibs/bdcom/BDCOM-SMI",
+      "upstream_path": "mibs/bdcom/BDCOM-SMI",
+      "sha256": "e861e46c69d4dfbacbd08970ae51b592570d3b681c54b6cb3ffe4839cbfa744c",
+      "size_bytes": 2512
+    },
+    {
       "module": "NMS-CHASSIS",
       "platform_vendor_scope": "BDCOM",
       "bundle_path": "mibs/bdcom/_upstream/bdcom/NMS-CHASSIS",
@@ -21489,8 +21497,8 @@
       "platform_vendor_scope": "TP-Link",
       "bundle_path": "mibs/tp-link/_upstream/tplink/TPLINK-POWER-OVER-ETHERNET-MIB",
       "upstream_path": "mibs/tplink/TPLINK-POWER-OVER-ETHERNET-MIB",
-      "sha256": "02c0c9ac6eae78431492ffba5730ed7ea4e0654381b882286061cccde1d309ca",
-      "size_bytes": 23816
+      "sha256": "3e56d274419b76c83bfe6363d8bd7aacfec2e0240f9c4ed492c8cffe6fbed3ae",
+      "size_bytes": 23828
     },
     {
       "module": "TPLINK-PRODUCTS-MIB",

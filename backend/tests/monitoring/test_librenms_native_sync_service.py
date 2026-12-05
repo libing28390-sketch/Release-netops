@@ -169,6 +169,38 @@ def test_snapshot_conversion_uses_latest_duplicate_native_row_time() -> None:
     )
 
 
+def test_snapshot_conversion_fails_closed_on_conflicting_equal_time_duplicates() -> None:
+    duplicate_rows = [
+        {
+            "sensor_id": 8, "sensor_class": "voltage", "sensor_descr": "PSU",
+            "sensor_current": "12", "lastupdate": "2026-10-07T09:05:00Z",
+        },
+        {
+            "sensor_id": 8, "sensor_class": "voltage", "sensor_descr": "PSU",
+            "sensor_current": "13", "lastupdate": "2026-10-07T09:05:00Z",
+        },
+    ]
+
+    converted_values = []
+    for rows in (duplicate_rows, list(reversed(duplicate_rows))):
+        snapshot = SimpleNamespace(device={"device_id": "17"}, sensors=rows)
+        converted = sync_service.snapshot_to_inventory_records(
+            snapshot, device_id="device-1", instance_id="instance-1", native_device_id="17",
+        )
+        category = next(
+            item for item in converted["category_results"]
+            if item["component_class"] == "voltage"
+        )
+        assert converted["sensors"] == []
+        assert converted["sample_rows"] == []
+        assert converted["omitted_row_count"] == 2
+        assert category["status"] == "partial"
+        assert category["reason_code"] == "native_duplicate_ambiguous"
+        converted_values.append(converted["sensors"])
+
+    assert converted_values[0] == converted_values[1]
+
+
 def test_coverage_marks_missing_identity_partial_and_empty_known_scope_complete() -> None:
     snapshot = SimpleNamespace(
         device={"device_id": "17"},

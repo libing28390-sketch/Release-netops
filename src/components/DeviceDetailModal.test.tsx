@@ -2,13 +2,24 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Device } from '../types';
 import { apiRequest } from '../api/http';
-import DeviceDetailModal from './DeviceDetailModal';
+import DeviceDetailModal, { formatCounterBytes } from './DeviceDetailModal';
 
 vi.mock('../api/http', () => ({
   apiRequest: vi.fn(),
 }));
 
 const mockedApiRequest = vi.mocked(apiRequest);
+
+describe('Counter64 byte formatting', () => {
+  it('formats decimal string counters without converting them to JavaScript numbers', () => {
+    expect(formatCounterBytes('9007199254740993')).toBe('8192.0 TB');
+  });
+
+  it('shows safe numeric counters and refuses an already rounded JavaScript number', () => {
+    expect(formatCounterBytes(1_073_741_824)).toBe('1.0 GB');
+    expect(formatCounterBytes(Number(1n << 53n))).toBe('—');
+  });
+});
 
 const profile = {
   id: 'h3c-v5',

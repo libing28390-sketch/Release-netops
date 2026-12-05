@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import database.core as database_core
+import pytest
 from services import vault_service
 
 
@@ -63,3 +64,30 @@ def test_collector_credentials_resolve_bound_snmpv3_profile(monkeypatch) -> None
         "configured": True,
         "configuration_error": "",
     }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_error"),
+    [
+        ({"username": ""}, "username_missing"),
+        ({"security_level": "authNoPrivOrSomething"}, "security_level_invalid"),
+        ({"auth_password": ""}, "auth_password_missing"),
+        ({"auth_protocol": "unsupported"}, "auth_protocol_unsupported"),
+        ({"priv_password": ""}, "priv_password_missing"),
+        ({"priv_protocol": "unsupported"}, "priv_protocol_unsupported"),
+        ({"security_level": "noAuthNoPriv", "username": "poller-user"}, ""),
+    ],
+)
+def test_snmpv3_profile_validation_requires_fields_for_selected_security_level(overrides, expected_error) -> None:
+    profile = {
+        "version": "3",
+        "username": "poller-user",
+        "security_level": "authPriv",
+        "auth_protocol": "SHA-256",
+        "auth_password": "synthetic-auth-key",
+        "priv_protocol": "AES",
+        "priv_password": "synthetic-privacy-key",
+    }
+    profile.update(overrides)
+
+    assert vault_service.snmpv3_profile_configuration_error(profile) == expected_error

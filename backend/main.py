@@ -285,7 +285,10 @@ async def lifespan(app: FastAPI):
     if run_scheduler:
         logger.info("[Scheduler] APScheduler started (background init pending)")
 
-    yield
+    from core.event_loop_lag import EventLoopLagSampler
+
+    async with EventLoopLagSampler():
+        yield
     # ── shutdown ──
     if run_scheduler:
         try:

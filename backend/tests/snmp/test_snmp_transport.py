@@ -9,7 +9,9 @@ from services.snmp_service import (
     _SNMP_TRANSPORT_RETRIES,
     _SNMP_TRANSPORT_TIMEOUT_SECONDS,
     _build_snmp_client,
+    _safe_send_udp,
 )
+from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 
 
 class _FakeDatagramTransport:
@@ -74,8 +76,45 @@ def test_snmp_client_uses_bounded_internal_timeout_and_retries() -> None:
 
     client = _build_snmp_client('192.0.2.1', V2C('public'), 161)
 
-    assert client.config.timeout == _SNMP_TRANSPORT_TIMEOUT_SECONDS
+    assert 0 < client.config.timeout == _SNMP_TRANSPORT_TIMEOUT_SECONDS < SNMP_COLLECTION_TIMEOUT_SECONDS
     assert client.config.retries == _SNMP_TRANSPORT_RETRIES
+
+
+def test_first_datagram_timeout_allows_a_later_retry(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from puresnmp.exc import Timeout
+
+    calls = []
+    transports = []
+
+    class _FakeLoop:
+        async def create_datagram_endpoint(self, factory, remote_addr):
+            protocol = factory()
+            transport = _FakeDatagramTransport()
+            protocol.connection_made(transport)
+            calls.append(remote_addr)
+            transports.append(transport)
+            return transport, protocol
+
+    async def fake_get_data(_protocol, _timeout):
+        if len(calls) < 3:
+            raise Timeout(f"packet {len(calls)} lost")
+        return b"retry-response"
+
+    monkeypatch.setattr(_SafeSNMPClientProtocol, "get_data", fake_get_data)
+
+    response = asyncio.run(_safe_send_udp(
+        SimpleNamespace(ip="192.0.2.10", port=161),
+        b"request",
+        timeout=_SNMP_TRANSPORT_TIMEOUT_SECONDS,
+        loop=_FakeLoop(),
+        retries=_SNMP_TRANSPORT_RETRIES,
+    ))
+
+    assert response == b"retry-response"
+    assert len(calls) == 3
+    assert [transport.close_calls for transport in transports] == [1, 1, 1]
 
 
 @pytest.mark.parametrize("version", ["1", "2c", "3"])
@@ -131,6 +170,7 @@ def test_v1_missing_instance_does_not_discard_other_get_results(monkeypatch) -> 
         "192.0.2.1", "test-community", ["1.3.6.1.2.1.1.1", "1.3.6.1.2.1.1.2", "1.3.6.1.2.1.1.3"], 161, "1",
     ))
     assert list(result.values()) == ["7", None, "7"]
+    assert result.failed_oids == frozenset()
 
 
 def test_get_timeout_does_not_fan_out_to_individual_sensor_requests(monkeypatch) -> None:
@@ -153,6 +193,56 @@ def test_get_timeout_does_not_fan_out_to_individual_sensor_requests(monkeypatch)
     result = asyncio.run(snmp_service._snmp_get_many_versioned("192.0.2.1", "test-community", oids, 161, "2c"))
     assert len(requests) == 2
     assert set(result.values()) == {None}
+
+
+def test_batch_get_exposes_transport_failed_oids_without_retry_fan_out(monkeypatch) -> None:
+    import puresnmp
+    from services import snmp_service
+
+    requests = []
+    requested_oids = [f"1.3.6.1.2.1.1.{i}" for i in range(21)]
+
+    class Wrapper:
+        def __init__(self, _client):
+            pass
+
+        async def multiget(self, oids):
+            requests.append(list(oids))
+            raise TimeoutError("community-secret must not be surfaced")
+
+    monkeypatch.setattr(snmp_service, "_build_versioned_snmp_client", lambda *_: object())
+    monkeypatch.setattr(puresnmp, "PyWrapper", Wrapper)
+
+    result = asyncio.run(snmp_service._snmp_get_many_versioned(
+        "192.0.2.1", "community-secret", requested_oids, 161, "2c",
+    ))
+
+    assert len(requests) == 2
+    assert result.failed_oids == frozenset(requested_oids)
+    assert set(result.values()) == {None}
+
+
+def test_typed_get_does_not_log_raw_exception_text(monkeypatch, caplog) -> None:
+    import logging
+
+    from services import snmp_service
+
+    secret = "community-secret-from-library-exception"
+
+    class Client:
+        async def get(self, _oid):
+            raise RuntimeError(secret)
+
+    monkeypatch.setattr(snmp_service, "_build_versioned_snmp_client", lambda *_: Client())
+    caplog.set_level(logging.DEBUG, logger="services.snmp_service")
+
+    result = asyncio.run(snmp_service._snmp_get_typed(
+        "192.0.2.1", "community-secret", "1.3.6.1.2.1.1.5.0", 161, version="2c",
+    ))
+
+    assert result is None
+    assert secret not in caplog.text
+    assert "RuntimeError" in caplog.text
 
 
 def test_snmpv3_get_uses_selected_authentication_and_privacy(monkeypatch) -> None:

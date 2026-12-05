@@ -226,6 +226,45 @@ def test_snmp_detailed_collection_exposes_partial_walk(monkeypatch) -> None:
     assert detail["complete_items"] == 1
 
 
+def test_wan_if_mib_collection_passes_stable_identity_scope_to_cache(monkeypatch) -> None:
+    from services import snmp_collection_policy_service, snmp_service, vault_service, wan_link_service
+
+    device = {
+        "id": "wan-scope-device",
+        "tenant_id": "tenant-scope-a",
+        "ip_address": "192.0.2.210",
+        "snmp_metric_profile_id": "ifmib-profile-a",
+        "snmp_credential_id": "snmp-credential-a",
+    }
+    calls = []
+    monkeypatch.setattr(snmp_collection_policy_service, "is_snmp_collection_enabled", lambda _device: True)
+    monkeypatch.setattr(vault_service, "resolve_collector_credentials", lambda _device: {
+        "snmp": {
+            "configured": True,
+            "server": "192.0.2.210",
+            "port": 161,
+            "version": "2c",
+            "community": "public",
+            "credential_type": "snmpv2",
+        },
+    })
+
+    async def collect_detailed(*_args, **kwargs):
+        calls.append(kwargs)
+        return {"status": "success", "items": []}
+
+    monkeypatch.setattr(snmp_service, "collect_interface_data_detailed", collect_detailed)
+    result = asyncio.run(wan_link_service._collect_wan_device_snapshot(device, asyncio.Semaphore(1)))
+
+    assert result == {"status": "success", "items": []}
+    assert calls[0]["cache_scope"] == {
+        "collector": "wan_link_service",
+        "tenant_id": "tenant-scope-a",
+        "device_id": "wan-scope-device",
+        "collector_profile": "ifmib-profile-a",
+    }
+
+
 def test_interface_selection_requires_stable_binding_and_unique_ifindex() -> None:
     link = {"device_id": "device-1", "interface_id": "interface-1", "if_index": 12, "interface_name": "GigabitEthernet1/0/1"}
     items = [
@@ -253,8 +292,8 @@ def test_interface_options_deduplicate_vendor_aliases() -> None:
 def test_counter_delta_uses_actual_interval_and_contracted_bandwidth() -> None:
     sampled_at = datetime.now(timezone.utc).replace(microsecond=0)
     link = {"contracted_download_bps": 200_000_000, "contracted_upload_bps": 100_000_000, "collection_interval_sec": 60, "measurement_scope": "dedicated"}
-    current = {"in_octets": 1_500_000_000, "out_octets": 750_000_000, "speed_mbps": 1000}
-    previous = {"in_octets": 0, "out_octets": 0, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"dedicated"}'}
+    current = {"in_octets": 1_500_000_000, "out_octets": 750_000_000, "counter_width": 64, "counter_discontinuity_time": 100, "speed_mbps": 1000}
+    previous = {"in_octets": 0, "out_octets": 0, "counter_width": 64, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"dedicated","counter_discontinuity_time":100}'}
 
     rates, flags = _calculate_rates(link, current, previous, sampled_at)
 
@@ -268,8 +307,8 @@ def test_counter_delta_uses_actual_interval_and_contracted_bandwidth() -> None:
 def test_counter_reset_never_becomes_zero_rate() -> None:
     sampled_at = datetime.now(timezone.utc).replace(microsecond=0)
     link = {"contracted_download_bps": 1_000_000_000, "contracted_upload_bps": 1_000_000_000, "collection_interval_sec": 60, "measurement_scope": "dedicated"}
-    current = {"in_octets": 10, "out_octets": 10, "speed_mbps": 1000}
-    previous = {"in_octets": 1000, "out_octets": 1000, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"dedicated"}'}
+    current = {"in_octets": 10, "out_octets": 10, "counter_width": 64, "counter_discontinuity_time": 100, "speed_mbps": 1000}
+    previous = {"in_octets": 1000, "out_octets": 1000, "counter_width": 64, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"dedicated","counter_discontinuity_time":100}'}
 
     rates, flags = _calculate_rates(link, current, previous, sampled_at)
 
@@ -282,8 +321,8 @@ def test_counter_reset_never_becomes_zero_rate() -> None:
 def test_rate_above_reported_interface_speed_is_retained_with_quality_flag() -> None:
     sampled_at = datetime.now(timezone.utc).replace(microsecond=0)
     link = {"contracted_download_bps": 10_000_000, "contracted_upload_bps": 10_000_000, "collection_interval_sec": 60, "measurement_scope": "dedicated"}
-    current = {"in_octets": 150_000_000, "out_octets": 150_000_000, "speed_mbps": 10}
-    previous = {"in_octets": 0, "out_octets": 0, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"dedicated"}'}
+    current = {"in_octets": 150_000_000, "out_octets": 150_000_000, "counter_width": 64, "counter_discontinuity_time": 100, "speed_mbps": 10}
+    previous = {"in_octets": 0, "out_octets": 0, "counter_width": 64, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"dedicated","counter_discontinuity_time":100}'}
 
     rates, flags = _calculate_rates(link, current, previous, sampled_at)
 
@@ -298,8 +337,8 @@ def test_rate_above_reported_interface_speed_is_retained_with_quality_flag() -> 
 def test_shared_interface_keeps_aggregate_rates_but_disables_line_utilization() -> None:
     sampled_at = datetime.now(timezone.utc).replace(microsecond=0)
     link = {"contracted_download_bps": 10_000_000, "contracted_upload_bps": 10_000_000, "collection_interval_sec": 60, "measurement_scope": "shared_interface"}
-    current = {"in_octets": 150_000_000, "out_octets": 75_000_000, "speed_mbps": 1000}
-    previous = {"in_octets": 0, "out_octets": 0, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"shared_interface"}'}
+    current = {"in_octets": 150_000_000, "out_octets": 75_000_000, "counter_width": 64, "counter_discontinuity_time": 100, "speed_mbps": 1000}
+    previous = {"in_octets": 0, "out_octets": 0, "counter_width": 64, "sampled_at": (sampled_at - timedelta(seconds=60)).isoformat(), "collection_status": "success", "quality_flags": '{"measurement_scope":"shared_interface","counter_discontinuity_time":100}'}
 
     rates, flags = _calculate_rates(link, current, previous, sampled_at)
 

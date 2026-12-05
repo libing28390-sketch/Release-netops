@@ -40,3 +40,52 @@ def test_interface_inventory_falls_back_to_if_descr_and_drops_invalid_indexes(mo
 
     assert result == [{"name": "TenGigabitEthernet0/1", "if_index": 21, "status": "unknown", "admin_status": "unknown", "description": ""}]
     assert calls == [snmp_service.IF_NAME, snmp_service.IF_DESCR]
+
+
+def test_interface_inventory_does_not_try_if_descr_after_if_name_timeout(monkeypatch) -> None:
+    calls = []
+
+    async def timed_out_walk(ip, community, oid, port=161, *, version='2c'):
+        calls.append(oid)
+        return snmp_service.SnmpWalkResult(
+            [], status="timeout", complete=False, reason_code="timeout", oid=oid,
+        )
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk", timed_out_walk)
+
+    result = asyncio.run(snmp_service.collect_interface_inventory("192.0.2.6", "read-only-test"))
+
+    assert result.collection_status == "timeout"
+    assert result.required_incomplete_oids == [snmp_service.IF_NAME]
+    assert calls == [snmp_service.IF_NAME]
+
+
+def test_interface_last_change_zero_does_not_infer_uptime_as_stable_duration(monkeypatch) -> None:
+    async def fake_bulk_walk(_ip, _community, oid, _port=161, **_kwargs):
+        if oid == snmp_service.IF_NAME:
+            return [("17", "GigabitEthernet0/0")]
+        if oid == snmp_service.IF_OPER_STATUS:
+            return [("17", "1")]
+        if oid == snmp_service.IF_ADMIN_STATUS:
+            return [("17", "1")]
+        if oid == snmp_service.IF_LAST_CHANGE:
+            return [("17", "0")]
+        return []
+
+    async def fake_typed_walk(_ip, _community, _oid, _port=161, **_kwargs):
+        return []
+
+    async def fake_get(_ip, _community, oid, _port=161, _version="2c"):
+        assert oid == snmp_service.SYS_UPTIME
+        return "10000"
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk", fake_bulk_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_typed", fake_typed_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_get_versioned", fake_get)
+
+    result = asyncio.run(
+        snmp_service.collect_interface_data("192.0.2.241", "read-only-test")
+    )
+
+    assert len(result) == 1
+    assert result[0].get("last_change_secs") is None

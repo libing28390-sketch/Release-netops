@@ -2024,7 +2024,9 @@ async def _probe_device_reachability_snmp_first(
                 type(exc).__name__,
             )
 
-    async with get_network_access_limiter().async_probe():
+    async with get_network_access_limiter().async_probe(
+        device=ip_address, port=_device_management_port(device),
+    ):
         reachable, probe_method = await _probe_device_reachability(
             ip_address,
             _device_management_port(device),

@@ -59,6 +59,45 @@ const getHealthToneClass = (status?: string) => {
   return 'bg-slate-100 text-slate-600';
 };
 
+export const formatCounterBytes = (value: number | string | null | undefined): string => {
+  let bytes: bigint;
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) return '—';
+    bytes = BigInt(value);
+  } else {
+    const text = String(value ?? '').trim();
+    if (!/^\+?\d+$/.test(text)) return '—';
+    try {
+      bytes = BigInt(text);
+    } catch {
+      return '—';
+    }
+  }
+
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
+  let unitIndex = 0;
+  let divisor = 1n;
+  while (unitIndex < units.length - 1 && bytes >= divisor * 1024n) {
+    divisor *= 1024n;
+    unitIndex += 1;
+  }
+  if (unitIndex === 0) return `${bytes} B`;
+  const whole = bytes / divisor;
+  const decimal = Number(((bytes % divisor) * 10n) / divisor);
+  return `${whole}.${decimal} ${units[unitIndex]}`;
+};
+
+const hasPositiveCounter = (value: number | string | null | undefined): boolean => {
+  if (typeof value === 'string' && /^\+?\d+$/.test(value.trim())) {
+    try {
+      return BigInt(value.trim()) > 0n;
+    } catch {
+      return false;
+    }
+  }
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+};
+
 const isHardwareStatusNormal = (value: unknown) => {
   if (value === true || value === 1) return true;
   const normalized = String(value ?? '').trim().toLowerCase();
@@ -596,7 +635,6 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                   </thead>
                   <tbody className="divide-y divide-black/5">
                     {viewingDevice.interface_data.map((intf, index) => {
-                      const fmtBytes = (bytes: number) => bytes > 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GB` : bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes > 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${bytes} B`;
                       const fmtRate = (bps?: number) => {
                         if (bps == null || !Number.isFinite(bps) || bps < 0) return '-';
                         if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(2)} Gbps`;
@@ -604,7 +642,7 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                         if (bps >= 1_000) return `${(bps / 1_000).toFixed(1)} Kbps`;
                         return `${bps.toFixed(0)} bps`;
                       };
-                      const fcsErrors = Number(intf.fcs_errors || 0);
+                      const fcsErrors = intf.fcs_errors || 0;
                       const fmtPercent = (value?: number | null) => value != null && Number.isFinite(value) ? `${value.toFixed(1)}%` : '-';
 
                       return (
@@ -613,14 +651,14 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                           <td className="px-3 py-1.5"><span className={`inline-flex items-center gap-1 text-[10px] font-bold ${intf.status === 'up' ? 'text-emerald-600' : 'text-red-500'}`}><span className={`h-1.5 w-1.5 rounded-full ${intf.status === 'up' ? 'bg-emerald-500' : 'bg-red-500'}`} />{formatStatusLabel(intf.status, language)}</span></td>
                           <td className="px-3 py-1.5 text-right text-black/60">{intf.speed_mbps > 0 ? `${intf.speed_mbps >= 1000 ? `${intf.speed_mbps / 1000}G` : `${intf.speed_mbps}M`}` : '-'}</td>
                           <td className="px-3 py-1.5 text-right font-mono text-[10px] text-blue-600">{fmtRate(intf.in_bps)}</td>
-                          <td className="px-3 py-1.5 text-right font-mono text-[10px] text-black/50">{fmtBytes(intf.in_octets || 0)}</td>
+                          <td className="px-3 py-1.5 text-right font-mono text-[10px] text-black/50">{formatCounterBytes(intf.in_octets || 0)}</td>
                           <td className="px-3 py-1.5 text-right font-mono text-[10px] text-orange-600">{fmtRate(intf.out_bps)}</td>
-                          <td className="px-3 py-1.5 text-right font-mono text-[10px] text-black/50">{fmtBytes(intf.out_octets || 0)}</td>
+                          <td className="px-3 py-1.5 text-right font-mono text-[10px] text-black/50">{formatCounterBytes(intf.out_octets || 0)}</td>
                           <td className="px-3 py-1.5 text-right font-mono text-[10px]">{intf.bw_in_pct != null ? <span className={intf.bw_in_pct > 80 ? 'text-red-600' : intf.bw_in_pct > 50 ? 'text-orange-600' : 'text-black/50'}>{fmtPercent(intf.bw_in_pct)}</span> : <span className="text-black/20">-</span>}</td>
                           <td className="px-3 py-1.5 text-right font-mono text-[10px]">{intf.bw_out_pct != null ? <span className={intf.bw_out_pct > 80 ? 'text-red-600' : intf.bw_out_pct > 50 ? 'text-orange-600' : 'text-black/50'}>{fmtPercent(intf.bw_out_pct)}</span> : <span className="text-black/20">-</span>}</td>
                           <td className={`px-3 py-1.5 text-right font-mono text-[10px] ${(intf.in_errors || 0) > 0 ? 'font-bold text-red-600' : 'text-black/30'}`}>{intf.in_errors || 0}</td>
                           <td className={`px-3 py-1.5 text-right font-mono text-[10px] ${(intf.out_errors || 0) > 0 ? 'font-bold text-red-600' : 'text-black/30'}`}>{intf.out_errors || 0}</td>
-                          <td className="px-3 py-1.5 text-right font-mono text-[10px]" title={intf.fcs_source || 'EtherLike-MIB'}><span className={fcsErrors > 0 ? 'font-bold text-red-600' : 'text-black/30'}>{fcsErrors}</span></td>
+                          <td className="px-3 py-1.5 text-right font-mono text-[10px]" title={intf.fcs_source || 'EtherLike-MIB'}><span className={hasPositiveCounter(fcsErrors) ? 'font-bold text-red-600' : 'text-black/30'}>{fcsErrors}</span></td>
                           <td className={`px-3 py-1.5 text-right font-mono text-[10px] ${(intf.in_discards || 0) > 0 ? 'font-bold text-orange-600' : 'text-black/30'}`}>{intf.in_discards || 0}</td>
                           <td className={`px-3 py-1.5 text-right font-mono text-[10px] ${(intf.out_discards || 0) > 0 ? 'font-bold text-orange-600' : 'text-black/30'}`}>{intf.out_discards || 0}</td>
                           <td className="max-w-[120px] truncate px-3 py-1.5 text-black/40">{intf.description || '-'}</td>

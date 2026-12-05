@@ -13,6 +13,7 @@ import math
 import os
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -27,6 +28,13 @@ router = APIRouter(tags=["internal metrics"])
 _METRICS_CACHE_LOCK = threading.Lock()
 _METRICS_CACHE: dict[tuple[str, str, str], tuple[float, bytes, str]] = {}
 _METRICS_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
+_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "alerts", "delivery")
+_METRICS_SOURCE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
+    "grafana_metrics_source_context",
+    default=None,
+)
+_METRICS_SOURCE_LAST_SUCCESS_LOCK = threading.Lock()
+_METRICS_SOURCE_LAST_SUCCESS: dict[str, float] = {}
 
 
 def _metrics_cache_ttl_seconds() -> float:
@@ -144,6 +152,168 @@ def _append_header(lines: list[str], name: str, help_text: str) -> None:
     lines.append(f"# TYPE {name} gauge")
 
 
+def _metric_query_error_category(exc: Exception) -> str:
+    """Return a bounded label for query failures without exposing SQL details."""
+
+    sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    message = str(exc).lower()
+    if sqlstate == "42P01" or "table missing" in message or "does not exist" in message:
+        return "missing_relation"
+    if sqlstate == "42501" or "permission denied" in message:
+        return "permission_denied"
+    if sqlstate == "57014" or "timeout" in message or "timed out" in message:
+        return "query_timeout"
+    if (sqlstate or "").startswith("08") or "connection" in message:
+        return "connection_error"
+    return "query_error"
+
+
+def _collect_metric_source(source: str, collect: Callable[[], None]) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "query_count": 0,
+        "successful_query_count": 0,
+        "error_category": None,
+        "duration_seconds": 0.0,
+        "up": 0,
+    }
+    token = _METRICS_SOURCE_CONTEXT.set(state)
+    started = time.perf_counter()
+    try:
+        collect()
+    except Exception as exc:
+        state["error_category"] = state["error_category"] or _metric_query_error_category(exc)
+        logger.warning(
+            "Grafana metrics source collection failed (source=%s, error=%s)",
+            source,
+            type(exc).__name__,
+        )
+    finally:
+        state["duration_seconds"] = max(0.0, time.perf_counter() - started)
+        _METRICS_SOURCE_CONTEXT.reset(token)
+
+    if state["query_count"] == 0 and state["error_category"] is None:
+        state["error_category"] = "no_queries"
+    state["up"] = int(
+        state["query_count"] > 0
+        and state["successful_query_count"] == state["query_count"]
+        and state["error_category"] is None
+    )
+    if state["up"]:
+        with _METRICS_SOURCE_LAST_SUCCESS_LOCK:
+            _METRICS_SOURCE_LAST_SUCCESS[source] = time.time()
+    return state
+
+
+def _append_metric_source_health(
+    lines: list[str],
+    source_states: dict[str, dict[str, Any]],
+) -> None:
+    _append_header(lines, "nexora_metrics_source_up", "Whether every required SQL projection query succeeded for a source in this scrape.")
+    _append_header(
+        lines,
+        "nexora_metrics_source_last_success_timestamp_seconds",
+        "Unix timestamp of the last scrape where every required SQL projection query succeeded for a source.",
+    )
+    _append_header(lines, "nexora_metrics_source_duration_seconds", "SQL projection and rendering duration per metrics source in seconds.")
+    _append_header(
+        lines,
+        "nexora_metrics_source_query_coverage_ratio",
+        "Fraction of required SQL projection queries completed successfully; this does not assert row-level data completeness.",
+    )
+    _append_header(lines, "nexora_metrics_source_error", "Current bounded failure category for a metrics source, when unavailable.")
+
+    for source in _METRICS_SOURCE_NAMES:
+        state = source_states[source]
+        with _METRICS_SOURCE_LAST_SUCCESS_LOCK:
+            last_success = _METRICS_SOURCE_LAST_SUCCESS.get(source, 0.0)
+        query_count = int(state["query_count"])
+        successful_query_count = int(state["successful_query_count"])
+        coverage_ratio = successful_query_count / query_count if query_count else 0.0
+        labels = {"source": source}
+        lines.append(_metric_line("nexora_metrics_source_up", int(state["up"]), labels))
+        lines.append(
+            _metric_line(
+                "nexora_metrics_source_last_success_timestamp_seconds",
+                last_success,
+                labels,
+            )
+        )
+        lines.append(
+            _metric_line(
+                "nexora_metrics_source_duration_seconds",
+                float(state["duration_seconds"]),
+                labels,
+            )
+        )
+        lines.append(
+            _metric_line(
+                "nexora_metrics_source_query_coverage_ratio",
+                coverage_ratio,
+                labels,
+            )
+        )
+        if state["error_category"]:
+            lines.append(
+                _metric_line(
+                    "nexora_metrics_source_error",
+                    1,
+                    {"source": source, "category": str(state["error_category"])},
+                )
+            )
+
+
+def _append_backend_runtime_metrics(lines: list[str]) -> None:
+    """Export existing bounded runtime snapshots without adding SQL reads."""
+    from api.health import _get_db_pool_status
+    from core.metrics import metrics_registry
+    from database.core import get_pg_transaction_metrics_snapshot
+
+    pool = _get_db_pool_status()
+    pool_metrics = (
+        ("nexora_pg_pool_connections_active", "Checked-out PostgreSQL pool connections.", "active"),
+        ("nexora_pg_pool_connections_max", "Configured PostgreSQL pool connection capacity.", "max"),
+        ("nexora_pg_pool_overflow_connections_active", "Active bounded PostgreSQL overflow connections.", "overflow_active"),
+        ("nexora_pg_pool_overflow_connections_max", "Maximum bounded PostgreSQL overflow connections.", "overflow_max"),
+    )
+    for name, help_text, key in pool_metrics:
+        lines.extend((f"# HELP {name} {help_text}", f"# TYPE {name} gauge"))
+        lines.append(_metric_line(name, max(0, int(pool.get(key, 0) or 0))))
+
+    transaction_metrics = get_pg_transaction_metrics_snapshot()
+    finishes_name = "nexora_pg_transaction_finishes_total"
+    duration_sum_name = "nexora_pg_transaction_finish_duration_seconds_sum"
+    duration_count_name = "nexora_pg_transaction_finish_duration_seconds_count"
+    lines.extend((
+        f"# HELP {finishes_name} Explicit PostgreSQL transaction commit and rollback calls by bounded outcome.",
+        f"# TYPE {finishes_name} counter",
+        f"# HELP {duration_sum_name} Time spent in explicit PostgreSQL commit and rollback calls.",
+        f"# TYPE {duration_sum_name} counter",
+        f"# HELP {duration_count_name} Number of explicit PostgreSQL commit and rollback calls.",
+        f"# TYPE {duration_count_name} counter",
+    ))
+    for operation in ("commit", "rollback"):
+        for outcome in ("success", "error"):
+            state = transaction_metrics.get(operation, {}).get(outcome, {})
+            labels = {"operation": operation, "outcome": outcome}
+            count = max(0, int(state.get("count", 0) or 0))
+            duration_sum = max(0.0, float(state.get("duration_seconds_sum", 0.0) or 0.0))
+            lines.append(_metric_line(finishes_name, count, labels))
+            lines.append(_metric_line(duration_sum_name, duration_sum, labels))
+            lines.append(_metric_line(duration_count_name, count, labels))
+
+    event_loop_metrics = metrics_registry.get_metrics()
+    event_lag_name = "nexora_backend_event_loop_lag_max_seconds"
+    event_samples_name = "nexora_backend_event_loop_lag_sample_count"
+    lines.extend((
+        f"# HELP {event_lag_name} Maximum event loop delay in the most recent bounded sample window.",
+        f"# TYPE {event_lag_name} gauge",
+        f"# HELP {event_samples_name} Event loop lag samples available in the bounded sample window.",
+        f"# TYPE {event_samples_name} gauge",
+        _metric_line(event_lag_name, event_loop_metrics.get("event_loop_lag_max_seconds", 0.0)),
+        _metric_line(event_samples_name, event_loop_metrics.get("event_loop_lag_sample_count", 0)),
+    ))
+
+
 def _safe_query(
     conn: Any,
     sql: str,
@@ -151,9 +321,17 @@ def _safe_query(
 ) -> list[Any] | None:
     """Run one optional source query without exposing DB failures to scrapers."""
 
+    source_state = _METRICS_SOURCE_CONTEXT.get()
+    if source_state is not None:
+        source_state["query_count"] += 1
     try:
-        return conn.execute(sql, params).fetchall()
+        rows = conn.execute(sql, params).fetchall()
+        if source_state is not None:
+            source_state["successful_query_count"] += 1
+        return rows
     except Exception as exc:  # source tables may not exist on older installs
+        if source_state is not None and source_state["error_category"] is None:
+            source_state["error_category"] = _metric_query_error_category(exc)
         try:
             conn.rollback()
         except Exception:
@@ -875,13 +1053,15 @@ def _collect_hardware(lines: list[str], conn: Any, now: datetime) -> dict[str, A
         if device_id not in by_device:
             by_device[device_id] = (labels, [])
         sensor = row
-        if str(row.get("last_quality") or "").casefold() == "good":
-            last_success = _parse_utc(row.get("last_success"))
+        last_success = _parse_utc(row.get("last_success"))
+        if last_success is not None:
+            stale_age_seconds = max(0.0, (now - last_success).total_seconds())
+            sensor = dict(row)
+            sensor["stale_age_seconds"] = stale_age_seconds
             if (
-                last_success is not None
-                and (now - last_success).total_seconds() > _hardware_stale_after_seconds(row)
+                str(row.get("last_quality") or "").casefold() == "good"
+                and stale_age_seconds > _hardware_stale_after_seconds(row)
             ):
-                sensor = dict(row)
                 sensor["last_quality"] = "stale"
         by_device[device_id][1].append(sensor)
     timings["source_validation_ms"] = trust_validation_seconds * 1000
@@ -1006,18 +1186,35 @@ def _build_grafana_metrics() -> tuple[bytes, int, str]:
     lines: list[str] = []
     database_available = 0
     conn = None
+    source_states = {
+        source: {
+            "query_count": 0,
+            "successful_query_count": 0,
+            "error_category": None,
+            "duration_seconds": 0.0,
+            "up": 0,
+        }
+        for source in _METRICS_SOURCE_NAMES
+    }
     try:
         conn = get_db_connection()
         conn.execute("SELECT 1").fetchone()
         database_available = 1
-        _collect_outbound(lines, conn, cutoffs)
-        _collect_outbound_protocols(lines, conn, cutoffs)
-        _collect_wan(lines, conn, cutoffs)
-        _collect_alerts(lines, conn, cutoffs["24h"], now=now)
-        _collect_delivery(lines, conn, cutoffs["24h"])
+        collectors: tuple[tuple[str, Callable[[], None]], ...] = (
+            ("outbound", lambda: _collect_outbound(lines, conn, cutoffs)),
+            ("outbound_protocols", lambda: _collect_outbound_protocols(lines, conn, cutoffs)),
+            ("wan", lambda: _collect_wan(lines, conn, cutoffs)),
+            ("alerts", lambda: _collect_alerts(lines, conn, cutoffs["24h"], now=now)),
+            ("delivery", lambda: _collect_delivery(lines, conn, cutoffs["24h"])),
+        )
+        for source, collect in collectors:
+            source_states[source] = _collect_metric_source(source, collect)
     except Exception as exc:
         # Keep scraping healthy if the database is temporarily unavailable.
         logger.warning("Grafana metrics database unavailable (%s)", type(exc).__name__)
+        category = _metric_query_error_category(exc)
+        for state in source_states.values():
+            state["error_category"] = category
     finally:
         if conn is not None:
             try:
@@ -1032,7 +1229,25 @@ def _build_grafana_metrics() -> tuple[bytes, int, str]:
         "Whether the application can execute a simple database query.",
     )
     health_lines.append(_metric_line("nexora_monitoring_database_available", database_available))
-    lines = health_lines + lines
+    source_health_lines: list[str] = []
+    _append_metric_source_health(source_health_lines, source_states)
+    backend_runtime_lines: list[str] = []
+    try:
+        _append_backend_runtime_metrics(backend_runtime_lines)
+    except Exception as exc:
+        logger.debug("Backend runtime metrics unavailable (%s)", type(exc).__name__)
+    snmp_observability_lines: list[str] = []
+    try:
+        from services.network_access_limiter import get_network_access_limiter
+        from services.snmp_observability import render_snmp_observability_metrics
+
+        snmp_observability_lines = render_snmp_observability_metrics(
+            get_network_access_limiter().snapshot()
+        )
+    except Exception as exc:
+        # Internal service metrics must not take down the application scrape.
+        logger.debug("SNMP observability metrics unavailable (%s)", type(exc).__name__)
+    lines = health_lines + source_health_lines + backend_runtime_lines + lines + snmp_observability_lines
     body = "\n".join(line for line in lines if line) + ("\n" if lines else "")
     return body.encode("utf-8"), 200, "text/plain; version=0.0.4; charset=utf-8"
 

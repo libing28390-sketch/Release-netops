@@ -6,9 +6,13 @@ This module only classifies device identity from system fields and rules.
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import logging
 import re
 from typing import Any, Mapping
 
+from database import get_db_connection
 from services.snmp_vendor_registry import (
     ASSET_NETWORK_VENDORS,
     ASSET_SECURITY_VENDORS,
@@ -17,6 +21,15 @@ from services.snmp_vendor_registry import (
     vendor_from_asset_platform,
 )
 from services.librenms_rule_service import ensure_rules_available, identity_snmp_probe_plan, resolve_rule
+
+logger = logging.getLogger(__name__)
+_RULE_DATABASE_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="snmp-rule-db")
+
+
+async def _run_rule_database_call(function: Any, *args: Any) -> Any:
+    """Run a short synchronous rule query with bounded worker concurrency."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_RULE_DATABASE_EXECUTOR, function, *args)
 
 SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
 SYS_DESCR = "1.3.6.1.2.1.1.1.0"
@@ -249,35 +262,89 @@ def _vendor_from_sys_descr(sys_descr: Any) -> str:
     return ""
 
 
+def _load_live_librenms_probe_snapshot(
+    identity: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, str]]]:
+    """Read static rules and a bounded probe plan, then release PostgreSQL."""
+    identity_snapshot = dict(identity)
+    base = {
+        "vendor": "",
+        "platform": "",
+        "sys_object_id": identity_snapshot.get("sys_object_id", ""),
+        "sys_descr": identity_snapshot.get("sys_descr", ""),
+        "sys_name": identity_snapshot.get("sys_name", ""),
+        "sys_contact": identity_snapshot.get("sys_contact", ""),
+        "sys_location": identity_snapshot.get("sys_location", ""),
+    }
+    conn = get_db_connection()
+    try:
+        best_system_rule = resolve_rule(conn, base)
+        best_score = int(((best_system_rule or {}).get("identity_match") or {}).get("score") or 0)
+        planned = identity_snmp_probe_plan(conn, identity_snapshot, minimum_score=best_score)
+        return identity_snapshot, best_system_rule, planned
+    finally:
+        conn.close()
+
+
+def _resolve_live_librenms_probe_snapshot(
+    identity_snapshot: Mapping[str, Any],
+    best_system_rule: dict[str, Any] | None,
+    planned: list[dict[str, str]],
+    reads: list[tuple[str, str, Any]],
+) -> dict[str, Any] | None:
+    """Match probe results to a fresh rule snapshot after network I/O."""
+    base = {
+        "vendor": "",
+        "platform": "",
+        "sys_object_id": identity_snapshot.get("sys_object_id", ""),
+        "sys_descr": identity_snapshot.get("sys_descr", ""),
+        "sys_name": identity_snapshot.get("sys_name", ""),
+        "sys_contact": identity_snapshot.get("sys_contact", ""),
+        "sys_location": identity_snapshot.get("sys_location", ""),
+    }
+    conn = get_db_connection()
+    try:
+        current_system_rule = resolve_rule(conn, base)
+        current_score = int(((current_system_rule or {}).get("identity_match") or {}).get("score") or 0)
+        current_plan = identity_snmp_probe_plan(conn, identity_snapshot, minimum_score=current_score)
+        plan_signature = tuple(sorted((str(item.get("field") or ""), str(item.get("oid") or "")) for item in planned))
+        current_signature = tuple(sorted((str(item.get("field") or ""), str(item.get("oid") or "")) for item in current_plan))
+        if current_signature != plan_signature:
+            # A rule refresh occurred during network I/O. Discard observations
+            # collected for the old plan instead of matching mixed generations.
+            return current_system_rule or best_system_rule
+
+        enriched = dict(base)
+        enriched["snmp_get"] = {}
+        enriched["snmp_walk"] = {}
+        for field, oid, value in reads:
+            if value is not None:
+                enriched[field][oid] = value
+        resolved = resolve_rule(conn, enriched)
+        return resolved or current_system_rule or best_system_rule
+    finally:
+        conn.close()
+
+
 async def _resolve_live_librenms_rule(
-    conn: Any,
     *,
     ip: str,
-    community: str,
+    community: str | Mapping[str, Any],
     port: int,
     snmp_version: str,
     identity: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    """Resolve system identity first, then only plausible LibreNMS GET/WALK clauses."""
+    """Resolve identity without holding PostgreSQL connections during SNMP I/O."""
     from services.snmp_service import _snmp_get_versioned, _snmp_walk_versioned
 
-    base = {
-        "vendor": "",
-        "platform": "",
-        "sys_object_id": identity.get("sys_object_id", ""),
-        "sys_descr": identity.get("sys_descr", ""),
-        "sys_name": identity.get("sys_name", ""),
-        "sys_contact": identity.get("sys_contact", ""),
-        "sys_location": identity.get("sys_location", ""),
-    }
-    best_system_rule = resolve_rule(conn, base)
-    best_score = int(((best_system_rule or {}).get("identity_match") or {}).get("score") or 0)
-    planned = identity_snmp_probe_plan(conn, identity, minimum_score=best_score)
+    identity_snapshot, best_system_rule, planned = await _run_rule_database_call(
+        _load_live_librenms_probe_snapshot,
+        identity,
+    )
     if not planned:
         return best_system_rule
 
-    asyncio_module = __import__("asyncio")
-    semaphore = asyncio_module.Semaphore(8)
+    semaphore = asyncio.Semaphore(8)
 
     async def read(item: Mapping[str, Any]) -> tuple[str, str, Any]:
         field = str(item.get("field") or "")
@@ -294,15 +361,14 @@ async def _resolve_live_librenms_rule(
                 logger.debug("LibreNMS identity %s %s failed: %s", field, oid, type(exc).__name__)
                 return field, oid, None
 
-    reads = await asyncio_module.gather(*(read(item) for item in planned))
-    enriched = dict(base)
-    enriched["snmp_get"] = {}
-    enriched["snmp_walk"] = {}
-    for field, oid, value in reads:
-        if value is not None:
-            enriched[field][oid] = value
-    resolved = resolve_rule(conn, enriched)
-    return resolved or best_system_rule
+    reads = await asyncio.gather(*(read(item) for item in planned))
+    return await _run_rule_database_call(
+        _resolve_live_librenms_probe_snapshot,
+        identity_snapshot,
+        best_system_rule,
+        planned,
+        reads,
+    )
 
 
 def _resolve_optional_identity_rule(conn: Any, identity: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -316,14 +382,13 @@ def _resolve_optional_identity_rule(conn: Any, identity: Mapping[str, Any]) -> d
             conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         except Exception as recovery_exc:
-            # All current callers open a read-only identity lookup connection.
-            # If the adapter cannot restore the savepoint, clear the failed
-            # transaction so later inventory reads can still proceed.
             logger.warning(
                 "Savepoint recovery failed after LibreNMS identity lookup: %s",
                 type(recovery_exc).__name__,
             )
-            conn.rollback()
+            # The connection owner must recover the transaction; rolling it
+            # back here would discard writes made before this savepoint.
+            raise recovery_exc from exc
         logger.debug("LibreNMS identity resolution unavailable: %s", type(exc).__name__)
         return None
     conn.execute(f"RELEASE SAVEPOINT {savepoint}")

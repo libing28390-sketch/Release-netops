@@ -115,7 +115,7 @@ def test_snmp_walk_marks_boundary_row_limit_and_stops():
             return False
 
     class Limiter:
-        def async_snmp(self):
+        def async_snmp(self, **_kwargs):
             return Permit()
 
     class VarBind:
@@ -163,7 +163,7 @@ def test_snmp_walk_preserves_chassis_octets_without_changing_string_rows():
             return False
 
     class Limiter:
-        def async_snmp(self):
+        def async_snmp(self, **_kwargs):
             return Permit()
 
     class VarBind:
@@ -343,7 +343,7 @@ def test_snmp_walk_timeout_preserves_partial_rows_and_raise_semantics():
             return False
 
     class Limiter:
-        def async_snmp(self):
+        def async_snmp(self, **_kwargs):
             return Permit()
 
     class VarBind:

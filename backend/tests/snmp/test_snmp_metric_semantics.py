@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+import pytest
 from backend.tests.pg_test_utils import postgresql_test_driver
 from services.snmp_counter_service import calculate_counter_delta
 from services.snmp_metric_profile_service import (
@@ -29,6 +31,8 @@ def test_counter32_wrap_is_accepted_only_as_a_plausible_single_wrap() -> None:
         10,
         32,
         max_rate_per_sec=10,
+        current_discontinuity_time=100,
+        previous_discontinuity_time=100,
     )
     assert result["status"] == "wrapped"
     assert result["delta"] == 11
@@ -130,10 +134,12 @@ def test_interface_probe_bounds_unresponsive_oid_walks(monkeypatch) -> None:
     assert snmp_service.INTERFACE_PROBE_OID_TIMEOUT_SECONDS == SNMP_COLLECTION_TIMEOUT_SECONDS
     monkeypatch.setattr(snmp_service, "INTERFACE_PROBE_OID_TIMEOUT_SECONDS", 0.05)
     started = cancelled = 0
+    requested_oids = []
 
     async def slow_walk(*_args, **_kwargs):
         nonlocal started, cancelled
         started += 1
+        requested_oids.append(_args[2])
         try:
             await asyncio.Event().wait()
         finally:
@@ -154,7 +160,8 @@ def test_interface_probe_bounds_unresponsive_oid_walks(monkeypatch) -> None:
 
     assert result["passed"] is False
     assert result["status"] == "missing"
-    assert cancelled == started > 1
+    assert cancelled == started == 1
+    assert requested_oids == [normalize_interface_config({"counter_mode": "64"})["if_name_oid"]]
 
 
 def test_interface_collector_honors_forced_counter_width(monkeypatch) -> None:
@@ -382,6 +389,182 @@ def test_interface_health_collector_only_walks_identity_and_oper_status(monkeypa
     assert result[0]["status"] == "up"
     assert result[0]["counter_width"] is None
     assert result[0]["collection_mode"] == "health_only"
+
+
+def test_interface_collector_stops_when_name_and_descr_have_no_valid_rows(monkeypatch) -> None:
+    requested: list[str] = []
+    typed_requested: list[str] = []
+    get_requested: list[str] = []
+
+    async def empty_walk(_ip, _community, oid, _port):
+        requested.append(oid)
+        return []
+
+    async def empty_typed_walk(_ip, _community, oid, _port):
+        typed_requested.append(oid)
+        return []
+
+    async def empty_get(_ip, _community, oid, _port, **_kwargs):
+        get_requested.append(oid)
+        return None
+
+    monkeypatch.setattr("services.snmp_service._snmp_bulk_walk", empty_walk)
+    monkeypatch.setattr("services.snmp_service._snmp_bulk_walk_typed", empty_typed_walk)
+    monkeypatch.setattr("services.snmp_service._snmp_get", empty_get)
+
+    result = asyncio.run(collect_interface_data("192.0.2.240", "public"))
+
+    assert result.collection_status == "empty_unverified"
+    assert requested == ["1.3.6.1.2.1.31.1.1.1.1", "1.3.6.1.2.1.2.2.1.2"]
+    assert typed_requested == []
+    assert get_requested == []
+
+
+@pytest.mark.parametrize(
+    ("failure_status", "reason_code", "ip"),
+    [
+        ("timeout", "timeout", "192.0.2.242"),
+        ("auth_failed", "authenticationerror", "192.0.2.246"),
+        ("access_denied", "noaccess", "192.0.2.247"),
+        ("transport_error", "oserror", "192.0.2.248"),
+    ],
+)
+def test_interface_collector_does_not_try_if_descr_after_identity_failure(
+    monkeypatch, failure_status, reason_code, ip,
+) -> None:
+    from services import snmp_service
+
+    requested: list[str] = []
+
+    async def failed_walk(_ip, _community, oid, _port):
+        requested.append(oid)
+        return snmp_service.SnmpWalkResult(
+            [], status=failure_status, complete=False, reason_code=reason_code, oid=oid,
+        )
+
+    monkeypatch.setattr("services.snmp_service._snmp_bulk_walk", failed_walk)
+
+    result = asyncio.run(collect_interface_data(ip, "public"))
+
+    assert result.collection_status == failure_status
+    assert requested == ["1.3.6.1.2.1.31.1.1.1.1"]
+
+
+def test_interface_health_stops_before_status_walk_without_identity_rows(monkeypatch) -> None:
+    requested: list[str] = []
+
+    async def empty_walk(_ip, _community, oid, _port):
+        requested.append(oid)
+        return []
+
+    monkeypatch.setattr("services.snmp_service._snmp_bulk_walk", empty_walk)
+
+    result = asyncio.run(collect_interface_health("192.0.2.241", "public"))
+
+    assert result == []
+    assert requested == ["1.3.6.1.2.1.31.1.1.1.1", "1.3.6.1.2.1.2.2.1.2"]
+
+
+def test_interface_health_does_not_try_if_descr_after_if_name_timeout(monkeypatch) -> None:
+    from services import snmp_service
+
+    requested: list[str] = []
+
+    async def timeout_walk(_ip, _community, oid, _port):
+        requested.append(oid)
+        return snmp_service.SnmpWalkResult(
+            [], status="timeout", complete=False, reason_code="timeout", oid=oid,
+        )
+
+    monkeypatch.setattr("services.snmp_service._snmp_bulk_walk", timeout_walk)
+
+    result = asyncio.run(collect_interface_health("192.0.2.243", "public"))
+
+    assert result == []
+    assert requested == ["1.3.6.1.2.1.31.1.1.1.1"]
+
+
+def test_status_snapshot_does_not_try_if_descr_after_if_name_timeout(monkeypatch) -> None:
+    from services import snmp_service
+
+    requested: list[str] = []
+
+    async def timeout_walk(_ip, _community, oid, _port, *, timeout, version):
+        del timeout, version
+        requested.append(oid)
+        if oid == snmp_service.IF_NAME:
+            raise TimeoutError("first identity walk timed out")
+        return []
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", timeout_walk)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(snmp_service.collect_interface_status_data("192.0.2.244", "public"))
+
+    assert requested == [snmp_service.IF_NAME]
+
+
+def test_status_snapshot_uses_if_descr_after_a_complete_empty_if_name_table(monkeypatch) -> None:
+    from services import snmp_service
+
+    requested: list[str] = []
+
+    async def complete_walk(_ip, _community, oid, _port, *, timeout, version):
+        del timeout, version
+        requested.append(oid)
+        if oid == snmp_service.IF_NAME:
+            return []
+        if oid == snmp_service.IF_DESCR:
+            return [("7", "GigabitEthernet0/7")]
+        if oid in {snmp_service.IF_ADMIN_STATUS, snmp_service.IF_OPER_STATUS}:
+            return [("7", 1)]
+        return []
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", complete_walk)
+
+    result = asyncio.run(snmp_service.collect_interface_status_data("192.0.2.245", "public"))
+
+    assert [row["name"] for row in result] == ["GigabitEthernet0/7"]
+    assert requested[:2] == [snmp_service.IF_NAME, snmp_service.IF_DESCR]
+    assert snmp_service.IF_OPER_STATUS in requested
+
+
+def test_interface_data_uses_one_total_budget_across_identity_and_counter_phases(monkeypatch) -> None:
+    from services import snmp_service
+
+    monkeypatch.setattr(snmp_service, "INTERFACE_DATA_TOTAL_TIMEOUT_SECONDS", 0.12)
+    requested: list[str] = []
+    typed_requested: list[str] = []
+
+    async def delayed_walk(_ip, _community, oid, _port):
+        requested.append(oid)
+        if oid == snmp_service.IF_NAME:
+            await asyncio.sleep(0.02)
+            return [("1", "GigabitEthernet0/1")]
+        await asyncio.sleep(0.2)
+        return []
+
+    async def delayed_typed_walk(_ip, _community, oid, _port):
+        typed_requested.append(oid)
+        await asyncio.sleep(0.2)
+        return []
+
+    async def delayed_get(*_args, **_kwargs):
+        await asyncio.sleep(0.2)
+        return None
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk", delayed_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_typed", delayed_typed_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_get", delayed_get)
+    config = normalize_interface_config()
+    started = time.monotonic()
+
+    result = asyncio.run(collect_interface_data("192.0.2.249", "public", interface_config=config))
+
+    assert time.monotonic() - started < 0.25
+    assert result.collection_status == "partial"
+    assert snmp_service.IF_IN_OCTETS not in typed_requested
+    assert snmp_service.IF_OUT_OCTETS not in typed_requested
 
 
 def test_health_profile_resolution_filters_non_health_metrics_and_keeps_template_status(monkeypatch) -> None:

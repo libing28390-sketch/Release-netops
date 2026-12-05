@@ -8,8 +8,12 @@ using the already-installed ``cryptography`` and ``puresnmp`` packages.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
+import secrets
 import threading
-from random import randint
+import time
+from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any, Callable, Generator, NamedTuple
 
@@ -26,13 +30,35 @@ class EncryptionResult(NamedTuple):
 
 
 _SALT_LOCK = threading.Lock()
+_MAX_SALT = 0xFFFFFFFFFFFFFFFF
+_LOCALIZED_KEY_CACHE_MAX_ENTRIES = 512
+_LOCALIZED_KEY_CACHE_TTL_SECONDS = 60.0
+_LOCALIZED_KEY_CACHE_FINGERPRINT_SECRET = secrets.token_bytes(32)
+_LOCALIZED_KEY_CACHE_LOCK = threading.Lock()
+_LOCALIZED_KEY_CACHE: OrderedDict[bytes, tuple[float, bytes]] = OrderedDict()
+
+
+def _key_cache_now() -> float:
+    return time.monotonic()
+
+
+def _clear_localized_key_cache() -> None:
+    """Drop cached localized keys, for credential changes and isolated tests."""
+    with _LOCALIZED_KEY_CACHE_LOCK:
+        _LOCALIZED_KEY_CACHE.clear()
 
 
 def _salt_generator() -> Generator[int, None, None]:
-    salt = randint(1, 0xFFFFFFFFFFFFFFFF - 1)
+    # Use a cryptographic random starting point, then a monotonically
+    # increasing per-process sequence. Independent processes therefore have
+    # a negligible seed-collision probability without relying on random
+    # selection for every packet.
+    salt = secrets.randbits(64)
     while True:
         yield salt
-        salt = 0 if salt >= 0xFFFFFFFFFFFFFFFF else salt + 1
+        if salt == _MAX_SALT:
+            raise OverflowError("SNMPv3 AES privacy salt sequence exhausted")
+        salt += 1
 
 
 _SALTPOT = _salt_generator()
@@ -43,9 +69,19 @@ def _next_salt() -> bytes:
         return next(_SALTPOT).to_bytes(8, "big")
 
 
-def _pad_packet(data: bytes, block_size: int = 16) -> bytes:
-    rem = len(data) % block_size
-    return data if rem == 0 else data + (block_size - rem) * b"\x00"
+def _reset_salt_state_after_fork() -> None:
+    """Replace inherited salt/cache state and possibly locked mutexes after fork."""
+    global _SALT_LOCK, _SALTPOT
+    global _LOCALIZED_KEY_CACHE_LOCK, _LOCALIZED_KEY_CACHE, _LOCALIZED_KEY_CACHE_FINGERPRINT_SECRET
+    _SALT_LOCK = threading.Lock()
+    _SALTPOT = _salt_generator()
+    _LOCALIZED_KEY_CACHE_LOCK = threading.Lock()
+    _LOCALIZED_KEY_CACHE = OrderedDict()
+    _LOCALIZED_KEY_CACHE_FINGERPRINT_SECRET = secrets.token_bytes(32)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_salt_state_after_fork)
 
 
 def _aes_iv(engine_boots: int, engine_time: int, local_salt: bytes) -> bytes:
@@ -82,22 +118,52 @@ def _password_to_key_rfc3414(
     if not password:
         return b""
     hasher = hash_ctor()
-    count = 0
-    pw_len = len(password)
-    buf = bytearray(64)
-    pw_idx = 0
-    while count < 1048576:
-        for i in range(64):
-            buf[i] = password[pw_idx]
-            pw_idx = (pw_idx + 1) % pw_len
-        hasher.update(buf)
-        count += 64
+    payload = (password * ((1048576 + len(password) - 1) // len(password)))[:1048576]
+    hasher.update(payload)
     ku = hasher.digest()
     local_hasher = hash_ctor()
     local_hasher.update(ku)
     local_hasher.update(engine_id)
     local_hasher.update(ku)
     return local_hasher.digest()
+
+
+def _localized_key_cache_fingerprint(
+    auth_method: str,
+    priv_method: str,
+    engine_id: bytes,
+    password: bytes,
+) -> bytes:
+    """Build a process-private cache key without retaining the cleartext password."""
+    fields = (auth_method.encode("ascii", "strict"), priv_method.encode("utf-8"), engine_id, password)
+    message = b"".join(len(field).to_bytes(8, "big") + field for field in fields)
+    return hmac.digest(_LOCALIZED_KEY_CACHE_FINGERPRINT_SECRET, message, "sha256")
+
+
+def _get_cached_localized_key(cache_key: bytes) -> bytes | None:
+    now = _key_cache_now()
+    with _LOCALIZED_KEY_CACHE_LOCK:
+        cached = _LOCALIZED_KEY_CACHE.get(cache_key)
+        if cached is None:
+            return None
+        expires_at, localized_key = cached
+        if expires_at <= now:
+            del _LOCALIZED_KEY_CACHE[cache_key]
+            return None
+        _LOCALIZED_KEY_CACHE.move_to_end(cache_key)
+        return localized_key
+
+
+def _cache_localized_key(cache_key: bytes, localized_key: bytes) -> None:
+    now = _key_cache_now()
+    with _LOCALIZED_KEY_CACHE_LOCK:
+        for existing_key, (expires_at, _value) in tuple(_LOCALIZED_KEY_CACHE.items()):
+            if expires_at <= now:
+                del _LOCALIZED_KEY_CACHE[existing_key]
+        _LOCALIZED_KEY_CACHE[cache_key] = (now + _LOCALIZED_KEY_CACHE_TTL_SECONDS, localized_key)
+        _LOCALIZED_KEY_CACHE.move_to_end(cache_key)
+        while len(_LOCALIZED_KEY_CACHE) > _LOCALIZED_KEY_CACHE_MAX_ENTRIES:
+            _LOCALIZED_KEY_CACHE.popitem(last=False)
 
 
 def extend_localized_key_blumenthal(
@@ -155,7 +221,7 @@ def _make_aes_plugin(identifier: str, iana_id: int, key_bytes: int, *, reeder: b
         aes_key = _derive_aes_key(localised_key, engine_id, key_bytes, reeder=reeder)
         cipher = Cipher(algorithms.AES(aes_key), _AES_CFB_MODE(iv))
         encryptor = cipher.encryptor()
-        encrypted = encryptor.update(_pad_packet(data, 16)) + encryptor.finalize()
+        encrypted = encryptor.update(data) + encryptor.finalize()
         return EncryptionResult(encrypted, salt)
 
     def decrypt_data(
@@ -170,7 +236,7 @@ def _make_aes_plugin(identifier: str, iana_id: int, key_bytes: int, *, reeder: b
         aes_key = _derive_aes_key(localised_key, engine_id, key_bytes, reeder=reeder)
         cipher = Cipher(algorithms.AES(aes_key), _AES_CFB_MODE(iv))
         decryptor = cipher.decryptor()
-        return decryptor.update(_pad_packet(data, 16)) + decryptor.finalize()
+        return decryptor.update(data) + decryptor.finalize()
 
     return SimpleNamespace(
         IDENTIFIER=identifier,
@@ -229,17 +295,28 @@ def localise_key_extended(credentials: Any, engine_id: bytes) -> bytes:
     if spec is None:
         raise SnmpError(f"Unknown authentication method: {credentials.auth.method!r}")
     hash_ctor, _digest_len = spec
-    localized = _password_to_key_rfc3414(credentials.priv.key, engine_id, hash_ctor)
-
     priv_method = str(credentials.priv.method or "").strip().casefold()
+    password = bytes(credentials.priv.key)
+    localized = b""
+    cache_key: bytes | None = None
+    if password:
+        cache_key = _localized_key_cache_fingerprint(auth_method, priv_method, bytes(engine_id), password)
+        localized = _get_cached_localized_key(cache_key) or b""
+
+    if not localized and password:
+        localized = _password_to_key_rfc3414(password, bytes(engine_id), hash_ctor)
     plugin = EXTENDED_PRIV_PLUGINS.get(priv_method)
     if plugin is not None:
         target_bytes = int(plugin.KEY_BYTES)
         if len(localized) < target_bytes:
             if plugin.REEDER:
-                return extend_localized_key_reeder(localized, engine_id, target_bytes, hash_ctor=hash_ctor)
-            return extend_localized_key_blumenthal(localized, target_bytes, hash_ctor=hash_ctor)
-        return localized[:target_bytes]
+                localized = extend_localized_key_reeder(localized, engine_id, target_bytes, hash_ctor=hash_ctor)
+            else:
+                localized = extend_localized_key_blumenthal(localized, target_bytes, hash_ctor=hash_ctor)
+        else:
+            localized = localized[:target_bytes]
+    if cache_key is not None:
+        _cache_localized_key(cache_key, localized)
     return localized
 
 

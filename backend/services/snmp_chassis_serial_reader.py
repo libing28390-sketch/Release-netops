@@ -287,7 +287,7 @@ async def read_chassis_serials(ip: str, settings: Mapping[str, Any], *, vendor: 
             return _ScalarRead()
         try:
             async with gate:
-                async with get_network_access_limiter().async_snmp():
+                async with get_network_access_limiter().async_snmp(device=target_ip, port=port):
                     client = PyWrapper(
                         snmp_service._build_versioned_snmp_client(target_ip, credential, port, version)
                     )
@@ -310,7 +310,7 @@ async def read_chassis_serials(ip: str, settings: Mapping[str, Any], *, vendor: 
         request_timeout = min(timeout or _GET_TIMEOUT_SECONDS, remaining)
         try:
             async with gate:
-                async with get_network_access_limiter().async_snmp():
+                async with get_network_access_limiter().async_snmp(device=target_ip, port=port):
                     client = PyWrapper(
                         snmp_service._build_versioned_snmp_client(target_ip, credential, port, version)
                     )

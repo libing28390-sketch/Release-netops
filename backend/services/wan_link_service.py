@@ -20,7 +20,7 @@ from typing import Any
 
 from database import _USE_PG, get_db_connection
 from services.rack_scope_service import RackScope, device_scope_predicate
-from services.snmp_counter_service import calculate_counter_delta
+from services.snmp_counter_service import calculate_counter_delta, parse_counter_value
 
 
 logger = logging.getLogger(__name__)
@@ -44,6 +44,16 @@ def _num(value: Any) -> float | None:
 def _bps(value: Any) -> int | None:
     number = _num(value)
     return None if number is None else max(0, int(round(number)))
+
+
+def _counter_width(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        width = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return width if width in (32, 64) else None
 
 
 def _measurement_scope(item: dict[str, Any] | None) -> str:
@@ -164,6 +174,7 @@ def _directional_counters(link: dict[str, Any], current: dict[str, Any]) -> dict
     """Apply the configured logical direction without changing raw evidence."""
     if str(link.get("direction_mode") or "normal") == "reversed":
         return {
+            **current,
             "in_octets": current.get("out_octets"),
             "out_octets": current.get("in_octets"),
             "in_octets_hc": current.get("out_octets_hc"),
@@ -210,37 +221,68 @@ def _calculate_rates(link: dict[str, Any], current: dict[str, Any], previous: di
         flags["interval_abnormal"] = True
         return {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}, flags
 
+    current_width = _counter_width(current.get("counter_width"))
+    previous_width = _counter_width(previous.get("counter_width"))
+    if current_width is None or previous_width is None:
+        flags["counter_width_unknown"] = True
+        flags["baseline"] = True
+        return {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}, flags
+    if current_width != previous_width:
+        flags["counter_width_changed"] = True
+        flags["baseline"] = True
+        return {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}, flags
+
+    current_discontinuity_time = parse_counter_value(current.get("counter_discontinuity_time"), 32)
+    previous_discontinuity_time = parse_counter_value(
+        _json_object(previous.get("quality_flags")).get("counter_discontinuity_time"),
+        32,
+    )
+    if current_discontinuity_time is None or previous_discontinuity_time is None:
+        flags["counter_discontinuity_unknown"] = True
+
     values: dict[str, Any] = {}
     current = _directional_counters(link, current)
     previous = _directional_counters(link, previous)
-    counter_width = int(current.get("counter_width") or previous.get("counter_width") or 64)
+    counter_width = current_width
     for direction, column in (("download", "in_octets"), ("upload", "out_octets")):
-        now_counter = _num(current.get(column))
-        old_counter = _num(previous.get(column))
-        if now_counter is None or old_counter is None:
+        raw_now = current.get(column)
+        raw_old = previous.get(column)
+        if raw_now is None or raw_old is None:
             flags[f"{direction}_counter_missing"] = True
             values[f"{direction}_bps"] = None
             values[f"{direction}_util_pct"] = None
             continue
-        if counter_width not in (32, 64):
-            flags[f"{direction}_counter_width_unknown"] = True
+        now_counter = parse_counter_value(raw_now, counter_width)
+        old_counter = parse_counter_value(raw_old, counter_width)
+        if now_counter is None or old_counter is None:
+            flags[f"{direction}_counter_invalid"] = True
             values[f"{direction}_bps"] = None
             values[f"{direction}_util_pct"] = None
             continue
         speed_bps = max(0.0, (_num(current.get("speed_mbps")) or 0.0) * 1_000_000)
+        max_counter_rate = speed_bps / 8 if counter_width == 32 and speed_bps > 0 else None
         delta_result = calculate_counter_delta(
             now_counter,
             old_counter,
             elapsed,
             counter_width,
-            # WAN telemetry keeps measured rates above the reported IF-MIB
-            # speed and records that mismatch below as a quality flag.  A
-            # stale/virtual speed must not erase otherwise valid counters.
-            max_rate_per_sec=None,
+        # The reported interface capacity is used only to detect ambiguous
+        # multiple wraps of Counter32. Counter64 rates remain uncapped; a
+        # missing speed cannot prove that a Counter32 increment was unique.
+            max_rate_per_sec=max_counter_rate,
             current_uptime_cs=int(_num(current.get("device_uptime_cs")) or 0) or None,
             previous_uptime_cs=int(_num(previous.get("device_uptime_cs")) or 0) or None,
+            current_discontinuity_time=current_discontinuity_time,
+            previous_discontinuity_time=previous_discontinuity_time,
         )
         counter_status = str(delta_result.get("status") or "invalid")
+        if delta_result.get("counter_discontinuity_quality") == "unknown":
+            flags["counter_discontinuity_unknown"] = True
+        if counter_status == "counter_discontinuity":
+            flags[f"{direction}_counter_discontinuity_changed"] = True
+            values[f"{direction}_bps"] = None
+            values[f"{direction}_util_pct"] = None
+            continue
         if counter_status == "wrapped":
             flags[f"{direction}_counter_wrap"] = True
         elif counter_status in {"ambiguous_wrap_or_reset", "device_restart"}:
@@ -478,6 +520,17 @@ async def _collect_wan_device_snapshot(
                 community=community_or_profile,
                 port=port,
                 version=version,
+                cache_scope={
+                    "collector": "wan_link_service",
+                    "tenant_id": str(device.get("tenant_id") or "tenant-default"),
+                    "device_id": device_id,
+                    "collector_profile": str(
+                        device.get("snmp_metric_profile_id")
+                        or device.get("snmp_credential_id")
+                        or profile.get("credential_type")
+                        or "snmp-default"
+                    ),
+                },
             )
     except Exception as exc:
         logger.warning("WAN IF-MIB collection failed for device %s (%s)", device_id, type(exc).__name__)
@@ -558,12 +611,20 @@ async def _collect_link(
             "in_octets_32": item.get("in_octets_32") if item else None,
             "out_octets_32": item.get("out_octets_32") if item else None,
             "counter_width": item.get("counter_width") if item else None,
+            "counter_discontinuity_time": item.get("counter_discontinuity_time") if item else None,
             "counter_source": item.get("counter_source") if item else "unknown",
             "counter_quality": item.get("counter_quality") if item else "unknown",
             "admin_status": item.get("admin_status") if item else "unknown",
             "oper_status": item.get("status") if item else "unknown",
             "device_uptime_cs": item.get("device_uptime_cs") if item else None,
         }
+        counter_discontinuity_time = parse_counter_value(current.get("counter_discontinuity_time"), 32)
+        if counter_discontinuity_time is not None:
+            quality_flags["counter_discontinuity_time"] = counter_discontinuity_time
+        elif current.get("counter_discontinuity_time") is not None:
+            quality_flags["counter_discontinuity_quality"] = "invalid"
+        else:
+            quality_flags["counter_discontinuity_quality"] = "unknown"
         status = _interface_status(item or {})
         derived: dict[str, Any] = {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}
         if collection_status == "success":
@@ -576,6 +637,7 @@ async def _collect_link(
 
         error_deltas: dict[str, Any] = {}
         error_rates: dict[str, Any] = {}
+        current_counter_width = _counter_width(current.get("counter_width"))
         error_rate_interval: float | None = None
         if previous:
             try:
@@ -600,8 +662,8 @@ async def _collect_link(
             "out_discards": "out_discard_rate",
         }
         for key, delta_name in delta_names.items():
-            now_counter = _num(current.get(key))
-            old_counter = _num(previous.get(key)) if previous else None
+            now_counter = parse_counter_value(current.get(key), 32)
+            old_counter = parse_counter_value(previous.get(key), 32) if previous else None
             if now_counter is not None and old_counter is not None and now_counter >= old_counter:
                 error_deltas[delta_name] = int(now_counter - old_counter)
             else:
@@ -639,13 +701,18 @@ async def _collect_link(
                  in_octets_32 = excluded.in_octets_32, out_octets_32 = excluded.out_octets_32,
                  counter_width = excluded.counter_width, counter_source = excluded.counter_source,
                  counter_quality = excluded.counter_quality""",
-             (f"wan-sample-{uuid.uuid4().hex}", link["id"], sampled_at, _bps(current.get("in_octets")), _bps(current.get("out_octets")),
-              _bps(current.get("in_errors")), _bps(current.get("out_errors")), _bps(current.get("in_discards")), _bps(current.get("out_discards")),
+             (f"wan-sample-{uuid.uuid4().hex}", link["id"], sampled_at,
+              parse_counter_value(current.get("in_octets"), current_counter_width) if current_counter_width else None,
+              parse_counter_value(current.get("out_octets"), current_counter_width) if current_counter_width else None,
+              parse_counter_value(current.get("in_errors"), 32), parse_counter_value(current.get("out_errors"), 32),
+              parse_counter_value(current.get("in_discards"), 32), parse_counter_value(current.get("out_discards"), 32),
               derived["download_bps"], derived["upload_bps"], derived["download_util_pct"], derived["upload_util_pct"],
               error_deltas["in_error_delta"], error_deltas["out_error_delta"], error_deltas["in_discard_delta"], error_deltas["out_discard_delta"],
               error_rates["in_error_rate"], error_rates["out_error_rate"], error_rates["in_discard_rate"], error_rates["out_discard_rate"],
               current.get("admin_status") or "unknown", current.get("oper_status") or "unknown", collection_status, json.dumps(quality_flags), int((time.monotonic() - started) * 1000), sampled_at,
-             _bps(current.get("in_octets_hc")), _bps(current.get("out_octets_hc")), _bps(current.get("in_octets_32")), _bps(current.get("out_octets_32")), current.get("counter_width"), current.get("counter_source"), current.get("counter_quality")),
+             parse_counter_value(current.get("in_octets_hc"), 64), parse_counter_value(current.get("out_octets_hc"), 64),
+             parse_counter_value(current.get("in_octets_32"), 32), parse_counter_value(current.get("out_octets_32"), 32),
+             current.get("counter_width"), current.get("counter_source"), current.get("counter_quality")),
         )
         values = (values[0].replace("INSERT INTO wan_link_samples_1m", f"INSERT INTO {_sample_table()}"), values[1])
         conn.execute(*values)

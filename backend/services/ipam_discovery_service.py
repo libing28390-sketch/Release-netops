@@ -3525,6 +3525,66 @@ def _reconciliation_address_is_stale_eligible(item: dict[str, Any]) -> bool:
     return not interface_name.startswith("loopback") and not (interface_name.startswith("lo") and not interface_name.startswith("local"))
 
 
+def _current_endpoint_observation_metadata(observation: dict[str, Any]) -> dict[str, Any]:
+    metadata = observation.get("metadata_json", observation.get("metadata"))
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except (TypeError, ValueError):
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _current_neighbor_projection_activity(
+    observation: dict[str, Any], *, recent: bool,
+) -> dict[str, Any]:
+    """Separate location freshness from current neighbor liveness."""
+    source = str(observation.get("observation_source") or "arp").strip().lower()
+    latest_status = str(observation.get("latest_status") or "").strip().lower()
+    latest_attempt_generation = int(observation.get("latest_attempt_generation") or 0)
+    last_success_generation = int(observation.get("last_success_generation") or 0)
+    latest_success_is_current_attempt = (
+        latest_attempt_generation > 0
+        and latest_attempt_generation == last_success_generation
+        and latest_status in {"complete", "scope_unknown"}
+    )
+    metadata = _current_endpoint_observation_metadata(observation)
+    neighbor_state = str(metadata.get("neighbor_state") or "").strip().lower()
+    evidence_status = (
+        "recent" if recent else "outside_recent_window"
+    ) if latest_success_is_current_attempt else "latest_attempt_incomplete"
+    explicitly_active = source != "ndp" or neighbor_state in {"active", "reachable"}
+    return {
+        "latest_success_is_current_attempt": latest_success_is_current_attempt,
+        "evidence_status": evidence_status,
+        "is_active": bool(latest_success_is_current_attempt and recent and explicitly_active),
+        "neighbor_state": neighbor_state,
+        "if_index": metadata.get("if_index"),
+        "zone_index": metadata.get("zone_index"),
+    }
+
+
+def _endpoint_source_identity(source: dict[str, Any]) -> tuple[str, ...]:
+    """Deduplicate only the same source position within one explicit scope."""
+    from core.interface_utils import normalize_interface_name
+
+    normalized_interface = normalize_interface_name(str(source.get("interface_name") or ""))
+    zone_index = source.get("zone_index")
+    return (
+        str(source.get("tenant_id") or ""),
+        str(source.get("site_id") or ""),
+        str(source.get("address_space_id") or ""),
+        str(source.get("ip") or ""),
+        _normalized_mac(source.get("mac")),
+        str(source.get("vlan") or ""),
+        str(source.get("source_device_id") or ""),
+        normalized_interface.strip().lower(),
+        str(source.get("local_context_key") or ""),
+        str(source.get("if_index") or ""),
+        "" if zone_index is None else str(zone_index),
+    )
+
+
 def build_ipam_reconciliation(
     conn, *, active_tab: str = "", q: str = "", page: int | None = None,
     page_size: int = 20, visible_scopes: set[tuple[str, str]] | None = None,
@@ -3541,7 +3601,6 @@ def build_ipam_reconciliation(
         get_current_endpoint_collection_states,
         list_current_endpoint_observations,
     )
-    from core.interface_utils import normalize_interface_name
 
     prefix_catalog, _prefix_sites, _prefix_vrfs = load_inventory_catalog(conn)
     _ipam_by_scope, ipam_records = _ipam_address_index(conn)
@@ -3649,21 +3708,6 @@ def build_ipam_reconciliation(
             return resolved, "", str(resolved.get("reason") or "routing_context_mapping_invalid")
         return resolved, context_type, ""
 
-    def endpoint_source_identity(source: dict[str, Any]) -> tuple[str, ...]:
-        """Deduplicate only the same source position within one explicit scope."""
-        normalized_interface = normalize_interface_name(str(source.get("interface_name") or ""))
-        return (
-            str(source.get("tenant_id") or ""),
-            str(source.get("site_id") or ""),
-            str(source.get("address_space_id") or ""),
-            str(source.get("ip") or ""),
-            _normalized_mac(source.get("mac")),
-            str(source.get("vlan") or ""),
-            str(source.get("source_device_id") or ""),
-            normalized_interface.strip().lower(),
-            str(source.get("local_context_key") or ""),
-        )
-
     unscoped: dict[tuple[Any, ...], dict[str, Any]] = {}
     unresolved_by_tenant_ip: set[tuple[str, str]] = set()
     unresolved_by_tenant_site_ip: set[tuple[str, str, str]] = set()
@@ -3746,7 +3790,7 @@ def build_ipam_reconciliation(
         if observed_at and time_state == "valid":
             endpoint_times.append(observed_at)
         if recent:
-            source_identity = endpoint_source_identity(source)
+            source_identity = _endpoint_source_identity(source)
             if source_identity not in endpoint_count_identities:
                 endpoint_count_identities.add(source_identity)
                 active_endpoint_count += 1
@@ -3797,6 +3841,9 @@ def build_ipam_reconciliation(
             observed_time and time_state == "valid" and observed_time <= now
             and now - observed_time <= timedelta(minutes=_recent_minutes())
         )
+        activity = _current_neighbor_projection_activity(observation, recent=recent)
+        if not activity["latest_success_is_current_attempt"]:
+            current_neighbor_coverage_incomplete = True
 
         address_space_id = str(observation.get("address_space_id") or "")
         resolved = scope_for_device(device_id, address_space_id) if address_space_id else {
@@ -3821,11 +3868,14 @@ def build_ipam_reconciliation(
                 "vrf_id": "", "address_space_id": "",
                 "scope_status": "scope_pending",
                 "observed_at": str(observed_at or ""),
-                "evidence_status": f"current_successful_{observation_source}_observation",
+                "evidence_status": activity["evidence_status"],
                 "context_source": str(observation.get("context_source") or ""),
                 "context_type": str(observation.get("context_type") or "unknown"),
                 "local_context_key": str(observation.get("local_context_key") or ""),
                 "generation": int(observation.get("generation") or 0),
+                "neighbor_state": activity["neighbor_state"],
+                "if_index": activity["if_index"],
+                "zone_index": activity["zone_index"],
                 "source_kind": source_kind,
             }
             reason = str(resolved.get("reason") or "routing_context_mapping_missing")
@@ -3847,13 +3897,7 @@ def build_ipam_reconciliation(
 
         space_id = str(resolved.get("address_space_id") or "")
         current_status = str(observation.get("latest_status") or "")
-        latest_success_is_current_attempt = (
-            int(observation.get("latest_attempt_generation") or 0)
-            == int(observation.get("last_success_generation") or 0)
-            and current_status in {"complete", "scope_unknown"}
-        )
-        if not latest_success_is_current_attempt:
-            current_neighbor_coverage_incomplete = True
+        latest_success_is_current_attempt = activity["latest_success_is_current_attempt"]
         source = {
             "id": _current_endpoint_observation_id(observation),
             "ip": ip, "address": ip,
@@ -3873,7 +3917,7 @@ def build_ipam_reconciliation(
             "address_space_id": space_id,
             "scope_status": "resolved",
             "observed_at": str(observed_at or ""),
-            "evidence_status": "recent" if recent else "outside_recent_window",
+            "evidence_status": activity["evidence_status"],
             "context_source": str(observation.get("context_source") or ""),
             "context_type": context_type or "unknown",
             "local_context_key": str(observation.get("local_context_key") or ""),
@@ -3881,10 +3925,13 @@ def build_ipam_reconciliation(
             "last_success_at": str(observation.get("last_success_at") or ""),
             "collection_status": current_status,
             "coverage_complete": latest_success_is_current_attempt,
+            "neighbor_state": activity["neighbor_state"],
+            "if_index": activity["if_index"],
+            "zone_index": activity["zone_index"],
             "source_kind": source_kind,
         }
-        identity = endpoint_source_identity(source)
-        if recent and identity not in endpoint_count_identities:
+        identity = _endpoint_source_identity(source)
+        if activity["is_active"] and identity not in endpoint_count_identities:
             endpoint_count_identities.add(identity)
             active_endpoint_count += 1
             recent_endpoint_times.append(observed_time)
@@ -3904,10 +3951,10 @@ def build_ipam_reconciliation(
         if last_success_time and last_success_time_state == "valid":
             current_neighbor_last_success_times.append(last_success_time)
 
-    current_neighbor_identities = {endpoint_source_identity(item) for item in current_neighbor_sources}
+    current_neighbor_identities = {_endpoint_source_identity(item) for item in current_neighbor_sources}
     current_endpoint_sources = [
         item for item in current_endpoint_sources
-        if endpoint_source_identity(item) not in current_neighbor_identities
+        if _endpoint_source_identity(item) not in current_neighbor_identities
     ] + current_neighbor_sources
 
     current_interface_rows = _current_cmdb_interface_ip_observations(conn)

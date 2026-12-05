@@ -19,119 +19,45 @@ import {
 } from 'lucide-react';
 import PageHero from '../components/PageHero';
 import ExportTableModal from '../components/ExportTableModal';
+import { GRAFANA_DASHBOARD_NAVIGATION } from '../generated/grafana_dashboard_navigation';
 
 interface GrafanaDashboardPageProps {
   language: 'zh' | 'en';
 }
 
 type GrafanaStatus = 'checking' | 'ready' | 'unavailable';
+type GrafanaDashboardCategory = {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  dashboardUids: readonly string[];
+};
 
-export const GRAFANA_DASHBOARDS = [
-  {
-    uid: 'nexora-network-overview',
-    titleZh: '01 网络总览',
-    titleEn: '01 Network Overview',
-    descZh: '全网全局 KPI、有线/无线流量与负荷概况',
-    descEn: 'Global KPIs, wired/wireless traffic and load overview',
-    icon: BarChart2,
-  },
-  {
-    uid: 'nexora-network-device',
-    titleZh: '02 设备详情',
-    titleEn: '02 Device Detail',
-    descZh: '单机多核 CPU、内存池、板卡温度与风扇电源',
-    descEn: 'Multi-core CPU, memory pools, board temps and hardware health',
-    icon: Server,
-  },
-  {
-    uid: 'nexora-network-wireless',
-    titleZh: '03 无线专网',
-    titleEn: '03 Wireless AP & Clients',
-    descZh: '全网 AC/AP 控制器、AP 在线/离线、无线客户端分布与高密排行',
-    descEn: 'AC/AP controllers, AP online/offline status, wireless clients and density ranking',
-    icon: Wifi,
-  },
-  {
-    uid: 'nexora-network-interface',
-    titleZh: '04 接口流量',
-    titleEn: '04 Interface Traffic',
-    descZh: '端口带宽利用率、速率走势、丢包与 CRC 错包诊断',
-    descEn: 'Bandwidth utilization %, rates, discards and CRC diagnostics',
-    icon: Activity,
-  },
-  {
-    uid: 'nexora-monitoring-health',
-    titleZh: '05 采集健康',
-    titleEn: '05 Scrape Health',
-    descZh: 'vmagent 探针在线率、SNMP Scrape 耗时分布与慢采集排行',
-    descEn: 'vmagent probe up status, scrape durations and slowest targets ranking',
-    icon: Layers,
-  },
-  {
-    uid: 'nexora-network-outbound',
-    titleZh: '06 互联网出口',
-    titleEn: '06 Internet Outbound & WAN',
-    descZh: '边界网关出入向实时带宽、利用率走势与出口链路丢包诊断',
-    descEn: 'Gateway in/out bandwidth, utilization trends and WAN discards diagnostics',
-    icon: Globe,
-  },
-  {
-    uid: 'nexora-linux-metrics',
-    titleZh: '07 Linux 服务器',
-    titleEn: '07 Linux Server',
-    descZh: 'Linux CPU、负载、物理内存/Swap、磁盘空间与 IOPS、网络流量与 TCP 连接',
-    descEn: 'Linux CPU, Load, Memory/Swap, disk space & IOPS, network traffic & TCP sockets',
-    icon: HardDrive,
-  },
-  {
-    uid: 'nexora-windows-metrics',
-    titleZh: '08 Windows 主机',
-    titleEn: '08 Windows Host',
-    descZh: 'Windows CPU、物理内存、逻辑磁盘读写延迟、网络适配器与远程桌面会话',
-    descEn: 'Windows CPU, physical memory, logical disk latency, NIC throughput & RDP sessions',
-    icon: Monitor,
-  },
-  {
-    uid: 'nexora-platform-health',
-    titleZh: '10 监控平台健康',
-    titleEn: '10 Monitoring Platform Health',
-    descZh: '平台服务、写入队列、VictoriaMetrics 磁盘与容器资源',
-    descEn: 'Platform services, write queue, VictoriaMetrics storage and container resources',
-    icon: ShieldCheck,
-  },
-  {
-    uid: 'nexora-outbound-probe-quality',
-    titleZh: '11 WAN 链路健康与拨测',
-    titleEn: '11 WAN Health & Probe Quality',
-    descZh: 'WAN 接口采样、DNS/TCP/HTTP/ICMP 拨测；逐线路 SLA 需源地址选路',
-    descEn: 'WAN interface samples and DNS/TCP/HTTP/ICMP probes; per-circuit SLA needs routed probes',
-    icon: Globe,
-  },
-  {
-    uid: 'nexora-alert-operations',
-    titleZh: '12 告警处置与通知',
-    titleEn: '12 Alert Operations & Notifications',
-    descZh: '告警持续时间、MTTA/MTTR、重复事件与通知投递效果',
-    descEn: 'Alert age, MTTA/MTTR, duplicate open events and notification outcomes',
-    icon: Activity,
-  },
-  {
-    uid: 'nexora-postgres-performance',
-    titleZh: '13 PostgreSQL 数据库性能',
-    titleEn: '13 PostgreSQL Database Performance',
-    descZh: 'pg_stat_statements 采集状态、Top SQL 调用速率/执行耗时/Rows 与数据库级 Shared Buffer 命中率；按 Query ID 展示，不含 SQL 文本',
-    descEn: 'pg_stat_statements collection, Top SQL call rate/execution time/rows and database-level shared buffer hit rate; identified by Query ID without SQL text',
-    icon: HardDrive,
-  },
-  {
-    uid: 'nexora-telemetry-realtime',
-    titleZh: '14 Telemetry 实时遥测大盘',
-    titleEn: '14 Telemetry Real-time Streaming',
-    descZh: '华为 VRP / 华三 Comware V7 秒级 gRPC 遥测：CPU/内存、接口实时吞吐与错包丢包、光模块 DDM、单板温度、QoS 缓存与 PFC',
-    descEn: 'Huawei VRP / H3C Comware V7 gRPC dial-out telemetry: CPU/Memory, interface traffic/errors, optical DDM, hardware temp, QoS buffer & PFC',
-    icon: Activity,
-  },
-];
+const GRAFANA_DASHBOARD_ICONS = {
+  BarChart2,
+  Server,
+  Wifi,
+  Activity,
+  Layers,
+  Globe,
+  HardDrive,
+  Monitor,
+  ShieldCheck,
+} as const;
+
+type GrafanaDashboardIconName = keyof typeof GRAFANA_DASHBOARD_ICONS;
+
+export const GRAFANA_DASHBOARDS = GRAFANA_DASHBOARD_NAVIGATION.dashboards.map(dashboard => ({
+  ...dashboard,
+  icon: GRAFANA_DASHBOARD_ICONS[dashboard.icon as GrafanaDashboardIconName],
+}));
+
+export const GRAFANA_DASHBOARD_CATEGORIES: readonly GrafanaDashboardCategory[] =
+  GRAFANA_DASHBOARD_NAVIGATION.categories;
+
+const GRAFANA_DEFAULT_TIME_RANGES: Record<string, string> = Object.fromEntries(
+  GRAFANA_DASHBOARDS.map(dashboard => [dashboard.uid, dashboard.defaultTimeRange]),
+);
 
 const TIME_RANGES = [
   { value: '15m', labelZh: '最近 15 分钟', labelEn: 'Last 15m' },
@@ -141,22 +67,6 @@ const TIME_RANGES = [
   { value: '7d', labelZh: '最近 7 天', labelEn: 'Last 7d' },
 ];
 
-const GRAFANA_DEFAULT_TIME_RANGES: Record<string, string> = {
-  'nexora-network-overview': '6h',
-  'nexora-network-device': '6h',
-  'nexora-network-wireless': '15m',
-  'nexora-network-interface': '6h',
-  'nexora-monitoring-health': '1h',
-  'nexora-network-outbound': '6h',
-  'nexora-linux-metrics': '6h',
-  'nexora-windows-metrics': '6h',
-  'nexora-platform-health': '1h',
-  'nexora-telemetry-realtime': '15m',
-  'nexora-outbound-probe-quality': '24h',
-  'nexora-alert-operations': '24h',
-  'nexora-postgres-performance': '1h',
-};
-
 const REFRESH_RATES = [
   { value: 'off', labelZh: '关闭自动刷新', labelEn: 'Off' },
   { value: '10s', labelZh: '10 秒', labelEn: '10s' },
@@ -164,6 +74,32 @@ const REFRESH_RATES = [
   { value: '1m', labelZh: '1 分钟', labelEn: '1m' },
   { value: '5m', labelZh: '5 分钟', labelEn: '5m' },
 ];
+
+export const DEFAULT_GRAFANA_REFRESH_RATE = GRAFANA_DASHBOARD_NAVIGATION.defaultRefreshRate;
+
+export function buildGrafanaDashboardUrl(options: {
+  selectedDashboard: string;
+  theme: 'light' | 'dark';
+  timeRangeOverride: string | null;
+  refreshRate: string;
+  assetId?: string;
+}): string {
+  const { selectedDashboard, theme, timeRangeOverride, refreshRate, assetId = '' } = options;
+  const params = new URLSearchParams();
+  params.set('orgId', '1');
+  if (refreshRate !== 'off') {
+    params.set('refresh', refreshRate);
+  }
+  if (timeRangeOverride) {
+    params.set('from', `now-${timeRangeOverride}`);
+    params.set('to', 'now');
+  }
+  params.set('theme', theme);
+  if (selectedDashboard === 'nexora-network-device' && assetId) {
+    params.set('var-asset_id', assetId);
+  }
+  return `/grafana/d/${selectedDashboard}/${selectedDashboard}?${params.toString()}&kiosk`;
+}
 
 function resolveSystemTheme(): 'light' | 'dark' {
   const dataTheme = document.documentElement.getAttribute('data-theme');
@@ -191,6 +127,7 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
   const zh = language === 'zh';
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
+  const categoryTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const [dashboardContext] = useState(() => {
     const query = new URLSearchParams(window.location.search);
@@ -207,13 +144,19 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
     };
   });
   const [selectedDashboard, setSelectedDashboard] = useState(dashboardContext.dashboard);
+  const selectedCategory = GRAFANA_DASHBOARD_CATEGORIES.find(category =>
+    category.dashboardUids.includes(selectedDashboard),
+  ) || GRAFANA_DASHBOARD_CATEGORIES[0];
+  const categoryDashboards = GRAFANA_DASHBOARDS.filter(dashboard =>
+    selectedCategory.dashboardUids.includes(dashboard.uid),
+  );
   const [frameKey, setFrameKey] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState<GrafanaStatus>(() => (hasWarmGrafanaHealthCache() ? 'ready' : 'checking'));
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveSystemTheme());
   const [timeRangeOverride, setTimeRangeOverride] = useState<string | null>(null);
   const dashboardDefaultTimeRange = GRAFANA_DEFAULT_TIME_RANGES[selectedDashboard] || '6h';
-  const [refreshRate, setRefreshRate] = useState('1m');
+  const [refreshRate, setRefreshRate] = useState<string>(DEFAULT_GRAFANA_REFRESH_RATE);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 
@@ -320,24 +263,39 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
     void checkGrafana({ silent: warm, forceReload: false });
   }, [checkGrafana]);
 
-  // Construct iframe URL dynamically
-  const dashboardUrl = useMemo(() => {
-    const params = new URLSearchParams();
-    params.set('orgId', '1');
-    if (refreshRate !== 'off') {
-      params.set('refresh', refreshRate);
-    }
-    if (timeRangeOverride) {
-      params.set('from', `now-${timeRangeOverride}`);
-      params.set('to', 'now');
-    }
-    params.set('theme', theme);
-    if (selectedDashboard === 'nexora-network-device' && dashboardContext.assetId) {
-      params.set('var-asset_id', dashboardContext.assetId);
-    }
+  const dashboardUrl = useMemo(
+    () => buildGrafanaDashboardUrl({
+      selectedDashboard,
+      theme,
+      timeRangeOverride,
+      refreshRate,
+      assetId: dashboardContext.assetId,
+    }),
+    [selectedDashboard, theme, timeRangeOverride, refreshRate, dashboardContext.assetId],
+  );
 
-    return `/grafana/d/${selectedDashboard}/${selectedDashboard}?${params.toString()}&kiosk`;
-  }, [selectedDashboard, theme, timeRangeOverride, refreshRate, dashboardContext.assetId]);
+  const selectCategory = (category: GrafanaDashboardCategory) => {
+    const firstDashboard = GRAFANA_DASHBOARDS.find(dashboard =>
+      category.dashboardUids.includes(dashboard.uid),
+    );
+    if (firstDashboard && firstDashboard.uid !== selectedDashboard) {
+      setSelectedDashboard(firstDashboard.uid);
+      setLoaded(false);
+    }
+  };
+
+  const handleCategoryKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % GRAFANA_DASHBOARD_CATEGORIES.length;
+    if (event.key === 'ArrowLeft') nextIndex = (index - 1 + GRAFANA_DASHBOARD_CATEGORIES.length) % GRAFANA_DASHBOARD_CATEGORIES.length;
+    if (event.key === 'Home') nextIndex = 0;
+    if (event.key === 'End') nextIndex = GRAFANA_DASHBOARD_CATEGORIES.length - 1;
+    if (nextIndex === null) return;
+
+    event.preventDefault();
+    categoryTabRefs.current[nextIndex]?.focus();
+    selectCategory(GRAFANA_DASHBOARD_CATEGORIES[nextIndex]);
+  };
 
   const statusText =
     status === 'checking'
@@ -432,34 +390,72 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
 
       <div className="flex min-h-0 flex-1 flex-col p-2 md:p-3">
         <div className="flex min-h-0 flex-1 flex-col gap-2">
-          {/* Dashboard Switcher Tabs */}
+          {/* Dashboard category tabs and compact dashboard selector */}
           {status === 'ready' && (
-            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/80 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-900/95 p-1 shadow-2xs backdrop-blur">
-              {GRAFANA_DASHBOARDS.map(db => {
-                const Icon = db.icon;
-                const isSelected = selectedDashboard === db.uid;
-                return (
-                  <button
-                    key={db.uid}
-                    type="button"
-                    onClick={() => {
-                      if (selectedDashboard !== db.uid) {
-                        setSelectedDashboard(db.uid);
-                        setLoaded(false);
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800/60 shadow-2xs'
-                        : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100/70 dark:hover:bg-zinc-800/60 border border-transparent'
-                    }`}
-                    title={zh ? db.descZh : db.descEn}
-                  >
-                    <Icon size={14} className={isSelected ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-400 dark:text-zinc-500'} />
-                    <span>{zh ? db.titleZh : db.titleEn}</span>
-                  </button>
-                );
-              })}
+            <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-900/95 p-2 shadow-2xs backdrop-blur">
+              <div
+                role="tablist"
+                aria-label={zh ? '监控大盘类别' : 'Dashboard categories'}
+                aria-orientation="horizontal"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {GRAFANA_DASHBOARD_CATEGORIES.map((category, index) => {
+                  const isSelected = selectedCategory.id === category.id;
+                  return (
+                    <button
+                      key={category.id}
+                      ref={element => { categoryTabRefs.current[index] = element; }}
+                      id={`grafana-category-${category.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls="grafana-dashboard-panel"
+                      tabIndex={isSelected ? 0 : -1}
+                      onClick={() => selectCategory(category)}
+                      onKeyDown={event => handleCategoryKeyDown(event, index)}
+                      className={`inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800/60 shadow-2xs'
+                          : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100/70 dark:hover:bg-zinc-800/60 border border-transparent'
+                      }`}
+                    >
+                      {zh ? category.labelZh : category.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                id="grafana-dashboard-panel"
+                role="tabpanel"
+                aria-labelledby={`grafana-category-${selectedCategory.id}`}
+                className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 dark:border-zinc-800 pt-2"
+              >
+                <label htmlFor="grafana-dashboard-select" className="shrink-0 text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                  {zh ? '监控大盘' : 'Dashboard'}
+                </label>
+                <select
+                  id="grafana-dashboard-select"
+                  aria-label={zh ? '选择监控大盘' : 'Select dashboard'}
+                  value={selectedDashboard}
+                  onChange={event => {
+                    if (selectedDashboard !== event.target.value) {
+                      setSelectedDashboard(event.target.value);
+                      setLoaded(false);
+                    }
+                  }}
+                  className="max-w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 outline-none hover:border-cyan-300 cursor-pointer"
+                >
+                  {categoryDashboards.map(dashboard => (
+                    <option key={dashboard.uid} value={dashboard.uid}>{zh ? dashboard.titleZh : dashboard.titleEn}</option>
+                  ))}
+                </select>
+                <p className="min-w-0 flex-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                  {zh
+                    ? GRAFANA_DASHBOARDS.find(dashboard => dashboard.uid === selectedDashboard)?.descZh
+                    : GRAFANA_DASHBOARDS.find(dashboard => dashboard.uid === selectedDashboard)?.descEn}
+                </p>
+              </div>
             </div>
           )}
 

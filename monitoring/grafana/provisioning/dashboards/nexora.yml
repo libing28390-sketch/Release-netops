@@ -7,7 +7,7 @@ providers:
     type: file
     disableDeletion: false
     updateIntervalSeconds: 120
-    allowUiUpdates: true
+    allowUiUpdates: false
     options:
       path: /var/lib/grafana/dashboards
       foldersFromFilesStructure: false

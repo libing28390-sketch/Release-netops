@@ -9,12 +9,14 @@ from database.migrations.m0356_snmp_collection_timeout import upgrade as upgrade
 from database import get_db_connection
 from services.metric_provider import ShadowMetricProvider, counter_delta
 from services.monitoring_compiler import (
+    CompileError,
     CollectionAssignmentConflict,
     build_assignments,
     compile_artifact,
     plan_entry_matches_device,
     plan_entry_match_reason,
     render_exporter_modules,
+    render_server_targets,
     render_target_snapshot,
     render_vmagent_config,
     variant_matches_device,
@@ -84,6 +86,94 @@ def test_compiled_snmp_targets_use_asset_udp_port(
     assert assignments[0]["snmp_port"] == expected_port
     snapshot = render_target_snapshot(assignments, collector_id="collector-local")
     assert snapshot[0]["targets"] == [expected_exporter_target]
+
+
+def test_target_snapshot_rejects_explicit_zero_and_invalid_durations():
+    base = {
+        "asset_id": "asset-1",
+        "target": "192.0.2.10",
+        "snmp_port": 161,
+        "collector_id": "collector-local",
+        "auth_alias": "auth_opaque",
+        "interval_seconds": 60,
+        "scrape_timeout_seconds": 30,
+    }
+    invalid_assignments = [
+        {**base, "interval_seconds": 0},
+        {**base, "interval_seconds": -1},
+        {**base, "interval_seconds": ""},
+        {**base, "scrape_timeout_seconds": 0},
+        {**base, "scrape_timeout_seconds": -1},
+        {**base, "scrape_timeout_seconds": 60},
+        {**base, "scrape_timeout_seconds": 90},
+        {**base, "scrape_timeout_seconds": "30d"},
+    ]
+
+    for assignment in invalid_assignments:
+        with pytest.raises(CompileError):
+            render_target_snapshot([assignment], collector_id="collector-local")
+
+
+def test_server_targets_reject_same_address_with_conflicting_scope_labels():
+    servers = [
+        {
+            "id": "asset-a",
+            "management_ip": "192.0.2.50",
+            "platform": "linux",
+            "tenant_id": "tenant-a",
+            "site_id": "site-a",
+            "status": "online",
+        },
+        {
+            "id": "asset-b",
+            "management_ip": "192.0.2.50",
+            "platform": "linux",
+            "tenant_id": "tenant-b",
+            "site_id": "site-b",
+            "status": "online",
+        },
+    ]
+
+    with pytest.raises(CompileError, match="SERVER_TARGET_SCOPE_CONFLICT"):
+        render_server_targets(servers)
+
+
+def test_server_targets_bracket_ipv6_and_keep_linked_asset_deduplication():
+    servers = [
+        {
+            "id": "shared-asset",
+            "management_ip": "2001:db8::50",
+            "platform": "linux",
+            "tenant_id": "tenant-default",
+            "site_id": "site-a",
+            "status": "active",
+        },
+        {
+            "id": "shared-asset",
+            "management_ip": "2001:db8::50",
+            "platform": "linux",
+            "tenant_id": "tenant-a",
+            "site_id": "site-a",
+            "status": "online",
+        },
+    ]
+
+    linux_targets, windows_targets = render_server_targets(servers)
+
+    assert not windows_targets
+    assert len(linux_targets) == 1
+    assert linux_targets[0]["targets"] == ["[2001:db8::50]:9100"]
+    assert linux_targets[0]["labels"]["tenant_id"] == "tenant-a"
+    assert {
+        "instance",
+        "hostname",
+        "role",
+        "os",
+        "site_name",
+        "site_id",
+        "tenant_id",
+        "asset_id",
+    } <= set(linux_targets[0]["labels"])
 
 
 def test_existing_snmp_plans_migrate_to_45_second_timeout_and_compile(isolated_db):

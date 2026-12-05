@@ -11,6 +11,9 @@ from monitoring.grafana.generate_dashboards import (
     DASHBOARD_VERSION,
     WIRELESS_DEVICE_LABELS,
     build_dashboard_catalog,
+    counter_rate_expr,
+    filtered_interface_join,
+    interface_rate_sum,
     iter_panels,
     validate_dashboard,
     validate_query_delimiters,
@@ -32,8 +35,23 @@ def _panels_by_id(dashboard):
     }
 
 
+def _prometheus_selectors(expression):
+    return [
+        (match.group("metric"), match.group("matchers"))
+        for match in re.finditer(
+            r"(?<![A-Za-z0-9_:])(?P<metric>[A-Za-z_:][A-Za-z0-9_:]*)?"
+            r"\{(?P<matchers>[^{}]*)\}",
+            expression,
+        )
+    ]
+
+
+def _has_label_matcher(matchers, label):
+    return bool(re.search(rf"(?:^|,)\s*{re.escape(label)}\s*(?:=~|=|!=|!~)\s*", matchers))
+
+
 def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
-    assert len(catalog) == 13
+    assert len(catalog) == 14
 
     panel_count = 0
     for filename, dashboard in catalog.values():
@@ -41,7 +59,7 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 263
+    assert panel_count == 293
 
 
 @pytest.mark.parametrize(
@@ -103,12 +121,167 @@ def test_generator_validates_every_dashboard_before_writing_any_output(
     monkeypatch.setattr(generate_dashboards, "DASHBOARDS_DIR", tmp_path)
     monkeypatch.setattr(
         generate_dashboards, "build_dashboard_catalog",
-        lambda: [(valid_name, valid_dashboard), (invalid_name, invalid_dashboard)],
+        lambda *_args: [(valid_name, valid_dashboard), (invalid_name, invalid_dashboard)],
     )
 
     with pytest.raises(ValueError, match=r"nexora-network-wireless\.json: panel 4/A"):
         generate_dashboards.main([])
     assert list(tmp_path.iterdir()) == []
+
+
+def test_interface_join_scopes_same_endpoint_index_by_asset_identity():
+    rows = [
+        {
+            "tenant_id": "tenant-a",
+            "asset_id": "asset-a",
+            "instance": "192.0.2.10",
+            "ifIndex": "7",
+            "ifName": "GigabitEthernet0/1",
+            "ifAlias": "WAN-A",
+        },
+        {
+            "tenant_id": "tenant-b",
+            "asset_id": "asset-b",
+            "instance": "192.0.2.10",
+            "ifIndex": "7",
+            "ifName": "Ethernet1",
+            "ifAlias": "WAN-B",
+        },
+    ]
+    identity_labels = ("tenant_id", "asset_id", "instance", "ifIndex")
+
+    def group_count(labels):
+        groups = {}
+        for row in rows:
+            key = tuple(row[label] for label in labels)
+            groups.setdefault(key, set()).add(row["ifAlias"])
+        return groups
+
+    legacy_groups = group_count(("instance", "ifIndex"))
+    scoped_groups = group_count(identity_labels)
+    assert max(map(len, legacy_groups.values())) == 2
+    assert max(map(len, scoped_groups.values())) == 1
+
+    query = filtered_interface_join('job="network_snmp"')
+    scoped_key = "tenant_id, asset_id, instance, ifIndex"
+    profile_labels = (
+        "interface_role, utilization_warn_pct, utilization_high_pct, "
+        "utilization_critical_pct"
+    )
+    assert f"on({scoped_key}) group_left(ifAlias)" in query
+    assert f"on({scoped_key}) group_left(ifName, ifAlias, {profile_labels})" in query
+    assert f"max by ({scoped_key}, ifName, {profile_labels})" in query
+    assert f"max by ({scoped_key}, ifAlias)" in query
+
+    rate_query = interface_rate_sum(
+        ["ifHCInOctets"], 'job="network_snmp"', query
+    )
+    assert "sum by (tenant_id, asset_id, instance," in rate_query
+
+
+def test_interface_profile_filter_is_confined_to_ifname_metadata(catalog):
+    profile_labels = (
+        "interface_role",
+        "utilization_warn_pct",
+        "utilization_high_pct",
+        "utilization_critical_pct",
+    )
+    group_left_labels = ", ".join(("ifName", "ifAlias", *profile_labels))
+    identity = "tenant_id, asset_id, instance, ifIndex"
+
+    for uid in ("nexora-network-interface", "nexora-interface-detail"):
+        dashboard = catalog[uid][1]
+        expressions = [
+            target.get("expr", "")
+            for panel in iter_panels(dashboard.get("panels", []))
+            for target in panel.get("targets", [])
+        ]
+        joined = [
+            expression
+            for expression in expressions
+            if f"group_left({group_left_labels})" in expression
+        ]
+        assert joined, f"{uid} has no interface profile joins"
+
+        for expression in joined:
+            assert f"on({identity}) group_left({group_left_labels})" in expression
+            assert f"max by ({identity}, ifName, {', '.join(profile_labels)})" in expression
+            selectors = _prometheus_selectors(expression)
+            name_metadata = [
+                matchers for metric, matchers in selectors if metric == "ifName"
+            ]
+            assert any(
+                _has_label_matcher(matchers, "interface_role")
+                for matchers in name_metadata
+            ), f"{uid} does not filter ifName metadata by interface_role"
+
+            for metric, matchers in selectors:
+                if metric == "ifName":
+                    continue
+                assert not any(
+                    _has_label_matcher(matchers, label)
+                    for label in profile_labels
+                ), f"{uid} filters raw {metric or 'metric'} samples by profile labels"
+
+
+def test_counter_rate_family_deduplicates_hc_and_legacy_label_variants():
+    selector = 'job="network_snmp"'
+    query = counter_rate_expr("ifHCInOctets", "ifInOctets", selector)
+    identity_labels = ("tenant_id", "asset_id", "instance", "ifIndex")
+    hc_labels = {
+        "tenant_id": "tenant-a",
+        "asset_id": "asset-a",
+        "instance": "192.0.2.10",
+        "hostname": "edge-01",
+        "site_name": "site-1",
+        "vendor": "Example",
+        "role": "switch",
+        "ifIndex": "7",
+        "ifName": "GigabitEthernet0/1",
+        "ifAlias": "uplink",
+        "interface_role": "wan",
+        "utilization_warn_pct": "60",
+        "utilization_high_pct": "75",
+        "utilization_critical_pct": "90",
+    }
+    legacy_labels = {
+        **hc_labels,
+        "hostname": "renamed-edge",
+        "site_name": "legacy-site-label",
+        "vendor": "legacy-vendor-label",
+        "ifName": "Ethernet1",
+        "ifAlias": "legacy-uplink",
+        "interface_role": "unclassified",
+        "utilization_warn_pct": "50",
+    }
+
+    # PromQL `or on(identity)` must keep HC's complete presentation labels and
+    # suppress the legacy series for the same stable interface key, even when
+    # every optional lookup/profile label differs. If HC is absent, the legacy
+    # series remains the fallback with its own labels intact.
+    assert hc_labels != legacy_labels
+    assert tuple(hc_labels[label] for label in identity_labels) == tuple(
+        legacy_labels[label] for label in identity_labels
+    )
+
+    def or_on_identity(left, right):
+        left_keys = {
+            tuple(row[label] for label in identity_labels)
+            for row in left
+        }
+        return [*left, *[
+            row for row in right
+            if tuple(row[label] for label in identity_labels) not in left_keys
+        ]]
+
+    assert or_on_identity([hc_labels], [legacy_labels]) == [hc_labels]
+    assert or_on_identity([], [legacy_labels]) == [legacy_labels]
+
+    identity_matcher = "tenant_id, asset_id, instance, ifIndex"
+    assert (
+        f"rate(ifHCInOctets{{{selector}}}[5m]) or on({identity_matcher}) "
+        f"rate(ifInOctets{{{selector}}}[5m])"
+    ) in query
 
 
 def test_overview_and_wireless_share_the_client_query_without_zero_fallback(catalog):
@@ -148,11 +321,49 @@ def test_platform_scrape_failure_stat_shows_zero_without_masking_missing_samples
     query = platform[2]["targets"][0]["expr"]
 
     assert query == (
-        'sum(up{job=~"platform_api|platform_victoriametrics|platform_vmagent|'
+        'sum(up{job=~"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|'
         'platform_snmp_exporter|platform_grafana|platform_cadvisor"} == bool 0)'
     )
     assert "vector(0)" not in query
     assert "无样本时仍显示暂无数据" in platform[2]["description"]
+
+
+def test_platform_health_failure_selector_includes_hardware_inventory(catalog):
+    platform = _panels_by_id(catalog["nexora-platform-health"][1])
+    failure_query = platform[2]["targets"][0]["expr"]
+
+    assert 'platform_hardware_inventory' in failure_query
+
+
+def test_platform_health_exposes_metric_source_query_status_and_coverage(catalog):
+    platform = _panels_by_id(catalog["nexora-platform-health"][1])
+    expressions = {
+        target.get("expr", "")
+        for panel in platform.values()
+        for target in panel.get("targets", [])
+    }
+
+    expected_metrics = {
+        "nexora_metrics_source_up",
+        "nexora_metrics_source_last_success_timestamp_seconds",
+        "nexora_metrics_source_duration_seconds",
+        "nexora_metrics_source_query_coverage_ratio",
+        "nexora_metrics_source_error",
+    }
+    missing = {
+        metric
+        for metric in expected_metrics
+        if not any(metric in expression for expression in expressions)
+    }
+    assert not missing, f"Platform Health is missing metric source health panels: {missing}"
+    last_success_panel = platform[23]
+    mapping_values = [
+        prop.get("value")
+        for override in last_success_panel.get("fieldConfig", {}).get("overrides", [])
+        for prop in override.get("properties", [])
+        if prop.get("id") == "mappings"
+    ]
+    assert any("尚未成功" in str(value) for value in mapping_values)
 
 
 def test_postgres_performance_uses_verified_metrics_and_bounded_queryid_topk(catalog):
@@ -219,6 +430,28 @@ def test_overview_hardware_coverage_counts_native_samples_without_snmp_exporter_
     )
     assert 'up{job="network_snmp"' not in query
     assert "vector(0)" not in query
+
+
+def test_overview_cpu_top10_keeps_cross_source_semantics_separate(catalog):
+    overview = _panels_by_id(catalog["nexora-network-overview"][1])
+    panel = overview[15]
+    query = panel["targets"][0]["expr"]
+
+    source_identity = (
+        "tenant_id, asset_id, hostname, site_name, vendor, role, "
+        "source_type, data_origin, component_class, window"
+    )
+    assert f"max by ({source_identity})" in query
+    organize = next(
+        item["options"]
+        for item in panel["transformations"]
+        if item.get("id") == "organize"
+    )
+    rename = organize["renameByName"]
+    assert rename["source_type"] == "指标来源"
+    assert rename["data_origin"] == "数据来源"
+    assert rename["component_class"] == "组件范围"
+    assert rename["window"] == "采样窗口"
 
 
 @pytest.mark.parametrize(
@@ -299,7 +532,7 @@ def test_uptime_and_if_last_change_queries_cover_the_900_second_system_scrape(ca
     assert "last_over_time(sysUpTime{" in uptime_query
     assert "[20m])" in uptime_query
     assert "time() - timestamp(last_over_time(sysUpTime{" in uptime_query
-    assert "* 100) / 100" in uptime_query
+    assert "* 100) < 4294967296) / 100" in uptime_query
 
     for dashboard_name in ("nexora-network-interface", "nexora-interface-detail"):
         expressions = [
@@ -313,5 +546,6 @@ def test_uptime_and_if_last_change_queries_cover_the_900_second_system_scrape(ca
             "last_over_time(sysUpTime{" in expr
             and "[20m])" in expr
             and "time() - timestamp(last_over_time(sysUpTime{" in expr
+            and "< 4294967296" in expr
             for expr in expressions
         )

@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 from contextlib import ExitStack
@@ -165,3 +166,263 @@ def test_role_poll_profile_keeps_snmp_interface_frequent_and_cli_periodic():
     assert not _should_collect(1, core["info"])
     assert _should_collect(10, core["info"])
     assert not _should_collect(1, access["protocol"])
+
+
+@pytest.mark.parametrize("kind", ["snmp", "probe"])
+def test_async_and_sync_gates_share_one_process_capacity_across_loops(kind):
+    limiter = NetworkAccessLimiter(
+        snmp_global_limit=1,
+        probe_global_limit=1,
+        acquire_timeout=5,
+        ssh_lease_factory=None,
+    )
+    sync_gate = getattr(limiter, kind)
+    async_gate = getattr(limiter, f"async_{kind}")
+    start = threading.Barrier(3)
+    guard = threading.Lock()
+    active = 0
+    peak = 0
+
+    def enter():
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+
+    def leave():
+        nonlocal active
+        with guard:
+            active -= 1
+
+    def run_loop():
+        async def exercise():
+            await asyncio.to_thread(start.wait)
+
+            async def request():
+                async with async_gate():
+                    enter()
+                    try:
+                        await asyncio.sleep(0.02)
+                    finally:
+                        leave()
+
+            await asyncio.gather(*(request() for _ in range(30)))
+
+        asyncio.run(exercise())
+
+    def run_sync():
+        start.wait()
+        with sync_gate():
+            enter()
+            try:
+                time.sleep(0.05)
+            finally:
+                leave()
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(run_loop), pool.submit(run_loop), pool.submit(run_sync)]
+        for future in futures:
+            future.result(timeout=5)
+
+    assert peak <= 1
+
+
+def test_async_snmp_per_device_gate_unifies_contexts_and_credentials():
+    limiter = NetworkAccessLimiter(
+        snmp_global_limit=4,
+        snmp_per_device_limit=1,
+        acquire_timeout=1,
+        ssh_lease_factory=None,
+    )
+    guard = threading.Lock()
+    active = 0
+    peak = 0
+
+    async def request(context_name: str, community: str) -> None:
+        nonlocal active, peak
+        device = {
+            "ip_address": "192.0.2.90",
+            "port": 161,
+            "context_name": context_name,
+            "community": community,
+        }
+        async with limiter.async_snmp(device=device, port=161):
+            with guard:
+                active += 1
+                peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.03)
+            finally:
+                with guard:
+                    active -= 1
+
+    async def exercise() -> None:
+        await asyncio.gather(
+            request("Blue", "community-a"),
+            request("Red", "community-b"),
+        )
+
+    asyncio.run(exercise())
+
+    assert peak == 1
+    assert limiter.snapshot()["active_snmp"] == 0
+
+
+def test_async_probe_per_device_gate_unifies_contexts_and_credentials():
+    limiter = NetworkAccessLimiter(
+        probe_global_limit=4,
+        probe_per_device_limit=1,
+        acquire_timeout=1,
+        ssh_lease_factory=None,
+    )
+    active = 0
+    peak = 0
+
+    async def request(context_name: str, community: str) -> None:
+        nonlocal active, peak
+        device = {
+            "ip_address": "192.0.2.91",
+            "context_name": context_name,
+            "community": community,
+        }
+        async with limiter.async_probe(device=device, port=161):
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.02)
+            finally:
+                active -= 1
+
+    async def exercise():
+        await asyncio.gather(request("Blue", "community-a"), request("Red", "community-b"))
+
+    asyncio.run(exercise())
+
+    assert peak == 1
+    assert limiter.snapshot()["active_probes"] == 0
+
+
+@pytest.mark.parametrize("kind", ["snmp", "probe"])
+def test_async_gate_cancellation_and_timeout_leave_no_permits(kind):
+    limiter = NetworkAccessLimiter(
+        snmp_global_limit=1,
+        probe_global_limit=1,
+        acquire_timeout=1,
+        ssh_lease_factory=None,
+    )
+    gate = getattr(limiter, f"async_{kind}")
+    counter_name = "active_snmp" if kind == "snmp" else "active_probes"
+
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold():
+            async with gate(device="192.0.2.94", port=161):
+                entered.set()
+                await release.wait()
+
+        holder = asyncio.create_task(hold())
+        await entered.wait()
+
+        async def wait_for_slot():
+            async with gate(device="192.0.2.94", port=161, timeout=1):
+                pytest.fail("queued request unexpectedly entered before release")
+
+        cancelled_waiter = asyncio.create_task(wait_for_slot())
+        await asyncio.sleep(0.02)
+        cancelled_waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled_waiter
+        with pytest.raises(NetworkAccessLimitError):
+            async with gate(device="192.0.2.94", port=161, timeout=0.01):
+                pytest.fail("capacity-one gate admitted a second request")
+
+        release.set()
+        await holder
+        async with gate(device="192.0.2.94", port=161, timeout=0.1):
+            pass
+
+    asyncio.run(exercise())
+    assert limiter.snapshot()[counter_name] == 0
+    gates = limiter._snmp_device_gates if kind == "snmp" else limiter._probe_device_gates
+    assert all(device_gate.idle for device_gate in gates.values())
+
+
+def test_snmp_and_probe_keep_independent_capacity_budgets():
+    limiter = NetworkAccessLimiter(
+        snmp_global_limit=1,
+        probe_global_limit=1,
+        acquire_timeout=0.1,
+        ssh_lease_factory=None,
+    )
+
+    async def exercise():
+        async with limiter.async_snmp(device="192.0.2.92", port=161):
+            async with limiter.async_probe(device="192.0.2.92", port=161):
+                snapshot = limiter.snapshot()
+                assert snapshot["active_snmp"] == 1
+                assert snapshot["active_probes"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_active_device_gate_is_not_evicted_during_bookkeeping_cleanup():
+    limiter = NetworkAccessLimiter(ssh_lease_factory=None)
+    gates = limiter._snmp_device_gates
+    reserved = limiter._network_device_gate(gates, "192.0.2.95", 161, 1)
+    assert reserved is not None
+
+    for index in range(4100):
+        idle_gate = limiter._network_device_gate(gates, f"192.0.3.{index}", 161, 1)
+        assert idle_gate is not None
+        idle_gate.release_reference()
+
+    same_gate = limiter._network_device_gate(gates, "192.0.2.95", 161, 1)
+    assert same_gate is reserved
+    same_gate.release_reference()
+    reserved.release_reference()
+    assert reserved.idle
+
+
+def test_async_ssh_cancellation_waits_for_thread_acquire_and_releases_lease():
+    started = threading.Event()
+    finish_acquire = threading.Event()
+
+    class SharedLease:
+        released = False
+
+        def release(self):
+            self.released = True
+
+    shared_lease = SharedLease()
+
+    def acquire_shared_lease(**_kwargs):
+        started.set()
+        if not finish_acquire.wait(timeout=2):
+            raise TimeoutError("test lease acquisition did not finish")
+        return shared_lease
+
+    limiter = NetworkAccessLimiter(
+        ssh_global_limit=1,
+        ssh_per_device_limit=1,
+        acquire_timeout=1,
+        ssh_lease_factory=acquire_shared_lease,
+    )
+
+    async def exercise():
+        async def work():
+            async with limiter.async_ssh({"id": "cancel-race-device"}):
+                pytest.fail("cancelled SSH operation must not begin network work")
+
+        task = asyncio.create_task(work())
+        assert await asyncio.to_thread(started.wait, 1)
+        task.cancel()
+        await asyncio.sleep(0)
+        finish_acquire.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    assert shared_lease.released
+    assert limiter.snapshot()["active_ssh"] == 0

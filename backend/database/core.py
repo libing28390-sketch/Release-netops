@@ -71,6 +71,37 @@ _POOL_MIN_SIZE = max(1, min(
 _PG_OVERFLOW_MAX = max(0, int(os.environ.get('DB_POOL_OVERFLOW_MAX', '4')))
 _PG_ACQUIRE_TIMEOUT = max(0.1, float(os.environ.get('DB_POOL_ACQUIRE_TIMEOUT_SECONDS', '10')))
 
+_PG_TRANSACTION_METRICS_LOCK = threading.Lock()
+_PG_TRANSACTION_METRICS = {
+    operation: {
+        outcome: {"count": 0, "duration_seconds_sum": 0.0}
+        for outcome in ("success", "error")
+    }
+    for operation in ("commit", "rollback")
+}
+
+
+def _record_pg_transaction_finish(operation: str, outcome: str, duration_seconds: float) -> None:
+    if operation not in _PG_TRANSACTION_METRICS or outcome not in {"success", "error"}:
+        return
+    duration = max(0.0, float(duration_seconds))
+    with _PG_TRANSACTION_METRICS_LOCK:
+        metric = _PG_TRANSACTION_METRICS[operation][outcome]
+        metric["count"] += 1
+        metric["duration_seconds_sum"] += duration
+
+
+def get_pg_transaction_metrics_snapshot() -> dict:
+    """Return bounded counters for explicit PostgreSQL commit/rollback calls."""
+    with _PG_TRANSACTION_METRICS_LOCK:
+        return {
+            operation: {
+                outcome: dict(values)
+                for outcome, values in outcomes.items()
+            }
+            for operation, outcomes in _PG_TRANSACTION_METRICS.items()
+        }
+
 _LIKE_RE = re.compile(r'\bLIKE\b', re.IGNORECASE)
 
 
@@ -284,10 +315,22 @@ if _USE_PG:
             return _PgCursor(self._conn.cursor(cursor_factory=psycopg2.extras.DictCursor))
 
         def commit(self):
-            self._conn.commit()
+            started = time.perf_counter()
+            try:
+                self._conn.commit()
+            except Exception:
+                _record_pg_transaction_finish("commit", "error", time.perf_counter() - started)
+                raise
+            _record_pg_transaction_finish("commit", "success", time.perf_counter() - started)
 
         def rollback(self):
-            self._conn.rollback()
+            started = time.perf_counter()
+            try:
+                self._conn.rollback()
+            except Exception:
+                _record_pg_transaction_finish("rollback", "error", time.perf_counter() - started)
+                raise
+            _record_pg_transaction_finish("rollback", "success", time.perf_counter() - started)
 
         def close(self):
             self._conn.close()

@@ -14,12 +14,22 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from database import get_db_connection
 from services.mib_repository_service import PARSER_VERSION
 
 logger = logging.getLogger(__name__)
+MAX_MIB_FILE_SIZE_BYTES = 8 * 1024 * 1024
+MAX_MIB_DECLARATIONS = 100_000
+MAX_MIB_OID_RESOLUTION_PASSES = 256
+OID_DECLARATION_KIND_PATTERN = (
+    r"(?:MODULE-IDENTITY|OBJECT-IDENTITY|OBJECT\s+IDENTIFIER|OBJECT-TYPE|"
+    r"NOTIFICATION-TYPE|MODULE-COMPLIANCE|OBJECT-GROUP|NOTIFICATION-GROUP)"
+)
+OID_DECLARATION_START_PATTERN = (
+    r"[A-Za-z0-9_-]+\s+" + OID_DECLARATION_KIND_PATTERN + r"\b"
+)
 
 # Standard well-known root OID symbol mappings
 STANDARD_ROOT_OIDS: dict[str, str] = {
@@ -111,32 +121,164 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def strip_asn1_comments(text: str) -> str:
+    """Remove ASN.1 comments while preserving quoted strings and source offsets."""
+    output = list(text)
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if char == '"':
+                if index + 1 < len(text) and text[index + 1] == '"':
+                    index += 2
+                    continue
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            index += 1
+            continue
+        if text.startswith("--", index):
+            line_end = text.find("\n", index + 2)
+            if line_end < 0:
+                line_end = len(text)
+            comment_end = text.find("--", index + 2, line_end)
+            end = comment_end + 2 if comment_end >= 0 else line_end
+            for offset in range(index, end):
+                if output[offset] not in "\r\n":
+                    output[offset] = " "
+            index = end
+            continue
+        index += 1
+    return "".join(output)
+
+
+def mask_asn1_string_literals(text: str) -> str:
+    """Mask string contents for structural scans without changing offsets."""
+    output = list(text)
+    index = 0
+    in_string = False
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            if in_string and index + 1 < len(text) and text[index + 1] == '"':
+                output[index] = output[index + 1] = " "
+                index += 2
+                continue
+            in_string = not in_string
+            output[index] = " "
+            index += 1
+            continue
+        if in_string and char not in "\r\n":
+            output[index] = " "
+        index += 1
+    return "".join(output)
+
+
+def resolve_oid_body(body: str, symbols: Mapping[str, str]) -> tuple[str, str]:
+    """Resolve numeric/symbolic OID arcs; reject every unknown or conflicting token."""
+    tokens = body.replace("{", " ").replace("}", " ").split()
+    if not tokens:
+        return "", ""
+
+    def numeric_oid(value: Any) -> str:
+        raw = str(value or "").strip().strip(".")
+        return raw if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", raw) else ""
+
+    if all(token.isdigit() for token in tokens):
+        full_oid = ".".join(tokens)
+        return full_oid, ".".join(tokens[:-1])
+
+    first = re.fullmatch(r"([A-Za-z0-9_-]+)(?:\(([0-9]+)\))?", tokens[0])
+    if not first:
+        return "", ""
+    parent_name, declared_number = first.groups()
+    if tokens[0].isdigit():
+        current_oid = tokens[0]
+    else:
+        current_oid = numeric_oid(symbols.get(parent_name, ""))
+        if not current_oid:
+            return "", ""
+        if declared_number is not None and current_oid.split(".")[-1] != declared_number:
+            return "", ""
+
+    for token in tokens[1:]:
+        if token.isdigit():
+            current_oid = f"{current_oid}.{token}"
+            continue
+        named_arc = re.fullmatch(r"([A-Za-z0-9_-]+)\(([0-9]+)\)", token)
+        if named_arc:
+            arc_name, arc_number = named_arc.groups()
+            expected = f"{current_oid}.{arc_number}"
+            known_oid = numeric_oid(symbols.get(arc_name, ""))
+            if known_oid and known_oid != expected:
+                return "", ""
+            current_oid = expected
+            continue
+        symbol_oid = numeric_oid(symbols.get(token, ""))
+        if not symbol_oid or not symbol_oid.startswith(current_oid + "."):
+            return "", ""
+        current_oid = symbol_oid
+
+    return current_oid, ".".join(current_oid.split(".")[:-1])
+
+
 def detect_vendor_from_name(name: str, content: str = "") -> str:
-    """Infer the equipment vendor from MIB file name or text content."""
-    text = (name + " " + content[:2000]).upper()
-    if "CISCO" in text:
-        return "Cisco"
-    if "HUAWEI" in text or "HW" in text:
-        return "Huawei"
-    if "HH3C" in text or "H3C" in text or "COMWARE" in text:
-        return "H3C"
-    if "ARISTA" in text:
-        return "Arista"
-    if "JUNIPER" in text or "JUNOS" in text:
-        return "Juniper"
-    if "RUIJIE" in text or "RG-" in text or "RGOS" in text:
-        return "Ruijie"
-    if "ZTE" in text or "ZXROS" in text:
-        return "ZTE"
-    if "RAISECOM" in text or "ROS_5." in text or "ISCOM" in text:
-        return "Raisecom"
-    if "FORTINET" in text or "FORTIOS" in text:
-        return "Fortinet"
-    if "DPTECH" in text:
-        return "Dptech"
-    if "MAIPU" in text:
-        return "Maipu"
-    if "RFC" in text or "IF-MIB" in text or "HOST-RESOURCES" in text or "ENTITY" in text:
+    """Infer vendor from the file/module identity before descriptive text."""
+    name_text = str(name or "").upper()
+    content_text = str(content or "")[:2000]
+    module_match = re.search(
+        r"\b([A-Za-z0-9_-]+)\s+DEFINITIONS\s*::=\s*BEGIN\b",
+        mask_asn1_string_literals(strip_asn1_comments(content_text)),
+        re.I,
+    )
+    module_text = module_match.group(1).upper() if module_match else ""
+
+    def vendor_hint(text: str) -> str:
+        if "HH3C" in text or "H3C" in text or "COMWARE" in text:
+            return "H3C"
+        if "HUAWEI" in text or re.search(r"(?:^|[-_.])HW(?:[-_.]|$)", text):
+            return "Huawei"
+        if "CISCO" in text:
+            return "Cisco"
+        if "ARISTA" in text:
+            return "Arista"
+        if "JUNIPER" in text or "JUNOS" in text:
+            return "Juniper"
+        if "RUIJIE" in text or "RG-" in text or "RGOS" in text:
+            return "Ruijie"
+        if "ZTE" in text or "ZXROS" in text:
+            return "ZTE"
+        if "RAISECOM" in text or "ROS_5." in text or "ISCOM" in text:
+            return "Raisecom"
+        if "FORTINET" in text or "FORTIOS" in text:
+            return "Fortinet"
+        if "DPTECH" in text:
+            return "Dptech"
+        if "MAIPU" in text:
+            return "Maipu"
+        return ""
+
+    # Explicit vendor module names take precedence over the generic "HW"
+    # substring and over manufacturer names mentioned in DESCRIPTION text.
+    for identity in (name_text, module_text):
+        identified_vendor = vendor_hint(identity)
+        if identified_vendor:
+            return identified_vendor
+
+    standard_markers = ("RFC", "IANA", "IETF", "IF-MIB", "HOST-RESOURCES", "ENTITY-MIB", "SNMPV2-")
+    if any(marker in module_text for marker in standard_markers):
+        return "Standard"
+    if any(marker in name_text for marker in standard_markers):
+        return "Standard"
+
+    content_upper = content_text.upper()
+    identified_vendor = vendor_hint(content_upper)
+    if identified_vendor:
+        return identified_vendor
+    if any(marker in content_upper for marker in standard_markers):
         return "Standard"
     return "General"
 
@@ -145,8 +287,11 @@ class MibParser:
     """High-performance ASN.1 MIB tokenizer and multi-pass DAG symbol parser."""
 
     def __init__(self, raw_text: str, external_symbols: dict[str, str] | None = None):
+        if len(raw_text.encode("utf-8")) > MAX_MIB_FILE_SIZE_BYTES:
+            raise ValueError(f"MIB file exceeds {MAX_MIB_FILE_SIZE_BYTES} byte parser limit")
         self.raw_text = raw_text
         self.clean_text = self._strip_comments(raw_text)
+        self.structural_text = mask_asn1_string_literals(self.clean_text)
         self.module_name = self._extract_module_name()
         self.symbol_table: dict[str, str] = dict(STANDARD_ROOT_OIDS)
         if external_symbols:
@@ -154,17 +299,10 @@ class MibParser:
         self.nodes: list[dict[str, Any]] = []
 
     def _strip_comments(self, text: str) -> str:
-        # Remove ASN.1 comments (-- comment to end of line)
-        lines = []
-        for line in text.splitlines():
-            comment_idx = line.find("--")
-            if comment_idx >= 0:
-                line = line[:comment_idx]
-            lines.append(line)
-        return "\n".join(lines)
+        return strip_asn1_comments(text)
 
     def _extract_module_name(self) -> str:
-        match = re.search(r"^\s*([A-Za-z0-9_-]+)\s+DEFINITIONS\s*::=\s*BEGIN", self.clean_text, re.MULTILINE)
+        match = re.search(r"^\s*([A-Za-z0-9_-]+)\s+DEFINITIONS\s*::=\s*BEGIN", self.structural_text, re.MULTILINE)
         if match:
             return match.group(1).strip()
         return "UNKNOWN-MIB"
@@ -172,19 +310,27 @@ class MibParser:
     def parse(self) -> list[dict[str, Any]]:
         """Parse all ASN.1 declarations and extract structured OID symbol nodes."""
         # 1. Strip IMPORTS and EXPORTS blocks to prevent keyword collision
-        body_text = re.sub(r"\b(?:IMPORTS|EXPORTS)\b[\s\S]*?;", "", self.clean_text, flags=re.I)
+        body_text = re.sub(
+            r"\b(?:IMPORTS|EXPORTS)\b[\s\S]*?;",
+            lambda match: re.sub(r"[^\r\n]", " ", match.group(0)),
+            self.structural_text,
+            flags=re.I,
+        )
 
         # 2. Extract all top-level ASN.1 constructs with OID assignments
         construct_pattern = re.compile(
-            r"\b([A-Za-z0-9_-]+)\s+(MODULE-IDENTITY|OBJECT-IDENTITY|OBJECT\s+IDENTIFIER|OBJECT-TYPE|NOTIFICATION-TYPE|MODULE-COMPLIANCE|OBJECT-GROUP|NOTIFICATION-GROUP)\b([\s\S]*?)::=\s*\{\s*([^}]+)\s*\}",
-            re.I,
+            rf"\b([A-Za-z0-9_-]+)\s+({OID_DECLARATION_KIND_PATTERN})\b"
+            rf"((?:(?!^[ \t]*{OID_DECLARATION_START_PATTERN})[\s\S])*?)"
+            rf"::=\s*\{{\s*([^}}]+)\s*\}}",
+            re.I | re.M,
         )
 
         raw_definitions: dict[str, dict[str, Any]] = {}
         for match in construct_pattern.finditer(body_text):
             name = match.group(1).strip()
             kind = match.group(2).upper().replace(" ", "-")
-            inner_body = match.group(3)
+            inner_body = body_text[match.start(3):match.end(3)]
+            source_inner_body = self.clean_text[match.start(3):match.end(3)]
             oid_body = match.group(4).strip()
 
             is_type = kind in ("OBJECT-TYPE", "NOTIFICATION-TYPE")
@@ -203,8 +349,8 @@ class MibParser:
                 status_m = re.search(r"STATUS\s+([A-Za-z0-9_-]+)", inner_body, re.I)
                 status = (status_m.group(1) if status_m else "current").strip().lower()[:32]
 
-                desc_m = re.search(r'DESCRIPTION\s+"([^"]*)"', inner_body, re.I)
-                raw_desc = (desc_m.group(1) if desc_m else "").strip()
+                desc_m = re.search(r'DESCRIPTION\s+"((?:[^"]|"")*)"', source_inner_body, re.I)
+                raw_desc = (desc_m.group(1).replace('""', '"') if desc_m else "").strip()
                 description = "\n".join(l.strip() for l in raw_desc.splitlines() if l.strip())[:2000]
 
             raw_definitions[name] = {
@@ -217,27 +363,19 @@ class MibParser:
                 "description": description,
             }
 
+        if len(raw_definitions) > MAX_MIB_DECLARATIONS:
+            raise ValueError(f"MIB contains more than {MAX_MIB_DECLARATIONS} declarations")
+
         # 3. Multi-pass iterative DAG symbol resolution (handles arbitrary inheritance depth)
-        for _ in range(15):
+        for _ in range(min(len(raw_definitions) + 1, MAX_MIB_OID_RESOLUTION_PASSES)):
             progress = False
             for name, item in raw_definitions.items():
                 if name in self.symbol_table:
                     continue
-                tokens = item["raw_oid"].split()
-                if not tokens:
-                    continue
-                # Pure numbers: e.g. 1 3 6 1 4 1
-                if all(t.isdigit() for t in tokens):
-                    self.symbol_table[name] = ".".join(tokens)
+                resolved_oid, _parent_oid = resolve_oid_body(item["raw_oid"], self.symbol_table)
+                if resolved_oid:
+                    self.symbol_table[name] = resolved_oid
                     progress = True
-                    continue
-                # Parent symbol + sub_ids: e.g. aristaExperiment 1
-                parent = tokens[0].split('(')[0]
-                if parent in self.symbol_table:
-                    sub_ids = [t.split('(')[-1].rstrip(')') for t in tokens[1:] if t.isdigit() or t.rstrip(')').isdigit()]
-                    if sub_ids:
-                        self.symbol_table[name] = self.symbol_table[parent] + "." + ".".join(sub_ids)
-                        progress = True
             if not progress:
                 break
 
@@ -268,39 +406,7 @@ class MibParser:
 
     def _resolve_oid(self, body: str) -> tuple[str, str]:
         """Convert an ASN.1 OID body like '{ cpmCPUTotalEntry 1 }' or '{ 1 3 6 1 4 1 9 9 109 1 1 1 1 8 }' to dotted decimal."""
-        tokens = body.split()
-        if not tokens:
-            return "", ""
-
-        # Case A: pure numbers: 1 3 6 1 2 1
-        if all(t.isdigit() for t in tokens):
-            return ".".join(tokens), ".".join(tokens[:-1])
-
-        # Case B: ParentSymbol ChildSubId, e.g. "ciscoMgmt 109" or "system 1"
-        first_token = tokens[0]
-        # Match parent(number) syntax, e.g., "iso(1)"
-        first_match = re.match(r"^([A-Za-z0-9_-]+)(?:\((\d+)\))?$", first_token)
-        parent_name = first_match.group(1) if first_match else first_token
-
-        base_oid = self.symbol_table.get(parent_name, "")
-        if not base_oid and parent_name in STANDARD_ROOT_OIDS:
-            base_oid = STANDARD_ROOT_OIDS[parent_name]
-
-        if base_oid:
-            sub_ids = []
-            for t in tokens[1:]:
-                sub_match = re.match(r"^(?:[A-Za-z0-9_-]+\()?(\d+)\)?$", t)
-                if sub_match:
-                    sub_ids.append(sub_match.group(1))
-                elif t.isdigit():
-                    sub_ids.append(t)
-            if sub_ids:
-                full_oid = f"{base_oid}.{'.'.join(sub_ids)}"
-                parent_oid = f"{base_oid}.{'.'.join(sub_ids[:-1])}" if len(sub_ids) > 1 else base_oid
-                return full_oid, parent_oid
-            return base_oid, ""
-
-        return "", ""
+        return resolve_oid_body(body, self.symbol_table)
 
 
 def parse_and_store_mib(
@@ -332,7 +438,7 @@ def parse_and_store_mib(
     mib_id = existing_id or f"mib-{uuid.uuid4().hex[:12]}"
     now = _utc_now()
     file_size = len(raw_text.encode("utf-8"))
-    parse_status = "parsed" if nodes else "zero_node"
+    parse_status = "failed" if any(not str(node.get("oid") or "").strip() for node in nodes) else "parsed" if nodes else "zero_node"
     content_text = raw_text if store_content else ""
 
     # Source imports are identified by logical source/path, not module name or

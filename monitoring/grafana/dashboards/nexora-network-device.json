@@ -108,7 +108,7 @@
     },
     {
       "id": 1,
-      "title": "设备身份与 SNMP 连通性",
+      "title": "设备身份与 SNMP 抓取状态",
       "type": "table",
       "datasource": {
         "type": "prometheus",
@@ -135,7 +135,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "SNMP 连通"
+              "options": "SNMP 抓取"
             },
             "properties": [
               {
@@ -145,11 +145,11 @@
                     "type": "value",
                     "options": {
                       "0": {
-                        "text": "不可达",
+                        "text": "抓取失败",
                         "color": "#F43F5E"
                       },
                       "1": {
-                        "text": "在线",
+                        "text": "抓取成功",
                         "color": "#22C55E"
                       }
                     }
@@ -210,12 +210,12 @@
               "vendor": "厂商",
               "platform": "系统平台",
               "role": "角色",
-              "Value": "SNMP 连通"
+              "Value": "SNMP 抓取"
             }
           }
         }
       ],
-      "description": "展示当前选中设备的基础身份信息与 SNMP 连通状态，便于快速确认设备可达性。"
+      "description": "展示当前选中资产的基础身份信息和最近一次 SNMP scrape 结果；抓取成功不等于设备业务面可达。"
     },
     {
       "id": 2,
@@ -293,7 +293,7 @@
       },
       "targets": [
         {
-          "expr": "(last_over_time(sysUpTime{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[20m]) + (time() - timestamp(last_over_time(sysUpTime{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[20m]))) * 100) / 100",
+          "expr": "((last_over_time(sysUpTime{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[20m]) + (time() - timestamp(last_over_time(sysUpTime{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[20m]))) * 100) < 4294967296) / 100",
           "refId": "A",
           "instant": true
         }
@@ -1161,7 +1161,7 @@
           },
           "targets": [
             {
-              "expr": "ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * on(instance, ifIndex) group_left(ifName, ifAlias) ((((max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(instance, ifIndex) group_left(ifAlias) (max by (instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(instance, ifIndex) (max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(instance, ifIndex) max by (instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))",
+              "expr": "ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))",
               "format": "table",
               "instant": true,
               "refId": "A"
@@ -1312,12 +1312,12 @@
           },
           "targets": [
             {
-              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m]) or rate(ifInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m])) * 8 * on(instance, ifIndex) group_left(ifName, ifAlias) ((((max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(instance, ifIndex) group_left(ifAlias) (max by (instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(instance, ifIndex) (max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(instance, ifIndex) max by (instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
+              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
               "legendFormat": "{{hostname}} / {{ifName}} 入流量",
               "refId": "A"
             },
             {
-              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m]) or rate(ifOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m])) * 8 * on(instance, ifIndex) group_left(ifName, ifAlias) ((((max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(instance, ifIndex) group_left(ifAlias) (max by (instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(instance, ifIndex) (max by (instance, ifIndex, ifName) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(instance, ifIndex) max by (instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
+              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
               "legendFormat": "{{hostname}} / {{ifName}} 出流量",
               "refId": "B"
             }
@@ -1444,14 +1444,14 @@
             "$__all"
           ]
         },
-        "definition": "query_result(count by (site_name) (up{job=\"network_snmp\"}))",
+        "definition": "query_result(count by (site_name) ((up{job=\"network_snmp\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\"})))",
         "includeAll": true,
         "label": "站点",
         "multi": true,
         "name": "site",
         "options": [],
         "query": {
-          "query": "query_result(count by (site_name) (up{job=\"network_snmp\"}))",
+          "query": "query_result(count by (site_name) ((up{job=\"network_snmp\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\"})))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -1469,14 +1469,14 @@
             "$__all"
           ]
         },
-        "definition": "query_result(count by (vendor) (up{job=\"network_snmp\",site_name=~\"$site\"}))",
+        "definition": "query_result(count by (vendor) ((up{job=\"network_snmp\",site_name=~\"$site\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\"})))",
         "includeAll": true,
         "label": "厂商",
         "multi": true,
         "name": "vendor",
         "options": [],
         "query": {
-          "query": "query_result(count by (vendor) (up{job=\"network_snmp\",site_name=~\"$site\"}))",
+          "query": "query_result(count by (vendor) ((up{job=\"network_snmp\",site_name=~\"$site\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\"})))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -1494,14 +1494,14 @@
             "$__all"
           ]
         },
-        "definition": "query_result(count by (role) (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"}))",
+        "definition": "query_result(count by (role) ((up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\"})))",
         "includeAll": true,
         "label": "角色",
         "multi": true,
         "name": "role",
         "options": [],
         "query": {
-          "query": "query_result(count by (role) (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"}))",
+          "query": "query_result(count by (role) ((up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\"})))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -1515,14 +1515,14 @@
           "text": "",
           "value": ""
         },
-        "definition": "query_result(label_join(max by (asset_id,hostname,instance,site_name) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"instance\", \"site_name\"))",
+        "definition": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\", \"asset_id\"))",
         "includeAll": false,
         "label": "设备",
         "multi": false,
         "name": "asset_id",
         "options": [],
         "query": {
-          "query": "query_result(label_join(max by (asset_id,hostname,instance,site_name) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"instance\", \"site_name\"))",
+          "query": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\", \"asset_id\"))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
@@ -1611,5 +1611,5 @@
   "title": "02 网络设备详情 (Network Device Detail)",
   "uid": "nexora-network-device",
   "version": 33,
-  "description": "单台网络设备深度体检视图：集中呈现设备在线状态、CPU/内存仪表盘、单板温度、风扇电源、光模块光功率及端口实时流量。"
+  "description": "单台网络设备深度体检视图：集中呈现最近一次 SNMP 抓取状态、CPU/内存仪表盘、单板温度、风扇电源、光模块光功率及端口实时流量。"
 }

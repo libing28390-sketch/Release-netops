@@ -371,7 +371,7 @@ def test_explicit_success_empty_legacy_snapshot_clears_only_that_device(isolated
     assert [row["device_id"] for row in rows] == ["fdb-legacy-b"]
 
 
-def test_snmp_fdb_accepts_empty_only_after_all_four_walks_succeed(monkeypatch):
+def test_snmp_fdb_does_not_treat_empty_walks_as_capability_evidence(monkeypatch):
     walked = []
 
     async def walk(_ip, _credentials, oid, *_args, **_kwargs):
@@ -379,7 +379,8 @@ def test_snmp_fdb_accepts_empty_only_after_all_four_walks_succeed(monkeypatch):
         return []
 
     monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", walk)
-    assert asyncio.run(snmp_service.collect_bridge_mac_table("192.0.2.1", "fixture")) == []
+    with pytest.raises(RuntimeError, match="empty.*capability.*unverified"):
+        asyncio.run(snmp_service.collect_bridge_mac_table("192.0.2.1", "fixture"))
     assert len(walked) == 4
 
     async def one_primary_table_missing(_ip, _credentials, oid, *_args, **_kwargs):

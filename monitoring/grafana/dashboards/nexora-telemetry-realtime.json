@@ -72,7 +72,7 @@
     },
     {
       "id": 1,
-      "title": "在线推流设备数",
+      "title": "当前有有效 Telemetry 数据的资产数",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -87,7 +87,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "0",
+          "noValue": "暂无采集数据",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -100,7 +100,29 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -126,15 +148,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(count by (hostname) (last_over_time({__name__=~\"nexora_telemetry_.*\", vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range])))",
-          "legendFormat": "设备数"
+          "expr": "(count(count by (tenant_id, asset_id) (nexora_telemetry_subscription_data_state{state=~\"FRESH|PARTIAL\",vendor=~\"$vendor\",hostname=~\"$hostname\"} == 1 and on (tenant_id,asset_id,subscription_id) (time() - nexora_telemetry_subscription_last_valid_timestamp_seconds{vendor=~\"$vendor\",hostname=~\"$hostname\"} <= 3 * nexora_telemetry_subscription_expected_interval_seconds{vendor=~\"$vendor\",hostname=~\"$hostname\"}))) or on() (0 * count(nexora_telemetry_subscription_connection_state{vendor=~\"$vendor\",hostname=~\"$hostname\"}))) and on() (max(up{job=\"telemetry_collector\"}) == 1)",
+          "legendFormat": "设备数",
+          "instant": true
         }
       ],
-      "description": "当前正在向平台主动推送 gRPC Telemetry 遥测数据的网络设备总数。"
+      "description": "按 tenant/asset 去重，只计最近 3 个订阅周期内有有效 Telemetry 数据的资产；不受历史范围影响。"
     },
     {
       "id": 2,
-      "title": "活跃遥测指标序列数",
+      "title": "所选时间范围内观测到的 Telemetry 序列数",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -149,7 +172,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "0",
+          "noValue": "暂无采集数据",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -162,7 +185,29 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -188,11 +233,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(last_over_time({__name__=~\"nexora_telemetry_.*\", vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
-          "legendFormat": "活跃序列"
+          "expr": "count(last_over_time({__name__=~\"nexora_telemetry_.*\", vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]))",
+          "legendFormat": "活跃序列",
+          "instant": true
         }
       ],
-      "description": "当前活跃采集的遥测指标时间序列总数，用于评估秒级推流规模与采集负载。"
+      "description": "统计所选历史时间范围内出现过样本的遥测序列，用于评估推流规模；该历史窗口统计不代表当前在线或当前有数据状态。"
     },
     {
       "id": 3,
@@ -252,7 +298,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(last_over_time(nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
+          "expr": "max(last_over_time(nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]) or last_over_time(nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]) or last_over_time(nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]))",
           "legendFormat": "最高 CPU"
         }
       ],
@@ -316,7 +362,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(last_over_time(nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]) or last_over_time(nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}[$__range]))",
+          "expr": "max(last_over_time(nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]) or last_over_time(nexora_telemetry_huawei_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]) or last_over_time(nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[$__range]))",
           "legendFormat": "最高内存"
         }
       ],
@@ -387,17 +433,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} Slot-{{cpu_slot}} (H3C)"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} CPU-{{cpu_position}} (Huawei)"
         },
         {
           "refId": "C",
-          "expr": "nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} (Cisco)"
         }
       ],
@@ -455,17 +501,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} Slot-{{memory_slot}} (H3C)"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} Pos-{{memory_position}} (Huawei)"
         },
         {
           "refId": "C",
-          "expr": "nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} (Cisco)"
         }
       ],
@@ -521,17 +567,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} · {{entity_name}}"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_huawei_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} · {{sensor_position}}"
         },
         {
           "refId": "C",
-          "expr": "nexora_telemetry_cisco_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_cisco_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} · {{sensor_name}} (Cisco)"
         }
       ],
@@ -587,12 +633,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_huawei_fan_speed_rpm{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_fan_speed_rpm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{fan_position}} RPM"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_h3c_syslog_buffer_size{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_syslog_buffer_size{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} Syslog Buffer Entries"
         }
       ],
@@ -661,17 +707,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "expr": "rate(nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} In (H3C)"
         },
         {
           "refId": "B",
-          "expr": "rate(nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "expr": "rate(nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} Rx (Huawei)"
         },
         {
           "refId": "C",
-          "expr": "rate(nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "expr": "rate(nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} In (Cisco)"
         }
       ],
@@ -727,17 +773,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(nexora_telemetry_h3c_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "expr": "rate(nexora_telemetry_h3c_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} Out (H3C)"
         },
         {
           "refId": "B",
-          "expr": "rate(nexora_telemetry_huawei_interface_tx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "expr": "rate(nexora_telemetry_huawei_interface_tx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} Tx (Huawei)"
         },
         {
           "refId": "C",
-          "expr": "rate(nexora_telemetry_cisco_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}[2m]) * 8",
+          "expr": "rate(nexora_telemetry_cisco_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}[2m]) * 8",
           "legendFormat": "{{hostname}} {{interface_name}} Out (Cisco)"
         }
       ],
@@ -796,32 +842,32 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} InErrors"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_h3c_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} OutDiscards"
         },
         {
           "refId": "C",
-          "expr": "nexora_telemetry_huawei_interface_rx_errors{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_interface_rx_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} RxErrors"
         },
         {
           "refId": "D",
-          "expr": "nexora_telemetry_huawei_interface_tx_drops{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_interface_tx_drops{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} TxDrops"
         },
         {
           "refId": "E",
-          "expr": "nexora_telemetry_cisco_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_cisco_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} InErrors (Cisco)"
         },
         {
           "refId": "F",
-          "expr": "nexora_telemetry_cisco_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_cisco_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} OutDiscards (Cisco)"
         }
       ],
@@ -854,7 +900,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"} or nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"} or nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"} or nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"} or nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "format": "table",
           "instant": true
         }
@@ -924,12 +970,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} Rx"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_huawei_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{port_position}} Rx"
         }
       ],
@@ -985,12 +1031,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} Tx"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_huawei_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{port_position}} Tx"
         }
       ],
@@ -1059,12 +1105,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_qos_buffer_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_qos_buffer_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} Buffer"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_h3c_pfc_headroom_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_pfc_headroom_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} PFC Headroom"
         }
       ],
@@ -1123,17 +1169,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_qos_egress_drop_packets{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_qos_egress_drop_packets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} EgressDrop (H3C)"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_huawei_qos_queue_discarded_packets{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_qos_queue_discarded_packets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} QueueDrop (Huawei)"
         },
         {
           "refId": "C",
-          "expr": "nexora_telemetry_huawei_pfc_rx_pause_frames{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_huawei_pfc_rx_pause_frames{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} {{interface_name}} PFC RxPause"
         }
       ],
@@ -1189,19 +1235,19 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "nexora_telemetry_h3c_fw_active_sessions{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_fw_active_sessions{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} 防火墙并发会话"
         },
         {
           "refId": "B",
-          "expr": "nexora_telemetry_h3c_wlan_online_ap_count{vendor=~\"$vendor\", hostname=~\"$hostname\"}",
+          "expr": "nexora_telemetry_h3c_wlan_online_ap_count{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\"}",
           "legendFormat": "{{hostname}} 无线在线 AP 数"
         }
       ],
       "description": "防火墙当前并发会话数与无线 AC 在线 AP 规模实时走势。"
     }
   ],
-  "refresh": "10s",
+  "refresh": "1m",
   "schemaVersion": 39,
   "tags": [
     "nexora",
@@ -1262,13 +1308,13 @@
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-15m",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "Asia/Shanghai",
   "title": "14 Telemetry 实时遥测大盘",
   "uid": "nexora-telemetry-realtime",
-  "version": 1,
+  "version": 33,
   "description": "华为 VRP/V600、华三 Comware V7 与思科 IOS-XE/NX-OS/IOS-XR 秒级 gRPC Dial-out 主动遥测实时大盘：覆盖设备 CPU/内存仪表盘、单板温度与风扇、秒级接口流量及错包丢包、光模块 DDM 诊断、数据中心无损网络 QoS/PFC 缓存以及防火墙并发会话与无线 AP 规模。"
 }

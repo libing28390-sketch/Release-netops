@@ -1716,6 +1716,11 @@ def check_session(request: Request):
         conn.close()
 
 
+def _enforce_grafana_asset_scope(user: dict) -> None:
+    """Require global asset view for Grafana's shared, unscoped datasource."""
+    enforce_resource_scope(user, "asset", "view")
+
+
 @router.post("/grafana/session")
 def create_grafana_session(
     request: Request,
@@ -1723,6 +1728,7 @@ def create_grafana_session(
     user=require_role("Viewer"),
 ):
     """Bridge an existing Nexora bearer session to a Grafana-only cookie."""
+    _enforce_grafana_asset_scope(user)
     auth_header = request.headers.get('Authorization', '')
     token = auth_header.replace('Bearer ', '', 1) if auth_header.startswith('Bearer ') else ''
     if not token:
@@ -1737,6 +1743,7 @@ def authenticate_grafana_proxy(
     user=require_role("Viewer"),
 ):
     """Validate the Nginx auth-proxy bearer and return a read-only Grafana identity."""
+    _enforce_grafana_asset_scope(user)
     username = str(user.get('username') or '').strip()
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9._-]{2,31}', username):
         user_id = re.sub(r'[^A-Za-z0-9_-]', '', str(user.get('user_id') or ''))

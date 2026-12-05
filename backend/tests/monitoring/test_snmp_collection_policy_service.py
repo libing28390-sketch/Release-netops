@@ -62,7 +62,7 @@ def test_reachability_uses_icmp_tcp_without_snmp_when_disabled(monkeypatch):
 
     class ProbeLimiter:
         @asynccontextmanager
-        async def async_probe(self):
+        async def async_probe(self, **_kwargs):
             yield
 
     monkeypatch.setattr(monitor, "_probe_device_reachability", fallback_probe)

@@ -50,6 +50,40 @@ def test_refresh_snmp_interface_inventory_persists_only_valid_indexed_ports(monk
     assert [row["if_index"] for row in persisted] == [17]
 
 
+def test_refresh_snmp_interface_inventory_retains_old_snapshot_on_partial_walk(monkeypatch) -> None:
+    from services import interface_collection_service, snmp_service
+
+    device = {"id": "device-a", "ip_address": "192.0.2.10"}
+    _configured_device_credentials(monkeypatch, device)
+
+    async def partial_collect(ip, community, port, version="2c"):
+        del ip, community, port, version
+        # Model a 500-interface table whose 300th row timed out: only 299
+        # interface indexes are available to this snapshot refresh.
+        return snmp_service.SnmpInterfaceResult(
+            [
+                {"name": f"GigabitEthernet0/{if_index - 1}", "if_index": if_index}
+                for if_index in range(1, 300)
+            ],
+            collection_status="partial",
+            incomplete_oids=["1.3.6.1.2.1.31.1.1.1.1"],
+            required_incomplete_oids=["1.3.6.1.2.1.31.1.1.1.1"],
+        )
+
+    monkeypatch.setattr(snmp_service, "collect_interface_inventory", partial_collect)
+    monkeypatch.setattr(
+        interface_collection_service,
+        "_upsert_snmp_interfaces",
+        lambda *_args: pytest.fail("partial interface data must not replace inventory"),
+    )
+
+    with pytest.raises(interface_collection_service.InterfaceInventorySyncError) as error:
+        interface_collection_service.refresh_snmp_interface_inventory("device-a")
+
+    assert error.value.code == "snmp_interface_walk_incomplete"
+    assert "保留现有设备接口清单" in str(error.value)
+
+
 def test_refresh_snmp_interface_inventory_reports_poll_failure_without_secret(monkeypatch) -> None:
     from services import interface_collection_service, snmp_service
 

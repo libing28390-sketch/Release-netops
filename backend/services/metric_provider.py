@@ -639,7 +639,12 @@ class VictoriaMetricsMetricProvider(MetricProvider):
                 if selector
                 else f"last_over_time(sysUpTime[{SYSUPTIME_LOOKBACK}])"
             )
-            return f"({uptime_sample} + (time() - timestamp({uptime_sample})) * 100) / 100"
+            estimated_ticks = (
+                f"({uptime_sample} + (time() - timestamp({uptime_sample})) * 100)"
+            )
+            # TimeTicks is a modulo-2^32 counter. If advancing the last sample
+            # would cross a wrap, return no sample rather than inventing uptime.
+            return f"({estimated_ticks} < 4294967296) / 100"
 
         def normalized_wireless_selector(component_class: str, sensor_class: str) -> str:
             matchers = [selector[1:-1]] if asset_id else []

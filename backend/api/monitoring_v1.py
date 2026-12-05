@@ -2175,7 +2175,9 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
             servers = []
 
     interface_sql = """
-        SELECT COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id,
+        SELECT COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') AS tenant_id,
+               COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id,
+               i.if_index,
                i.interface_name, i.interface_role,
                i.utilization_warn_pct, i.utilization_high_pct,
                i.utilization_critical_pct

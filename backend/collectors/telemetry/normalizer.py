@@ -28,7 +28,10 @@ _CORE_LABEL_KEYS = (
     "platform",
     "source_type",
     "source_path",
+    "data_origin",
     "unit",
+    "value_type",
+    "quality",
 )
 
 
@@ -233,20 +236,31 @@ def _select_bounded_labels(
     core_labels: dict[str, Any],
     configured_label_keys: Iterable[str],
     all_labels: dict[str, Any],
+    *,
+    required_label_keys: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Keep core and primary-key labels first before applying the 20-label cap."""
     selected: dict[str, Any] = {}
+    required = tuple(dict.fromkeys(str(name) for name in required_label_keys))
 
-    def _add(name: str) -> None:
+    def _add(name: str) -> bool:
         if name in selected or len(selected) >= _MAX_LABELS:
-            return
+            return name in selected
         val = all_labels.get(name)
         if val not in (None, ""):
             selected[name] = val
+            return True
+        return False
 
     for key in _CORE_LABEL_KEYS:
         if key in core_labels or key in all_labels:
             _add(key)
+    for key in required:
+        if not _add(key):
+            raise TelemetryPayloadError(
+                "telemetry sample is missing a required component identity label",
+                "IDENTITY_LABEL_MISSING",
+            )
     for key in configured_label_keys:
         _add(str(key))
     for key in sorted(all_labels):
@@ -276,11 +290,12 @@ def normalize_message(
     mappings = subscription.get("metric_mappings") or []
     if not isinstance(mappings, list):
         raise TelemetryPayloadError("subscription metric_mappings must be an array")
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     sample_time = _timestamp_ms(source_timestamp)
     if sample_time is None:
-        sample_time = now_ms
-    elif abs(sample_time - now_ms) > _MAX_CLOCK_SKEW_MS:
+        timestamp_error = "SOURCE_TIMESTAMP_MISSING" if source_timestamp in (None, "") else "SOURCE_TIMESTAMP_INVALID"
+        raise TelemetryPayloadError("telemetry source timestamp is missing or invalid", timestamp_error)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    if abs(sample_time - now_ms) > _MAX_CLOCK_SKEW_MS:
         raise TelemetryPayloadError(
             "device timestamp is more than five minutes from collector time",
             "CLOCK_SKEW",
@@ -305,6 +320,26 @@ def normalize_message(
         metric_name = normalized_key if normalized_key.startswith("nexora_telemetry_") else f"nexora_telemetry_{normalized_key}"
         if not _METRIC_NAME.fullmatch(metric_name):
             continue
+        declared_value_type = str(mapping.get("value_type") or "").strip().casefold()
+        value_type = declared_value_type if declared_value_type in {"gauge", "counter"} else "unknown"
+        declared_unit = str(mapping.get("unit") or "").strip()
+        unit = declared_unit[:64] if declared_unit else "unknown"
+        timestamp_semantics = str(mapping.get("source_timestamp_semantics") or "").strip().casefold()
+        data_origin = str(device.get("protocol") or "").strip()[:64] or "unknown"
+        support_status = str(mapping.get("support_status") or "UNKNOWN").strip().upper()
+        counter_width_known = value_type != "counter"
+        if value_type == "counter":
+            try:
+                counter_width_known = 1 <= int(mapping.get("counter_bits")) <= 64
+            except (TypeError, ValueError):
+                counter_width_known = False
+        mapping_semantics_complete = (
+            value_type != "unknown" and unit != "unknown"
+            and timestamp_semantics == "sample" and data_origin != "unknown"
+            and support_status in {"DOCUMENTED", "SAMPLE_VERIFIED", "DEVICE_VERIFIED"}
+            and counter_width_known
+        )
+        primary_key_mapping = mapping.get("primary_key_mapping")
         values = list(_lookup_path(document, source_field_candidates))
         for value, wildcard_labels in values:
             if len(output) >= _MAX_POINTS_PER_MESSAGE:
@@ -312,6 +347,13 @@ def normalize_message(
             numeric_value = _parse_numeric_value(value)
             if numeric_value is None:
                 continue
+            has_stable_identity = bool(primary_key_mapping) if isinstance(primary_key_mapping, dict) else False
+            has_wildcard_identity = any(name in wildcard_labels for name in ("index", "key"))
+            sample_quality = (
+                "good"
+                if mapping_semantics_complete and (has_stable_identity or not has_wildcard_identity)
+                else "unknown_mapping"
+            )
             transform = str(mapping.get("transform") or "identity").strip().casefold()
             transform_value = 1.0
             if transform.startswith("scale:"):
@@ -332,19 +374,29 @@ def normalize_message(
                 "platform": device.get("platform"),
                 "source_type": "telemetry",
                 "source_path": str(source_path or "")[:160],
+                "data_origin": data_origin,
+                "unit": unit,
+                "value_type": value_type,
+                "quality": sample_quality,
             }
-            if mapping.get("unit"):
-                core_labels["unit"] = str(mapping.get("unit"))[:64]
             labels: dict[str, Any] = dict(core_labels)
             configured_labels: dict[str, Any] = {}
             if isinstance(mapping.get("labels"), dict):
                 configured_labels.update(mapping["labels"])
-            if isinstance(mapping.get("primary_key_mapping"), dict):
-                configured_labels.update(mapping["primary_key_mapping"])
+            if isinstance(primary_key_mapping, dict):
+                reserved_identity = set(primary_key_mapping).intersection(core_labels)
+                if reserved_identity:
+                    raise TelemetryPayloadError(
+                        "primary key mapping uses a reserved telemetry identity label",
+                        "IDENTITY_LABEL_CONFLICT",
+                    )
+                configured_labels.update(primary_key_mapping)
             current_object = wildcard_labels.get("__object", document)
             parents = tuple(wildcard_labels.get("__parents") or ())
             for label_name, json_path in configured_labels.items():
                 if not _LABEL_NAME.fullmatch(str(label_name)):
+                    continue
+                if str(label_name) in core_labels:
                     continue
                 label_value = _resolve_object_path(
                     current_object,
@@ -360,7 +412,18 @@ def normalize_message(
                 safe_name = "telemetry_" + str(label_name)
                 if _LABEL_NAME.fullmatch(safe_name):
                     labels.setdefault(safe_name, label_value)
-            bounded_labels = _select_bounded_labels(core_labels, configured_labels.keys(), labels)
+            required_identity_labels = list(primary_key_mapping) if isinstance(primary_key_mapping, dict) else []
+            if not required_identity_labels:
+                if "index" in wildcard_labels:
+                    required_identity_labels.append("telemetry_index")
+                if "key" in wildcard_labels:
+                    required_identity_labels.append("telemetry_key")
+            bounded_labels = _select_bounded_labels(
+                core_labels,
+                configured_labels.keys(),
+                labels,
+                required_label_keys=required_identity_labels,
+            )
             rendered_labels = ",".join(
                 f'{name}="{_escape_label(val)}"'
                 for name, val in sorted(bounded_labels.items())

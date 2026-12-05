@@ -1,0 +1,194 @@
+"""Low-cardinality SNMP collector metrics shared by transport and API layers."""
+
+from __future__ import annotations
+
+from collections import Counter
+from threading import Lock
+from typing import Any, Mapping
+
+
+_WALK_STATUSES = frozenset({
+    "success", "complete_empty", "partial", "timeout", "transport_error",
+    "auth_failed", "access_denied", "unsupported", "truncated",
+    "invalid_response", "other",
+})
+_QUEUE_OUTCOMES = frozenset({"acquired", "timeout", "cancelled", "error"})
+
+
+class SnmpObservability:
+    """Process-local aggregate measurements; never retain endpoint/OID labels."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._walk_results: Counter[str] = Counter()
+        self._walk_duration_seconds: Counter[str] = Counter()
+        self._walk_duration_count: Counter[str] = Counter()
+        self._walk_rows = 0
+        self._walk_decoded_bytes = 0
+        self._walk_truncated = 0
+        self._pdu_retries = 0
+        self._walk_fallbacks = 0
+        self._cache_hits = 0
+        self._cache_misses = 0
+        self._queue_wait_seconds: Counter[str] = Counter()
+        self._queue_wait_count: Counter[str] = Counter()
+        self._queue_timeouts = 0
+
+    def record_walk(
+        self,
+        *,
+        status: str,
+        duration_ms: float,
+        rows: int,
+        decoded_bytes: int,
+        truncated: bool,
+    ) -> None:
+        normalized_status = str(status or "other").casefold()
+        if normalized_status not in _WALK_STATUSES:
+            normalized_status = "other"
+        duration_seconds = max(0.0, float(duration_ms or 0.0)) / 1000.0
+        with self._lock:
+            self._walk_results[normalized_status] += 1
+            self._walk_duration_seconds[normalized_status] += duration_seconds
+            self._walk_duration_count[normalized_status] += 1
+            self._walk_rows += max(0, int(rows))
+            self._walk_decoded_bytes += max(0, int(decoded_bytes))
+            self._walk_truncated += int(bool(truncated))
+
+    def record_pdu_retry(self) -> None:
+        with self._lock:
+            self._pdu_retries += 1
+
+    def record_walk_fallback(self) -> None:
+        with self._lock:
+            self._walk_fallbacks += 1
+
+    def record_cache_lookup(self, *, hit: bool) -> None:
+        with self._lock:
+            if hit:
+                self._cache_hits += 1
+            else:
+                self._cache_misses += 1
+
+    def record_queue_wait(self, duration_seconds: float, outcome: str) -> None:
+        normalized_outcome = str(outcome or "error").casefold()
+        if normalized_outcome not in _QUEUE_OUTCOMES:
+            normalized_outcome = "error"
+        with self._lock:
+            self._queue_wait_seconds[normalized_outcome] += max(0.0, float(duration_seconds))
+            self._queue_wait_count[normalized_outcome] += 1
+            if normalized_outcome == "timeout":
+                self._queue_timeouts += 1
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "walk_results": dict(self._walk_results),
+                "walk_duration_seconds": dict(self._walk_duration_seconds),
+                "walk_duration_count": dict(self._walk_duration_count),
+                "walk_rows": self._walk_rows,
+                "walk_decoded_bytes": self._walk_decoded_bytes,
+                "walk_truncated": self._walk_truncated,
+                "pdu_retries": self._pdu_retries,
+                "walk_fallbacks": self._walk_fallbacks,
+                "cache_hits": self._cache_hits,
+                "cache_misses": self._cache_misses,
+                "queue_wait_seconds": dict(self._queue_wait_seconds),
+                "queue_wait_count": dict(self._queue_wait_count),
+                "queue_timeouts": self._queue_timeouts,
+            }
+
+    def reset(self) -> None:
+        with self._lock:
+            self._walk_results.clear()
+            self._walk_duration_seconds.clear()
+            self._walk_duration_count.clear()
+            self._walk_rows = 0
+            self._walk_decoded_bytes = 0
+            self._walk_truncated = 0
+            self._pdu_retries = 0
+            self._walk_fallbacks = 0
+            self._cache_hits = 0
+            self._cache_misses = 0
+            self._queue_wait_seconds.clear()
+            self._queue_wait_count.clear()
+            self._queue_timeouts = 0
+
+
+SNMP_OBSERVABILITY = SnmpObservability()
+
+
+def render_snmp_observability_metrics(
+    limiter_snapshot: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Render bounded Prometheus metrics for the internal metrics endpoint."""
+    snapshot = SNMP_OBSERVABILITY.snapshot()
+    limiter = limiter_snapshot if isinstance(limiter_snapshot, Mapping) else {}
+    lines = [
+        "# HELP nexora_snmp_walk_results_total Completed SNMP walks by bounded result quality.",
+        "# TYPE nexora_snmp_walk_results_total counter",
+    ]
+    for status in sorted(_WALK_STATUSES):
+        lines.append(
+            f'nexora_snmp_walk_results_total{{status="{status}"}} '
+            f'{int(snapshot["walk_results"].get(status, 0))}'
+        )
+    lines.extend((
+        "# HELP nexora_snmp_walk_duration_seconds_sum Aggregate elapsed time for SNMP walks by result quality.",
+        "# TYPE nexora_snmp_walk_duration_seconds_sum counter",
+        "# HELP nexora_snmp_walk_duration_seconds_count Number of completed SNMP walks by result quality.",
+        "# TYPE nexora_snmp_walk_duration_seconds_count counter",
+    ))
+    for status in sorted(_WALK_STATUSES):
+        lines.append(
+            f'nexora_snmp_walk_duration_seconds_sum{{status="{status}"}} '
+            f'{float(snapshot["walk_duration_seconds"].get(status, 0.0)):.9g}'
+        )
+        lines.append(
+            f'nexora_snmp_walk_duration_seconds_count{{status="{status}"}} '
+            f'{int(snapshot["walk_duration_count"].get(status, 0))}'
+        )
+    scalar_metrics = (
+        ("nexora_snmp_walk_rows_total", "Decoded SNMP walk rows.", snapshot["walk_rows"]),
+        ("nexora_snmp_walk_decoded_bytes_total", "UTF-8 bytes in decoded OID suffixes and values; excludes BER and transport overhead.", snapshot["walk_decoded_bytes"]),
+        ("nexora_snmp_walk_truncated_total", "SNMP walks that reached a configured row limit.", snapshot["walk_truncated"]),
+        ("nexora_snmp_pdu_retries_total", "SNMP UDP PDU retransmissions after the initial request.", snapshot["pdu_retries"]),
+        ("nexora_snmp_walk_fallbacks_total", "SNMP walks that fell back from GETBULK to GETNEXT.", snapshot["walk_fallbacks"]),
+        ("nexora_snmp_result_cache_hits_total", "Successful IF-MIB result cache hits.", snapshot["cache_hits"]),
+        ("nexora_snmp_result_cache_misses_total", "IF-MIB result cache misses or expirations.", snapshot["cache_misses"]),
+        ("nexora_network_access_queue_timeouts_total", "SNMP/probe operations that timed out while waiting for a concurrency permit.", snapshot["queue_timeouts"]),
+    )
+    for name, help_text, value in scalar_metrics:
+        lines.extend((f"# HELP {name} {help_text}", f"# TYPE {name} counter", f"{name} {int(value)}"))
+    lines.extend((
+        "# HELP nexora_network_access_queue_wait_seconds_sum Time waiting for a bounded SNMP/probe concurrency permit.",
+        "# TYPE nexora_network_access_queue_wait_seconds_sum counter",
+        "# HELP nexora_network_access_queue_wait_seconds_count Number of bounded SNMP/probe concurrency permit waits.",
+        "# TYPE nexora_network_access_queue_wait_seconds_count counter",
+    ))
+    for outcome in sorted(_QUEUE_OUTCOMES):
+        labels = f'outcome="{outcome}"'
+        lines.append(
+            f"nexora_network_access_queue_wait_seconds_sum{{{labels}}} "
+            f"{float(snapshot['queue_wait_seconds'].get(outcome, 0.0)):.9g}"
+        )
+        lines.append(
+            f"nexora_network_access_queue_wait_seconds_count{{{labels}}} "
+            f"{int(snapshot['queue_wait_count'].get(outcome, 0))}"
+        )
+    for operation, active_key, global_key, device_key in (
+        ("snmp", "active_snmp", "snmp_global_limit", "snmp_per_device_limit"),
+        ("probe", "active_probes", "probe_global_limit", "probe_per_device_limit"),
+    ):
+        lines.extend((
+            f'nexora_network_access_active{{operation="{operation}"}} '
+            f'{int(limiter.get(active_key, 0))}',
+            f'nexora_network_access_limit{{operation="{operation}",scope="global"}} '
+            f'{int(limiter.get(global_key, 0))}',
+            f'nexora_network_access_limit{{operation="{operation}",scope="per_device"}} '
+            f'{int(limiter.get(device_key, 0))}',
+        ))
+    return lines
+
+
+__all__ = ["SNMP_OBSERVABILITY", "SnmpObservability", "render_snmp_observability_metrics"]

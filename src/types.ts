@@ -155,14 +155,14 @@ export interface Device {
   interface_data?: {
     name: string; status: string; speed_mbps: number;
     interface_type?: string; parent_interface_id?: string | null; channel_group?: number | null; aggregation_protocol?: string;
-    in_octets: number; out_octets: number; description: string;
+    in_octets: number | string; out_octets: number | string; description: string;
     in_bps?: number; out_bps?: number;
     in_errors?: number; out_errors?: number;
     in_discards?: number; out_discards?: number;
-    in_ucast_pkts?: number; out_ucast_pkts?: number;
-    in_packets_total?: number; out_packets_total?: number;
-    fcs_errors?: number; frame_too_long_errors?: number;
-    mac_rx_errors?: number; symbol_errors?: number;
+    in_ucast_pkts?: number | string; out_ucast_pkts?: number | string;
+    in_packets_total?: number | string; out_packets_total?: number | string;
+    fcs_errors?: number | string; frame_too_long_errors?: number | string;
+    mac_rx_errors?: number | string; symbol_errors?: number | string;
     packet_counter_source?: string; fcs_source?: string;
     bw_in_pct?: number; bw_out_pct?: number;
     last_change_secs?: number; flapping?: boolean;

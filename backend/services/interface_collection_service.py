@@ -102,6 +102,17 @@ def _normalize_status(value: Any) -> str:
     raw = str(value or "").strip().lower()
     if not raw:
         return "unknown"
+    normalized_if_mib = {
+        "up": "up",
+        "down": "down",
+        "testing": "testing",
+        "unknown": "unknown",
+        "dormant": "dormant",
+        "notpresent": "notPresent",
+        "lowerlayerdown": "lowerLayerDown",
+    }.get(re.sub(r"[^a-z]", "", raw))
+    if normalized_if_mib is not None:
+        return normalized_if_mib
     if raw in {"--", "-", "*down", "none"}:
         return "down"
     if any(token in raw for token in ("administratively down", "admin down", "adm", "disabled", "inactive")):
@@ -703,6 +714,15 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
             "读取设备端口失败，请检查 SNMP 连通性和只读权限。",
         ) from exc
 
+    collection_status = str(
+        getattr(collected, "collection_status", getattr(collected, "status", "success")) or "unknown"
+    ).strip().lower()
+    if not bool(getattr(collected, "complete", True)) or collection_status != "success":
+        raise InterfaceInventorySyncError(
+            "snmp_interface_walk_incomplete",
+            "SNMP 接口表读取不完整，已保留现有设备接口清单；请稍后重试。",
+        )
+
     _log_skipped_interface_names(device, collected, "SNMP interface inventory")
     valid_interfaces = []
     for item in collected or []:
@@ -808,10 +828,8 @@ def _upsert_snmp_interfaces(device: dict[str, Any], snmp_interfaces: list[dict[s
             if not key:
                 continue
 
-            admin_stat = _normalize_status(item.get("admin_status") or item.get("status"))
+            admin_stat = _normalize_status(item.get("admin_status"))
             oper_stat = _normalize_status(item.get("status") or item.get("oper_status"))
-            if oper_stat == "unknown" and admin_stat in ("up", "down"):
-                oper_stat = admin_stat
             complete_state = admin_stat != "unknown" and oper_stat != "unknown"
             partial_state = not complete_state and (
                 admin_stat != "unknown" or oper_stat != "unknown"

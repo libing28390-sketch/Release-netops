@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from services.collector_artifact_service import (
     collector_artifact_root,
     safe_collector_dir_name,
 )
+from services.monitoring_compiler import render_vmagent_config
 
 
 def _uid(prefix: str) -> str:
@@ -329,6 +331,7 @@ def test_col_p0_3_compile_inputs_dataclass_and_preview_assignments_with_interfac
     dev_id = _uid("dev-preview")
     asset_id = _uid("asset-preview")
     cred_id = _uid("cred-preview")
+    tenant_id = "tenant-preview"
 
     conn = database.get_db_connection()
     try:
@@ -340,13 +343,14 @@ def test_col_p0_3_compile_inputs_dataclass_and_preview_assignments_with_interfac
             ip_address="192.0.2.31",
             snmp_credential_id=cred_id,
         )
+        conn.execute("UPDATE devices SET tenant_id = ? WHERE id = ?", (tenant_id, dev_id))
         # Seed an interface profile so inputs.interface_profiles is non-empty!
         # Previously preview-assignments passed inputs[-1] (a list!) as credential_aliases and crashed.
         conn.execute(
             """INSERT INTO interfaces
-               (id, device_id, interface_name, interface_role, utilization_warn_pct,
+               (id, device_id, interface_name, if_index, interface_role, utilization_warn_pct,
                 utilization_high_pct, utilization_critical_pct)
-               VALUES (?, ?, 'GigabitEthernet0/0/1', 'uplink', 65, 80, 92)""",
+               VALUES (?, ?, 'GigabitEthernet0/0/1', 7, 'uplink', 65, 80, 92)""",
             (_uid("if"), dev_id),
         )
         conn.commit()
@@ -356,8 +360,70 @@ def test_col_p0_3_compile_inputs_dataclass_and_preview_assignments_with_interfac
         assert isinstance(inputs.credential_aliases, dict)
         assert cred_id in inputs.credential_aliases
         assert len(inputs.interface_profiles) >= 1
+        profile = inputs.interface_profiles[0]
+        initial_config = render_vmagent_config(
+            interface_profiles=[profile],
+            collector_id="collector-local",
+        )
+        network_job = next(
+            job for job in initial_config["scrape_configs"]
+            if job["job_name"] == "network_snmp"
+        )
+        profile_key = f"ifName;{tenant_id};{asset_id};7"
+        initial_thresholds = {
+            rule["target_label"]: rule["replacement"]
+            for rule in network_job["metric_relabel_configs"]
+            if rule.get("source_labels") == ["__name__", "tenant_id", "asset_id", "ifIndex"]
+            and re.fullmatch(rule["regex"], profile_key)
+            and rule.get("target_label") in {
+                "utilization_warn_pct",
+                "utilization_high_pct",
+                "utilization_critical_pct",
+            }
+        }
+        assert initial_thresholds == {
+            "utilization_warn_pct": "65",
+            "utilization_high_pct": "80",
+            "utilization_critical_pct": "92",
+        }
     finally:
         conn.close()
+
+    conn = database.get_db_connection()
+    try:
+        conn.execute(
+            "UPDATE interfaces SET utilization_warn_pct = 70, utilization_high_pct = 85, "
+            "utilization_critical_pct = 95 WHERE device_id = ? AND interface_name = ?",
+            (dev_id, "GigabitEthernet0/0/1"),
+        )
+        conn.commit()
+        updated_inputs = monitoring_v1._load_compile_inputs(conn, "collector-local")
+    finally:
+        conn.close()
+    updated_config = render_vmagent_config(
+        interface_profiles=updated_inputs.interface_profiles,
+        collector_id="collector-local",
+    )
+    updated_network_job = next(
+        job for job in updated_config["scrape_configs"]
+        if job["job_name"] == "network_snmp"
+    )
+    updated_thresholds = {
+        rule["target_label"]: rule["replacement"]
+        for rule in updated_network_job["metric_relabel_configs"]
+        if rule.get("source_labels") == ["__name__", "tenant_id", "asset_id", "ifIndex"]
+        and re.fullmatch(rule["regex"], profile_key)
+        and rule.get("target_label") in {
+            "utilization_warn_pct",
+            "utilization_high_pct",
+            "utilization_critical_pct",
+        }
+    }
+    assert updated_thresholds == {
+        "utilization_warn_pct": "70",
+        "utilization_high_pct": "85",
+        "utilization_critical_pct": "95",
+    }
 
     admin = {"id": "admin-preview", "role": "Administrator"}
     preview = monitoring_v1.preview_device_assignments(dev_id, _user=admin)

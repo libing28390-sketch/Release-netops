@@ -172,3 +172,123 @@ def test_network_monitoring_realtime_returns_only_up_interfaces_and_never_uses_l
     assert invalid["counter_quality"] == "raw"
     assert invalid["in_octets"] == 123
     assert invalid["out_octets"] == 456
+
+
+def test_network_monitoring_realtime_serializes_large_counters_as_decimal_strings(isolated_db, monkeypatch) -> None:
+    from api import monitoring
+    from api.monitoring import monitoring_device_realtime
+    from database import get_db_connection
+
+    class _EmptyHardwareProvider:
+        def instant(self, *, query, asset_id=None, metric_key=None):
+            return {"status": "success", "data": []}
+
+    monkeypatch.setattr(
+        monitoring,
+        "provider_from_environment",
+        lambda *, mode=None: _EmptyHardwareProvider(),
+    )
+    sampled_at = datetime.now(timezone.utc).isoformat()
+    large = (1 << 53) + 1
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO devices (id, hostname, ip_address, platform, status)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("counter-device", "edge-counter", "192.0.2.251", "h3c_comware", "online"),
+        )
+        conn.execute(
+            """
+            INSERT INTO interface_telemetry_raw
+                (ts, device_id, interface_name, status, speed_mbps,
+                 in_bps, out_bps, in_pkts, out_pkts, in_errors, out_errors,
+                 in_discards, out_discards, fcs_errors)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sampled_at, "counter-device", "GigabitEthernet1/0/1", "up", 1000,
+             100, 200, large, large + 1, 0, 0, 0, 0, large),
+        )
+        conn.execute(
+            """
+            INSERT INTO snmp_interface_counter_samples
+                (device_id, profile_id, config_hash, values_json, sampled_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "counter-device",
+                "builtin-if-mib",
+                "counter-hash",
+                json.dumps({"1": {
+                    "name": "GigabitEthernet1/0/1",
+                    "in_octets": large,
+                    "out_octets": large + 1,
+                    "in_packets_total": large,
+                    "out_packets_total": large + 1,
+                    "fcs_errors": large,
+                    "counter_width": 64,
+                }}),
+                sampled_at,
+                sampled_at,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    payload = monitoring_device_realtime("counter-device", window_minutes=15, limit=100)
+    latest = payload["latest_interfaces"][0]
+
+    assert latest["in_octets"] == str(large)
+    assert latest["out_octets"] == str(large + 1)
+    assert latest["in_pkts"] == str(large)
+    assert latest["in_packets_total"] == str(large)
+    assert latest["fcs_errors"] == str(large)
+    assert payload["summary"]["in_pkts"] == str(large)
+    assert payload["series"][0]["in_pkts"] == str(large)
+
+
+def test_device_interface_api_serializes_large_packet_and_hardware_counters(isolated_db) -> None:
+    from api.devices import _fetch_interface_data_by_device_ids
+    from database import get_db_connection
+
+    sampled_at = datetime.now(timezone.utc).isoformat()
+    large = (1 << 53) + 1
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO devices (id, hostname, ip_address, platform, status)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("device-counter-api", "edge-counter-api", "192.0.2.252", "h3c_comware", "online"),
+        )
+        conn.execute(
+            """
+            INSERT INTO interfaces (id, device_id, interface_name, oper_status)
+            VALUES (?, ?, ?, ?)
+            """,
+            ("interface-counter-api", "device-counter-api", "GigabitEthernet1/0/1", "up"),
+        )
+        conn.execute(
+            """
+            INSERT INTO interface_telemetry_raw
+                (ts, device_id, interface_name, status, speed_mbps, in_bps, out_bps,
+                 in_pkts, out_pkts, in_errors, out_errors, in_discards, out_discards,
+                 fcs_errors, frame_too_long_errors, mac_rx_errors, symbol_errors)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sampled_at, "device-counter-api", "GigabitEthernet1/0/1", "up", 1000,
+             100, 200, large, large + 1, 3, 4, 5, 6, large, large + 2, large + 3, large + 4),
+        )
+        conn.commit()
+        result = _fetch_interface_data_by_device_ids(conn, ["device-counter-api"])
+    finally:
+        conn.close()
+
+    interface = result["device-counter-api"][0]
+    assert interface["in_packets_total"] == str(large)
+    assert interface["out_packets_total"] == str(large + 1)
+    assert interface["fcs_errors"] == str(large)
+    assert interface["in_errors"] == 3

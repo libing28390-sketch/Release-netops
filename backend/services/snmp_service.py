@@ -5,14 +5,18 @@ This module owns their SNMP transport and interface operations.
 """
 
 import asyncio
+import copy
+from concurrent.futures import Future
 import hashlib
 import inspect
 import json
 import math
 import re
 import socket
-from dataclasses import dataclass
+import sys
+import threading
 from datetime import datetime, timezone
+from collections import OrderedDict
 from services.network_access_limiter import get_network_access_limiter
 import logging
 import time as _time
@@ -23,8 +27,18 @@ from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECO
 from services.snmp_counter_service import (
     calculate_counter_delta,
     load_counter_sample,
+    parse_counter_value,
     save_counter_sample,
 )
+from services.snmp_result_types import (
+    SNMP_WALK_FAILURE_STATUSES as _SNMP_WALK_FAILURE_STATUSES,
+    SnmpInterfaceResult,
+    SnmpTypedValue,
+    SnmpWalkResult,
+    SnmpWalkTimeoutError,
+    _snmp_walk_failure_status,
+)
+from services.snmp_observability import SNMP_OBSERVABILITY
 
 logger = logging.getLogger(__name__)
 
@@ -36,24 +50,293 @@ logger = logging.getLogger(__name__)
 # SNMP 采集结果短期缓存 — 避免同一设备短时间内重复采集
 # ═══════════════════════════════════════════════════════════════
 _SNMP_RESULT_CACHE_TTL = 20  # seconds
-_snmp_result_cache: dict[str, tuple[float, object]] = {}
+_SNMP_RESULT_CACHE_MAX_ENTRIES = 500
+_SNMP_RESULT_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_SNMP_RESULT_CACHE_ENTRY_OVERHEAD_BYTES = 128
+_SNMP_RESULT_CACHE_LOCK = threading.RLock()
+_snmp_result_cache: OrderedDict[str, tuple[float, object, int]] = OrderedDict()
+_SNMP_INTERFACE_COLLECTION_INFLIGHT_LOCK = threading.RLock()
+_SNMP_INTERFACE_COLLECTION_INFLIGHT: dict[str, Future[object]] = {}
+_SNMP_INTERFACE_COLLECTION_SCOPE_GENERATIONS: dict[str, int] = {}
+_SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS: dict[str, int] = {}
+
+
+def _result_cache_object_size(*roots: object, limit: int) -> int:
+    """Estimate retained Python object bytes, stopping once an entry cannot fit."""
+    pending = list(roots)
+    seen: set[int] = set()
+    total = 0
+    while pending:
+        value = pending.pop()
+        identity = id(value)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        try:
+            total += sys.getsizeof(value, 0)
+        except Exception:
+            return limit + 1
+        if total > limit:
+            return limit + 1
+
+        if isinstance(value, Mapping):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            pending.extend(value)
+        elif isinstance(value, memoryview):
+            pending.append(value.obj)
+
+        attributes = getattr(value, "__dict__", None)
+        if isinstance(attributes, dict):
+            pending.append(attributes)
+        slots = getattr(type(value), "__slots__", ())
+        if isinstance(slots, str):
+            slots = (slots,)
+        for slot in slots:
+            if slot in {"__dict__", "__weakref__"}:
+                continue
+            try:
+                pending.append(object.__getattribute__(value, slot))
+            except (AttributeError, TypeError):
+                continue
+
+    return total
 
 
 def _get_result_cache(key: str):
-    entry = _snmp_result_cache.get(key)
-    if entry and _time.monotonic() - entry[0] < _SNMP_RESULT_CACHE_TTL:
-        return entry[1]
-    return None
+    now = _time.monotonic()
+    with _SNMP_RESULT_CACHE_LOCK:
+        entry = _snmp_result_cache.get(key)
+        if entry is None:
+            SNMP_OBSERVABILITY.record_cache_lookup(hit=False)
+            return None
+        if now - entry[0] >= _SNMP_RESULT_CACHE_TTL:
+            _snmp_result_cache.pop(key, None)
+            SNMP_OBSERVABILITY.record_cache_lookup(hit=False)
+            return None
+        _snmp_result_cache.move_to_end(key)
+        try:
+            value = copy.deepcopy(entry[1])
+            SNMP_OBSERVABILITY.record_cache_lookup(hit=True)
+            return value
+        except Exception:
+            _snmp_result_cache.pop(key, None)
+            SNMP_OBSERVABILITY.record_cache_lookup(hit=False)
+            return None
 
 
-def _set_result_cache(key: str, value):
-    _snmp_result_cache[key] = (_time.monotonic(), value)
-    # Prune stale entries when cache grows large
-    if len(_snmp_result_cache) > 500:
-        cutoff = _time.monotonic() - _SNMP_RESULT_CACHE_TTL
-        stale = [k for k, v in _snmp_result_cache.items() if v[0] < cutoff]
-        for k in stale:
-            del _snmp_result_cache[k]
+def _interface_cache_scope_token(cache_scope: str | Mapping[str, Any] | None) -> str:
+    if cache_scope is None:
+        scope_value = "default"
+    elif isinstance(cache_scope, Mapping):
+        scope_value = json.dumps(
+            cache_scope,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+    else:
+        scope_value = str(cache_scope)
+    return hashlib.sha256(scope_value.encode("utf-8")).hexdigest()[:16]
+
+
+def _interface_cache_device_token(cache_scope: str | Mapping[str, Any] | None) -> str:
+    device_id = str(cache_scope.get("device_id") or "").strip() if isinstance(cache_scope, Mapping) else ""
+    if not device_id:
+        return "shared"
+    return hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _interface_result_cache_key(
+    ip: str,
+    community: str | Mapping[str, Any],
+    port: int,
+    version_key: str,
+    template_only: bool,
+    config: Mapping[str, Any],
+    cache_scope: str | Mapping[str, Any] | None,
+    *,
+    collection_type: str = "data",
+    community_token_source: str | None = None,
+) -> str:
+    credential_source = (
+        str(community or "") if community_token_source is None else community_token_source
+    )
+    community_token = hashlib.sha256(credential_source.encode("utf-8")).hexdigest()[:12]
+    config_token = hashlib.sha256(
+        json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:16]
+    scope_token = _interface_cache_scope_token(cache_scope)
+    device_token = _interface_cache_device_token(cache_scope)
+    return (
+        f"intf:{device_token}:{scope_token}:{collection_type}:{ip}:{port}:{version_key}:{int(template_only)}:"
+        f"{community_token}:{config_token}"
+    )
+
+
+def invalidate_snmp_result_cache_scope(device_id: str) -> int:
+    """Clear scoped IF-MIB results for a deleted device and fence active owners."""
+    normalized_id = str(device_id or "").strip()
+    if not normalized_id:
+        return 0
+    device_token = hashlib.sha256(normalized_id.encode("utf-8")).hexdigest()[:16]
+    key_prefix = f"intf:{device_token}:"
+    with _SNMP_RESULT_CACHE_LOCK:
+        with _SNMP_INTERFACE_COLLECTION_INFLIGHT_LOCK:
+            active_futures = [
+                (key, future)
+                for key, future in _SNMP_INTERFACE_COLLECTION_INFLIGHT.items()
+                if key.startswith(key_prefix)
+            ]
+            if active_futures or _SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS.get(device_token, 0):
+                _SNMP_INTERFACE_COLLECTION_SCOPE_GENERATIONS[device_token] = (
+                    _SNMP_INTERFACE_COLLECTION_SCOPE_GENERATIONS.get(device_token, 0) + 1
+                )
+            for key, future in active_futures:
+                _SNMP_INTERFACE_COLLECTION_INFLIGHT.pop(key, None)
+                if not future.done():
+                    future.set_exception(RuntimeError("SNMP cache scope was invalidated"))
+            stale_keys = [key for key in _snmp_result_cache if key.startswith(key_prefix)]
+            for key in stale_keys:
+                _snmp_result_cache.pop(key, None)
+    return len(stale_keys)
+
+
+def _claim_interface_collection(
+    key: str,
+    device_scope_token: str,
+) -> tuple[Future[object], bool, int]:
+    with _SNMP_INTERFACE_COLLECTION_INFLIGHT_LOCK:
+        existing = _SNMP_INTERFACE_COLLECTION_INFLIGHT.get(key)
+        generation = _SNMP_INTERFACE_COLLECTION_SCOPE_GENERATIONS.get(device_scope_token, 0)
+        if existing is not None:
+            return existing, False, generation
+        future: Future[object] = Future()
+        _SNMP_INTERFACE_COLLECTION_INFLIGHT[key] = future
+        _SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS[device_scope_token] = (
+            _SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS.get(device_scope_token, 0) + 1
+        )
+        return future, True, generation
+
+
+def _finish_interface_collection(
+    key: str,
+    future: Future[object],
+    *,
+    result: object | None = None,
+    error: BaseException | None = None,
+    device_scope_token: str = "shared",
+) -> None:
+    with _SNMP_INTERFACE_COLLECTION_INFLIGHT_LOCK:
+        if not future.done():
+            if error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(result)
+        if _SNMP_INTERFACE_COLLECTION_INFLIGHT.get(key) is future:
+            _SNMP_INTERFACE_COLLECTION_INFLIGHT.pop(key, None)
+        remaining_owners = _SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS.get(device_scope_token, 0) - 1
+        if remaining_owners > 0:
+            _SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS[device_scope_token] = remaining_owners
+        else:
+            _SNMP_INTERFACE_COLLECTION_SCOPE_ACTIVE_OWNERS.pop(device_scope_token, None)
+        if remaining_owners <= 0 and not any(
+            active_key.startswith(f"intf:{device_scope_token}:")
+            for active_key in _SNMP_INTERFACE_COLLECTION_INFLIGHT
+        ):
+            _SNMP_INTERFACE_COLLECTION_SCOPE_GENERATIONS.pop(device_scope_token, None)
+
+
+async def _collect_interface_single_flight(key: str, device_scope_token: str, collector):
+    future, is_owner, generation = _claim_interface_collection(key, device_scope_token)
+    if not is_owner:
+        shared_result = await asyncio.shield(asyncio.wrap_future(future))
+        return copy.deepcopy(shared_result)
+
+    try:
+        result = await collector()
+        cache_entry = _prepare_result_cache_entry(key, result)
+        with _SNMP_RESULT_CACHE_LOCK:
+            with _SNMP_INTERFACE_COLLECTION_INFLIGHT_LOCK:
+                scope_was_invalidated = (
+                    _SNMP_INTERFACE_COLLECTION_SCOPE_GENERATIONS.get(device_scope_token, 0) != generation
+                )
+                if not scope_was_invalidated:
+                    _store_result_cache_entry(key, cache_entry)
+        shared_snapshot = copy.deepcopy(result)
+    except BaseException as exc:
+        _finish_interface_collection(
+            key,
+            future,
+            error=exc,
+            device_scope_token=device_scope_token,
+        )
+        raise
+    _finish_interface_collection(
+        key,
+        future,
+        result=shared_snapshot,
+        device_scope_token=device_scope_token,
+    )
+    return result
+
+
+def _prepare_result_cache_entry(key: str, value):
+    if not isinstance(value, SnmpInterfaceResult) or value.collection_status != 'success':
+        return None
+    try:
+        stored_value = copy.deepcopy(value)
+    except Exception:
+        return None
+
+    now = _time.monotonic()
+    try:
+        estimated_bytes = (
+            _result_cache_object_size(
+                key,
+                (now, stored_value, 0),
+                limit=_SNMP_RESULT_CACHE_MAX_BYTES,
+            )
+            + _SNMP_RESULT_CACHE_ENTRY_OVERHEAD_BYTES
+        )
+    except Exception:
+        return None
+    return now, stored_value, estimated_bytes
+
+
+def _store_result_cache_entry(key: str, entry: tuple[float, object, int] | None) -> None:
+    if entry is None:
+        return
+    now, stored_value, estimated_bytes = entry
+    _snmp_result_cache.pop(key, None)
+    if estimated_bytes > _SNMP_RESULT_CACHE_MAX_BYTES:
+        return
+    _snmp_result_cache[key] = (now, stored_value, estimated_bytes)
+    _snmp_result_cache.move_to_end(key)
+    expired = [
+        cached_key
+        for cached_key, (created_at, _, _) in _snmp_result_cache.items()
+        if now - created_at >= _SNMP_RESULT_CACHE_TTL
+    ]
+    for cached_key in expired:
+        _snmp_result_cache.pop(cached_key, None)
+    total_bytes = sum(entry[2] for entry in _snmp_result_cache.values())
+    while (
+        len(_snmp_result_cache) > _SNMP_RESULT_CACHE_MAX_ENTRIES
+        or total_bytes > _SNMP_RESULT_CACHE_MAX_BYTES
+    ):
+        _snmp_result_cache.popitem(last=False)
+        total_bytes = sum(entry[2] for entry in _snmp_result_cache.values())
+
+
+def _set_result_cache(key: str, value) -> None:
+    entry = _prepare_result_cache_entry(key, value)
+    if entry is None:
+        return
+    with _SNMP_RESULT_CACHE_LOCK:
+        _store_result_cache_entry(key, entry)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -95,6 +378,7 @@ IF_HIGH_SPEED     = '1.3.6.1.2.1.31.1.1.1.15'   # ifHighSpeed (Mbps)
 
 # ifLastChange: sysUpTime when oper status last changed (hundredths of sec)
 IF_LAST_CHANGE    = '1.3.6.1.2.1.2.2.1.9'        # ifLastChange (TimeTicks)
+IF_COUNTER_DISCONTINUITY_TIME = '1.3.6.1.2.1.31.1.1.1.19'  # ifCounterDiscontinuityTime
 
 # Standard IP-MIB IPv4 address translation (ARP) table.
 IP_NET_TO_MEDIA_PHYS_ADDRESS = '1.3.6.1.2.1.4.22.1.2'
@@ -205,6 +489,9 @@ DEFAULT_INTERFACE_CONFIG = {
     'if_high_speed_oid': IF_HIGH_SPEED,
     'if_speed_oid': IF_SPEED,
     'if_last_change_oid': IF_LAST_CHANGE,
+    # Empty by default in applied templates. The standard IF-MIB collector
+    # supplies this optional reset marker unless it is template-only.
+    'if_counter_discontinuity_time_oid': '',
     # sysUpTime is used only to interpret ifLastChange; the applied interface
     # template owns this OID just like the rest of the interface table.
     'sys_uptime_oid': '1.3.6.1.2.1.1.3.0',
@@ -237,6 +524,13 @@ DEFAULT_INTERFACE_CONFIG = {
 # retry/fallback path, so without an outer bound one missing OID can consume
 # two full walk timeouts before the validation response is returned.
 INTERFACE_PROBE_OID_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
+SNMP_WALK_DEFAULT_MAX_ROWS = 5_000
+# Composite interface tasks use explicit phase budgets while each individual
+# table walk stays bounded by SNMP_COLLECTION_TIMEOUT_SECONDS.
+INTERFACE_DATA_TOTAL_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS * 3
+INTERFACE_HEALTH_TOTAL_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS * 2
+INTERFACE_INVENTORY_TOTAL_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS * 2
+INTERFACE_PROBE_TOTAL_TIMEOUT_SECONDS = INTERFACE_PROBE_OID_TIMEOUT_SECONDS * 3
 
 _INTERFACE_OID_FIELDS = tuple(
     key for key in DEFAULT_INTERFACE_CONFIG if key.endswith('_oid')
@@ -251,6 +545,8 @@ _INTERFACE_OID_ALIASES = {
     'if_high_speed': 'if_high_speed_oid',
     'if_speed': 'if_speed_oid',
     'if_last_change': 'if_last_change_oid',
+    'if_counter_discontinuity_time': 'if_counter_discontinuity_time_oid',
+    'counter_discontinuity_time_oid': 'if_counter_discontinuity_time_oid',
     'sys_uptime': 'sys_uptime_oid',
     'if_in_octets': 'if_in_octets_oid',
     'if_out_octets': 'if_out_octets_oid',
@@ -396,15 +692,6 @@ def _parse_snmp_number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-@dataclass(frozen=True)
-class SnmpTypedValue:
-    """A numeric SNMP value with the ASN.1 semantics preserved."""
-
-    number: float | None
-    snmp_type: str
-    counter_bits: int | None = None
-
-
 def _typed_value_from_raw(raw: Any) -> SnmpTypedValue:
     """Convert a puresnmp raw value without throwing away its type.
 
@@ -435,7 +722,9 @@ def _typed_value_from_raw(raw: Any) -> SnmpTypedValue:
         snmp_type, counter_bits = "other", None
 
     raw_number = getattr(raw, "value", raw)
-    if isinstance(raw_number, bool):
+    if snmp_type == "counter":
+        number = parse_counter_value(raw_number, counter_bits)
+    elif isinstance(raw_number, bool):
         number = None
     else:
         try:
@@ -488,8 +777,12 @@ def parse_snmp_uptime_seconds(value: Any) -> Optional[float]:
     return None
 
 
-_SNMP_TRANSPORT_TIMEOUT_SECONDS = SNMP_COLLECTION_TIMEOUT_SECONDS
 _SNMP_TRANSPORT_RETRIES = 2
+_SNMP_TRANSPORT_TIMEOUT_SECONDS = min(
+    5.0,
+    max(1.0, SNMP_COLLECTION_TIMEOUT_SECONDS / (_SNMP_TRANSPORT_RETRIES + 1)),
+)
+_SNMP_MAX_RESPONSE_DATAGRAM_BYTES = 60 * 1024
 
 
 class _SafeSNMPClientProtocol(asyncio.DatagramProtocol):
@@ -596,6 +889,25 @@ def _snmpv3_credentials(profile: Mapping[str, Any]):
     return V3(username, auth=auth, priv=privacy), context_name
 
 
+def _normalize_snmp_version(version: Any) -> str:
+    """Return one canonical supported SNMP version or reject the input."""
+    version_key = str(version or '2c').strip().casefold()
+    aliases = {
+        '1': '1',
+        'v1': '1',
+        '2': '2c',
+        '2c': '2c',
+        'v2c': '2c',
+        '3': '3',
+        'v3': '3',
+        'snmpv3': '3',
+    }
+    try:
+        return aliases[version_key]
+    except KeyError as exc:
+        raise ValueError(f'Unsupported SNMP version: {version_key or "<empty>"}') from exc
+
+
 def _build_versioned_snmp_client(
     ip: str,
     community_or_profile: str | Mapping[str, Any],
@@ -605,8 +917,8 @@ def _build_versioned_snmp_client(
     """Build a bounded puresnmp client for v1/v2c or a resolved v3 profile."""
     from puresnmp import V1, V2C
 
-    version_key = str(version or '2c').strip().casefold()
-    if version_key in {'3', 'v3', 'snmpv3'}:
+    version_key = _normalize_snmp_version(version)
+    if version_key == '3':
         if not isinstance(community_or_profile, Mapping):
             raise ValueError('SNMPv3 requires a bound credential profile')
         credentials, context_name = _snmpv3_credentials(community_or_profile)
@@ -614,7 +926,7 @@ def _build_versioned_snmp_client(
             return _build_snmp_client(ip, credentials, port, context_name=context_name)
         return _build_snmp_client(ip, credentials, port)
     community = str(community_or_profile or '')
-    auth = V1(community) if version_key in {'v1', '1'} else V2C(community)
+    auth = V1(community) if version_key == '1' else V2C(community)
     return _build_snmp_client(ip, auth, port)
 
 
@@ -626,9 +938,8 @@ def _build_snmp_client(ip: str, auth, port: int, *, context_name: bytes = b''):
         client = Client(ip, auth, port=port, sender=_safe_send_udp, context_name=context_name)
     else:
         client = Client(ip, auth, port=port, sender=_safe_send_udp)
-    # puresnmp defaults to 6 seconds and 10 retries.  The collectors wrap
-    # requests in an application deadline. The transport must allow the
-    # full collection budget for a slow response.
+    # Keep one datagram attempt short enough that transport retries can happen
+    # inside the collector's longer total walk deadline.
     client.configure(
         timeout=_SNMP_TRANSPORT_TIMEOUT_SECONDS,
         retries=_SNMP_TRANSPORT_RETRIES,
@@ -650,11 +961,13 @@ async def _safe_send_udp(
     frequently, so make cleanup unconditional for success, timeout, error,
     and task cancellation paths.
     """
-    from puresnmp.exc import Timeout
+    from puresnmp.exc import Timeout, TooBig
 
     if loop is None:
         loop = asyncio.get_event_loop()
-    remaining = max(1, int(retries))
+    # ``retries`` counts retransmissions after the initial request; keep the
+    # initial attempt distinct so retries=2 means three total PDU attempts.
+    remaining = max(1, int(retries) + 1)
 
     while remaining > 0:
         protocol = None
@@ -664,18 +977,25 @@ async def _safe_send_udp(
                 lambda: _SafeSNMPClientProtocol(packet),
                 remote_addr=(str(endpoint.ip), endpoint.port),
             )
-            return await protocol.get_data(timeout)
+            response = await protocol.get_data(timeout)
+            if len(response) > _SNMP_MAX_RESPONSE_DATAGRAM_BYTES:
+                raise TooBig(
+                    None,
+                    f"SNMP response datagram exceeds {_SNMP_MAX_RESPONSE_DATAGRAM_BYTES} bytes",
+                )
+            return response
         except Timeout:
             remaining -= 1
             if remaining <= 0:
                 raise
+            SNMP_OBSERVABILITY.record_pdu_retry()
         finally:
             active_transport = getattr(protocol, 'transport', None) or datagram_transport
             if active_transport is not None:
                 try:
                     active_transport.close()
-                except Exception:
-                    logger.debug('Failed to close SNMP UDP transport', exc_info=True)
+                except Exception as exc:
+                    logger.debug('Failed to close SNMP UDP transport (%s)', type(exc).__name__)
 
     raise Timeout(f'{timeout} second timeout exceeded on UDP transport.')
 
@@ -689,24 +1009,27 @@ async def _snmp_get(
     version: str = '2c',
 ) -> Optional[str]:
     """GET one OID via puresnmp using v1, v2c, or a resolved v3 profile."""
-    async with get_network_access_limiter().async_snmp():
-      try:
-        version_key = str(version or '2c').strip().lower()
-        from puresnmp import PyWrapper
+    async def _request_with_limiter():
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            version_key = _normalize_snmp_version(version)
+            from puresnmp import PyWrapper
 
-        client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version_key))
-        result = await asyncio.wait_for(client.get(oid), timeout=timeout)
+            client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version_key))
+            return await client.get(oid)
+
+    try:
+        result = await asyncio.wait_for(_request_with_limiter(), timeout=timeout)
         if result is None:
             return None
         v = _val_to_str(result)
         if v and 'noSuchObject' not in v and 'noSuchInstance' not in v:
             return v
-      except Exception as e:
+    except Exception as exc:
         if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
-            logger.debug('SNMPv3 GET %s %s failed (%s)', ip, oid, type(e).__name__)
+            logger.debug('SNMPv3 GET %s %s failed (%s)', ip, oid, type(exc).__name__)
         else:
-            logger.debug(f"SNMP GET {ip} {oid} failed: {e}")
-      return None
+            logger.debug('SNMP GET %s %s failed (%s)', ip, oid, type(exc).__name__)
+    return None
 
 
 async def _snmp_get_v3(
@@ -723,57 +1046,111 @@ async def _snmp_get_v3(
     security_level: str = '',
 ) -> Optional[str]:
     """GET one OID using an explicitly configured SNMPv3 security profile."""
-    async with get_network_access_limiter().async_snmp():
-      try:
-        from puresnmp import PyWrapper
+    async def _request_with_limiter():
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            from puresnmp import PyWrapper
 
-        profile = {
-            'username': username,
-            'security_level': security_level or ('authPriv' if priv_protocol else 'authNoPriv' if auth_protocol else 'noAuthNoPriv'),
-            'auth_password': auth_password,
-            'auth_protocol': auth_protocol or 'SHA',
-            'priv_password': priv_password,
-            'priv_protocol': priv_protocol or 'AES',
-            'context_name': context_name,
-        }
-        client = PyWrapper(_build_versioned_snmp_client(ip, profile, port, '3'))
-        result = await asyncio.wait_for(client.get(oid), timeout=timeout)
+            profile = {
+                'username': username,
+                'security_level': security_level or ('authPriv' if priv_protocol else 'authNoPriv' if auth_protocol else 'noAuthNoPriv'),
+                'auth_password': auth_password,
+                'auth_protocol': auth_protocol or 'SHA',
+                'priv_password': priv_password,
+                'priv_protocol': priv_protocol or 'AES',
+                'context_name': context_name,
+            }
+            client = PyWrapper(_build_versioned_snmp_client(ip, profile, port, '3'))
+            return await client.get(oid)
+
+    try:
+        result = await asyncio.wait_for(_request_with_limiter(), timeout=timeout)
         if result is None:
             return None
         value = _val_to_str(result)
         if value and 'noSuchObject' not in value and 'noSuchInstance' not in value:
             return value
-      except Exception as exc:
+    except Exception as exc:
         # Never include SNMPv3 secrets or library exception text in logs.
         logger.debug('SNMPv3 GET %s %s failed (%s)', ip, oid, type(exc).__name__)
-      return None
+    return None
 
 
-class SnmpWalkResult(list[tuple[str, str]]):
-    """List-compatible SNMP walk result with an explicit row-limit marker."""
-
-    def __init__(
-        self,
-        values: Optional[list[tuple[str, str]]] = None,
-        *,
-        truncated: bool = False,
-        octet_values: Optional[Mapping[str, bytes]] = None,
-    ) -> None:
-        super().__init__(values or [])
-        self.truncated = bool(truncated)
-        self.octet_values: dict[str, bytes] = {
-            str(suffix): bytes(value)
-            for suffix, value in (octet_values or {}).items()
-            if isinstance(value, (bytes, bytearray))
-        }
+class _InvalidSNMPWalkResponse(RuntimeError):
+    reason_code = "invalid_response"
 
 
-class SnmpWalkTimeoutError(Exception):
-    """A diagnostic SNMP walk timed out, optionally after collecting some values."""
+def _numeric_oid_arcs(value: Any) -> tuple[int, ...] | None:
+    """Parse a dotted-decimal OID into numeric arcs for order comparisons."""
+    try:
+        normalized = normalize_metric_oid(value)
+    except (TypeError, ValueError):
+        return None
+    arcs = tuple(int(part) for part in normalized.split('.'))
+    if len(arcs) < 2 or arcs[0] > 2:
+        return None
+    if arcs[0] < 2 and arcs[1] > 39:
+        return None
+    return arcs
 
-    def __init__(self, partial_results: list[tuple[str, str]]):
-        super().__init__('SNMP WALK timed out')
-        self.partial_results = partial_results
+
+def _is_oid_strict_descendant(oid_arcs: tuple[int, ...], base_arcs: tuple[int, ...]) -> bool:
+    return len(oid_arcs) > len(base_arcs) and oid_arcs[:len(base_arcs)] == base_arcs
+
+
+def _snmp_walk_exception_kind(value: Any) -> str:
+    """Return the IF-MIB walk meaning for SNMP exception values, if any."""
+    name = type(value).__name__.casefold()
+    try:
+        text = _val_to_str(value).casefold()
+    except Exception:
+        text = ""
+    token = f"{name} {text}"
+    normalized = re.sub(r"[^a-z]", "", token)
+    if "endofmibview" in normalized:
+        return "end"
+    if "nosuchobject" in normalized or "nosuchinstance" in normalized:
+        return "invalid"
+    return ""
+
+
+def _uniform_walk_failure_status(
+    walk_results: Mapping[str, "SnmpWalkResult"],
+    oids: list[str],
+) -> str | None:
+    statuses = {walk_results[oid].status for oid in oids if oid in walk_results}
+    if len(statuses) != 1:
+        return None
+    status = next(iter(statuses))
+    return status if status in _SNMP_WALK_FAILURE_STATUSES else None
+
+
+def _finalize_snmp_walk_result(
+    result: SnmpWalkResult,
+    oid: str,
+    *,
+    started_at: float | None = None,
+) -> SnmpWalkResult:
+    """Record one completed WALK result without changing its list contract."""
+    result.oid = result.oid or str(oid or "")
+    if started_at is not None and result.duration_ms <= 0:
+        result.duration_ms = max(0.0, (_time.monotonic() - started_at) * 1000)
+    result.record_metrics()
+    return result
+
+
+def _as_snmp_walk_result(rows: Any, oid: str) -> SnmpWalkResult:
+    """Adapt legacy list walkers without changing their list call contract."""
+    if isinstance(rows, SnmpWalkResult):
+        return _finalize_snmp_walk_result(rows, oid)
+    values = list(rows or [])
+    result = SnmpWalkResult(
+        values,
+        status="success" if values else "complete_empty",
+        complete=True,
+        reason_code="" if values else "empty_walk_capability_unverified",
+        oid=oid,
+    )
+    return _finalize_snmp_walk_result(result, oid)
 
 
 async def _snmp_walk(
@@ -787,6 +1164,7 @@ async def _snmp_walk(
     raise_on_error: bool = False,
     preserve_octets: bool = False,
     prefer_bulk: bool = False,
+    max_repetitions: int = 20,
 ) -> SnmpWalkResult:
     """Walk an OID subtree via puresnmp, return list of (oid_suffix, value).
 
@@ -803,32 +1181,40 @@ async def _snmp_walk(
     opts this walk into GETBULK for SNMPv2c/v3; the default keeps existing
     callers on GETNEXT.
     """
-    results = SnmpWalkResult()
+    walk_started = _time.monotonic()
+    results = SnmpWalkResult(
+        status="in_progress",
+        complete=False,
+        oid=oid,
+    )
     # Preserve the historical caller spelling for ordinary GETNEXT walks.
     # The opt-in bulk path normalizes it separately before building requests.
     base_oid = oid.rstrip('.')
     normalized_base_oid = str(base_oid).strip('.')
-    version_key = str(version or '2c').strip().lower()
-    if version_key in {'v1', '1'}:
-        version_key = '1'
-    elif version_key in {'v2c', '2c', '2'}:
-        version_key = '2c'
-    elif version_key in {'3', 'v3', 'snmpv3'}:
-        version_key = '3'
-    else:
-        raise ValueError('Unsupported SNMP version; use 1, 2c, or 3')
+    base_oid_arcs = _numeric_oid_arcs(normalized_base_oid)
+    version_key = _normalize_snmp_version(version)
+
+    if prefer_bulk and base_oid_arcs is None:
+        results.mark_failed("invalid_response", duration_ms=0.0)
+        return results
 
     bulk_fallback_attempted = False
+    rows_consumed = 0
 
     def _replace_result(target: SnmpWalkResult, source: SnmpWalkResult) -> None:
         target.clear()
         target.extend(source)
         target.truncated = source.truncated
+        target.complete = source.complete
+        target.status = source.status
+        target.reason_code = source.reason_code
+        target.oid = source.oid or oid
+        target.duration_ms = source.duration_ms
         target.octet_values.clear()
         target.octet_values.update(source.octet_values)
 
     def _merge_partial_results(*sources: SnmpWalkResult) -> SnmpWalkResult:
-        merged = SnmpWalkResult()
+        merged = SnmpWalkResult(status="partial", complete=False, oid=oid)
         positions: dict[str, int] = {}
         for source in sources:
             for suffix, value in source:
@@ -841,6 +1227,12 @@ async def _snmp_walk(
                     merged[position] = (normalized_suffix, value)
             merged.octet_values.update(source.octet_values)
             merged.truncated = merged.truncated or source.truncated
+            if source.reason_code and not merged.reason_code:
+                merged.reason_code = source.reason_code
+        if merged.truncated:
+            merged.status = "truncated"
+            merged.reason_code = "row_limit_reached"
+        merged.duration_ms = max(0.0, (_time.monotonic() - walk_started) * 1000)
         return merged
 
     async def _consume_walk(
@@ -849,33 +1241,50 @@ async def _snmp_walk(
         *,
         use_bulk: bool,
         strict_subtree: bool = False,
+        bulk_size: int = 20,
     ) -> None:
+        nonlocal rows_consumed
         walk_oid = normalized_base_oid if use_bulk or strict_subtree else base_oid
+        previous_oid_arcs = base_oid_arcs
         walker = (
-            client.bulkwalk([walk_oid], bulk_size=20)
+            client.bulkwalk([walk_oid], bulk_size=bulk_size)
             if use_bulk
             else client.walk(walk_oid)
         )
         async for varbind in walker:
+            raw_value = varbind.value
+            exception_kind = _snmp_walk_exception_kind(raw_value)
+            if exception_kind == "end":
+                return
+            if exception_kind == "invalid":
+                raise _InvalidSNMPWalkResponse("SNMP walk returned NoSuchObject/NoSuchInstance")
+
             oid_str = str(varbind.oid)
             if use_bulk or strict_subtree:
                 oid_str = oid_str.strip('.')
-                if oid_str == normalized_base_oid or not oid_str.startswith(normalized_base_oid + '.'):
+                current_oid_arcs = _numeric_oid_arcs(oid_str)
+                if current_oid_arcs is None or previous_oid_arcs is None:
+                    raise _InvalidSNMPWalkResponse("SNMP walk returned a malformed numeric OID")
+                if current_oid_arcs <= previous_oid_arcs:
+                    raise _InvalidSNMPWalkResponse("SNMP walk OIDs are duplicate or non-monotonic")
+                if not _is_oid_strict_descendant(current_oid_arcs, base_oid_arcs):
                     return
-                suffix = oid_str[len(normalized_base_oid) + 1:]
+                previous_oid_arcs = current_oid_arcs
+                suffix = '.'.join(str(arc) for arc in current_oid_arcs[len(base_oid_arcs):])
             else:
                 # Keep the original GETNEXT suffix behavior for callers that
                 # did not opt into the LLDP bulk transport.
                 suffix = oid_str[len(base_oid) + 1:] if oid_str.startswith(base_oid + '.') else oid_str
-            raw_value = varbind.value
             value = _val_to_str(raw_value)
-            if 'endOfMibView' in value:
-                return
             target.append((suffix, value))
+            rows_consumed += 1
             if preserve_octets and isinstance(raw_value, (bytes, bytearray)):
                 target.octet_values[suffix] = bytes(raw_value)
-            if max_rows is not None and len(target) >= max_rows:
+            if max_rows is not None and rows_consumed >= max_rows:
                 target.truncated = True
+                target.complete = False
+                target.status = "truncated"
+                target.reason_code = "row_limit_reached"
                 return
 
     async def _collect():
@@ -884,18 +1293,19 @@ async def _snmp_walk(
         from puresnmp.exc import GenErr, TooBig
 
         client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version_key))
-        if not prefer_bulk or version_key == '1':
+        if not prefer_bulk:
             await _consume_walk(client, results, use_bulk=False)
             return
+        if version_key == '1':
+            await _consume_walk(client, results, use_bulk=False, strict_subtree=True)
+            return
 
-        bulk_results = SnmpWalkResult()
-        try:
-            await _consume_walk(client, bulk_results, use_bulk=True)
-        except (GenErr, TooBig):
-            # Some otherwise usable v2 agents reject GETBULK or its response
-            # size. Try exactly one GETNEXT walk inside the same outer timeout.
-            # Do not repeat this path for auth, access, or timeout errors.
+        async def _fallback_to_getnext(
+            *failed_attempts: SnmpWalkResult,
+        ) -> None:
+            nonlocal bulk_fallback_attempted
             bulk_fallback_attempted = True
+            SNMP_OBSERVABILITY.record_walk_fallback()
             fallback_results = SnmpWalkResult()
             try:
                 await _consume_walk(
@@ -905,11 +1315,40 @@ async def _snmp_walk(
                     strict_subtree=True,
                 )
             except BaseException:
-                _replace_result(results, _merge_partial_results(bulk_results, fallback_results))
+                _replace_result(results, _merge_partial_results(*failed_attempts, fallback_results))
                 raise
-            # A completed fallback is authoritative: table rows may have
-            # changed between the failed GETBULK attempt and the GETNEXT walk.
+            # A completed fallback is authoritative: rows may have changed
+            # between attempts, so never merge a successful fallback with
+            # data from a failed GETBULK response.
             _replace_result(results, fallback_results)
+
+        bulk_results = SnmpWalkResult()
+        try:
+            await _consume_walk(
+                client, bulk_results, use_bulk=True,
+                bulk_size=max(1, int(max_repetitions)),
+            )
+        except TooBig:
+            initial_bulk_size = max(1, int(max_repetitions))
+            reduced_bulk_size = max(1, initial_bulk_size // 2)
+            if reduced_bulk_size >= initial_bulk_size:
+                await _fallback_to_getnext(bulk_results)
+            else:
+                reduced_results = SnmpWalkResult()
+                try:
+                    await _consume_walk(
+                        client, reduced_results, use_bulk=True,
+                        bulk_size=reduced_bulk_size,
+                    )
+                except (GenErr, TooBig):
+                    await _fallback_to_getnext(bulk_results, reduced_results)
+                except BaseException:
+                    _replace_result(results, _merge_partial_results(bulk_results, reduced_results))
+                    raise
+                else:
+                    _replace_result(results, reduced_results)
+        except GenErr:
+            await _fallback_to_getnext(bulk_results)
         except BaseException:
             # Preserve evidence collected before cancellation/timeout, while
             # allowing the caller to distinguish it from a complete walk.
@@ -918,23 +1357,37 @@ async def _snmp_walk(
         else:
             _replace_result(results, bulk_results)
 
-    async with get_network_access_limiter().async_snmp():
-      try:
-        await asyncio.wait_for(_collect(), timeout=timeout)
-      except asyncio.TimeoutError as exc:
+    async def _run_with_limiter() -> None:
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            await _collect()
+
+    try:
+        # Include permit queue time in the same monotonic total walk deadline.
+        await asyncio.wait_for(_run_with_limiter(), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        results.mark_failed(
+            "timeout",
+            timed_out=True,
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
         logger.debug('SNMP WALK %s %s timeout after %s s (%s rows collected)', ip, oid, timeout, len(results))
         if raise_on_error:
             raise SnmpWalkTimeoutError(results) from exc
-      except Exception as exc:
+    except Exception as exc:
+        is_timeout = (
+            isinstance(exc, (TimeoutError, socket.timeout, asyncio.TimeoutError))
+            or type(exc).__name__.strip().lower() in {'timeout', 'requesttimeout'}
+        )
+        results.mark_failed(
+            "timeout" if is_timeout else getattr(exc, "reason_code", type(exc).__name__.strip().lower()),
+            timed_out=is_timeout,
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
         if version_key == '3':
             logger.debug('SNMPv3 WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
         else:
-            logger.debug(f"SNMP WALK {ip} {oid} failed: {exc}")
+            logger.debug('SNMP WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
         if raise_on_error:
-            is_timeout = (
-                isinstance(exc, (TimeoutError, socket.timeout, asyncio.TimeoutError))
-                or type(exc).__name__.strip().lower() in {'timeout', 'requesttimeout'}
-            )
             if is_timeout:
                 raise SnmpWalkTimeoutError(results) from exc
             if prefer_bulk and bulk_fallback_attempted and results:
@@ -943,6 +1396,8 @@ async def _snmp_walk(
                 except Exception:
                     pass
             raise
+    else:
+        results.mark_completed(duration_ms=(_time.monotonic() - walk_started) * 1000)
     return results
 
 
@@ -954,9 +1409,10 @@ async def _snmp_get_versioned(
     version: str,
 ) -> Optional[str]:
     """Call the scalar helper without changing the v2c monkeypatch contract."""
-    if str(version or '2c').strip().lower() in {'v2c', '2c', '2', ''}:
+    version_key = _normalize_snmp_version(version)
+    if version_key == '2c':
         return await _snmp_get(ip, community, oid, port)
-    if str(version or '').strip().lower() in {'3', 'v3', 'snmpv3'}:
+    if version_key == '3':
         if not isinstance(community, Mapping):
             return None
         return await _snmp_get_v3(
@@ -971,7 +1427,15 @@ async def _snmp_get_versioned(
             context_name=str(community.get('context_name') or ''),
             security_level=str(community.get('security_level') or ''),
         )
-    return await _snmp_get(ip, community, oid, port, version=version)
+    return await _snmp_get(ip, community, oid, port, version=version_key)
+
+
+class _SnmpBatchGetResult(dict[str, Optional[str]]):
+    """Mapping-compatible GET results with per-instance transport failures."""
+
+    def __init__(self, values: Mapping[str, Optional[str]], failed_oids: set[str] | frozenset[str] = frozenset()) -> None:
+        super().__init__(values)
+        self.failed_oids = frozenset(failed_oids)
 
 
 async def _snmp_get_many_versioned(
@@ -995,34 +1459,46 @@ async def _snmp_get_many_versioned(
     if any(not re.fullmatch(r'\d+(?:\.\d+)+', oid) for oid in requested):
         raise ValueError('SNMP GET instances must be numeric OIDs')
     results: dict[str, Optional[str]] = {oid: None for oid in requested}
+    failed_oids: set[str] = set()
     semaphore = asyncio.Semaphore(4)
+    deadline = asyncio.get_running_loop().time() + SNMP_COLLECTION_TIMEOUT_SECONDS
 
     async def read_batch(batch: list[str]) -> None:
         split = False
-        async with semaphore:
-            async with get_network_access_limiter().async_snmp():
-                try:
+        async def _request_batch():
+            async with semaphore:
+                async with get_network_access_limiter().async_snmp(device=ip, port=port):
                     client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version))
-                    values = await asyncio.wait_for(client.multiget(batch), timeout=SNMP_COLLECTION_TIMEOUT_SECONDS)
-                    if len(values) != len(batch):
-                        raise ValueError('Unexpected SNMP GET response length')
-                    for oid, value in zip(batch, values):
-                        if value is None:
-                            continue
-                        text = _val_to_str(value)
-                        if not any(token in text.casefold() for token in ('nosuchobject', 'nosuchinstance', 'endofmibview')):
-                            results[oid] = text
-                except (NoSuchOID, TooBig):
-                    split = len(batch) > 1
-                except Exception as exc:
-                    logger.debug('SNMP batch GET %s failed (%s)', ip, type(exc).__name__)
+                    return await client.multiget(batch)
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            failed_oids.update(batch)
+            return
+        try:
+            values = await asyncio.wait_for(_request_batch(), timeout=remaining)
+            if len(values) != len(batch):
+                raise ValueError('Unexpected SNMP GET response length')
+            for oid, value in zip(batch, values):
+                if value is None:
+                    continue
+                text = _val_to_str(value)
+                if not any(token in text.casefold() for token in ('nosuchobject', 'nosuchinstance', 'endofmibview')):
+                    results[oid] = text
+        except (NoSuchOID, TooBig) as exc:
+            split = len(batch) > 1
+            if not split and isinstance(exc, TooBig):
+                failed_oids.update(batch)
+        except Exception as exc:
+            logger.debug('SNMP batch GET %s failed (%s)', ip, type(exc).__name__)
+            failed_oids.update(batch)
         if split:
             middle = len(batch) // 2
             await read_batch(batch[:middle])
             await read_batch(batch[middle:])
 
     await asyncio.gather(*(read_batch(requested[start:start + 20]) for start in range(0, len(requested), 20)))
-    return results
+    return _SnmpBatchGetResult(results, failed_oids)
 
 
 async def _snmp_walk_versioned(
@@ -1047,25 +1523,24 @@ async def _snmp_get_typed(
     version: str = '2c',
 ) -> Optional[SnmpTypedValue]:
     """GET one OID while preserving its puresnmp ASN.1 type."""
-    async with get_network_access_limiter().async_snmp():
-        try:
-            version_key = str(version or '2c').strip().lower()
+    async def _request_with_limiter():
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            version_key = _normalize_snmp_version(version)
             from puresnmp import ObjectIdentifier
 
             client = _build_versioned_snmp_client(ip, community, port, version_key)
-            result = await asyncio.wait_for(
-                client.get(ObjectIdentifier(oid)),
-                timeout=timeout,
-            )
-            typed = _typed_value_from_raw(result)
-            if typed.number is not None:
-                return typed
-        except Exception as exc:
-            if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
-                logger.debug('Typed SNMPv3 GET %s %s failed (%s)', ip, oid, type(exc).__name__)
-            else:
-                logger.debug("Typed SNMP GET %s %s failed: %s", ip, oid, exc)
-        return None
+            return await client.get(ObjectIdentifier(oid))
+
+    try:
+        result = await asyncio.wait_for(_request_with_limiter(), timeout=timeout)
+        typed = _typed_value_from_raw(result)
+        return typed if typed.number is not None else None
+    except Exception as exc:
+        if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
+            logger.debug('Typed SNMPv3 GET %s %s failed (%s)', ip, oid, type(exc).__name__)
+        else:
+            logger.debug('Typed SNMP GET %s %s failed (%s)', ip, oid, type(exc).__name__)
+    return None
 
 
 async def _snmp_walk_typed(
@@ -1076,35 +1551,75 @@ async def _snmp_walk_typed(
     timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_rows: int = 200,
     version: str = '2c',
-) -> list[tuple[str, SnmpTypedValue]]:
+) -> SnmpWalkResult:
     """WALK one OID subtree and preserve each row's ASN.1 type."""
-    results: list[tuple[str, SnmpTypedValue]] = []
-    base_oid = oid.rstrip(".")
+    walk_started = _time.monotonic()
+    results = SnmpWalkResult(status="in_progress", complete=False, oid=oid)
+    try:
+        base_oid = normalize_metric_oid(oid)
+    except (TypeError, ValueError):
+        results.mark_failed("invalid_response", duration_ms=0.0)
+        return results
+    base_oid_arcs = _numeric_oid_arcs(base_oid)
+    if base_oid_arcs is None:
+        results.mark_failed("invalid_response", duration_ms=0.0)
+        return results
 
     async def _collect():
-        version_key = str(version or '2c').strip().lower()
+        version_key = _normalize_snmp_version(version)
         from puresnmp import ObjectIdentifier
 
         client = _build_versioned_snmp_client(ip, community, port, version_key)
+        previous_oid_arcs = base_oid_arcs
         async for varbind in client.walk(ObjectIdentifier(base_oid)):
-            oid_str = str(varbind.oid)
-            suffix = oid_str[len(base_oid) + 1:] if oid_str.startswith(base_oid + ".") else oid_str
+            exception_kind = _snmp_walk_exception_kind(varbind.value)
+            if exception_kind == "end":
+                return
+            if exception_kind == "invalid":
+                raise _InvalidSNMPWalkResponse("SNMP walk returned NoSuchObject/NoSuchInstance")
+            current_oid_arcs = _numeric_oid_arcs(varbind.oid)
+            if current_oid_arcs is None:
+                raise _InvalidSNMPWalkResponse("SNMP walk returned a malformed numeric OID")
+            if current_oid_arcs <= previous_oid_arcs:
+                raise _InvalidSNMPWalkResponse("SNMP walk OIDs are duplicate or non-monotonic")
+            if not _is_oid_strict_descendant(current_oid_arcs, base_oid_arcs):
+                return
+            previous_oid_arcs = current_oid_arcs
+            suffix = '.'.join(str(arc) for arc in current_oid_arcs[len(base_oid_arcs):])
             typed = _typed_value_from_raw(varbind.value)
             if typed.number is not None:
                 results.append((suffix, typed))
             if len(results) >= max_rows:
+                results.truncated = True
+                results.complete = False
+                results.status = "truncated"
+                results.reason_code = "row_limit_reached"
                 return
 
-    async with get_network_access_limiter().async_snmp():
-        try:
-            await asyncio.wait_for(_collect(), timeout=timeout)
-        except asyncio.TimeoutError:
-            logger.debug("Typed SNMP WALK %s %s timeout after %ss (%s rows)", ip, oid, timeout, len(results))
-        except Exception as exc:
-            if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
-                logger.debug('Typed SNMPv3 WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
-            else:
-                logger.debug("Typed SNMP WALK %s %s failed: %s", ip, oid, exc)
+    async def _run_with_limiter() -> None:
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            await _collect()
+
+    try:
+        await asyncio.wait_for(_run_with_limiter(), timeout=timeout)
+    except asyncio.TimeoutError:
+        results.mark_failed(
+            "timeout",
+            timed_out=True,
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
+        logger.debug("Typed SNMP WALK %s %s timeout after %ss (%s rows)", ip, oid, timeout, len(results))
+    except Exception as exc:
+        results.mark_failed(
+            getattr(exc, "reason_code", type(exc).__name__.strip().lower()),
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
+        if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
+            logger.debug('Typed SNMPv3 WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
+        else:
+            logger.debug('Typed SNMP WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
+    else:
+        results.mark_completed(duration_ms=(_time.monotonic() - walk_started) * 1000)
     return results
 
 
@@ -1117,13 +1632,23 @@ async def _snmp_bulk_walk_typed(
     max_repetitions: int = 20,
     max_rows: int = 2000,
     version: str = '2c',
-) -> list[tuple[str, SnmpTypedValue]]:
+    _allow_reduced_retry: bool = True,
+) -> SnmpWalkResult:
     """Typed GETBULK walk used for interface counters."""
-    results: list[tuple[str, SnmpTypedValue]] = []
-    base_oid = oid.rstrip(".")
+    walk_started = _time.monotonic()
+    results = SnmpWalkResult(status="in_progress", complete=False, oid=oid)
+    try:
+        base_oid = normalize_metric_oid(oid)
+    except (TypeError, ValueError):
+        results.mark_failed("invalid_response", duration_ms=0.0)
+        return results
+    base_oid_arcs = _numeric_oid_arcs(base_oid)
+    if base_oid_arcs is None:
+        results.mark_failed("invalid_response", duration_ms=0.0)
+        return results
 
     async def _collect():
-        version_key = str(version or '2c').strip().lower()
+        version_key = _normalize_snmp_version(version)
         from puresnmp import ObjectIdentifier
 
         client = _build_versioned_snmp_client(ip, community, port, version_key)
@@ -1132,38 +1657,94 @@ async def _snmp_bulk_walk_typed(
             if version_key in {'v1', '1'}
             else client.bulkwalk([ObjectIdentifier(base_oid)], bulk_size=max_repetitions)
         )
+        previous_oid_arcs = base_oid_arcs
         async for varbind in walker:
-            oid_str = str(varbind.oid)
-            suffix = oid_str[len(base_oid) + 1:] if oid_str.startswith(base_oid + ".") else oid_str
+            exception_kind = _snmp_walk_exception_kind(varbind.value)
+            if exception_kind == "end":
+                return
+            if exception_kind == "invalid":
+                raise _InvalidSNMPWalkResponse("SNMP walk returned NoSuchObject/NoSuchInstance")
+            current_oid_arcs = _numeric_oid_arcs(varbind.oid)
+            if current_oid_arcs is None:
+                raise _InvalidSNMPWalkResponse("SNMP walk returned a malformed numeric OID")
+            if current_oid_arcs <= previous_oid_arcs:
+                raise _InvalidSNMPWalkResponse("SNMP walk OIDs are duplicate or non-monotonic")
+            if not _is_oid_strict_descendant(current_oid_arcs, base_oid_arcs):
+                return
+            previous_oid_arcs = current_oid_arcs
+            suffix = '.'.join(str(arc) for arc in current_oid_arcs[len(base_oid_arcs):])
             typed = _typed_value_from_raw(varbind.value)
             if typed.number is not None:
                 results.append((suffix, typed))
             if len(results) >= max_rows:
+                results.truncated = True
+                results.complete = False
+                results.status = "truncated"
+                results.reason_code = "row_limit_reached"
                 return
 
     walk_failed = False
-    async with get_network_access_limiter().async_snmp():
-        try:
-            await asyncio.wait_for(_collect(), timeout=timeout)
-        except asyncio.TimeoutError:
-            walk_failed = True
-            logger.debug("Typed SNMP BULK_WALK %s %s timeout after %ss (%s rows)", ip, oid, timeout, len(results))
-        except Exception as exc:
-            walk_failed = True
-            if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
-                logger.debug('Typed SNMPv3 BULK_WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
-            else:
-                logger.debug("Typed SNMP BULK_WALK %s %s failed: %s", ip, oid, exc)
-    if not results and walk_failed:
+    failure_reason = ""
+    timed_out = False
+    compatibility_error = False
+    too_big_error = False
+
+    async def _run_with_limiter() -> None:
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            await _collect()
+
+    try:
+        await asyncio.wait_for(_run_with_limiter(), timeout=timeout)
+    except asyncio.TimeoutError:
+        walk_failed = True
+        timed_out = True
+        failure_reason = "timeout"
+        logger.debug("Typed SNMP BULK_WALK %s %s timeout after %ss (%s rows)", ip, oid, timeout, len(results))
+    except Exception as exc:
+        walk_failed = True
+        failure_reason = getattr(exc, "reason_code", type(exc).__name__.strip().lower())
+        from puresnmp.exc import GenErr, TooBig
+
+        compatibility_error = isinstance(exc, (GenErr, TooBig))
+        too_big_error = isinstance(exc, TooBig)
+        if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
+            logger.debug('Typed SNMPv3 BULK_WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
+        else:
+            logger.debug('Typed SNMP BULK_WALK %s %s failed (%s)', ip, oid, type(exc).__name__)
+    if not results and walk_failed and compatibility_error:
+        remaining = max(0.01, float(timeout) - (_time.monotonic() - walk_started))
+        if too_big_error and _allow_reduced_retry and max_repetitions > 1:
+            # Retry once with a smaller response before using GETNEXT. Pass
+            # only the remaining monotonic walk budget to the retry.
+            return await _snmp_bulk_walk_typed(
+                ip,
+                community,
+                oid,
+                port,
+                timeout=remaining,
+                max_repetitions=max(1, int(max_repetitions) // 2),
+                max_rows=max_rows,
+                version=version,
+                _allow_reduced_retry=False,
+            )
+        SNMP_OBSERVABILITY.record_walk_fallback()
         return await _snmp_walk_typed(
             ip,
             community,
             oid,
             port,
-            timeout=timeout,
+            timeout=remaining,
             max_rows=max_rows,
             version=version,
         )
+    if walk_failed:
+        results.mark_failed(
+            failure_reason,
+            timed_out=timed_out,
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
+    else:
+        results.mark_completed(duration_ms=(_time.monotonic() - walk_started) * 1000)
     return results
 
 
@@ -1175,47 +1756,30 @@ async def _snmp_bulk_walk(
     timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_repetitions: int = 20,
     version: str = '2c',
-) -> list[tuple[str, str]]:
+    max_rows: int = SNMP_WALK_DEFAULT_MAX_ROWS,
+) -> SnmpWalkResult:
     """Bulk Walk an OID subtree via puresnmp, using GETBULK for high performance."""
-    results: list[tuple[str, str]] = []
-    base_oid = oid.rstrip('.')
-
-    async def _collect():
-        from puresnmp import PyWrapper
-        version_key = str(version or '2c').strip().lower()
-        client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version_key))
-        # GETBULK significantly reduces UDP round-trips. SNMPv1 only supports
-        # GETNEXT, so use the library's regular walk implementation there.
-        walker = (
-            client.walk(base_oid)
-            if version_key in {'v1', '1'}
-            else client.bulkwalk([base_oid], bulk_size=max_repetitions)
-        )
-        async for varbind in walker:
-            oid_str = str(varbind.oid)
-            suffix = oid_str[len(base_oid) + 1:] if oid_str.startswith(base_oid + '.') else oid_str
-            v = _val_to_str(varbind.value)
-            if 'endOfMibView' in v:
-                return
-            results.append((suffix, v))
-
-    walk_failed = False
-    async with get_network_access_limiter().async_snmp():
-      try:
-        await asyncio.wait_for(_collect(), timeout=timeout)
-      except asyncio.TimeoutError:
-        walk_failed = True
-        logger.debug(f"SNMP BULK_WALK {ip} {oid} timeout after {timeout}s ({len(results)} rows collected)")
-      except Exception as e:
-        walk_failed = True
-        if str(version or '').strip().casefold() in {'3', 'v3', 'snmpv3'}:
-            logger.debug('SNMPv3 BULK_WALK %s %s failed (%s)', ip, oid, type(e).__name__)
-        else:
-            logger.debug(f"SNMP BULK_WALK {ip} {oid} failed: {e}")
-    if not results and walk_failed:
-        logger.debug(f"SNMP BULK_WALK failed for {ip} {oid}. Falling back to standard WALK.")
-        results = await _snmp_walk(ip, community, oid, port, timeout=timeout, version=version)
-    return results
+    try:
+        row_limit = int(max_rows)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('max_rows must be a positive integer') from exc
+    if row_limit < 1:
+        raise ValueError('max_rows must be a positive integer')
+    # Keep one application deadline and the shared error/fallback policy for
+    # both legacy GETBULK callers and callers that use _snmp_walk directly.
+    # Count rows across retries/fallbacks so compatibility handling cannot
+    # multiply the caller's memory budget.
+    return await _snmp_walk(
+        ip,
+        community,
+        oid,
+        port,
+        timeout=timeout,
+        max_rows=row_limit,
+        version=version,
+        prefer_bulk=True,
+        max_repetitions=max_repetitions,
+    )
 
 
 async def _snmp_bulk_walk_complete(
@@ -1227,52 +1791,157 @@ async def _snmp_bulk_walk_complete(
     timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     max_repetitions: int = 20,
     version: str = '2c',
+    max_rows: int = SNMP_WALK_DEFAULT_MAX_ROWS,
 ) -> list[tuple[str, Any]]:
     """Walk an entire subtree and propagate failures instead of returning partial rows.
 
     Unlike the general telemetry walkers, this helper is for replacing current
-    inventory snapshots. A timeout or protocol error must not look like a
-    successful, shorter table to the caller.
+    inventory snapshots. A timeout, protocol error, or row budget limit must
+    not look like a successful, shorter table to the caller.
     """
-    base_oid = oid.strip('.')
-    if not base_oid:
+    walk_started = _time.monotonic()
+    base_oid = normalize_metric_oid(oid)
+    base_oid_arcs = _numeric_oid_arcs(base_oid)
+    if base_oid_arcs is None:
         raise ValueError('SNMP walk OID is required')
-    results: list[tuple[str, Any]] = []
+    try:
+        row_limit = int(max_rows)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('max_rows must be a positive integer') from exc
+    if row_limit < 1:
+        raise ValueError('max_rows must be a positive integer')
+    version_key = _normalize_snmp_version(version)
+    rows_consumed = 0
+    last_attempt_rows: list[tuple[str, Any]] = []
 
-    async def _collect() -> None:
+    class _RowBudgetExceeded(Exception):
+        pass
+
+    async def _walk_attempt(*, use_bulk: bool, bulk_size: int) -> list[tuple[str, Any]]:
+        nonlocal rows_consumed, last_attempt_rows
         from puresnmp import ObjectIdentifier
 
         client = _build_versioned_snmp_client(ip, community_or_profile, port, version)
-        version_key = str(version or '2c').strip().casefold()
-        # SNMPv1 has no GETBULK PDU. Keep the same uncapped/full-walk contract
+        # SNMPv1 has no GETBULK PDU. Keep the same complete-walk contract
         # by using GETNEXT for v1 and GETBULK for v2c/v3.
         walker = (
             client.walk(ObjectIdentifier(base_oid))
-            if version_key in {'v1', '1'}
+            if not use_bulk or version_key in {'v1', '1'}
             else client.bulkwalk(
                 [ObjectIdentifier(base_oid)],
-                bulk_size=max(1, int(max_repetitions)),
+                bulk_size=max(1, int(bulk_size)),
             )
         )
+        rows: list[tuple[str, Any]] = []
+        last_attempt_rows = rows
+        previous_oid_arcs = base_oid_arcs
         async for varbind in walker:
-            oid_str = str(varbind.oid).strip('.')
-            if oid_str == base_oid or not oid_str.startswith(base_oid + '.'):
-                # The walk has reached the next MIB subtree; all rows below
-                # the requested OID have already been returned.
-                break
             raw_value = varbind.value
-            if 'endofmibview' in type(raw_value).__name__.casefold():
+            exception_kind = _snmp_walk_exception_kind(raw_value)
+            if exception_kind == "end":
                 break
-            results.append((oid_str[len(base_oid) + 1:], getattr(raw_value, 'value', raw_value)))
+            if exception_kind == "invalid":
+                raise _InvalidSNMPWalkResponse("SNMP walk returned NoSuchObject/NoSuchInstance")
+            current_oid_arcs = _numeric_oid_arcs(varbind.oid)
+            if current_oid_arcs is None:
+                raise _InvalidSNMPWalkResponse("SNMP walk returned a malformed numeric OID")
+            if current_oid_arcs <= previous_oid_arcs:
+                raise _InvalidSNMPWalkResponse("SNMP walk OIDs are duplicate or non-monotonic")
+            if not _is_oid_strict_descendant(current_oid_arcs, base_oid_arcs):
+                # An ordered OID outside the requested subtree is the normal
+                # end-of-walk marker.
+                break
+            previous_oid_arcs = current_oid_arcs
+            suffix = '.'.join(str(arc) for arc in current_oid_arcs[len(base_oid_arcs):])
+            rows.append((suffix, getattr(raw_value, 'value', raw_value)))
+            rows_consumed += 1
+            if rows_consumed >= row_limit:
+                raise _RowBudgetExceeded
+        return rows
+
+    async def _collect() -> list[tuple[str, Any]]:
+        from puresnmp.exc import GenErr, TooBig
+
+        bulk_size = max(1, int(max_repetitions))
+        if version_key in {'v1', '1'}:
+            return await _walk_attempt(use_bulk=False, bulk_size=bulk_size)
+        try:
+            return await _walk_attempt(use_bulk=True, bulk_size=bulk_size)
+        except TooBig:
+            # Make one smaller GETBULK request before an explicit GETNEXT
+            # compatibility fallback, all under the caller's single timeout.
+            reduced_size = max(1, bulk_size // 2)
+            if reduced_size < bulk_size:
+                try:
+                    return await _walk_attempt(use_bulk=True, bulk_size=reduced_size)
+                except (GenErr, TooBig):
+                    SNMP_OBSERVABILITY.record_walk_fallback()
+                    return await _walk_attempt(use_bulk=False, bulk_size=reduced_size)
+            SNMP_OBSERVABILITY.record_walk_fallback()
+            return await _walk_attempt(use_bulk=False, bulk_size=bulk_size)
+        except GenErr:
+            SNMP_OBSERVABILITY.record_walk_fallback()
+            return await _walk_attempt(use_bulk=False, bulk_size=bulk_size)
+
+    async def _run_with_limiter() -> list[tuple[str, Any]]:
+        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+            return await _collect()
 
     try:
-        async with get_network_access_limiter().async_snmp():
-            await asyncio.wait_for(_collect(), timeout=max(1.0, float(timeout)))
+        results = await asyncio.wait_for(
+            _run_with_limiter(), timeout=max(1.0, float(timeout)),
+        )
     except asyncio.TimeoutError as exc:
+        failed = SnmpWalkResult(last_attempt_rows, complete=False, oid=base_oid)
+        failed.mark_failed(
+            "timeout", timed_out=True,
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
         raise TimeoutError(f'SNMP walk timed out for OID {base_oid}') from exc
+    except _InvalidSNMPWalkResponse:
+        failed = SnmpWalkResult(last_attempt_rows, complete=False, oid=base_oid)
+        failed.mark_failed(
+            "invalid_response",
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
+        raise
+    except _RowBudgetExceeded as exc:
+        failed = SnmpWalkResult(
+            last_attempt_rows, truncated=True, complete=False, oid=base_oid,
+        )
+        failed.mark_failed(
+            "row_limit_reached",
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
+        raise RuntimeError(
+            f'SNMP walk row_budget_exceeded for OID {base_oid} at {row_limit} rows'
+        ) from exc
+    except asyncio.CancelledError:
+        failed = SnmpWalkResult(last_attempt_rows, complete=False, oid=base_oid)
+        failed.mark_failed(
+            "cancelled",
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
+        raise
     except Exception as exc:
+        failed = SnmpWalkResult(last_attempt_rows, complete=False, oid=base_oid)
+        failure_reason = getattr(exc, "reason_code", type(exc).__name__.strip().lower())
+        failed.mark_failed(
+            failure_reason,
+            timed_out=isinstance(exc, (TimeoutError, socket.timeout)),
+            duration_ms=(_time.monotonic() - walk_started) * 1000,
+        )
         raise RuntimeError(f'SNMP walk failed for OID {base_oid} ({type(exc).__name__})') from exc
-    return results
+    result = SnmpWalkResult(
+        results,
+        status="success" if results else "complete_empty",
+        complete=True,
+        reason_code="" if results else "empty_walk_capability_unverified",
+        oid=base_oid,
+        duration_ms=(_time.monotonic() - walk_started) * 1000,
+    )
+    result.mark_completed()
+    return result
 
 
 def _snmp_text_value(value: Any) -> str:
@@ -1294,13 +1963,60 @@ def _snmp_integer_value(value: Any) -> int | None:
     return parsed
 
 
+def _interface_status_code_from_if_mib(value: Any) -> int | None:
+    parsed = _snmp_integer_value(value)
+    if parsed is not None:
+        return parsed
+    match = re.search(r'\((\d+)\)\s*$', str(value or '').strip())
+    return int(match.group(1)) if match else None
+
+
 def _interface_status_from_if_mib(value: Any) -> str:
-    status = _snmp_integer_value(value)
-    if status == 1:
-        return 'up'
-    if status in {2, 7}:
-        return 'down'
-    return 'unknown'
+    raw_text = str(value or '').strip().casefold()
+    text_key = re.sub(r'[^a-z]', '', raw_text)
+    text_states = {
+        'up': 'up',
+        'down': 'down',
+        'testing': 'testing',
+        'unknown': 'unknown',
+        'dormant': 'dormant',
+        'notpresent': 'notPresent',
+        'lowerlayerdown': 'lowerLayerDown',
+    }
+    if text_key in text_states:
+        return text_states[text_key]
+    status = _interface_status_code_from_if_mib(value)
+    return {
+        1: 'up',
+        2: 'down',
+        3: 'testing',
+        4: 'unknown',
+        5: 'dormant',
+        6: 'notPresent',
+        7: 'lowerLayerDown',
+    }.get(status, 'unknown')
+
+
+def _interface_admin_status_from_if_mib(value: Any) -> str:
+    raw_text = str(value or '').strip().casefold()
+    text_key = re.sub(r'[^a-z]', '', raw_text)
+    text_states = {'up': 'up', 'down': 'down', 'testing': 'testing'}
+    if text_key in text_states:
+        return text_states[text_key]
+    status = _interface_status_code_from_if_mib(value)
+    return {1: 'up', 2: 'down', 3: 'testing'}.get(status, 'unknown')
+
+
+def _interface_status_quality_from_if_mib(value: Any, *, admin: bool = False) -> str:
+    code = _interface_status_code_from_if_mib(value)
+    if code is not None:
+        valid_codes = {1, 2, 3} if admin else {1, 2, 3, 4, 5, 6, 7}
+        return 'observed' if code in valid_codes else 'invalid'
+    text_key = re.sub(r'[^a-z]', '', str(value or '').strip().casefold())
+    allowed = {'up', 'down', 'testing'} if admin else {
+        'up', 'down', 'testing', 'unknown', 'dormant', 'notpresent', 'lowerlayerdown',
+    }
+    return 'observed' if text_key in allowed else 'invalid'
 
 
 async def collect_interface_status_data(
@@ -1317,16 +2033,30 @@ async def collect_interface_status_data(
     error counters, while this collector maintains the CMDB projection. Every
     required table walk is complete before any returned rows are used.
     """
-    try:
-        name_rows = await _snmp_bulk_walk_complete(
-            ip, community, IF_NAME, port, timeout=timeout, version=version,
+    version_key = _normalize_snmp_version(version)
+    collection_deadline = _time.monotonic() + max(1.0, float(timeout)) * 3
+
+    async def _walk_complete(oid: str):
+        remaining = collection_deadline - _time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f'IF-MIB collection budget expired before OID {oid}')
+        return await asyncio.wait_for(
+            _snmp_bulk_walk_complete(
+                ip, community, oid, port,
+                timeout=min(max(1.0, float(timeout)), remaining),
+                version=version_key,
+            ),
+            timeout=remaining,
         )
-    except Exception:
-        name_rows = []
-    if not name_rows:
-        name_rows = await _snmp_bulk_walk_complete(
-            ip, community, IF_DESCR, port, timeout=timeout, version=version,
-        )
+
+    name_rows = _as_snmp_walk_result(
+        await _walk_complete(IF_NAME),
+        IF_NAME,
+    )
+    if not name_rows and name_rows.status in {"complete_empty", "unsupported"}:
+        name_rows = await _walk_complete(IF_DESCR)
+    elif not name_rows.complete:
+        raise RuntimeError('IF-MIB identity walk did not complete; retaining the previous interface snapshot')
     if not name_rows:
         raise RuntimeError('IF-MIB returned no interface names')
 
@@ -1343,12 +2073,8 @@ async def collect_interface_status_data(
         raise RuntimeError('IF-MIB returned no usable interface names')
 
     admin_rows, oper_rows = await asyncio.gather(
-        _snmp_bulk_walk_complete(
-            ip, community, IF_ADMIN_STATUS, port, timeout=timeout, version=version,
-        ),
-        _snmp_bulk_walk_complete(
-            ip, community, IF_OPER_STATUS, port, timeout=timeout, version=version,
-        ),
+        _walk_complete(IF_ADMIN_STATUS),
+        _walk_complete(IF_OPER_STATUS),
     )
     admin_by_index = {str(index): value for index, value in admin_rows}
     oper_by_index = {str(index): value for index, value in oper_rows}
@@ -1359,9 +2085,7 @@ async def collect_interface_status_data(
 
     missing_names = set(admin_by_index) - set(interface_names)
     if missing_names:
-        descr_rows = await _snmp_bulk_walk_complete(
-            ip, community, IF_DESCR, port, timeout=timeout, version=version,
-        )
+        descr_rows = await _walk_complete(IF_DESCR)
         for suffix, raw_name in descr_rows:
             if str(suffix) in missing_names:
                 name = _snmp_text_value(raw_name)
@@ -1375,21 +2099,11 @@ async def collect_interface_status_data(
         raise RuntimeError('IF-MIB status tables did not cover the complete interface index')
 
     optional_results = await asyncio.gather(
-        _snmp_bulk_walk_complete(
-            ip, community, IF_HIGH_SPEED, port, timeout=timeout, version=version,
-        ),
-        _snmp_bulk_walk_complete(
-            ip, community, IF_SPEED, port, timeout=timeout, version=version,
-        ),
-        _snmp_bulk_walk_complete(
-            ip, community, IF_ALIAS, port, timeout=timeout, version=version,
-        ),
-        _snmp_bulk_walk_complete(
-            ip, community, IF_PHYS_ADDRESS, port, timeout=timeout, version=version,
-        ),
-        _snmp_bulk_walk_complete(
-            ip, community, IF_MTU, port, timeout=timeout, version=version,
-        ),
+        _walk_complete(IF_HIGH_SPEED),
+        _walk_complete(IF_SPEED),
+        _walk_complete(IF_ALIAS),
+        _walk_complete(IF_PHYS_ADDRESS),
+        _walk_complete(IF_MTU),
         return_exceptions=True,
     )
     high_speed_rows, speed_rows, alias_rows, phys_address_rows, mtu_rows = [
@@ -1418,9 +2132,16 @@ async def collect_interface_status_data(
     for if_index, name in interface_names.items():
         high_speed = _snmp_integer_value(high_speed_by_index.get(if_index))
         speed_bps = _snmp_integer_value(speed_by_index.get(if_index))
-        speed_mbps = float(high_speed) if high_speed and high_speed > 0 else (
-            float(speed_bps) / 1_000_000 if speed_bps and speed_bps > 0 else 0.0
-        )
+        if high_speed is not None and high_speed > 0:
+            speed_mbps = float(high_speed)
+        elif speed_bps is not None and speed_bps > 0:
+            speed_mbps = float(speed_bps) / 1_000_000
+        elif high_speed is not None:
+            speed_mbps = float(high_speed)
+        elif speed_bps is not None:
+            speed_mbps = float(speed_bps) / 1_000_000
+        else:
+            speed_mbps = None
         raw_phys_address = phys_address_by_index.get(if_index)
         if isinstance(raw_phys_address, memoryview):
             raw_phys_address = raw_phys_address.tobytes()
@@ -1434,8 +2155,15 @@ async def collect_interface_status_data(
             'name': name,
             'if_index': int(if_index),
             'status': _interface_status_from_if_mib(oper_by_index[if_index]),
-            'admin_status': _interface_status_from_if_mib(admin_by_index[if_index]),
+            'oper_status_code': _interface_status_code_from_if_mib(oper_by_index[if_index]),
+            'oper_status_quality': _interface_status_quality_from_if_mib(oper_by_index[if_index]),
+            'admin_status': _interface_admin_status_from_if_mib(admin_by_index[if_index]),
+            'admin_status_code': _interface_status_code_from_if_mib(admin_by_index[if_index]),
+            'admin_status_quality': _interface_status_quality_from_if_mib(
+                admin_by_index[if_index], admin=True,
+            ),
             'speed_mbps': speed_mbps,
+            'speed_quality': 'observed' if high_speed is not None or speed_bps is not None else 'not_collected',
             'description': _snmp_text_value(alias_by_index.get(if_index)),
             'description_available': alias_table_available,
             'mac_address': mac_address,
@@ -2069,7 +2797,9 @@ async def collect_ipv6_neighbor_table(
         ),
     )
     if not phys_rows and not type_rows and not state_rows:
-        return []
+        raise RuntimeError(
+            'IP-MIB ipNetToPhysical empty walk; table capability is unverified'
+        )
     if not phys_rows or not type_rows or not state_rows:
         raise RuntimeError('IP-MIB ipNetToPhysical primary columns have incomplete coverage')
 
@@ -2188,6 +2918,151 @@ async def collect_arp_table(
     timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Collect a complete IPv4 IP-MIB ARP table and map ifIndex to IF-MIB names."""
+    physical_oid = IP_NET_TO_PHYSICAL_PHYS_ADDRESS
+    type_oid = IP_NET_TO_PHYSICAL_TYPE
+    state_oid = IP_NET_TO_PHYSICAL_STATE
+    rfc4293_oids = (physical_oid, type_oid, state_oid)
+    rfc4293_results = await asyncio.gather(*(
+        _snmp_bulk_walk(
+            ip, community, oid, port,
+            timeout=timeout, version=version,
+        )
+        for oid in rfc4293_oids
+    ))
+    rfc4293_by_oid = {
+        oid: _as_snmp_walk_result(rows, oid)
+        for oid, rows in zip(rfc4293_oids, rfc4293_results)
+    }
+
+    # A legacy-table retry is safe only when every required RFC 4293 column
+    # independently reports an explicit unsupported-object response. Empty,
+    # partial, denied, invalid-response, and transport failures are ambiguous.
+    rfc4293_explicitly_unsupported = all(
+        result.status == 'unsupported' and not result
+        for result in rfc4293_by_oid.values()
+    )
+    if not rfc4293_explicitly_unsupported:
+        for oid, result in rfc4293_by_oid.items():
+            if not result.complete or result.status not in {'success', 'complete_empty'}:
+                raise RuntimeError(
+                    f'IP-MIB ipNetToPhysical {oid} walk is incomplete ({result.status})'
+                )
+
+        physical_rows = rfc4293_by_oid[physical_oid]
+        type_rows = rfc4293_by_oid[type_oid]
+        state_rows = rfc4293_by_oid[state_oid]
+        if not physical_rows and not type_rows and not state_rows:
+            raise RuntimeError(
+                'IP-MIB ipNetToPhysical empty walk; table capability is unverified'
+            )
+
+        def _column_by_suffix(rows: list[tuple[str, Any]], label: str) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for suffix, value in rows:
+                normalized_suffix = str(suffix).strip('.')
+                if not normalized_suffix or normalized_suffix in result:
+                    raise RuntimeError(
+                        f'IP-MIB ipNetToPhysical {label} column has duplicate row keys'
+                    )
+                result[normalized_suffix] = value
+            return result
+
+        physical_by_suffix = _column_by_suffix(physical_rows, 'physical-address')
+        raw_type_by_suffix = _column_by_suffix(type_rows, 'type')
+        raw_state_by_suffix = _column_by_suffix(state_rows, 'state')
+        row_keys = set(physical_by_suffix)
+        if row_keys != set(raw_type_by_suffix) or row_keys != set(raw_state_by_suffix):
+            raise RuntimeError(
+                'IP-MIB ipNetToPhysical columns do not cover the same row keys'
+            )
+
+        decoded_by_suffix = {
+            suffix: _decode_ip_net_to_physical_index(suffix)
+            for suffix in row_keys
+        }
+        ipv4_rows = {
+            suffix: decoded
+            for suffix, decoded in decoded_by_suffix.items()
+            if decoded['inet_address_type'] in {1, 3}
+        }
+        type_labels = {1: 'other', 2: 'invalid', 3: 'dynamic', 4: 'static', 5: 'local'}
+        state_labels = {
+            1: 'reachable', 2: 'stale', 3: 'delay', 4: 'probe',
+            5: 'invalid', 6: 'unknown', 7: 'incomplete',
+        }
+        type_by_suffix: dict[str, int] = {}
+        usable_ipv4_rows: dict[str, dict[str, Any]] = {}
+        for suffix, decoded in ipv4_rows.items():
+            entry_type = _snmp_integer_value(raw_type_by_suffix[suffix])
+            state = _snmp_integer_value(raw_state_by_suffix[suffix])
+            if entry_type not in type_labels or state not in state_labels:
+                raise RuntimeError(
+                    'IP-MIB ipNetToPhysical row has an invalid type or state value'
+                )
+            type_by_suffix[suffix] = entry_type
+            if entry_type in {2, 5} or state in {5, 7}:
+                continue
+            usable_ipv4_rows[suffix] = decoded
+
+        if not usable_ipv4_rows:
+            return []
+
+        if_name_rows: list[tuple[str, Any]] = []
+        try:
+            if_name_rows = await _snmp_bulk_walk_complete(
+                ip, community, IF_NAME, port, timeout=timeout, version=version,
+            )
+        except Exception:
+            # Fall back to ifDescr for indexes that could not be named.
+            if_name_rows = []
+        interface_by_index = {
+            int(suffix): _snmp_text_value(raw_name)
+            for suffix, raw_name in if_name_rows
+            if str(suffix).isdigit() and _snmp_text_value(raw_name)
+        }
+        needed_indexes = {row['if_index'] for row in usable_ipv4_rows.values()}
+        if needed_indexes - set(interface_by_index):
+            try:
+                descr_rows = await _snmp_bulk_walk_complete(
+                    ip, community, IF_DESCR, port, timeout=timeout, version=version,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    'IF-MIB could not map every ipNetToPhysical ifIndex'
+                ) from exc
+            for suffix, raw_name in descr_rows:
+                if str(suffix).isdigit() and _snmp_text_value(raw_name):
+                    interface_by_index.setdefault(int(suffix), _snmp_text_value(raw_name))
+        if needed_indexes - set(interface_by_index):
+            raise RuntimeError(
+                'IF-MIB did not map every IPv4 ipNetToPhysical row to an interface'
+            )
+
+        entries: list[dict[str, Any]] = []
+        identities: set[tuple[int, str]] = set()
+        for suffix, decoded in usable_ipv4_rows.items():
+            address = decoded['ip_address']
+            if not address:
+                raise RuntimeError('IP-MIB IPv4 neighbor row has no address')
+            key = (decoded['if_index'], address)
+            if key in identities:
+                raise RuntimeError(
+                    'IP-MIB ipNetToPhysical contains duplicate IPv4 interface/address rows'
+                )
+            identities.add(key)
+            entries.append({
+                'ip_address': address,
+                'mac_address': _ip_net_to_physical_mac(physical_by_suffix[suffix]),
+                'interface': interface_by_index[decoded['if_index']],
+                'if_index': decoded['if_index'],
+                'type': type_labels[type_by_suffix[suffix]],
+            })
+        return sorted(entries, key=lambda item: (
+            item['interface'].casefold(), item['ip_address'], item['mac_address'],
+        ))
+
+    # Keep the existing IPv4 ARP implementation for agents that explicitly
+    # reject all three RFC 4293 columns.
     phys_rows, type_rows = await asyncio.gather(
         _snmp_bulk_walk_complete(
             ip, community, IP_NET_TO_MEDIA_PHYS_ADDRESS, port,
@@ -2199,10 +3074,12 @@ async def collect_arp_table(
         ),
     )
     if not phys_rows and not type_rows:
-        # Both walks completed successfully and returned empty tables: this is
-        # a complete-empty snapshot. A one-sided empty result is ambiguous and
-        # must not replace the last successful ARP projection.
-        return []
+        # Exhausting both walks proves only that no rows were returned. It
+        # does not prove that this agent implements or exposes the table, so
+        # preserve the last successful projection until capability is known.
+        raise RuntimeError(
+            'IP-MIB ipNetToMedia empty walk; table capability is unverified'
+        )
     if not phys_rows or not type_rows:
         raise RuntimeError('IP-MIB ARP physical-address/type tables have incomplete coverage')
 
@@ -2219,18 +3096,26 @@ async def collect_arp_table(
         )
     except Exception:
         if_name_rows = []
-    if not if_name_rows:
-        try:
-            if_name_rows = await _snmp_bulk_walk_complete(
-                ip, community, IF_DESCR, port, timeout=timeout, version=version,
-            )
-        except Exception:
-            if_name_rows = []
     interface_by_index = {
         str(suffix): _snmp_text_value(raw_name)
         for suffix, raw_name in if_name_rows
         if str(suffix).isdigit() and _snmp_text_value(raw_name)
     }
+    needed_if_indexes = {
+        str(suffix).split('.', 1)[0]
+        for suffix, _ in phys_rows
+        if str(suffix).split('.', 1)[0].isdigit()
+    }
+    if needed_if_indexes - set(interface_by_index):
+        try:
+            if_descr_rows = await _snmp_bulk_walk_complete(
+                ip, community, IF_DESCR, port, timeout=timeout, version=version,
+            )
+        except Exception:
+            if_descr_rows = []
+        for suffix, raw_name in if_descr_rows:
+            if str(suffix).isdigit() and _snmp_text_value(raw_name):
+                interface_by_index.setdefault(str(suffix), _snmp_text_value(raw_name))
 
     entries: list[dict[str, Any]] = []
     phys_suffixes = {suffix for suffix, _ in phys_rows}
@@ -2276,9 +3161,15 @@ async def collect_arp_table(
             'ip_address': ip_address,
             'mac_address': mac,
             'interface': interface_name,
+            'if_index': int(if_index),
             'type': type_label,
         })
     if not entries:
+        # The complete physical-address and type columns cover these rows;
+        # invalid(2) explicitly marks them as no longer-current mappings.
+        # This is an authoritative empty snapshot, unlike two empty walks.
+        if phys_rows and all(type_by_index[suffix] == 2 for suffix, _ in phys_rows):
+            return []
         raise RuntimeError('IP-MIB ARP table had no usable IPv4 mappings')
     return entries
 
@@ -2293,7 +3184,7 @@ async def collect_bridge_mac_table(
 ) -> list[dict[str, Any]]:
     """Collect a complete Q-BRIDGE-MIB unicast FDB and resolve its VLANs/ports.
 
-    All walks use the uncapped full-walk helper.  Any missing table, malformed
+    All walks use the bounded complete-walk helper.  Any missing table, malformed
     index, stale-but-invalid entry, or unresolved bridge/IF-MIB mapping makes
     this snapshot unsuitable for replacement and is reported to the caller as
     an exception so it can use its configured fallback.
@@ -2317,11 +3208,13 @@ async def collect_bridge_mac_table(
         ),
     )
     # An empty FDB is a valid complete snapshot only when both independent
-    # primary tables were walked successfully and both are empty.  The four
-    # walks above have already returned without error at this point, so the
-    # ancillary mappings are not needed to prove a complete-empty table.
+    # primary tables return rows establishing that both OIDs are exposed.
+    # Empty walks alone are not capability evidence and cannot clear a saved
+    # projection. The four walks above have already returned without error.
     if not fdb_port_rows and not fdb_status_rows:
-        return []
+        raise RuntimeError(
+            'Q-BRIDGE-MIB FDB empty walk; table capability is unverified'
+        )
     if not fdb_port_rows or not fdb_status_rows:
         raise RuntimeError('Q-BRIDGE-MIB FDB port/status tables do not both contain a complete snapshot')
     if not vlan_fdb_rows:
@@ -2454,11 +3347,17 @@ async def collect_bridge_mac_table(
             raise RuntimeError('Q-BRIDGE-MIB FDB row has a non-numeric FDB/MAC index') from exc
         if fdb_id < 0 or any(octet < 0 or octet > 255 for octet in mac_octets):
             raise RuntimeError('Q-BRIDGE-MIB FDB row has an invalid FDB/MAC index')
+        # bridgePort 0 means this row has no usable bridge-port mapping. It
+        # must not poison other independently resolvable FDB rows.
+        if bridge_port == 0:
+            continue
         vlan_ids = vlan_ids_by_fdb.get(fdb_id)
         if not vlan_ids:
             raise RuntimeError('Q-BRIDGE-MIB FDB row has no matching VLAN-to-FDB mapping')
-        if bridge_port <= 0:
-            raise RuntimeError('Q-BRIDGE-MIB FDB row does not identify a bridge port')
+        if len(vlan_ids) > 1:
+            raise RuntimeError(
+                'Q-BRIDGE-MIB FDB shared FDB ID maps to multiple VLANs; VLAN ownership is ambiguous'
+            )
         if_index = bridge_port_to_if_index.get(bridge_port)
         if if_index is None:
             raise RuntimeError('BRIDGE-MIB did not map an FDB bridge port to ifIndex')
@@ -2470,16 +3369,19 @@ async def collect_bridge_mac_table(
         entry_type = status_to_type.get(status_code)
         if not entry_type:
             raise RuntimeError('Q-BRIDGE-MIB FDB row has an unsupported status')
-        for vlan_id in sorted(vlan_ids):
-            records.append({
-                'mac': mac,
-                'vlan': vlan_id,
-                'port': interface_name,
-                'if_index': if_index,
-                'type': entry_type,
-            })
+        records.append({
+            'mac': mac,
+            'vlan': next(iter(vlan_ids)),
+            'port': interface_name,
+            'if_index': if_index,
+            'type': entry_type,
+        })
 
     if not records:
+        # Matching complete port/status rows prove Q-BRIDGE table support;
+        # if every row is invalid(2), the current FDB snapshot is empty.
+        if fdb_status_by_suffix and all(status == 2 for status in fdb_status_by_suffix.values()):
+            return []
         raise RuntimeError('Q-BRIDGE-MIB FDB table had no usable MAC mappings')
     records.sort(key=lambda item: (item['vlan'], item['mac'], item['if_index']))
     return records
@@ -3415,8 +4317,8 @@ async def collect_snmp_lldp_neighbors(
     # that do not have an SNMP secret should skip this path and use their
     # configured fallback (for example, SSH) instead. SNMPv3 uses the resolved
     # profile mapping in the same transport helper as the other collectors.
-    version_key = str(version or '2c').strip().casefold()
-    if version_key in {'3', 'v3', 'snmpv3'}:
+    version_key = _normalize_snmp_version(version)
+    if version_key == '3':
         if not isinstance(community, Mapping):
             raise ValueError('SNMPv3 profile is required for LLDP discovery')
         _snmpv3_credentials(community)
@@ -3769,7 +4671,7 @@ async def collect_snmp_lldp_neighbors(
                 'system_description': sys_desc,
             })
     except Exception as exc:
-        logger.debug("SNMP LLDP walk encounter error on %s: %s", ip, exc)
+        logger.debug("SNMP LLDP walk encounter error on %s (%s)", ip, type(exc).__name__)
 
     if walk_errors or truncated_oids:
         error_types = ','.join(sorted({type(error).__name__ for error in walk_errors}))
@@ -3815,19 +4717,64 @@ async def collect_interface_inventory(
     interface_config: Mapping[str, Any] | None = None,
     *,
     version: str = '2c',
-) -> list[dict[str, Any]]:
+) -> SnmpInterfaceResult:
     """Read only interface names and IF-MIB indexes for a device inventory refresh."""
+    version_key = _normalize_snmp_version(version)
     config = normalize_interface_config(interface_config) if interface_config else dict(DEFAULT_INTERFACE_CONFIG)
     if not config.get('enabled', True):
-        config = dict(DEFAULT_INTERFACE_CONFIG)
+        return SnmpInterfaceResult([], collection_status="disabled")
 
-    name_rows = await _snmp_bulk_walk(
-        ip, community, config.get('if_name_oid') or '', port, version=version,
-    ) if config.get('if_name_oid') else []
-    if not name_rows and config.get('if_descr_oid'):
-        name_rows = await _snmp_bulk_walk(
-            ip, community, config['if_descr_oid'], port, version=version,
+    walk_results: dict[str, SnmpWalkResult] = {}
+    deadline = _time.monotonic() + INTERFACE_INVENTORY_TOTAL_TIMEOUT_SECONDS
+
+    async def _identity_walk(oid: str) -> SnmpWalkResult:
+        if not oid:
+            return SnmpWalkResult([], status="skipped", complete=True, reason_code="not_configured")
+        walk_started = _time.monotonic()
+        remaining = deadline - _time.monotonic()
+        if remaining <= 0:
+            result = SnmpWalkResult(
+                [], status="timeout", complete=False,
+                reason_code="collection_budget_exhausted", oid=oid,
+            )
+        else:
+            try:
+                rows = await asyncio.wait_for(
+                    _snmp_bulk_walk(ip, community, oid, port, version=version_key),
+                    timeout=remaining,
+                )
+                result = _as_snmp_walk_result(rows, oid)
+            except asyncio.TimeoutError:
+                result = SnmpWalkResult([], status="timeout", complete=False, reason_code="timeout", oid=oid)
+            except Exception as exc:
+                result = SnmpWalkResult(
+                    [],
+                    status=_snmp_walk_failure_status(type(exc).__name__),
+                    complete=False,
+                    reason_code=type(exc).__name__.strip().lower(),
+                    oid=oid,
+                )
+        result = _finalize_snmp_walk_result(result, oid, started_at=walk_started)
+        walk_results[oid] = result
+        return result
+
+    name_oid = config.get('if_name_oid') or ''
+    name_walk = await _identity_walk(name_oid)
+    name_rows = name_walk
+    if (
+        not name_rows
+        and config.get('if_descr_oid')
+        and (
+            not name_oid
+            or (
+                walk_results.get(name_oid) is not None
+                and walk_results[name_oid].status in {"complete_empty", "unsupported"}
+            )
         )
+    ):
+        name_oid = config['if_descr_oid']
+        name_walk = await _identity_walk(name_oid)
+        name_rows = name_walk
 
     interfaces: list[dict[str, Any]] = []
     for raw_index, raw_name in name_rows:
@@ -3844,16 +4791,90 @@ async def collect_interface_inventory(
                 'admin_status': 'unknown',
                 'description': '',
             })
-    return interfaces
+    incomplete_oids = [
+        oid for oid, result in walk_results.items()
+        if not result.complete
+    ]
+    required_incomplete_oids = [
+        name_oid
+    ] if name_oid and (name_oid not in walk_results or not walk_results[name_oid].complete) else []
+    incomplete_status = _uniform_walk_failure_status(walk_results, required_incomplete_oids)
+    collection_status = (
+        incomplete_status if required_incomplete_oids and not interfaces and incomplete_status
+        else 'partial' if required_incomplete_oids
+        else 'empty_unverified' if not interfaces
+        else 'success'
+    )
+    return SnmpInterfaceResult(
+        interfaces,
+        collection_status=collection_status,
+        incomplete_oids=incomplete_oids,
+        required_incomplete_oids=required_incomplete_oids,
+        optional_incomplete_oids=[
+            oid for oid in incomplete_oids if oid not in required_incomplete_oids
+        ],
+        truncated_oids=[
+            oid for oid, result in walk_results.items() if result.truncated
+        ],
+        walk_results=walk_results,
+    )
 
 
 async def collect_interface_data(
     ip: str,
-    community: str = 'public',
+    community: str | Mapping[str, Any] = 'public',
     port: int = 161,
     interface_config: Mapping[str, Any] | None = None,
     *,
     template_only: bool = False,
+    version: str = '2c',
+    cache_scope: str | Mapping[str, Any] | None = None,
+) -> list[dict]:
+    """Collect IF-MIB rows through a scope-aware cache and single-flight gate."""
+    if template_only and not interface_config:
+        return []
+    version_key = _normalize_snmp_version(version)
+    config = normalize_interface_config(interface_config) if interface_config else dict(DEFAULT_INTERFACE_CONFIG)
+    if not config.get('enabled', True):
+        return SnmpInterfaceResult([], collection_status="disabled")
+    cache_key = _interface_result_cache_key(
+        ip,
+        community,
+        port,
+        version_key,
+        template_only,
+        config,
+        cache_scope,
+    )
+    cached = _get_result_cache(cache_key)
+    if cached is not None:
+        return cached
+
+    async def collect_once():
+        return await _collect_interface_data_uncached(
+            ip,
+            community,
+            port,
+            interface_config,
+            template_only=template_only,
+            version=version_key,
+        )
+
+    return await _collect_interface_single_flight(
+        cache_key,
+        _interface_cache_device_token(cache_scope),
+        collect_once,
+    )
+
+
+async def _collect_interface_data_uncached(
+    ip: str,
+    community: str | Mapping[str, Any] = 'public',
+    port: int = 161,
+    interface_config: Mapping[str, Any] | None = None,
+    *,
+    template_only: bool = False,
+    version: str = '2c',
 ) -> list[dict]:
     """
     Collect interface table via standard IF-MIB (works for all vendors).
@@ -3865,34 +4886,153 @@ async def collect_interface_data(
     """
     if template_only and not interface_config:
         return []
+    version_key = _normalize_snmp_version(version)
     config = normalize_interface_config(interface_config) if interface_config else dict(DEFAULT_INTERFACE_CONFIG)
     if not config.get('enabled', True):
-        if template_only:
-            return []
-        config = dict(DEFAULT_INTERFACE_CONFIG)
-    community_token = hashlib.sha256(str(community or '').encode('utf-8')).hexdigest()[:12]
-    config_token = hashlib.sha256(
-        json.dumps(config, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-    ).hexdigest()[:16]
-    cache_key = f"intf:{ip}:{port}:{int(template_only)}:{community_token}:{config_token}"
-    cached = _get_result_cache(cache_key)
-    if cached is not None:
-        return cached
+        return SnmpInterfaceResult([], collection_status="disabled")
 
+    collection_deadline = _time.monotonic() + INTERFACE_DATA_TOTAL_TIMEOUT_SECONDS
+    version_kwargs = {} if version_key == '2c' else {'version': version_key}
     interfaces = {}
+    walk_results: dict[str, SnmpWalkResult] = {}
+    identity_oid = config.get('if_name_oid') or ''
+    legacy_fallback_attempted = False
+
+    def _record_walk(oid: str, rows: Any) -> SnmpWalkResult:
+        result = _as_snmp_walk_result(rows, oid)
+        if oid:
+            walk_results[oid] = result
+        return result
+
     try:
         async def _walk(oid: str):
-            return await _snmp_bulk_walk(ip, community, oid, port) if oid else []
+            if not oid:
+                return SnmpWalkResult(
+                    [],
+                    status="skipped",
+                    complete=True,
+                    reason_code="not_configured",
+                )
+            remaining = collection_deadline - _time.monotonic()
+            if remaining <= 0:
+                return _record_walk(oid, SnmpWalkResult(
+                    [], status="timeout", complete=False,
+                    reason_code="collection_budget_exhausted", oid=oid,
+                ))
+            try:
+                rows = await asyncio.wait_for(
+                    _snmp_bulk_walk(ip, community, oid, port, **version_kwargs), timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                rows = SnmpWalkResult([], status="timeout", complete=False, reason_code="timeout", oid=oid)
+            except Exception as exc:
+                rows = SnmpWalkResult(
+                    [],
+                    status=_snmp_walk_failure_status(type(exc).__name__),
+                    complete=False,
+                    reason_code=type(exc).__name__.strip().lower(),
+                    oid=oid,
+                )
+            return _record_walk(oid, rows)
 
         async def _typed_walk(oid: str):
-            return await _snmp_bulk_walk_typed(ip, community, oid, port) if oid else []
+            if not oid:
+                return SnmpWalkResult(
+                    [],
+                    status="skipped",
+                    complete=True,
+                    reason_code="not_configured",
+                )
+            remaining = collection_deadline - _time.monotonic()
+            if remaining <= 0:
+                return _record_walk(oid, SnmpWalkResult(
+                    [], status="timeout", complete=False,
+                    reason_code="collection_budget_exhausted", oid=oid,
+                ))
+            try:
+                rows = await asyncio.wait_for(
+                    _snmp_bulk_walk_typed(ip, community, oid, port, **version_kwargs), timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                rows = SnmpWalkResult([], status="timeout", complete=False, reason_code="timeout", oid=oid)
+            except Exception as exc:
+                rows = SnmpWalkResult(
+                    [],
+                    status=_snmp_walk_failure_status(type(exc).__name__),
+                    complete=False,
+                    reason_code=type(exc).__name__.strip().lower(),
+                    oid=oid,
+                )
+            return _record_walk(oid, rows)
+
+        async def _get_with_budget(oid: str):
+            remaining = collection_deadline - _time.monotonic()
+            if not oid or remaining <= 0:
+                return None
+            try:
+                return await asyncio.wait_for(
+                    _snmp_get_versioned(ip, community, oid, port, version_key), timeout=remaining,
+                )
+            except Exception:
+                return None
+
+        def _record_interface_names(rows: Any) -> bool:
+            for raw_index, raw_name in rows or []:
+                try:
+                    if_index = int(str(raw_index).strip('.'))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                name = _snmp_text_value(raw_name)
+                if if_index > 0 and name:
+                    interfaces[str(if_index)] = {'name': name, 'index': str(if_index)}
+            return bool(interfaces)
+
+        discontinuity_oid = config.get('if_counter_discontinuity_time_oid') or (
+            '' if template_only else IF_COUNTER_DISCONTINUITY_TIME
+        )
 
         # Step 1: ifName (preferred) or ifDescr — must be first to build index
         name_rows = await _walk(config['if_name_oid'])
-        if not name_rows:
-            name_rows = await _walk(config['if_descr_oid'])
-        for idx, val in name_rows:
-            interfaces[idx] = {'name': val, 'index': idx}
+        has_valid_names = _record_interface_names(name_rows)
+        name_result = walk_results.get(identity_oid)
+        if (
+            not has_valid_names
+            and name_result is not None
+            and name_result.status in {"complete_empty", "unsupported"}
+        ):
+            identity_oid = config['if_descr_oid']
+            name_rows = await _walk(identity_oid)
+            has_valid_names = _record_interface_names(name_rows)
+
+        if not has_valid_names:
+            incomplete_oids = [
+                oid for oid, walk_result in walk_results.items()
+                if not walk_result.complete
+            ]
+            required_incomplete_oids = (
+                [identity_oid]
+                if identity_oid and (
+                    identity_oid not in walk_results or not walk_results[identity_oid].complete
+                )
+                else []
+            )
+            collection_status = (
+                _uniform_walk_failure_status(walk_results, required_incomplete_oids) or 'partial'
+                if required_incomplete_oids
+                else 'empty_unverified'
+            )
+            result = SnmpInterfaceResult(
+                [],
+                collection_status=collection_status,
+                incomplete_oids=incomplete_oids,
+                required_incomplete_oids=required_incomplete_oids,
+                optional_incomplete_oids=[
+                    oid for oid in incomplete_oids if oid not in required_incomplete_oids
+                ],
+                truncated_oids=[oid for oid, walk_result in walk_results.items() if walk_result.truncated],
+                walk_results=walk_results,
+            )
+            return result
 
         # Step 2: Parallel fetch of all independent OIDs using GetBulk
         (status_rows, admin_status_rows, hspeed_rows, speed_rows,
@@ -3903,7 +5043,7 @@ async def collect_interface_data(
          hc_out_ucast_rows, hc_out_multicast_rows, hc_out_broadcast_rows,
          hc_fcs_rows, hc_frame_too_long_rows, hc_mac_rx_rows, hc_symbol_rows,
          fcs32_rows,
-         sys_uptime_raw, lc_rows) = await asyncio.gather(
+         sys_uptime_raw, lc_rows, discontinuity_rows) = await asyncio.gather(
             _walk(config['if_oper_status_oid']),
             _walk(config.get('if_admin_status_oid') or IF_ADMIN_STATUS),
             _walk(config['if_high_speed_oid']),
@@ -3928,23 +5068,23 @@ async def collect_interface_data(
             _walk(config['dot3_hc_internal_mac_rx_errors_oid']),
             _walk(config['dot3_hc_symbol_errors_oid']),
             _walk(config['dot3_fcs_errors_oid']),
-            _snmp_get(ip, community, config.get('sys_uptime_oid', ''), port),
-            _snmp_bulk_walk(ip, community, config['if_last_change_oid'], port),
+            _get_with_budget(config.get('sys_uptime_oid', '')),
+            _walk(config['if_last_change_oid']),
+            _walk(discontinuity_oid),
         )
 
         # IF-HC-MIB is semantically Counter64 and IF-MIB is Counter32.  Do
         # not infer width from the magnitude of a value and do not mix one
         # direction's 64-bit counter with the other direction's 32-bit value.
-        def _counter_rows(rows, expected_bits: int) -> list[tuple[str, str]]:
-            return [
-                (idx, str(int(value.number)))
-                for idx, value in rows
-                if value.snmp_type == 'counter'
-                and value.counter_bits == expected_bits
-                and value.number is not None
-                and float(value.number).is_integer()
-                and value.number >= 0
-            ]
+        def _counter_rows(rows, expected_bits: int) -> list[tuple[str, int]]:
+            values: list[tuple[str, int]] = []
+            for idx, value in rows:
+                if value.snmp_type != 'counter' or value.counter_bits != expected_bits:
+                    continue
+                number = parse_counter_value(value.number, expected_bits)
+                if number is not None:
+                    values.append((str(idx), number))
+            return values
 
         hc_in_valid = _counter_rows(hc_in_rows, 64)
         hc_out_valid = _counter_rows(hc_out_rows, 64)
@@ -3959,21 +5099,17 @@ async def collect_interface_data(
                     continue
                 if value.snmp_type != 'counter' or value.counter_bits != expected_bits or value.number is None:
                     continue
-                try:
-                    number = int(value.number)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if number >= 0:
+                number = parse_counter_value(value.number, expected_bits)
+                if number is not None:
                     values[str(idx)] = number
             return values
 
-        def _numeric_counter_map(rows) -> dict[str, int]:
+        def _numeric_counter_map(rows, expected_bits: int) -> dict[str, int]:
             values: dict[str, int] = {}
             for idx, raw in rows:
-                number = _parse_snmp_number(raw)
-                if number is None or number < 0 or not float(number).is_integer():
-                    continue
-                values[str(idx)] = int(number)
+                number = parse_counter_value(raw, expected_bits)
+                if number is not None:
+                    values[str(idx)] = number
             return values
 
         # Prefer the documented Counter64 packet counters and retain the old
@@ -3985,17 +5121,19 @@ async def collect_interface_data(
         hc_out_ucast_map = _typed_counter_map(hc_out_ucast_rows)
         hc_out_multicast_map = _typed_counter_map(hc_out_multicast_rows)
         hc_out_broadcast_map = _typed_counter_map(hc_out_broadcast_rows)
-        legacy_in_ucast_map = _numeric_counter_map(in_ucast_rows)
-        legacy_out_ucast_map = _numeric_counter_map(out_ucast_rows)
-        fcs_map = _numeric_counter_map(hc_fcs_rows)
-        fcs32_map = _numeric_counter_map(fcs32_rows)
-        frame_too_long_map = _numeric_counter_map(hc_frame_too_long_rows)
-        mac_rx_map = _numeric_counter_map(hc_mac_rx_rows)
-        symbol_map = _numeric_counter_map(hc_symbol_rows)
+        legacy_in_ucast_map = _numeric_counter_map(in_ucast_rows, 32)
+        legacy_out_ucast_map = _numeric_counter_map(out_ucast_rows, 32)
+        fcs_map = _numeric_counter_map(hc_fcs_rows, 64)
+        fcs32_map = _numeric_counter_map(fcs32_rows, 32)
+        frame_too_long_map = _numeric_counter_map(hc_frame_too_long_rows, 64)
+        mac_rx_map = _numeric_counter_map(hc_mac_rx_rows, 64)
+        symbol_map = _numeric_counter_map(hc_symbol_rows, 64)
+        discontinuity_map = _numeric_counter_map(discontinuity_rows, 32)
 
         legacy_in_valid: list[tuple[str, str]] = []
         legacy_out_valid: list[tuple[str, str]] = []
         if config['counter_mode'] in {'auto', '32'} and set(interfaces) - hc_pair_indices:
+            legacy_fallback_attempted = True
             fb_in, fb_out = await asyncio.gather(
                 _typed_walk(config['if_in_octets_oid']),
                 _typed_walk(config['if_out_octets_oid']),
@@ -4010,28 +5148,40 @@ async def collect_interface_data(
         # ifOperStatus
         for idx, val in status_rows:
             if idx in interfaces:
-                s = int(val) if val.isdigit() else 2
-                interfaces[idx]['status'] = 'up' if s == 1 else 'down' if s == 2 else 'testing'
+                interfaces[idx]['status'] = _interface_status_from_if_mib(val)
+                interfaces[idx]['oper_status_code'] = _interface_status_code_from_if_mib(val)
+                interfaces[idx]['oper_status_quality'] = _interface_status_quality_from_if_mib(val)
 
         # ifAdminStatus
         for idx, val in admin_status_rows:
             if idx in interfaces:
-                s = int(val) if val.isdigit() else 2
-                interfaces[idx]['admin_status'] = 'up' if s == 1 else 'down' if s == 2 else 'testing'
+                interfaces[idx]['admin_status'] = _interface_admin_status_from_if_mib(val)
+                interfaces[idx]['admin_status_code'] = _interface_status_code_from_if_mib(val)
+                interfaces[idx]['admin_status_quality'] = _interface_status_quality_from_if_mib(
+                    val, admin=True,
+                )
 
         for idx, iface in interfaces.items():
             if 'admin_status' not in iface:
-                iface['admin_status'] = 'up' if iface.get('status') == 'up' else 'down'
+                iface['admin_status'] = 'unknown'
+                iface['admin_status_code'] = None
+                iface['admin_status_quality'] = 'not_collected'
+            if 'status' not in iface:
+                iface['status'] = 'unknown'
+                iface['oper_status_code'] = None
+                iface['oper_status_quality'] = 'not_collected'
 
         # Speed
         speed_map = {idx: int(val) // 1_000_000 for idx, val in speed_rows if val.isdigit()}
         for idx, val in hspeed_rows:
             if idx in interfaces and val.isdigit():
                 hs = int(val)
-                interfaces[idx]['speed_mbps'] = hs if hs > 0 else speed_map.get(idx, 0)
+                interfaces[idx]['speed_mbps'] = hs if hs > 0 else speed_map.get(idx, hs)
+                interfaces[idx]['speed_quality'] = 'observed'
         for idx, spd in speed_map.items():
             if idx in interfaces and 'speed_mbps' not in interfaces[idx]:
                 interfaces[idx]['speed_mbps'] = spd
+                interfaces[idx]['speed_quality'] = 'observed'
 
         # Octets: select one common width per interface.
         for idx in interfaces:
@@ -4059,15 +5209,13 @@ async def collect_interface_data(
             ('in_discards', in_disc_rows), ('out_discards', out_disc_rows),
         ]:
             for idx, val in rows:
-                number = _parse_snmp_number(val)
-                if idx in interfaces and number is not None and number >= 0 and float(number).is_integer():
-                    interfaces[idx][oid_name] = int(number)
+                number = parse_counter_value(val, 32)
+                if idx in interfaces and number is not None:
+                    interfaces[idx][oid_name] = number
 
-        # Packet counters are kept as individual values for evidence and as a
-        # direction total for rate/error-rate calculations.  The total uses
-        # all available HC unicast/multicast/broadcast counters; if an agent
-        # only exposes unicast, that value is retained without inventing the
-        # missing traffic classes.
+        # Packet counters are kept individually. A direction total is only
+        # complete when unicast, multicast, and broadcast were all observed;
+        # partial classes remain visible without being presented as a total.
         for idx in interfaces:
             in_ucast = hc_in_ucast_map.get(idx, legacy_in_ucast_map.get(idx))
             out_ucast = hc_out_ucast_map.get(idx, legacy_out_ucast_map.get(idx))
@@ -4075,8 +5223,8 @@ async def collect_interface_data(
             in_broadcast = hc_in_broadcast_map.get(idx)
             out_multicast = hc_out_multicast_map.get(idx)
             out_broadcast = hc_out_broadcast_map.get(idx)
-            in_components = [value for value in (in_ucast, in_multicast, in_broadcast) if value is not None]
-            out_components = [value for value in (out_ucast, out_multicast, out_broadcast) if value is not None]
+            in_components = (in_ucast, in_multicast, in_broadcast)
+            out_components = (out_ucast, out_multicast, out_broadcast)
             if in_ucast is not None:
                 interfaces[idx]['in_ucast_pkts'] = in_ucast
             if out_ucast is not None:
@@ -4089,16 +5237,55 @@ async def collect_interface_data(
                 interfaces[idx]['out_multicast_pkts'] = out_multicast
             if out_broadcast is not None:
                 interfaces[idx]['out_broadcast_pkts'] = out_broadcast
-            if in_components:
+            if all(value is not None for value in in_components):
                 interfaces[idx]['in_packets_total'] = sum(in_components)
-            if out_components:
+                interfaces[idx]['in_packet_counter_quality'] = 'complete'
+            elif in_ucast is not None and in_multicast is None and in_broadcast is None:
+                interfaces[idx]['in_packet_counter_quality'] = 'partial_unicast_only'
+            elif any(value is not None for value in in_components):
+                interfaces[idx]['in_packet_counter_quality'] = 'partial'
+            else:
+                interfaces[idx]['in_packet_counter_quality'] = 'not_collected'
+            if all(value is not None for value in out_components):
                 interfaces[idx]['out_packets_total'] = sum(out_components)
-            if in_ucast is not None or out_ucast is not None:
-                interfaces[idx]['packet_counter_source'] = (
-                    'ifHCIn/Out{Ucast,Multicast,Broadcast}Pkts'
-                    if idx in hc_in_ucast_map or idx in hc_out_ucast_map
-                    else 'ifInUcastPkts/ifOutUcastPkts'
-                )
+                interfaces[idx]['out_packet_counter_quality'] = 'complete'
+            elif out_ucast is not None and out_multicast is None and out_broadcast is None:
+                interfaces[idx]['out_packet_counter_quality'] = 'partial_unicast_only'
+            elif any(value is not None for value in out_components):
+                interfaces[idx]['out_packet_counter_quality'] = 'partial'
+            else:
+                interfaces[idx]['out_packet_counter_quality'] = 'not_collected'
+
+            in_sources = []
+            if in_ucast is not None:
+                in_sources.append('ifHCInUcastPkts' if idx in hc_in_ucast_map else 'ifInUcastPkts')
+            if in_multicast is not None:
+                in_sources.append('ifHCInMulticastPkts')
+            if in_broadcast is not None:
+                in_sources.append('ifHCInBroadcastPkts')
+            out_sources = []
+            if out_ucast is not None:
+                out_sources.append('ifHCOutUcastPkts' if idx in hc_out_ucast_map else 'ifOutUcastPkts')
+            if out_multicast is not None:
+                out_sources.append('ifHCOutMulticastPkts')
+            if out_broadcast is not None:
+                out_sources.append('ifHCOutBroadcastPkts')
+            in_source = '+'.join(in_sources) or 'not_collected'
+            out_source = '+'.join(out_sources) or 'not_collected'
+            interfaces[idx]['in_packet_counter_source'] = in_source
+            interfaces[idx]['out_packet_counter_source'] = out_source
+            if (
+                interfaces[idx]['in_packet_counter_quality'] == 'complete'
+                and interfaces[idx]['out_packet_counter_quality'] == 'complete'
+                and all(source.startswith('ifHC') for source in in_sources + out_sources)
+            ):
+                interfaces[idx]['packet_counter_source'] = 'ifHCIn/Out{Ucast,Multicast,Broadcast}Pkts'
+            elif in_source == out_source:
+                interfaces[idx]['packet_counter_source'] = in_source
+            elif in_source == 'not_collected' and out_source == 'not_collected':
+                interfaces[idx]['packet_counter_source'] = 'not_collected'
+            else:
+                interfaces[idx]['packet_counter_source'] = 'mixed'
 
             if idx in fcs_map:
                 interfaces[idx]['fcs_errors'] = fcs_map[idx]
@@ -4112,6 +5299,8 @@ async def collect_interface_data(
                 interfaces[idx]['mac_rx_errors'] = mac_rx_map[idx]
             if idx in symbol_map:
                 interfaces[idx]['symbol_errors'] = symbol_map[idx]
+            if idx in discontinuity_map:
+                interfaces[idx]['counter_discontinuity_time'] = discontinuity_map[idx]
 
         # Keep every numeric value returned by the device.  Some agents expose
         # vendor-specific or placeholder-looking values for physical
@@ -4121,6 +5310,9 @@ async def collect_interface_data(
             if data.get('counter_width') in (32, 64):
                 data['counter_quality'] = (
                     'hc64_typed' if data.get('counter_width') == 64 else 'legacy32_typed'
+                )
+                data['counter_discontinuity_quality'] = (
+                    'observed' if data.get('counter_discontinuity_time') is not None else 'unknown'
                 )
 
         # A valid ASN.1 Counter64 type does not guarantee valid telemetry.  A
@@ -4167,7 +5359,9 @@ async def collect_interface_data(
         for idx, val in lc_rows:
             if idx in interfaces and val.isdigit():
                 lc_hs = int(val)
-                if sys_uptime_hs > 0 and lc_hs <= sys_uptime_hs:
+                # ifLastChange=0 does not prove the interface has remained
+                # stable for the full device uptime; keep its duration unknown.
+                if sys_uptime_hs > 0 and 0 < lc_hs <= sys_uptime_hs:
                     secs_ago = (sys_uptime_hs - lc_hs) // 100
                     interfaces[idx]['last_change_secs'] = secs_ago
         if sys_uptime_hs > 0:
@@ -4188,11 +5382,39 @@ async def collect_interface_data(
             'tunnel' in name or
             any(skip in name for skip in ('null', 'nu0', 'unrouted', 'stack', 'cpu', 'async', 'voip', 'vo0'))):
             continue
+        optional_metric_keys = (
+            'speed_mbps', 'in_errors', 'out_errors', 'in_discards', 'out_discards',
+            'in_ucast_pkts', 'out_ucast_pkts', 'in_multicast_pkts', 'out_multicast_pkts',
+            'in_broadcast_pkts', 'out_broadcast_pkts', 'fcs_errors',
+            'frame_too_long_errors', 'mac_rx_errors', 'symbol_errors',
+        )
+        metric_quality = {
+            key: 'observed' if data.get(key) is not None else 'not_collected'
+            for key in optional_metric_keys
+        }
+        metric_quality['speed_mbps'] = data.get('speed_quality', metric_quality['speed_mbps'])
+        metric_quality['in_packets_total'] = data.get('in_packet_counter_quality', 'not_collected')
+        metric_quality['out_packets_total'] = data.get('out_packet_counter_quality', 'not_collected')
+        packet_qualities = {
+            data.get('in_packet_counter_quality', 'not_collected'),
+            data.get('out_packet_counter_quality', 'not_collected'),
+        }
+        packet_quality = (
+            'complete' if packet_qualities == {'complete'}
+            else 'not_collected' if packet_qualities == {'not_collected'}
+            else 'partial'
+        )
         result.append({
             'name': data.get('name', 'Unknown'),
             'if_index': int(data.get('index') or 0) if str(data.get('index') or '').isdigit() else None,
             'status': data.get('status', 'unknown'),
-            'speed_mbps': data.get('speed_mbps', 0),
+            'oper_status_code': data.get('oper_status_code'),
+            'oper_status_quality': data.get('oper_status_quality', 'not_collected'),
+            'admin_status': data.get('admin_status', 'unknown'),
+            'admin_status_code': data.get('admin_status_code'),
+            'admin_status_quality': data.get('admin_status_quality', 'not_collected'),
+            'speed_mbps': data.get('speed_mbps'),
+            'speed_quality': data.get('speed_quality', 'not_collected'),
             'in_octets': data.get('in_octets') if data.get('counter_width') in (32, 64) else None,
             'out_octets': data.get('out_octets') if data.get('counter_width') in (32, 64) else None,
             'in_octets_hc': data.get('in_octets_hc'),
@@ -4208,34 +5430,154 @@ async def collect_interface_data(
             ),
              'counter_quality_reason': data.get('counter_quality_reason'),
             'counter_mode': config['counter_mode'],
+            'counter_discontinuity_time': data.get('counter_discontinuity_time'),
+            'counter_discontinuity_quality': data.get('counter_discontinuity_quality', 'not_collected'),
             'device_uptime_cs': data.get('device_uptime_cs'),
             'description': data.get('description', ''),
-            'in_errors': data.get('in_errors', 0),
-            'out_errors': data.get('out_errors', 0),
-            'in_discards': data.get('in_discards', 0),
-            'out_discards': data.get('out_discards', 0),
-            'in_ucast_pkts': data.get('in_ucast_pkts', 0),
-            'out_ucast_pkts': data.get('out_ucast_pkts', 0),
-            'in_multicast_pkts': data.get('in_multicast_pkts', 0),
-            'out_multicast_pkts': data.get('out_multicast_pkts', 0),
-            'in_broadcast_pkts': data.get('in_broadcast_pkts', 0),
-            'out_broadcast_pkts': data.get('out_broadcast_pkts', 0),
-            'in_packets_total': data.get('in_packets_total', data.get('in_ucast_pkts', 0)),
-            'out_packets_total': data.get('out_packets_total', data.get('out_ucast_pkts', 0)),
+            'in_errors': data.get('in_errors'),
+            'out_errors': data.get('out_errors'),
+            'in_discards': data.get('in_discards'),
+            'out_discards': data.get('out_discards'),
+            'in_ucast_pkts': data.get('in_ucast_pkts'),
+            'out_ucast_pkts': data.get('out_ucast_pkts'),
+            'in_multicast_pkts': data.get('in_multicast_pkts'),
+            'out_multicast_pkts': data.get('out_multicast_pkts'),
+            'in_broadcast_pkts': data.get('in_broadcast_pkts'),
+            'out_broadcast_pkts': data.get('out_broadcast_pkts'),
+            'in_packets_total': data.get('in_packets_total'),
+            'out_packets_total': data.get('out_packets_total'),
             'packet_counter_source': data.get('packet_counter_source', 'not_collected'),
-            'fcs_errors': data.get('fcs_errors', 0),
+            'in_packet_counter_source': data.get('in_packet_counter_source', 'not_collected'),
+            'out_packet_counter_source': data.get('out_packet_counter_source', 'not_collected'),
+            'in_packet_counter_quality': data.get('in_packet_counter_quality', 'not_collected'),
+            'out_packet_counter_quality': data.get('out_packet_counter_quality', 'not_collected'),
+            'packet_counter_quality': packet_quality,
+            'metric_quality': metric_quality,
+            'fcs_errors': data.get('fcs_errors'),
             'fcs_source': data.get('fcs_source', 'not_collected'),
-            'frame_too_long_errors': data.get('frame_too_long_errors', 0),
-            'mac_rx_errors': data.get('mac_rx_errors', 0),
-            'symbol_errors': data.get('symbol_errors', 0),
+            'frame_too_long_errors': data.get('frame_too_long_errors'),
+            'mac_rx_errors': data.get('mac_rx_errors'),
+            'symbol_errors': data.get('symbol_errors'),
             'last_change_secs': data.get('last_change_secs'),
         })
 
-    _set_result_cache(cache_key, result)
+    required_oids = [identity_oid, config.get('if_oper_status_oid') or '']
+    if config['counter_mode'] == '64':
+        required_oids.extend([
+            config['if_hc_in_octets_oid'],
+            config['if_hc_out_octets_oid'],
+        ])
+    elif config['counter_mode'] == '32':
+        required_oids.extend([
+            config['if_in_octets_oid'],
+            config['if_out_octets_oid'],
+        ])
+    else:
+        required_oids.extend([
+            config['if_hc_in_octets_oid'],
+            config['if_hc_out_octets_oid'],
+        ])
+        if legacy_fallback_attempted:
+            required_oids.extend([
+                config['if_in_octets_oid'],
+                config['if_out_octets_oid'],
+            ])
+    required_oids = list(dict.fromkeys(oid for oid in required_oids if oid))
+    required_incomplete_oids = [
+        oid for oid in required_oids
+        if oid not in walk_results or not walk_results[oid].complete
+    ]
+    incomplete_oids = [
+        oid for oid, walk_result in walk_results.items()
+        if not walk_result.complete
+    ]
+    truncated_oids = [
+        oid for oid, walk_result in walk_results.items()
+        if walk_result.truncated
+    ]
+    optional_incomplete_oids = [
+        oid for oid in incomplete_oids
+        if oid not in set(required_oids)
+    ]
+    if required_incomplete_oids:
+        failure_status = _uniform_walk_failure_status(walk_results, required_incomplete_oids)
+        if not result and failure_status:
+            collection_status = failure_status
+        else:
+            collection_status = 'partial'
+    elif not result:
+        # A fully exhausted empty OID does not prove the device supports the
+        # table or that an SNMP view exposed it.
+        collection_status = 'empty_unverified'
+    else:
+        collection_status = 'success'
+    result = SnmpInterfaceResult(
+        result,
+        collection_status=collection_status,
+        incomplete_oids=incomplete_oids,
+        required_incomplete_oids=required_incomplete_oids,
+        optional_incomplete_oids=optional_incomplete_oids,
+        truncated_oids=truncated_oids,
+        walk_results=walk_results,
+    )
     return result
 
 
 async def collect_interface_health(
+    ip: str,
+    community: str | Mapping[str, Any] = 'public',
+    port: int = 161,
+    interface_config: Mapping[str, Any] | None = None,
+    *,
+    template_only: bool = False,
+    version: str = '2c',
+    cache_scope: str | Mapping[str, Any] | None = None,
+) -> list[dict]:
+    """Collect health-only IF-MIB rows with scope-aware caching."""
+    if template_only and not interface_config:
+        return []
+    version_key = _normalize_snmp_version(version)
+    config = normalize_interface_config(interface_config) if interface_config else dict(DEFAULT_INTERFACE_CONFIG)
+    if not config.get('enabled', True):
+        return SnmpInterfaceResult([], collection_status="disabled")
+    community_token_source = (
+        json.dumps(community, sort_keys=True, ensure_ascii=False, default=str)
+        if isinstance(community, Mapping)
+        else str(community or '')
+    )
+    cache_key = _interface_result_cache_key(
+        ip,
+        community,
+        port,
+        version_key,
+        template_only,
+        config,
+        cache_scope,
+        collection_type="health",
+        community_token_source=community_token_source,
+    )
+    cached = _get_result_cache(cache_key)
+    if cached is not None:
+        return cached
+
+    async def collect_once():
+        return await _collect_interface_health_uncached(
+            ip,
+            community,
+            port,
+            interface_config,
+            template_only=template_only,
+            version=version_key,
+        )
+
+    return await _collect_interface_single_flight(
+        cache_key,
+        _interface_cache_device_token(cache_scope),
+        collect_once,
+    )
+
+
+async def _collect_interface_health_uncached(
     ip: str,
     community: str | Mapping[str, Any] = 'public',
     port: int = 161,
@@ -4255,58 +5597,106 @@ async def collect_interface_health(
     """
     if template_only and not interface_config:
         return []
+    version_key = _normalize_snmp_version(version)
     config = normalize_interface_config(interface_config) if interface_config else dict(DEFAULT_INTERFACE_CONFIG)
     if not config.get('enabled', True):
-        if template_only:
-            return []
-        config = dict(DEFAULT_INTERFACE_CONFIG)
-    community_token_source = (
-        json.dumps(community, sort_keys=True, ensure_ascii=False, default=str)
-        if isinstance(community, Mapping)
-        else str(community or '')
-    )
-    community_token = hashlib.sha256(community_token_source.encode('utf-8')).hexdigest()[:12]
-    config_token = hashlib.sha256(
-        json.dumps(config, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-    ).hexdigest()[:16]
-    cache_key = f"intf-health:{ip}:{port}:{version}:{int(template_only)}:{community_token}:{config_token}"
-    cached = _get_result_cache(cache_key)
-    if cached is not None:
-        return cached
+        return SnmpInterfaceResult([], collection_status="disabled")
 
+    health_deadline = _time.monotonic() + INTERFACE_HEALTH_TOTAL_TIMEOUT_SECONDS
     interfaces: dict[str, dict[str, Any]] = {}
+    walk_results: dict[str, SnmpWalkResult] = {}
     try:
         async def _walk(oid: str):
             if not oid:
-                return []
-            if str(version or '2c').strip().casefold() in {'2c', 'v2c', '2', ''}:
-                return await _snmp_bulk_walk(ip, community, oid, port)
-            return await _snmp_bulk_walk(ip, community, oid, port, version=version)
+                return SnmpWalkResult([], status="skipped", complete=True, reason_code="not_configured")
+            walk_started = _time.monotonic()
+            remaining = health_deadline - _time.monotonic()
+            if remaining <= 0:
+                return _finalize_snmp_walk_result(SnmpWalkResult(
+                    [], status="timeout", complete=False,
+                    reason_code="collection_budget_exhausted", oid=oid,
+                ), oid, started_at=walk_started)
+            try:
+                async def _read():
+                    if version_key == '2c':
+                        return await _snmp_bulk_walk(ip, community, oid, port)
+                    return await _snmp_bulk_walk(ip, community, oid, port, version=version_key)
+
+                rows = await asyncio.wait_for(_read(), timeout=remaining)
+                return _as_snmp_walk_result(rows, oid)
+            except asyncio.TimeoutError:
+                return _finalize_snmp_walk_result(
+                    SnmpWalkResult([], status="timeout", complete=False, reason_code="timeout", oid=oid),
+                    oid,
+                    started_at=walk_started,
+                )
+            except Exception as exc:
+                return _finalize_snmp_walk_result(
+                    SnmpWalkResult(
+                        [],
+                        status=_snmp_walk_failure_status(type(exc).__name__),
+                        complete=False,
+                        reason_code=type(exc).__name__.strip().lower(),
+                        oid=oid,
+                    ),
+                    oid,
+                    started_at=walk_started,
+                )
 
         name_rows = await _walk(config['if_name_oid'])
-        if not name_rows:
+        walk_results[config['if_name_oid']] = name_rows
+        def _record_health_names(rows: Any) -> bool:
+            for raw_index, raw_name in rows or []:
+                try:
+                    if_index = int(str(raw_index).strip('.'))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if if_index <= 0:
+                    continue
+                name = _snmp_text_value(raw_name) or f'ifIndex {if_index}'
+                interfaces[str(if_index)] = {
+                    'name': name,
+                    'index': if_index,
+                    'status': 'unknown',
+                    'oper_status_code': None,
+                    'oper_status_quality': 'not_collected',
+                }
+            return bool(interfaces)
+
+        has_valid_names = _record_health_names(name_rows)
+        if (
+            not has_valid_names
+            and name_rows.status in {"complete_empty", "unsupported"}
+        ):
             name_rows = await _walk(config['if_descr_oid'])
-        for idx, value in name_rows:
-            interfaces[str(idx)] = {'name': str(value or '').strip() or f'ifIndex {idx}', 'index': idx}
+            walk_results[config['if_descr_oid']] = name_rows
+            has_valid_names = _record_health_names(name_rows)
+
+        if not has_valid_names:
+            required = [oid for oid, rows in walk_results.items() if not rows.complete]
+            status = (
+                _uniform_walk_failure_status(walk_results, required) or 'partial'
+                if required else 'empty_unverified'
+            )
+            return SnmpInterfaceResult(
+                [],
+                collection_status=status,
+                incomplete_oids=[oid for oid, rows in walk_results.items() if not rows.complete],
+                required_incomplete_oids=required,
+                walk_results=walk_results,
+            )
 
         status_rows = await _walk(config['if_oper_status_oid'])
+        walk_results[config['if_oper_status_oid']] = status_rows
         for idx, value in status_rows:
             key = str(idx)
             if key not in interfaces:
                 continue
-            raw_status = str(value or '').strip().split('(', 1)[0]
-            try:
-                status_code = int(raw_status)
-            except (TypeError, ValueError):
-                status_code = 0
-            interfaces[key]['status'] = (
-                'up' if status_code == 1
-                else 'down' if status_code == 2
-                else 'testing' if status_code in {3, 4, 5}
-                else 'unknown'
-            )
+            interfaces[key]['status'] = _interface_status_from_if_mib(value)
+            interfaces[key]['oper_status_code'] = _interface_status_code_from_if_mib(value)
+            interfaces[key]['oper_status_quality'] = _interface_status_quality_from_if_mib(value)
     except Exception as exc:
-        logger.warning(f"SNMP interface health collection failed for {ip}: {exc}")
+        logger.warning("SNMP interface health collection failed for %s (%s)", ip, type(exc).__name__)
 
     result: list[dict[str, Any]] = []
     for data in interfaces.values():
@@ -4322,7 +5712,12 @@ async def collect_interface_health(
             'name': name or 'Unknown',
             'if_index': int(index) if str(index or '').isdigit() else None,
             'status': data.get('status', 'unknown'),
-            'speed_mbps': 0,
+            'oper_status_code': data.get('oper_status_code'),
+            'oper_status_quality': data.get('oper_status_quality', 'not_collected'),
+            'admin_status': 'unknown',
+            'admin_status_code': None,
+            'admin_status_quality': 'not_collected',
+            'speed_mbps': None,
             'in_octets': None,
             'out_octets': None,
             'in_octets_hc': None,
@@ -4335,18 +5730,55 @@ async def collect_interface_health(
             'counter_mode': 'disabled',
             'device_uptime_cs': None,
             'description': '',
-            'in_errors': 0,
-            'out_errors': 0,
-            'in_discards': 0,
-            'out_discards': 0,
-            'in_ucast_pkts': 0,
-            'out_ucast_pkts': 0,
+            'in_errors': None,
+            'out_errors': None,
+            'in_discards': None,
+            'out_discards': None,
+            'in_ucast_pkts': None,
+            'out_ucast_pkts': None,
+            'in_packets_total': None,
+            'out_packets_total': None,
+            'packet_counter_quality': 'not_collected',
+            'packet_counter_source': 'not_collected',
+            'metric_quality': {
+                'speed_mbps': 'not_collected',
+                'in_errors': 'not_collected',
+                'out_errors': 'not_collected',
+                'in_discards': 'not_collected',
+                'out_discards': 'not_collected',
+                'in_ucast_pkts': 'not_collected',
+                'out_ucast_pkts': 'not_collected',
+                'in_packets_total': 'not_collected',
+                'out_packets_total': 'not_collected',
+            },
             'last_change_secs': None,
             'collection_mode': 'health_only',
         })
 
-    _set_result_cache(cache_key, result)
-    return result
+    required_oids = [oid for oid in (config.get('if_name_oid'), config.get('if_oper_status_oid')) if oid]
+    required_incomplete = [
+        oid for oid in required_oids
+        if oid not in walk_results or not walk_results[oid].complete
+    ]
+    incomplete_oids = [oid for oid, rows in walk_results.items() if not rows.complete]
+    collection_status = (
+        _uniform_walk_failure_status(walk_results, required_incomplete) or 'partial'
+        if required_incomplete
+        else 'success' if interfaces and all(
+            row.get('oper_status_quality') == 'observed' for row in interfaces.values()
+        )
+        else 'partial' if interfaces
+        else 'empty_unverified'
+    )
+    result_with_status = SnmpInterfaceResult(
+        result,
+        collection_status=collection_status,
+        incomplete_oids=incomplete_oids,
+        required_incomplete_oids=required_incomplete,
+        optional_incomplete_oids=[oid for oid in incomplete_oids if oid not in required_oids],
+        walk_results=walk_results,
+    )
+    return result_with_status
 
 
 async def probe_interface_definition(
@@ -4377,18 +5809,24 @@ async def probe_interface_definition(
         }
     if not normalized:
         normalized = dict(DEFAULT_INTERFACE_CONFIG)
-    version_key = str(version or '2c').strip().lower()
-    if version_key in {'v1', '1'}:
-        version_key = '1'
-    elif version_key in {'3', 'v3', 'snmpv3'}:
-        version_key = '3'
-    else:
-        version_key = '2c'
+    try:
+        version_key = _normalize_snmp_version(version)
+    except ValueError as exc:
+        return {
+            'passed': False,
+            'status': 'invalid_version',
+            'message': str(exc),
+            'checks': {},
+            'interface_config': normalized,
+            'counter_mode': normalized['counter_mode'],
+            'interfaces': 0,
+            'counter_supported': 0,
+        }
     if not normalized.get('enabled', True):
         return {
             'passed': True,
             'status': 'disabled',
-            'message': 'Interface profile is disabled; built-in IF-MIB mapping remains active',
+            'message': 'Interface profile is disabled; no interface OIDs were collected',
             'checks': {},
             'interface_config': normalized,
             'counter_mode': normalized['counter_mode'],
@@ -4397,44 +5835,186 @@ async def probe_interface_definition(
             'version': version_key,
         }
 
+    probe_deadline = _time.monotonic() + INTERFACE_PROBE_TOTAL_TIMEOUT_SECONDS
+
     async def _walk(oid: str):
         if not oid:
-            return []
+            return SnmpWalkResult([], status="skipped", complete=True, reason_code="not_configured", oid=oid)
+        walk_started = _time.monotonic()
+        remaining = min(
+            INTERFACE_PROBE_OID_TIMEOUT_SECONDS,
+            probe_deadline - _time.monotonic(),
+        )
+        if remaining <= 0:
+            return _finalize_snmp_walk_result(SnmpWalkResult(
+                [], status="timeout", complete=False,
+                reason_code="collection_budget_exhausted", oid=oid,
+            ), oid, started_at=walk_started)
         try:
             # Keep the legacy four-argument call for the default v2c path so
             # existing collectors and tests that replace the walker remain
             # compatible. Other versions use the profile-aware transport.
             if version_key == '2c':
-                return await asyncio.wait_for(
+                rows = await asyncio.wait_for(
                     _snmp_bulk_walk(ip, community, oid, port),
-                    timeout=INTERFACE_PROBE_OID_TIMEOUT_SECONDS,
+                    timeout=remaining,
                 )
-            return await asyncio.wait_for(
-                _snmp_bulk_walk(ip, community, oid, port, version=version_key),
-                timeout=INTERFACE_PROBE_OID_TIMEOUT_SECONDS,
+            else:
+                rows = await asyncio.wait_for(
+                    _snmp_bulk_walk(ip, community, oid, port, version=version_key),
+                    timeout=remaining,
+                )
+            return _as_snmp_walk_result(rows, oid)
+        except asyncio.TimeoutError:
+            return _finalize_snmp_walk_result(
+                SnmpWalkResult([], status="timeout", complete=False, reason_code="timeout", oid=oid),
+                oid,
+                started_at=walk_started,
             )
-        except Exception:
-            return []
+        except Exception as exc:
+            return _finalize_snmp_walk_result(
+                SnmpWalkResult(
+                    [],
+                    status=_snmp_walk_failure_status(type(exc).__name__),
+                    complete=False,
+                    reason_code=type(exc).__name__.strip().lower(),
+                    oid=oid,
+                ),
+                oid,
+                started_at=walk_started,
+            )
 
     async def _typed_walk(oid: str):
         if not oid:
-            return []
+            return SnmpWalkResult([], status="skipped", complete=True, reason_code="not_configured", oid=oid)
+        walk_started = _time.monotonic()
+        remaining = min(
+            INTERFACE_PROBE_OID_TIMEOUT_SECONDS,
+            probe_deadline - _time.monotonic(),
+        )
+        if remaining <= 0:
+            return _finalize_snmp_walk_result(SnmpWalkResult(
+                [], status="timeout", complete=False,
+                reason_code="collection_budget_exhausted", oid=oid,
+            ), oid, started_at=walk_started)
         try:
             if version_key == '2c':
-                return await asyncio.wait_for(
+                rows = await asyncio.wait_for(
                     _snmp_bulk_walk_typed(ip, community, oid, port),
-                    timeout=INTERFACE_PROBE_OID_TIMEOUT_SECONDS,
+                    timeout=remaining,
                 )
-            return await asyncio.wait_for(
-                _snmp_bulk_walk_typed(ip, community, oid, port, version=version_key),
-                timeout=INTERFACE_PROBE_OID_TIMEOUT_SECONDS,
+            else:
+                rows = await asyncio.wait_for(
+                    _snmp_bulk_walk_typed(ip, community, oid, port, version=version_key),
+                    timeout=remaining,
+                )
+            return _as_snmp_walk_result(rows, oid)
+        except asyncio.TimeoutError:
+            return _finalize_snmp_walk_result(
+                SnmpWalkResult([], status="timeout", complete=False, reason_code="timeout", oid=oid),
+                oid,
+                started_at=walk_started,
             )
-        except Exception:
-            return []
+        except Exception as exc:
+            return _finalize_snmp_walk_result(
+                SnmpWalkResult(
+                    [],
+                    status=_snmp_walk_failure_status(type(exc).__name__),
+                    complete=False,
+                    reason_code=type(exc).__name__.strip().lower(),
+                    oid=oid,
+                ),
+                oid,
+                started_at=walk_started,
+            )
+
+    def _has_valid_identity_rows(rows: Any) -> bool:
+        for raw_index, raw_name in rows or []:
+            try:
+                if_index = int(str(raw_index).strip('.'))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if if_index > 0 and _snmp_text_value(raw_name):
+                return True
+        return False
+
+    identity_rows = await _walk(normalized['if_name_oid'])
+    descr_rows = SnmpWalkResult([], status="skipped", complete=True, reason_code="not_required")
+    has_identity = _has_valid_identity_rows(identity_rows)
+    if not has_identity and identity_rows.status in {"complete_empty", "unsupported"}:
+        descr_rows = await _walk(normalized['if_descr_oid'])
+        has_identity = _has_valid_identity_rows(descr_rows)
+        if has_identity and descr_rows.complete:
+            identity_rows = descr_rows
+    elif has_identity and identity_rows.status in {"partial", "truncated"}:
+        identity_remaining = max(
+            0.0,
+            min(
+                INTERFACE_PROBE_OID_TIMEOUT_SECONDS - (identity_rows.duration_ms / 1000.0),
+                probe_deadline - _time.monotonic(),
+            ),
+        )
+        if identity_remaining > 0 and normalized['if_descr_oid']:
+            descr_started = _time.monotonic()
+            try:
+                descr_rows = await asyncio.wait_for(
+                    _walk(normalized['if_descr_oid']), timeout=identity_remaining,
+                )
+            except asyncio.TimeoutError:
+                descr_rows = _finalize_snmp_walk_result(
+                    SnmpWalkResult(
+                        [], status="timeout", complete=False, reason_code="timeout",
+                        oid=normalized['if_descr_oid'],
+                    ),
+                    normalized['if_descr_oid'],
+                    started_at=descr_started,
+                )
+            if _has_valid_identity_rows(descr_rows) and descr_rows.complete:
+                identity_rows = descr_rows
+
+    identity_complete = bool(
+        (
+            identity_rows.complete
+            and identity_rows.status == "success"
+            and _has_valid_identity_rows(identity_rows)
+        )
+        or (
+            descr_rows.complete
+            and descr_rows.status == "success"
+            and _has_valid_identity_rows(descr_rows)
+        )
+    )
+    if not has_identity or not identity_complete:
+        missing_identity_rows = identity_rows if identity_rows else descr_rows
+        identity_status = missing_identity_rows.status
+        identity_oid = missing_identity_rows.oid or normalized['if_name_oid'] or normalized['if_descr_oid']
+        return {
+            'passed': False,
+            'status': 'missing',
+            'message': f'Interface identity table unavailable ({identity_status})',
+            'checks': {
+                'identity': {
+                    'oid': identity_oid,
+                    'passed': False,
+                    'rows': len(missing_identity_rows),
+                    'status': identity_status,
+                    'reason_code': missing_identity_rows.reason_code,
+                    'sample': [
+                        {'index': str(index), 'value': str(value)}
+                        for index, value in missing_identity_rows[:3]
+                    ],
+                },
+            },
+            'interface_config': normalized,
+            'counter_mode': normalized['counter_mode'],
+            'selected_counter_bits': None,
+            'interfaces': 0,
+            'counter_supported': 0,
+            'version': version_key,
+            'warnings': [],
+        }
 
     (
-        identity_rows,
-        descr_rows,
         status_rows,
         high_speed_rows,
         speed_rows,
@@ -4462,8 +6042,6 @@ async def probe_interface_definition(
         legacy_in_rows,
         legacy_out_rows,
     ) = await asyncio.gather(
-        _walk(normalized['if_name_oid']),
-        _walk(normalized['if_descr_oid']),
         _walk(normalized['if_oper_status_oid']),
         _walk(normalized['if_high_speed_oid']),
         _walk(normalized['if_speed_oid']),
@@ -4497,11 +6075,8 @@ async def probe_interface_definition(
         for index, value in rows:
             if value.snmp_type != 'counter' or value.counter_bits != bits or value.number is None:
                 continue
-            try:
-                number = int(value.number)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if number >= 0:
+            number = parse_counter_value(value.number, bits)
+            if number is not None:
                 values[str(index)] = number
         return values
 
@@ -4652,11 +6227,13 @@ async def probe_interface_definition(
 
 async def collect_interface_data_detailed(
     ip: str,
-    community: str = 'public',
+    community: str | Mapping[str, Any] = 'public',
     port: int = 161,
     interface_config: Mapping[str, Any] | None = None,
     *,
     template_only: bool = False,
+    version: str = '2c',
+    cache_scope: str | Mapping[str, Any] | None = None,
 ) -> dict:
     """Return IF-MIB data with an explicit, secret-free collection outcome.
 
@@ -4674,26 +6251,78 @@ async def collect_interface_data_detailed(
             'error_message': 'No applied SNMP interface template is available for this device model',
         }
     try:
-        result = await collect_interface_data(
-            ip,
-            community,
-            port,
-            interface_config,
-            template_only=template_only,
-        )
+        version_key = _normalize_snmp_version(version)
+    except ValueError as exc:
+        return {
+            'status': 'invalid_version',
+            'items': [],
+            'error_code': 'invalid_version',
+            'error_message': str(exc),
+        }
+    try:
+        scope_kwargs = {} if cache_scope is None else {'cache_scope': cache_scope}
+        if version_key == '2c':
+            result = await collect_interface_data(
+                ip,
+                community,
+                port,
+                interface_config,
+                template_only=template_only,
+                **scope_kwargs,
+            )
+        else:
+            result = await collect_interface_data(
+                ip,
+                community,
+                port,
+                interface_config,
+                template_only=template_only,
+                version=version_key,
+                **scope_kwargs,
+            )
     except Exception as exc:  # pragma: no cover - defensive boundary
         message = str(exc).lower()
         status = 'auth_failed' if any(token in message for token in ('authentication', 'authorization', 'community')) else 'timeout' if 'timeout' in message else 'device_unreachable'
         return {'status': status, 'items': [], 'error_code': status, 'error_message': type(exc).__name__}
+    collection_status = str(
+        getattr(result, 'collection_status', getattr(result, 'status', 'success')) or 'unknown'
+    ).strip().lower()
+    if collection_status == 'disabled':
+        return {
+            'status': 'disabled',
+            'items': [],
+            'error_code': '',
+            'error_message': 'Interface profile is disabled; no interface OIDs were collected',
+        }
+    if collection_status in {'partial', 'timeout', 'transport_error', 'truncated'}:
+        return {
+            'status': collection_status,
+            'items': result,
+            'error_code': 'partial_walk' if collection_status in {'partial', 'truncated'} else collection_status,
+            'error_message': 'SNMP interface walk did not complete the required table scope',
+            'incomplete_oids': list(getattr(result, 'incomplete_oids', []) or []),
+            'required_incomplete_oids': list(getattr(result, 'required_incomplete_oids', []) or []),
+            'truncated_oids': list(getattr(result, 'truncated_oids', []) or []),
+            'optional_incomplete_oids': list(getattr(result, 'optional_incomplete_oids', []) or []),
+        }
     if result:
         # A non-empty IF-MIB response is not automatically a complete poll:
         # restricted SNMP views often return identity rows while omitting
         # oper-status or one side of the octet counter pair.  Treat the walk
         # as partial unless every returned physical interface has the minimum
         # status + paired counter evidence required by WAN rate calculation.
+        def _oper_status_observed(item: Mapping[str, Any]) -> bool:
+            quality = item.get('oper_status_quality')
+            if quality is not None:
+                return quality == 'observed'
+            return (
+                item.get('oper_status_code') is not None
+                or str(item.get('status') or '').lower() in {'up', 'down'}
+            )
+
         complete_items = [
             item for item in result
-            if str(item.get('status') or '').lower() in {'up', 'down'}
+            if _oper_status_observed(item)
             and item.get('counter_width') in {32, 64}
             and item.get('in_octets') is not None
             and item.get('out_octets') is not None
@@ -4707,13 +6336,20 @@ async def collect_interface_data_detailed(
                 'complete_items': len(complete_items),
                 'total_items': len(result),
             }
-        return {'status': 'success', 'items': result, 'error_code': '', 'error_message': ''}
-    # The underlying best-effort walker suppresses transport details. A
-    # failed/empty walk is therefore recorded as timeout-like evidence rather
-    # than as a successful empty inventory.
+        return {
+            'status': 'success',
+            'items': result,
+            'error_code': '',
+            'error_message': '',
+            'optional_incomplete_oids': list(getattr(result, 'optional_incomplete_oids', []) or []),
+        }
+    # An exhausted empty table does not prove the device supports the OID or
+    # that its SNMP view exposes it, so keep it distinct from both timeout and
+    # authoritative complete-empty snapshots.
     return {
-        'status': 'timeout',
+        'status': 'empty_unverified',
         'items': [],
-        'error_code': 'timeout',
-        'error_message': 'SNMP IF-MIB walk returned no interfaces',
+        'error_code': 'empty_walk_unverified',
+        'error_message': 'SNMP IF-MIB walk returned no rows and table capability is unverified',
+        'incomplete_oids': list(getattr(result, 'incomplete_oids', []) or []),
     }

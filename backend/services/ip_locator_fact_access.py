@@ -272,7 +272,7 @@ class TargetedFactReader:
 
             async def collect():
                 from services import snmp_service as snmp
-                async with snmp.get_network_access_limiter().async_snmp():
+                async with snmp.get_network_access_limiter().async_snmp(device=server, port=port):
                     client = snmp._build_versioned_snmp_client(server, auth, port, version)
                     if kind == "arp":
                         return await _read_arp(client, address, index, interface, target_vlan)

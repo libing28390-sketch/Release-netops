@@ -498,6 +498,45 @@ def test_measurement_upsert_sample_update_and_prometheus_rendering(isolated_db) 
         conn.close()
 
 
+def test_pending_retirement_remains_exportable_as_stale_without_enabled_polling() -> None:
+    class Cursor:
+        def fetchall(self):
+            return [{
+                "tenant_id": "tenant-1", "asset_id": "asset-1", "device_id": "device-1",
+                "sensor_key": "temperature-1", "data_origin": "legacy_snmp",
+                "native_instance_id": None, "native_device_id": None, "native_entity_id": None,
+                "source_type": "entity_sensor", "source_id": "sensor-source",
+                "component_class": "temperature", "measurement_type": "temperature_celsius",
+                "series_variant": "", "index_json": "[1]", "index_labels_json": "{}",
+                "states_json": "{}", "metadata_json": "{}", "sensor_name": "Temperature 1",
+                "entity_name": "", "group_name": "temperature", "rule_version": "rules-v1",
+                "discovery_status": "not_present", "lifecycle_status": "pending_retirement",
+                "enabled": False, "unit": "C", "last_value": 42.5, "last_raw_value": "42.5",
+                "last_quality": "good", "last_success": datetime(2026, 12, 4, tzinfo=timezone.utc),
+                "hostname": "device-1", "platform": "linux", "vendor": "Linux",
+                "role": "server", "collection_policy_json": None,
+                "device_tenant_id": "tenant-1", "device_asset_id": "asset-1", "site_name": "site-1",
+            }]
+
+    class Connection:
+        query = ""
+
+        def execute(self, query, _params):
+            self.query = query
+            return Cursor()
+
+    connection = Connection()
+    rows = list_hardware_metric_rows(connection)
+
+    assert "s.lifecycle_status = 'pending_retirement'" in connection.query
+    assert len(rows) == 1
+    assert rows[0]["enabled"] is False
+    assert rows[0]["last_quality"] == "stale"
+    exposition = render_hardware_metrics(rows, {"tenant_id": "tenant-1", "asset_id": "asset-1", "device_id": "device-1"})
+    assert 'nexora_hw_sensor_quality{' in exposition and 'quality="stale"' in exposition
+    assert "nexora_hw_temperature_celsius{" not in exposition
+
+
 def test_metric_query_skips_only_types_the_prometheus_renderer_omits(isolated_db) -> None:
     conn = database.get_db_connection()
     try:

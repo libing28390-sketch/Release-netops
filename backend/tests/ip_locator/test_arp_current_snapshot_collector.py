@@ -476,15 +476,30 @@ def test_partial_device_sweep_does_not_clear_legacy_arp_rows(isolated_db, monkey
         ).fetchone()["count"] == 1
 
 
-def test_collect_arp_table_only_accepts_complete_empty_walks(monkeypatch):
+def test_collect_arp_table_does_not_treat_empty_walks_as_capability_evidence(monkeypatch):
     calls = []
+    rfc4293_calls = []
+
+    async def rfc4293_walk(_ip, _community, oid, _port, *, timeout, version):
+        rfc4293_calls.append(oid)
+        return snmp_service.SnmpWalkResult(
+            [], status="unsupported", complete=False, reason_code="unsupportedoid",
+        )
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk", rfc4293_walk)
 
     async def walk(_ip, _community, oid, _port, *, timeout, version):
         calls.append(oid)
         return []
 
     monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", walk)
-    assert asyncio.run(snmp_service.collect_arp_table("192.0.2.10", community="mock")) == []
+    with pytest.raises(RuntimeError, match="empty.*capability.*unverified"):
+        asyncio.run(snmp_service.collect_arp_table("192.0.2.10", community="mock"))
+    assert rfc4293_calls == [
+        snmp_service.IP_NET_TO_PHYSICAL_PHYS_ADDRESS,
+        snmp_service.IP_NET_TO_PHYSICAL_TYPE,
+        snmp_service.IP_NET_TO_PHYSICAL_STATE,
+    ]
     assert calls == [
         snmp_service.IP_NET_TO_MEDIA_PHYS_ADDRESS,
         snmp_service.IP_NET_TO_MEDIA_TYPE,

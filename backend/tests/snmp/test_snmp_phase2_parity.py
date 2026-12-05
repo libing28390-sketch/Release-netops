@@ -136,7 +136,7 @@ def test_standard_mib_ucd_snmp_cpu_and_linux_memory_excludes_buffer_cache(monkey
     stats = asyncio.run(
         probe.poll_hardware_inventory("192.0.2.2", "public", 161, "2c", [cpu_row, mem_row])
     )
-    assert stats == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert stats == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     by_key = {row["sensor_key"]: row for row in persisted}
     assert by_key["ucd-cpu-0"]["value"] == pytest.approx(27.0, abs=0.01)
     assert by_key["ucd-mem-0"]["value"] == pytest.approx(40.0, abs=0.01)
@@ -605,7 +605,7 @@ def test_whitelisted_sensor_value_and_transceiver_psu_polling_and_export(monkeyp
             walk_func=_walk_from({oid: [("1", "95"), ("2", "3300"), ("3", "77")]}),
         )
     )
-    assert stats == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert stats == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     values = {r["sensor_key"]: r["value"] for r in persisted}
     assert set(values) == {"ups-charge", "xcvr-vcc"}
     assert values["ups-charge"] == pytest.approx(95.0)
@@ -992,7 +992,7 @@ def test_p1_3_presence_reprobe_polls_disabled_not_present_sensor_and_merges_in_p
 
     monkeypatch.setattr(probe, "poll_hardware_inventory", fake_poll)
     res = asyncio.run(poller.collect_device_hardware({"id": "d-hotplug", "ip_address": "192.0.2.41"}))
-    assert res["status"] == "collected"
+    assert res["status"] == "success"
     assert [s["sensor_key"] for s in captured_targets[0]] == ["cpu-0", "psu-2-state"]
 
 
@@ -1077,11 +1077,41 @@ def test_p1_6_bulk_walk_does_not_fallback_to_getnext_on_empty_table(monkeypatch)
     assert rows == []
     assert walk_fallback_calls == []
 
-    # Transport error -> DOES fall back to GETNEXT!
+    # An ambiguous transport error must not spend a second full timeout on GETNEXT.
     monkeypatch.setattr(snmp_service, "_build_versioned_snmp_client", lambda *_a, **_kw: _FakeClient(raise_exc=True))
     rows_err = asyncio.run(snmp_service._snmp_bulk_walk_typed("192.0.2.43", "public", "1.3.6.1.2.1.2.2.1.2"))
-    assert rows_err == [("1", "ok")]
-    assert walk_fallback_calls == ["1.3.6.1.2.1.2.2.1.2"]
+    assert rows_err == []
+    assert rows_err.status == "transport_error"
+    assert walk_fallback_calls == []
+
+
+def test_typed_bulk_walk_reduces_repetitions_after_too_big(monkeypatch) -> None:
+    from puresnmp import ObjectIdentifier
+    from puresnmp.exc import TooBig
+
+    calls: list[int] = []
+    oid = "1.3.6.1.2.1.2.2.1.10"
+
+    class _FakeClient:
+        async def bulkwalk(self, _oids, bulk_size=20):
+            calls.append(bulk_size)
+            if bulk_size > 10:
+                raise TooBig(ObjectIdentifier(oid), "response too large")
+            if False:
+                yield None
+
+        async def walk(self, _oid):
+            raise AssertionError("GETNEXT is not needed after reduced GETBULK succeeds")
+            yield None
+
+    monkeypatch.setattr(snmp_service, "_build_versioned_snmp_client", lambda *_a, **_kw: _FakeClient())
+    result = asyncio.run(snmp_service._snmp_bulk_walk_typed(
+        "192.0.2.44", "public", oid, timeout=1, max_repetitions=20,
+    ))
+
+    assert calls == [20, 10]
+    assert result.status == "complete_empty"
+    assert result.complete is True
 
 
 def test_p1_7_enterprise_oid_registry_covers_15_plus_missing_vendors() -> None:

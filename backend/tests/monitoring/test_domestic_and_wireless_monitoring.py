@@ -104,6 +104,8 @@ def test_dashboards_suite_completeness():
         "nexora-platform-health.json",
         "nexora-outbound-probe-quality.json",
         "nexora-alert-operations.json",
+        "nexora-postgres-performance.json",
+        "nexora-telemetry-realtime.json",
     ]
     for filename in expected_files:
         path = os.path.join(dashboard_dir, filename)
@@ -127,7 +129,8 @@ def test_dashboards_suite_completeness():
         for panel in _iter_panels(device_dashboard["panels"])
         if any(
             "ifOperStatus{" in target.get("expr", "")
-            and "group_left(ifName, ifAlias)" in target.get("expr", "")
+            and "group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct)"
+            in target.get("expr", "")
             for target in panel.get("targets", [])
         )
     )
@@ -137,8 +140,11 @@ def test_dashboards_suite_completeness():
         for transformation in port_status_panel.get("transformations", [])
         if transformation.get("id") == "organize"
     )
-    assert "group_left(ifName, ifAlias)" in port_status_query
-    assert "group_left(ifAlias) (max by (instance, ifIndex, ifAlias) (ifAlias{" in port_status_query
+    assert (
+        "group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct)"
+        in port_status_query
+    )
+    assert "group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{" in port_status_query
     assert "ifDescr{" not in port_status_query
     assert organize["renameByName"]["ifName"] == "接口全称"
     assert organize["renameByName"]["ifAlias"] == "接口描述"
@@ -233,19 +239,28 @@ def test_dashboards_suite_completeness():
             target.get("expr", "")
             for panel in _iter_panels(dashboard["panels"])
             for target in panel.get("targets", [])
-            if "group_left(ifName, ifAlias)" in target.get("expr", "")
+            if "group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct)"
+            in target.get("expr", "")
         ]
         assert joined_expressions, f"{filename}: missing interface identity queries"
-        assert all("group_left(ifAlias) (max by (instance, ifIndex, ifAlias) (ifAlias{" in expr for expr in joined_expressions)
-        assert all("or on(instance, ifIndex) (max by (instance, ifIndex, ifName) (ifName{" in expr for expr in joined_expressions)
+        assert all("group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{" in expr for expr in joined_expressions)
+        assert all(
+            "or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{"
+            in expr
+            for expr in joined_expressions
+        )
         assert all("ifDescr{" not in expr for expr in joined_expressions)
         assert all(
-            "ifName=~" not in expr.split("group_left(ifAlias) (max by (instance, ifIndex, ifAlias) (ifAlias{", 1)[1].split("}", 1)[0]
+            "ifName=~" not in expr.split("group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{", 1)[1].split("}", 1)[0]
             for expr in joined_expressions
         )
 
         for panel in _iter_panels(dashboard["panels"]):
-            if not any("group_left(ifName, ifAlias)" in target.get("expr", "") for target in panel.get("targets", [])):
+            if not any(
+                "group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct)"
+                in target.get("expr", "")
+                for target in panel.get("targets", [])
+            ):
                 continue
             organize = next(
                 (
@@ -349,7 +364,7 @@ def test_wireless_dashboard_uses_hardware_inventory_job_and_joins_by_device():
     offline_ac_query = panels["离线 AC"]["targets"][0]["expr"]
     online_ac_query = panels["在线 AC"]["targets"][0]["expr"]
     # Both counts use the same binary up series, deduplicated by stable target identity.
-    assert online_ac_query.startswith("sum(max by (asset_id,instance) (")
+    assert online_ac_query.startswith("sum(max by (tenant_id,asset_id,instance) (")
     assert offline_ac_query == "sum(1 - " + online_ac_query[4:]
     for expression in (online_ac_query, offline_ac_query):
         assert 'up{' in expression and 'role="wireless_controller"' in expression
@@ -486,7 +501,7 @@ def test_wireless_and_interface_dashboards_share_reference_semantic_colors():
     wireless = dashboards_by_uid["nexora-network-wireless"]
     wireless_panels = {panel["id"]: panel for panel in wireless["panels"]}
     assert wireless["time"] == {"from": "now-15m", "to": "now"}
-    assert wireless["refresh"] == "30s"
+    assert wireless["refresh"] == "1m"
 
     assert wireless_panels[1]["fieldConfig"]["defaults"]["thresholds"]["steps"][0]["color"] == CLIENT_COLOR
     assert wireless_panels[2]["fieldConfig"]["defaults"]["thresholds"]["steps"][0]["color"] == HEALTHY_COLOR
@@ -684,9 +699,10 @@ def test_dashboard_device_variables_use_current_up_targets():
             asset_query = asset_variable["query"]["query"]
             assert asset_variable["definition"] == asset_query
             assert asset_query.startswith(
-                'query_result(label_join(max by (asset_id,hostname,instance,site_name) '
+                'query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) '
                 '(up{job="network_snmp",asset_id!=""'
             )
+            assert "nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\"" in asset_query
             assert 'site_name=~"$site"' in asset_query
             assert 'vendor=~"$vendor"' in asset_query
             assert 'role=~"$role"' in asset_query
@@ -727,7 +743,7 @@ def test_dashboard_device_variables_use_current_up_targets():
 
 def test_all_grafana_dashboards_have_consistent_kpi_and_section_layout():
     catalog = build_dashboard_catalog()
-    assert len(catalog) == 13
+    assert len(catalog) == 14
 
     by_uid = {}
     for filename, dashboard in catalog:

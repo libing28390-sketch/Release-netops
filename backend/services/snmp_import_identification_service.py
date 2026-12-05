@@ -611,33 +611,39 @@ async def _identify_imported_device_core(
             hostname_sync={"status": "failed", "hostname": "", "error": "设备记录不存在"},
         )
 
-    conn = get_db_connection()
-    try:
-        row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
-        if not row:
-            return result(
-                item,
-                "device_missing",
-                "设备记录不存在",
-                hostname_sync={"status": "failed", "hostname": "", "error": "设备记录不存在"},
-            )
-        device = dict(row)
-        from services.snmp_collection_policy_service import is_snmp_collection_enabled
+    def _load_device_and_probe_settings():
+        conn = get_db_connection()
+        try:
+            row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+            if not row:
+                return None, None, None, result(
+                    item,
+                    "device_missing",
+                    "设备记录不存在",
+                    hostname_sync={"status": "failed", "hostname": "", "error": "设备记录不存在"},
+                )
+            device_row = dict(row)
+            from services.snmp_collection_policy_service import is_snmp_collection_enabled
 
-        if not is_snmp_collection_enabled(device):
-            return result(
-                item,
-                "collection_disabled",
-                "该设备已关闭 SNMP 采集，未执行自动识别",
-                hostname_sync={"status": "skipped", "hostname": "", "error": "SNMP 采集已关闭"},
+            if not is_snmp_collection_enabled(device_row):
+                return None, None, None, result(
+                    item,
+                    "collection_disabled",
+                    "该设备已关闭 SNMP 采集，未执行自动识别",
+                    hostname_sync={"status": "skipped", "hostname": "", "error": "SNMP 采集已关闭"},
+                )
+            probe_settings, probe_error = _resolve_probe_settings(
+                conn,
+                device_row,
+                bool(item.get("snmp_configured")),
             )
-        settings, settings_error = _resolve_probe_settings(
-            conn,
-            device,
-            bool(item.get("snmp_configured")),
-        )
-    finally:
-        conn.close()
+            return device_row, probe_settings, probe_error, None
+        finally:
+            conn.close()
+
+    device, settings, settings_error, early_result = await asyncio.to_thread(_load_device_and_probe_settings)
+    if early_result is not None:
+        return early_result
 
     if settings_error:
         messages = {
@@ -683,7 +689,7 @@ async def _identify_imported_device_core(
         )
 
     raw_sys_name = str(observed.get("sys_name") or "").strip()
-    hostname_sync = _sync_hostname_from_sys_name(item, raw_sys_name) if raw_sys_name else {
+    hostname_sync = await asyncio.to_thread(_sync_hostname_from_sys_name, item, raw_sys_name) if raw_sys_name else {
         "status": "failed",
         "hostname": "",
         "error": (
@@ -713,30 +719,40 @@ async def _identify_imported_device_core(
     except Exception as exc:
         logger.warning("Local LibreNMS rules unavailable during import identity probe (%s)", type(exc).__name__)
 
-    conn = get_db_connection()
+    identity_probe = {
+        "vendor": "",
+        "platform": "",
+        "sys_object_id": observed.get("sys_object_id", ""),
+        "sys_descr": observed.get("sys_descr", ""),
+        "sys_name": observed.get("sys_name", ""),
+        "sys_contact": observed.get("sys_contact", ""),
+        "sys_location": observed.get("sys_location", ""),
+    }
+    resolve_rule_patched = (
+        getattr(resolve_rule, "__module__", "") != "services.librenms_rule_service"
+        and getattr(_resolve_live_librenms_rule, "__module__", "") == "services.snmp_discovery_service"
+    )
+
+    def _load_import_rule_plan():
+        conn = get_db_connection()
+        try:
+            initial_rule = resolve_rule(conn, identity_probe)
+            best_score = int(((initial_rule or {}).get("identity_match") or {}).get("score") or 0)
+            has_plan = bool(identity_snmp_probe_plan(conn, identity_probe, minimum_score=best_score))
+            return initial_rule, has_plan
+        finally:
+            conn.close()
+
     try:
-        identity_probe = {
-            "vendor": "",
-            "platform": "",
-            "sys_object_id": observed.get("sys_object_id", ""),
-            "sys_descr": observed.get("sys_descr", ""),
-            "sys_name": observed.get("sys_name", ""),
-            "sys_contact": observed.get("sys_contact", ""),
-            "sys_location": observed.get("sys_location", ""),
-        }
-        rule = resolve_rule(conn, identity_probe)
-        best_score = int(((rule or {}).get("identity_match") or {}).get("score") or 0)
-        resolve_rule_patched = (
-            getattr(resolve_rule, "__module__", "") != "services.librenms_rule_service"
-            and getattr(_resolve_live_librenms_rule, "__module__", "") == "services.snmp_discovery_service"
-        )
-        if not resolve_rule_patched and identity_snmp_probe_plan(conn, identity_probe, minimum_score=best_score):
+        initial_rule, has_live_plan = await asyncio.to_thread(_load_import_rule_plan)
+        live_probe_attempted = bool(has_live_plan and not resolve_rule_patched)
+        live_rule: dict[str, Any] | None = None
+        if live_probe_attempted:
             snmp_auth, snmp_version = _snmp_auth_from_settings(settings or {})
             try:
                 async with semaphore:
                     live_rule = await asyncio.wait_for(
                         _resolve_live_librenms_rule(
-                            conn,
                             ip=ip,
                             community=snmp_auth,
                             port=int((settings or {}).get("port") or 161),
@@ -745,12 +761,35 @@ async def _identify_imported_device_core(
                         ),
                         timeout=LIVE_RULE_PROBE_BUDGET_SECONDS,
                     )
-                if live_rule is not None:
-                    rule = live_rule
             except asyncio.TimeoutError:
                 logger.debug("Live LibreNMS identity probe timed out after %.1fs for %s", LIVE_RULE_PROBE_BUDGET_SECONDS, ip)
             except Exception as exc:
                 logger.debug("Live LibreNMS identity probe failed for %s (%s)", ip, type(exc).__name__)
+
+        declared_platform = str(item.get("declared_platform", device.get("platform")) or "")
+
+        def _resolve_import_identity_snapshot():
+            conn = get_db_connection()
+            try:
+                final_rule = live_rule if live_rule is not None else initial_rule
+                if live_probe_attempted and live_rule is None:
+                    # A timeout/failure can overlap a rule refresh. Re-read the
+                    # current static rule after the network wait.
+                    final_rule = resolve_rule(conn, identity_probe)
+                resolved_identity = resolve_snmp_vendor_identity(
+                    conn,
+                    sys_object_id=observed.get("sys_object_id", ""),
+                    sys_descr=observed.get("sys_descr", ""),
+                    sys_name=observed.get("sys_name", ""),
+                    asset_vendor=declared_vendor,
+                    asset_platform=declared_platform,
+                    asset_model=declared_model,
+                )
+                return final_rule, resolved_identity
+            finally:
+                conn.close()
+
+        rule, identity = await asyncio.to_thread(_resolve_import_identity_snapshot)
         rule_conflicts = (rule or {}).get("identity_match", {}).get("conflicts") or []
         if rule_conflicts:
             return result(
@@ -769,16 +808,6 @@ async def _identify_imported_device_core(
                 } if auto_bind_platform else {}),
             )
 
-        declared_platform = str(item.get("declared_platform", device.get("platform")) or "")
-        identity = resolve_snmp_vendor_identity(
-            conn,
-            sys_object_id=observed.get("sys_object_id", ""),
-            sys_descr=observed.get("sys_descr", ""),
-            sys_name=observed.get("sys_name", ""),
-            asset_vendor=declared_vendor,
-            asset_platform=declared_platform,
-            asset_model=declared_model,
-        )
         if rule and rule.get("vendor"):
             rule_vendor = canonical_vendor(str(rule.get("vendor") or ""))
             declared_canonical = canonical_vendor(declared_vendor) if declared_vendor else ""
@@ -824,14 +853,11 @@ async def _identify_imported_device_core(
                     "platform_binding_message": "本次 SNMP 结果未能确定厂商和平台，未自动绑定",
                 } if auto_bind_platform else {}),
             )
-
     except Exception as exc:
         logger.warning("Asset import SNMP identity resolution failed for device %s (%s)", device_id, type(exc).__name__)
         return result(
             item, "identification_failed", "SNMP 身份识别失败，资产数据已保留", hostname_sync=hostname_sync,
         )
-    finally:
-        conn.close()
 
     detected_platform = _canonical_detected_platform(detected_vendor, identity.get("platform") or declared_platform)
     declared_model = normalize_model_name(detected_vendor, declared_model)
@@ -864,117 +890,120 @@ async def _identify_imported_device_core(
     elif declared_model_is_sysdescr and not chassis_model:
         model_source = "sysdescr_rejected"
 
-    conn = get_db_connection()
-    try:
-        detected_version = str(identity.get("software_version") or "").strip()
-        # The importer may fill a default platform before the first probe. Use
-        # the explicit input snapshot to distinguish that default from a
-        # platform the operator deliberately selected.
-        next_vendor = str(device.get("vendor") or detected_vendor)
-        next_platform = str(device.get("platform") or detected_platform)
-        if not declared_platform:
-            next_platform = detected_platform
-        current_device_row = conn.execute(
-            "SELECT model, version FROM devices WHERE id = ?",
-            (device_id,),
-        ).fetchone()
-        current_asset_model = ""
-        asset_id = str(device.get("asset_id") or "").strip()
-        if asset_id:
-            current_asset_row = conn.execute(
-                "SELECT model FROM physical_assets WHERE id = ?",
-                (asset_id,),
+    def _persist_identity_snapshot():
+        conn = get_db_connection()
+        try:
+            detected_version = str(identity.get("software_version") or "").strip()
+            # The importer may fill a default platform before the first probe. Use
+            # the explicit input snapshot to distinguish that default from a
+            # platform the operator deliberately selected.
+            next_vendor = str(device.get("vendor") or detected_vendor)
+            next_platform = str(device.get("platform") or detected_platform)
+            if not declared_platform:
+                next_platform = detected_platform
+            current_device_row = conn.execute(
+                "SELECT model, version FROM devices WHERE id = ?",
+                (device_id,),
             ).fetchone()
-            current_asset_model = str((current_asset_row or {}).get("model") or "").strip()
-        current_device_model = str((current_device_row or {}).get("model") or "").strip()
-        next_model = _select_import_model(
-            declared_model=declared_model,
-            current_asset_model=current_asset_model,
-            current_device_model=current_device_model,
-            chassis_model=chassis_model,
-            observed_sysdescr_model=observed_sysdescr_model,
-            vendor=detected_vendor,
-        )
-        # The latest SNMP sysDescr observation is fresher than an existing
-        # inventory value. Keep the stored version when this probe yields no
-        # version, but never let an older value override a current observation.
-        next_version = detected_version or str((current_device_row or {}).get("version") or "")
-        conn.execute(
-            "UPDATE devices SET vendor = ?, platform = ?, model = ?, version = ? WHERE id = ?",
-            (next_vendor, next_platform, next_model, next_version, device_id),
-        )
-        if asset_id:
-            conn.execute(
-                "UPDATE physical_assets SET vendor = ?, platform = ?, model = ? WHERE id = ?",
-                (next_vendor, next_platform, next_model, asset_id),
-            )
-
-        observed_sysdescr_key = legacy_description
-        stale_model_is_sysdescr = declared_model_is_sysdescr or any(
-            candidate
-            and observed_sysdescr_key
-            and normalize_model_name(detected_vendor, candidate).casefold() == observed_sysdescr_key
-            for candidate in (current_asset_model, current_device_model)
-        )
-        selected_model_source = (
-            model_source if next_model and next_model == detected_model
-            else "existing" if next_model
-            else "sysdescr_rejected" if stale_model_is_sysdescr
-            else "unknown"
-        )
-        identity_reason = str(identity.get("reason") or "")
-        if selected_model_source == "sysdescr_rejected":
-            identity_reason = (identity_reason + "; " if identity_reason else "") + "sysDescr is retained as evidence, not hardware model"
-        _persist_import_identity_discovery(
-            conn,
-            device_id=device_id,
-            vendor=next_vendor,
-            platform=next_platform,
-            model=next_model,
-            software_version=next_version,
-            sys_object_id=str(observed.get("sys_object_id") or "")[:256],
-            sys_descr=str(observed.get("sys_descr") or "")[:2048],
-            sys_name=str(observed.get("sys_name") or "")[:256],
-            identity_source=str(identity.get("source") or ""),
-            identity_reason=identity_reason,
-            model_source=selected_model_source,
-        )
-
-        conn.commit()
-        platform_binding = {}
-        if auto_bind_platform:
-            platform_binding = _auto_bind_imported_platform(
-                device=device,
-                device_id=device_id,
+            current_asset_model = ""
+            asset_id = str(device.get("asset_id") or "").strip()
+            if asset_id:
+                current_asset_row = conn.execute(
+                    "SELECT model FROM physical_assets WHERE id = ?",
+                    (asset_id,),
+                ).fetchone()
+                current_asset_model = str((current_asset_row or {}).get("model") or "").strip()
+            current_device_model = str((current_device_row or {}).get("model") or "").strip()
+            next_model = _select_import_model(
+                declared_model=declared_model,
+                current_asset_model=current_asset_model,
+                current_device_model=current_device_model,
+                chassis_model=chassis_model,
+                observed_sysdescr_model=observed_sysdescr_model,
                 vendor=detected_vendor,
-                platform=detected_platform,
-                observed_version=detected_version,
-                user=user,
             )
-        return result(
-            item,
-            "identified",
-            "已识别设备厂商和平台，型号按整机 MIB 或资产记录同步",
-            hostname_sync=hostname_sync,
-            detected_vendor=detected_vendor,
-            detected_platform=detected_platform,
-            detected_model=detected_model,
-            synced_model=next_model,
-            model_source=selected_model_source,
-            identity_source=str(identity.get("source") or ""),
-            **platform_binding,
-        )
-    except Exception as exc:
-        conn.rollback()
-        logger.warning("Asset import SNMP identity resolution failed for device %s (%s)", device_id, type(exc).__name__)
-        return result(
-            item,
-            "identification_failed",
-            "SNMP 身份识别失败，资产数据已保留",
-            hostname_sync=hostname_sync,
-        )
-    finally:
-        conn.close()
+            # The latest SNMP sysDescr observation is fresher than an existing
+            # inventory value. Keep the stored version when this probe yields no
+            # version, but never let an older value override a current observation.
+            next_version = detected_version or str((current_device_row or {}).get("version") or "")
+            conn.execute(
+                "UPDATE devices SET vendor = ?, platform = ?, model = ?, version = ? WHERE id = ?",
+                (next_vendor, next_platform, next_model, next_version, device_id),
+            )
+            if asset_id:
+                conn.execute(
+                    "UPDATE physical_assets SET vendor = ?, platform = ?, model = ? WHERE id = ?",
+                    (next_vendor, next_platform, next_model, asset_id),
+                )
+
+            observed_sysdescr_key = legacy_description
+            stale_model_is_sysdescr = declared_model_is_sysdescr or any(
+                candidate
+                and observed_sysdescr_key
+                and normalize_model_name(detected_vendor, candidate).casefold() == observed_sysdescr_key
+                for candidate in (current_asset_model, current_device_model)
+            )
+            selected_model_source = (
+                model_source if next_model and next_model == detected_model
+                else "existing" if next_model
+                else "sysdescr_rejected" if stale_model_is_sysdescr
+                else "unknown"
+            )
+            identity_reason = str(identity.get("reason") or "")
+            if selected_model_source == "sysdescr_rejected":
+                identity_reason = (identity_reason + "; " if identity_reason else "") + "sysDescr is retained as evidence, not hardware model"
+            _persist_import_identity_discovery(
+                conn,
+                device_id=device_id,
+                vendor=next_vendor,
+                platform=next_platform,
+                model=next_model,
+                software_version=next_version,
+                sys_object_id=str(observed.get("sys_object_id") or "")[:256],
+                sys_descr=str(observed.get("sys_descr") or "")[:2048],
+                sys_name=str(observed.get("sys_name") or "")[:256],
+                identity_source=str(identity.get("source") or ""),
+                identity_reason=identity_reason,
+                model_source=selected_model_source,
+            )
+
+            conn.commit()
+            platform_binding = {}
+            if auto_bind_platform:
+                platform_binding = _auto_bind_imported_platform(
+                    device=device,
+                    device_id=device_id,
+                    vendor=detected_vendor,
+                    platform=detected_platform,
+                    observed_version=detected_version,
+                    user=user,
+                )
+            return result(
+                item,
+                "identified",
+                "已识别设备厂商和平台，型号按整机 MIB 或资产记录同步",
+                hostname_sync=hostname_sync,
+                detected_vendor=detected_vendor,
+                detected_platform=detected_platform,
+                detected_model=detected_model,
+                synced_model=next_model,
+                model_source=selected_model_source,
+                identity_source=str(identity.get("source") or ""),
+                **platform_binding,
+            )
+        except Exception as exc:
+            conn.rollback()
+            logger.warning("Asset import SNMP identity resolution failed for device %s (%s)", device_id, type(exc).__name__)
+            return result(
+                item,
+                "identification_failed",
+                "SNMP 身份识别失败，资产数据已保留",
+                hostname_sync=hostname_sync,
+            )
+        finally:
+            conn.close()
+
+    return await asyncio.to_thread(_persist_identity_snapshot)
 
 
 async def _sync_import_chassis_serials(
@@ -992,24 +1021,32 @@ async def _sync_import_chassis_serials(
         return identity_result
 
     device_id = str(item.get("device_id") or "").strip()
-    conn = get_db_connection()
-    try:
-        row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
-        if not row:
-            return identity_result
-        device = dict(row)
-        from services.snmp_collection_policy_service import is_snmp_collection_enabled
+    def _load_serial_probe_settings():
+        conn = get_db_connection()
+        try:
+            row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+            if not row:
+                return None, "", None, None
+            device_row = dict(row)
+            from services.snmp_collection_policy_service import is_snmp_collection_enabled
 
-        if not is_snmp_collection_enabled(device):
-            return identity_result
-        vendor = canonical_vendor(
-            identity_result.get("detected_vendor") or device.get("vendor") or item.get("declared_vendor") or ""
-        )
-        if not device.get("asset_id"):
-            return identity_result
-        settings, settings_error = _resolve_probe_settings(conn, device, bool(item.get("snmp_configured")))
-    finally:
-        conn.close()
+            if not is_snmp_collection_enabled(device_row):
+                return None, "", None, None
+            vendor_name = canonical_vendor(
+                identity_result.get("detected_vendor") or device_row.get("vendor") or item.get("declared_vendor") or ""
+            )
+            if not device_row.get("asset_id"):
+                return None, "", None, None
+            probe_settings, probe_error = _resolve_probe_settings(
+                conn, device_row, bool(item.get("snmp_configured")),
+            )
+            return device_row, vendor_name, probe_settings, probe_error
+        finally:
+            conn.close()
+
+    device, vendor, settings, settings_error = await asyncio.to_thread(_load_serial_probe_settings)
+    if device is None:
+        return identity_result
 
     if settings_error:
         serial_sync.update(status="failed", message="SNMP 凭据不可用于整机 SN 读取")
@@ -1033,19 +1070,23 @@ async def _sync_import_chassis_serials(
         # avoid serializing every imported device behind the model gate.
         async with semaphore:
             snapshot = await read_chassis_serials(ip, settings or {}, vendor=vendor)
-        conn = get_db_connection()
-        try:
-            sync_result = sync_asset_chassis_members(
-                conn, str(device["asset_id"]), snapshot,
-                device_id=device_id,
-                management_ip=str(device.get("ip_address") or ""),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        def _persist_serial_snapshot():
+            conn = get_db_connection()
+            try:
+                sync_result = sync_asset_chassis_members(
+                    conn, str(device["asset_id"]), snapshot,
+                    device_id=device_id,
+                    management_ip=str(device.get("ip_address") or ""),
+                )
+                conn.commit()
+                return sync_result
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        sync_result = await asyncio.to_thread(_persist_serial_snapshot)
         serial_sync.update(sync_result)
         serial_sync["collection_status"] = str(snapshot.get("status") or "failed")
     except Exception as exc:

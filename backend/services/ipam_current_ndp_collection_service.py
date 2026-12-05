@@ -223,6 +223,14 @@ def _finish_context(
 def _failure_status(error: Exception) -> tuple[str, str]:
     kind = type(error).__name__.casefold()
     message = str(error).casefold()
+    reason_code = str(getattr(error, "reason_code", "") or "").strip().casefold()
+    if reason_code in {"invalid_response", "invalidsnmpwalkresponse", "malformed_response"}:
+        # NoSuchObject can indicate an excluded view rather than an absent OID.
+        # Preserve the walker's ambiguous-response classification instead of
+        # converting an arbitrary exception message into permanent unsupported.
+        return "partial", "snmp_table_partial"
+    if reason_code in {"unsupported", "unsupported_oid", "unsupported_operation"}:
+        return "unsupported", "snmp_table_unsupported"
     if any(marker in f"{kind} {message}" for marker in (
         "nosuchname", "nosuchobject", "nosuchinstance", "unknownobjectidentifier",
         "notimplemented", "unsupported",

@@ -223,7 +223,7 @@ def test_ip_net_to_physical_column_mismatch_and_walk_failure_are_rejected(monkey
         asyncio.run(snmp_service.collect_ipv6_neighbor_table("192.0.2.10", "fixture-community"))
 
 
-def test_ip_net_to_physical_complete_empty_and_invalid_mac_state_type(monkeypatch):
+def test_ip_net_to_physical_empty_without_evidence_and_invalid_mac_state_type(monkeypatch):
     empty_columns = {
         snmp_service.IP_NET_TO_PHYSICAL_PHYS_ADDRESS: [],
         snmp_service.IP_NET_TO_PHYSICAL_TYPE: [],
@@ -234,6 +234,24 @@ def test_ip_net_to_physical_complete_empty_and_invalid_mac_state_type(monkeypatc
         return empty_columns[oid]
 
     monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", fake_empty)
+    with pytest.raises(RuntimeError, match="empty.*capability.*unverified"):
+        asyncio.run(snmp_service.collect_ipv6_neighbor_table(
+            "192.0.2.10", "fixture-community",
+        ))
+
+    # A matching IP-MIB row proves the shared table is exposed; an IPv4-only
+    # result is valid evidence that the current IPv6 projection is empty.
+    ipv4_suffix = "7.1.4.192.0.2.7"
+    ipv4_columns = {
+        snmp_service.IP_NET_TO_PHYSICAL_PHYS_ADDRESS: [(ipv4_suffix, bytes.fromhex("001122334455"))],
+        snmp_service.IP_NET_TO_PHYSICAL_TYPE: [(ipv4_suffix, 3)],
+        snmp_service.IP_NET_TO_PHYSICAL_STATE: [(ipv4_suffix, 1)],
+    }
+
+    async def fake_ipv4_only(_ip, _credentials, oid, _port, **_kwargs):
+        return ipv4_columns[oid]
+
+    monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", fake_ipv4_only)
     assert asyncio.run(snmp_service.collect_ipv6_neighbor_table(
         "192.0.2.10", "fixture-community",
     )) == []

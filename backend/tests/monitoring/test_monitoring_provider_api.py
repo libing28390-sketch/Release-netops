@@ -155,12 +155,14 @@ def test_victoria_metrics_selector_regex():
 
     # sysUpTime is SNMP TimeTicks (centiseconds); the public key is seconds.
     assert VictoriaMetricsMetricProvider._selector("device_uptime_seconds", "asset-123") == (
-        '(last_over_time(sysUpTime{asset_id="asset-123"}[20m]) + '
-        '(time() - timestamp(last_over_time(sysUpTime{asset_id="asset-123"}[20m]))) * 100) / 100'
+        '((last_over_time(sysUpTime{asset_id="asset-123"}[20m]) + '
+        '(time() - timestamp(last_over_time(sysUpTime{asset_id="asset-123"}[20m]))) * 100) '
+        '< 4294967296) / 100'
     )
     assert VictoriaMetricsMetricProvider._selector("device_uptime_seconds", None) == (
-        "(last_over_time(sysUpTime[20m]) + "
-        "(time() - timestamp(last_over_time(sysUpTime[20m]))) * 100) / 100"
+        "((last_over_time(sysUpTime[20m]) + "
+        "(time() - timestamp(last_over_time(sysUpTime[20m]))) * 100) "
+        "< 4294967296) / 100"
     )
 
     # Interface counter with regex inside rate()

@@ -1952,11 +1952,11 @@ def cleanup_device_fk_references(conn, device_id: str, asset_id: str | None = No
     delete_wan_links_for_device(conn, device_id)
 
 
-def _delete_linked_device(conn, asset_id: str) -> None:
+def _delete_linked_device(conn, asset_id: str) -> str | None:
     """Cascade-delete the devices row linked to the asset, cleaning up all FK references first."""
     row = conn.execute('SELECT id FROM devices WHERE asset_id = ?', (asset_id,)).fetchone()
     if not row:
-        return
+        return None
     device_id = row['id'] if isinstance(row, dict) else row[0]
     cleanup_device_fk_references(conn, device_id, asset_id=asset_id)
     conn.execute('DELETE FROM devices WHERE id = ?', (device_id,))
@@ -1964,6 +1964,28 @@ def _delete_linked_device(conn, asset_id: str) -> None:
     # an asset only removes the device binding; credential cleanup is an
     # explicit action from the credential center after all device references
     # have been cleared.
+    return str(device_id)
+
+
+def _invalidate_deleted_device_snmp_result_cache(device_ids: list[str] | tuple[str, ...]) -> None:
+    """Clear local IF-MIB cache scopes after their device deletion commits."""
+    try:
+        from services.snmp_service import invalidate_snmp_result_cache_scope
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('Unable to load SNMP result cache invalidator (%s)', type(exc).__name__)
+        return
+
+    for device_id in dict.fromkeys(str(item or '').strip() for item in device_ids):
+        if not device_id:
+            continue
+        try:
+            invalidate_snmp_result_cache_scope(device_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                'Failed to invalidate SNMP result cache after deleting device %s (%s)',
+                device_id,
+                type(exc).__name__,
+            )
 
 
 # ── Pydantic Models ──────────────────────────────────────────────────
@@ -4324,7 +4346,7 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
 
 # ── Delete ───────────────────────────────────────────────────────────
 
-def _delete_asset_in_connection(conn, asset_id: str, user) -> None:
+def _delete_asset_in_connection(conn, asset_id: str, user) -> str | None:
     row = conn.execute(
         '''SELECT pa.id, pa.site_id, s.tenant_id AS site_tenant_id
            FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id
@@ -4334,7 +4356,7 @@ def _delete_asset_in_connection(conn, asset_id: str, user) -> None:
     if not row:
         raise HTTPException(status_code=404, detail='Asset not found')
     _enforce_asset_row_scope(user, row, 'delete')
-    _delete_linked_device(conn, asset_id)
+    deleted_device_id = _delete_linked_device(conn, asset_id)
 
     # Remove rack placements through the canonical placement service so the
     # asset projection is cleared and the rack layout revision is bumped.
@@ -4369,6 +4391,7 @@ def _delete_asset_in_connection(conn, asset_id: str, user) -> None:
         before=row,
         details={'source': 'api'},
     )
+    return deleted_device_id
 
 
 def _trigger_asset_monitoring_sync() -> None:
@@ -4434,15 +4457,18 @@ def _finish_manual_network_asset_enrichment(item: dict, actor) -> None:
 def batch_delete_assets(body: BatchAssetDeleteRequest, _user=require_role("Administrator")):
     conn = get_db_connection()
     deleted_ids: list[str] = []
+    deleted_device_ids: list[str] = []
     failed_items: list[dict[str, str]] = []
     try:
         for index, asset_id in enumerate(body.asset_ids, start=1):
             savepoint = f'asset_batch_delete_{index}'
             conn.execute(f'SAVEPOINT {savepoint}')
             try:
-                _delete_asset_in_connection(conn, asset_id, _user)
+                deleted_device_id = _delete_asset_in_connection(conn, asset_id, _user)
                 conn.execute(f'RELEASE SAVEPOINT {savepoint}')
                 deleted_ids.append(asset_id)
+                if deleted_device_id:
+                    deleted_device_ids.append(deleted_device_id)
             except HTTPException as exc:
                 conn.execute(f'ROLLBACK TO SAVEPOINT {savepoint}')
                 conn.execute(f'RELEASE SAVEPOINT {savepoint}')
@@ -4462,6 +4488,7 @@ def batch_delete_assets(body: BatchAssetDeleteRequest, _user=require_role("Admin
                 })
 
         conn.commit()
+        _invalidate_deleted_device_snmp_result_cache(deleted_device_ids)
         if deleted_ids:
             _trigger_asset_monitoring_sync()
         return {
@@ -4771,8 +4798,11 @@ def batch_snmp_sync_assets(
 def delete_asset(asset_id: str, _user=require_role("Administrator")):
     conn = get_db_connection()
     try:
-        _delete_asset_in_connection(conn, asset_id, _user)
+        deleted_device_id = _delete_asset_in_connection(conn, asset_id, _user)
         conn.commit()
+        _invalidate_deleted_device_snmp_result_cache(
+            [deleted_device_id] if deleted_device_id else []
+        )
         _trigger_asset_monitoring_sync()
         return {'ok': True}
     except Exception:

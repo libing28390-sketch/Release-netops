@@ -28,6 +28,10 @@ class MetricsRegistry:
         self.monitoring_metric_query_durations = deque(maxlen=1000)
         self.monitoring_metric_query_errors_total = 0
 
+        # Keep only the last minute of event-loop delay samples. The periodic
+        # sampler is process-local and records at most one value per second.
+        self.event_loop_lag_seconds = deque(maxlen=60)
+
     def record_api_latency(self, latency_ms: float):
         with self._lock:
             self.api_latencies.append(latency_ms)
@@ -65,6 +69,14 @@ class MetricsRegistry:
             if not success:
                 self.monitoring_metric_query_errors_total += 1
 
+    def record_event_loop_lag(self, lag_seconds: float) -> None:
+        try:
+            lag = max(0.0, float(lag_seconds))
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            self.event_loop_lag_seconds.append(lag)
+
     def get_metrics(self) -> dict:
         with self._lock:
             api_list = list(self.api_latencies)
@@ -99,6 +111,8 @@ class MetricsRegistry:
                 "monitoring_assignment_total": self.monitoring_assignment_total,
                 "monitoring_metric_query_duration_avg_ms": round(sum(self.monitoring_metric_query_durations) / len(self.monitoring_metric_query_durations), 2) if self.monitoring_metric_query_durations else 0.0,
                 "monitoring_metric_query_errors_total": self.monitoring_metric_query_errors_total,
+                "event_loop_lag_max_seconds": round(max(self.event_loop_lag_seconds, default=0.0), 6),
+                "event_loop_lag_sample_count": len(self.event_loop_lag_seconds),
             }
 
 metrics_registry = MetricsRegistry()

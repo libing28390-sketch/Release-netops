@@ -13,11 +13,21 @@ import os
 import re
 import subprocess
 import time
+from collections import ChainMap
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from database import get_db_connection
-from services.snmp_mib_service import STANDARD_ROOT_OIDS, parse_and_store_mib
+from services.snmp_mib_service import (
+    OID_DECLARATION_KIND_PATTERN,
+    OID_DECLARATION_START_PATTERN,
+    STANDARD_ROOT_OIDS,
+    mask_asn1_string_literals,
+    parse_and_store_mib,
+    resolve_oid_body,
+    strip_asn1_comments,
+)
 from services.mib_repository_service import (
     LIBRENMS_SOURCE_ID,
     PARSER_VERSION,
@@ -265,10 +275,11 @@ LIBRENMS_EXTRA_ROOT_OIDS: dict[str, str] = {
 
 _INDEX_OID_DECLARATION_PATTERN = re.compile(
     r"\b([A-Za-z0-9_-]+)\s+"
-    r"(MODULE-IDENTITY|OBJECT-IDENTITY|OBJECT\s+IDENTIFIER|OBJECT-TYPE|"
-    r"NOTIFICATION-TYPE|MODULE-COMPLIANCE|OBJECT-GROUP|NOTIFICATION-GROUP)\b"
-    r"[\s\S]*?::=\s*\{\s*([^}]+)\s*\}",
-    re.I,
+    + OID_DECLARATION_KIND_PATTERN
+    + r"\b(?:(?!^[ \t]*"
+    + OID_DECLARATION_START_PATTERN
+    + r")[\s\S])*?::=\s*\{\s*([^}]+)\s*\}",
+    re.I | re.M,
 )
 _MIB_MODULE_HEADER_PATTERN = re.compile(
     r"\b([A-Za-z0-9_-]+)\s+DEFINITIONS\s*::=\s*BEGIN\b",
@@ -282,16 +293,12 @@ _MIB_IMPORT_CLAUSE_PATTERN = re.compile(
 
 
 def _strip_mib_comments(raw_text: str) -> str:
-    lines = []
-    for line in raw_text.splitlines():
-        comment_idx = line.find("--")
-        lines.append(line[:comment_idx] if comment_idx >= 0 else line)
-    return "\n".join(lines)
+    return strip_asn1_comments(raw_text)
 
 
-def extract_mib_module_and_imports(raw_text: str) -> tuple[str, dict[str, set[str]]]:
-    """Extract the MIB module name and explicit `IMPORTS ... FROM <MODULE>` mapping."""
-    clean_text = _strip_mib_comments(raw_text)
+def _extract_mib_module_and_imports_from_structural_text(
+    clean_text: str,
+) -> tuple[str, dict[str, set[str]]]:
     header = _MIB_MODULE_HEADER_PATTERN.search(clean_text)
     module_name = header.group(1).strip() if header else ""
     imports_by_module: dict[str, set[str]] = {}
@@ -311,34 +318,59 @@ def extract_mib_module_and_imports(raw_text: str) -> tuple[str, dict[str, set[st
     return module_name, imports_by_module
 
 
-def extract_oid_definitions(raw_text: str) -> dict[str, str]:
-    """Extract only symbol-to-parent declarations for the fast index pass."""
-    clean_text = _strip_mib_comments(raw_text)
+def extract_mib_module_and_imports(raw_text: str) -> tuple[str, dict[str, set[str]]]:
+    """Extract the MIB module name and explicit `IMPORTS ... FROM <MODULE>` mapping."""
+    structural_text = mask_asn1_string_literals(_strip_mib_comments(raw_text))
+    return _extract_mib_module_and_imports_from_structural_text(structural_text)
+
+
+def _extract_oid_definitions_from_structural_text(clean_text: str) -> dict[str, str]:
     body_text = re.sub(r"\b(?:IMPORTS|EXPORTS)\b[\s\S]*?;", "", clean_text, flags=re.I)
     return {
-        match.group(1): match.group(3).strip()
+        match.group(1): match.group(2).strip()
         for match in _INDEX_OID_DECLARATION_PATTERN.finditer(body_text)
     }
 
 
-def resolve_indexed_oid(raw_oid: str, symbols: dict[str, str]) -> str:
-    """Resolve the same simple ASN.1 OID forms supported by MibParser."""
-    tokens = raw_oid.split()
-    if not tokens:
-        return ""
-    if all(token.isdigit() for token in tokens):
-        return ".".join(tokens)
+def extract_oid_definitions(raw_text: str) -> dict[str, str]:
+    """Extract only symbol-to-parent declarations for the fast index pass."""
+    structural_text = mask_asn1_string_literals(_strip_mib_comments(raw_text))
+    return _extract_oid_definitions_from_structural_text(structural_text)
 
-    parent = tokens[0].split("(", 1)[0]
-    base_oid = symbols.get(parent, "")
-    if not base_oid:
-        return ""
-    sub_ids = []
-    for token in tokens[1:]:
-        sub_match = re.match(r"^(?:[A-Za-z0-9_-]+\()?([0-9]+)\)?$", token)
-        if sub_match:
-            sub_ids.append(sub_match.group(1))
-    return f"{base_oid}.{'.'.join(sub_ids)}" if sub_ids else ""
+
+def resolve_indexed_oid(raw_oid: str, symbols: Mapping[str, str]) -> str:
+    """Resolve the same simple ASN.1 OID forms supported by MibParser."""
+    resolved, _parent_oid = resolve_oid_body(raw_oid, symbols)
+    return resolved
+
+
+def _parse_mib_file_in_savepoint(conn: Any, parse_file) -> Any:
+    """Keep one malformed MIB from leaving the shared import transaction aborted."""
+    savepoint = "librenms_mib_file"
+    conn.execute(f"SAVEPOINT {savepoint}")
+    try:
+        result = parse_file()
+    except Exception as exc:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception as recovery_exc:
+            logger.warning(
+                "MIB file savepoint recovery failed: %s",
+                type(recovery_exc).__name__,
+            )
+            raise recovery_exc from exc
+        raise
+    try:
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+    except Exception as exc:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception as recovery_exc:
+            raise recovery_exc from exc
+        raise
+    return result
 
 
 def build_symbol_index(
@@ -347,8 +379,6 @@ def build_symbol_index(
     max_passes: int = SYMBOL_INDEX_MAX_PASSES,
 ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """Build dependency symbols before persisting MIB nodes, including cross-dir IMPORTS."""
-    root_definitions: dict[str, str] = {}
-    vendor_definitions: dict[str, dict[str, str]] = {}
     vendor_file_records: dict[str, list[tuple[str, dict[str, str], dict[str, set[str]]]]] = {}
     root_file_records: list[tuple[str, dict[str, str]]] = []
     for file_path in files:
@@ -356,8 +386,12 @@ def build_symbol_index(
             raw_text = read_mib_text(file_path)
             if len(raw_text) < 20:
                 continue
-            module_name, imports_by_module = extract_mib_module_and_imports(raw_text)
-            definitions = extract_oid_definitions(raw_text)
+            structural_text = mask_asn1_string_literals(_strip_mib_comments(raw_text))
+            module_name, imports_by_module = _extract_mib_module_and_imports_from_structural_text(
+                structural_text
+            )
+            module_name = module_name or file_path.stem
+            definitions = _extract_oid_definitions_from_structural_text(structural_text)
         except Exception as exc:
             logger.debug("Could not read MIB for dependency index %s: %s", file_path.name, exc)
             continue
@@ -365,23 +399,29 @@ def build_symbol_index(
         vendor_key = vendor_key_from_relative_path(relative_path)
         if "/" not in relative_path:
             root_file_records.append((module_name, definitions))
-            for name, raw_oid in definitions.items():
-                root_definitions.setdefault(name, raw_oid)
         else:
             vendor_file_records.setdefault(vendor_key, []).append(
                 (module_name, definitions, imports_by_module)
             )
-            target = vendor_definitions.setdefault(vendor_key, {})
-            for name, raw_oid in definitions.items():
-                target.setdefault(name, raw_oid)
 
     global_symbols = {**STANDARD_ROOT_OIDS, **LIBRENMS_EXTRA_ROOT_OIDS}
     symbols_by_vendor: dict[str, dict[str, str]] = {
-        vendor_key: {} for vendor_key in vendor_definitions
+        vendor_key: {} for vendor_key in vendor_file_records
     }
     vendor_modules = {
         vendor_key: {module_name for module_name, _definitions, _imports in records if module_name}
         for vendor_key, records in vendor_file_records.items()
+    }
+    vendor_symbol_declarations: dict[str, dict[str, set[str]]] = {}
+    for vendor_key, records in vendor_file_records.items():
+        declarations: dict[str, set[str]] = {}
+        for module_name, definitions, _imports in records:
+            for name in definitions:
+                declarations.setdefault(name, set()).add(module_name)
+        vendor_symbol_declarations[vendor_key] = declarations
+    vendor_symbol_conflicts = {
+        vendor_key: {name for name, modules in declarations.items() if len(modules) > 1}
+        for vendor_key, declarations in vendor_symbol_declarations.items()
     }
     vendor_module_symbols: dict[tuple[str, str], dict[str, str]] = {}
     module_symbols: dict[str, dict[str, str]] = {}
@@ -403,13 +443,16 @@ def build_symbol_index(
 
         for vendor_key, records in vendor_file_records.items():
             vendor_symbols = symbols_by_vendor[vendor_key]
-            scope_symbols = dict(global_symbols)
-            scope_symbols.update(vendor_symbols)
+            # Keep the shared symbol tables as a lazy overlay. Copying both
+            # growing maps for every declaration made a full bundle scan
+            # quadratic in the number of indexed symbols.
+            scope_symbols = ChainMap(vendor_symbols, global_symbols)
 
             # Pull explicitly imported symbols from other vendor/standard modules
             # (e.g., Ciena NORTEL-OPTICAL-GENERIC-MIB importing `nortel` from
             # Extreme Networks' NORTEL-MIB) before resolving local declarations.
-            for _module_name, _definitions, imports_by_module in records:
+            for module_name, _definitions, imports_by_module in records:
+                scoped_module_symbols = vendor_module_symbols.setdefault((vendor_key, module_name), {})
                 for source_module, imported_names in imports_by_module.items():
                     resolved_from_module = vendor_module_symbols.get((vendor_key, source_module))
                     if resolved_from_module is None and source_module not in vendor_modules[vendor_key]:
@@ -418,6 +461,9 @@ def build_symbol_index(
                         continue
                     for sym_name in imported_names:
                         imported_oid = resolved_from_module.get(sym_name)
+                        if imported_oid and sym_name in vendor_symbol_conflicts[vendor_key]:
+                            scoped_module_symbols.setdefault(sym_name, imported_oid)
+                            continue
                         if imported_oid and sym_name not in scope_symbols:
                             vendor_symbols[sym_name] = imported_oid
                             scope_symbols[sym_name] = imported_oid
@@ -425,22 +471,51 @@ def build_symbol_index(
 
             for module_name, definitions, _imports_by_module in records:
                 scoped_module_symbols = vendor_module_symbols.setdefault((vendor_key, module_name), {})
+                module_resolution_scope: Mapping[str, str] = ChainMap(
+                    scoped_module_symbols,
+                    scope_symbols,
+                )
                 for name, raw_oid in definitions.items():
-                    if name in vendor_symbols:
+                    ambiguous_vendor_symbol = name in vendor_symbol_conflicts[vendor_key]
+                    if name in scoped_module_symbols:
+                        continue
+                    if not ambiguous_vendor_symbol and name in vendor_symbols:
                         scoped_module_symbols.setdefault(name, vendor_symbols[name])
                         module_symbols.setdefault(module_name, {}).setdefault(name, vendor_symbols[name])
                         continue
-                    if name in global_symbols:
+                    if not ambiguous_vendor_symbol and name in global_symbols:
                         scoped_module_symbols.setdefault(name, global_symbols[name])
                         module_symbols.setdefault(module_name, {}).setdefault(name, global_symbols[name])
                         continue
-                    oid = resolve_indexed_oid(raw_oid, scope_symbols)
+                    resolution_scope = module_resolution_scope
+                    if ambiguous_vendor_symbol:
+                        # Mask the ambiguous name in every layer so it cannot
+                        # resolve through itself; keep this path lazy as well.
+                        resolution_scope = ChainMap(
+                            {name: ""},
+                            scoped_module_symbols,
+                            scope_symbols,
+                        )
+                    oid = resolve_indexed_oid(raw_oid, resolution_scope)
                     if oid:
-                        vendor_symbols[name] = oid
-                        scope_symbols[name] = oid
                         scoped_module_symbols[name] = oid
-                        module_symbols.setdefault(module_name, {}).setdefault(name, oid)
+                        if not ambiguous_vendor_symbol:
+                            module_symbols.setdefault(module_name, {}).setdefault(name, oid)
+                            vendor_symbols[name] = oid
+                            scope_symbols[name] = oid
                         added += 1
+
+            for name in vendor_symbol_conflicts[vendor_key]:
+                declaring_modules = vendor_symbol_declarations[vendor_key].get(name, set())
+                module_oids = {
+                    vendor_module_symbols.get((vendor_key, module_name), {}).get(name, "")
+                    for module_name in declaring_modules
+                }
+                if declaring_modules and "" not in module_oids and len(module_oids) == 1 and name not in vendor_symbols:
+                    shared_oid = next(iter(module_oids))
+                    vendor_symbols[name] = shared_oid
+                    scope_symbols[name] = shared_oid
+                    added += 1
 
         pass_count = pass_number + 1
         logger.info("MIB dependency index pass %d: %d new symbols", pass_count, added)
@@ -1121,29 +1196,33 @@ def import_mibs_from_directory(
 
                 vendor_symbols = dict(global_symbols)
                 vendor_symbols.update(symbols_by_vendor.get(vendor_key, {}))
-                result = parse_and_store_mib(
+                result = _parse_mib_file_in_savepoint(
                     conn,
-                    filename=file_path.name,
-                    raw_text=raw_text,
-                    vendor=vendor_name,
-                    source_type="librenms",
-                    description=f"Official LibreNMS MIB for {vendor_name} ({relative_path})",
-                    external_symbols=vendor_symbols,
-                    source_id=source_id,
-                    source_commit=source_commit,
-                    relative_path=relative_path,
-                    raw_file_path=str(file_path.resolve()),
-                    sha256=file_hash,
-                    import_run_id=run_id,
-                    parser_version=PARSER_VERSION,
-                    store_content=False,
-                    existing_id=existing_id,
+                    lambda: parse_and_store_mib(
+                        conn,
+                        filename=file_path.name,
+                        raw_text=raw_text,
+                        vendor=vendor_name,
+                        source_type="librenms",
+                        description=f"Official LibreNMS MIB for {vendor_name} ({relative_path})",
+                        external_symbols=vendor_symbols,
+                        source_id=source_id,
+                        source_commit=source_commit,
+                        relative_path=relative_path,
+                        raw_file_path=str(file_path.resolve()),
+                        sha256=file_hash,
+                        import_run_id=run_id,
+                        parser_version=PARSER_VERSION,
+                        store_content=False,
+                        existing_id=existing_id,
+                    ),
                 )
 
                 node_count = int(result.get("node_count", 0) or 0)
                 stats["processed_files"] += 1
                 stats["total_nodes"] += node_count
                 stats["zero_node_files"] += int(node_count == 0)
+                parse_failed = str(result.get("parse_status") or "") == "failed"
                 if existing_id:
                     stats["updated_files"] += 1
                     item_status = "updated"
@@ -1152,6 +1231,9 @@ def import_mibs_from_directory(
                     item_status = "imported"
                 if node_count == 0:
                     item_status = "zero_node"
+                if parse_failed:
+                    stats["failed_files"] += 1
+                    item_status = "failed"
                 _record_item(
                     file_path=file_path,
                     relative_path=relative_path,
@@ -1160,6 +1242,7 @@ def import_mibs_from_directory(
                     file_hash=file_hash,
                     file_size=file_size,
                     status=item_status,
+                    error="unresolved_oid_nodes" if parse_failed else "",
                     mib_id=str(result.get("id", "")),
                     module_name=str(result.get("name", "")),
                     node_count=node_count,

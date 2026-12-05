@@ -81,7 +81,7 @@ def test_huawei_fan_percent_is_oid_scoped_polled_and_exported(monkeypatch):
         "192.0.2.70", "test-only-community", 161, "2c",
         [{**sensor, "device_id": "huawei-fan-percent-device", "lifecycle_status": "active", "enabled": True}],
     ))
-    assert poll_result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert poll_result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert requested == [[f"{fan_oid}.1.2"]]
     assert persisted[-1]["value"] == 45
     metrics = inventory.render_hardware_metrics(
@@ -108,7 +108,7 @@ def test_huawei_fan_percent_is_oid_scoped_polled_and_exported(monkeypatch):
         "192.0.2.70", "test-only-community", 161, "2c",
         [{**sensor, "device_id": "huawei-fan-percent-device", "lifecycle_status": "active", "enabled": True}],
     ))
-    assert invalid_poll == {"good": 0, "missing": 0, "invalid": 1, "unsupported_mapping": 0}
+    assert invalid_poll == {"good": 0, "missing": 0, "invalid": 1, "unsupported_mapping": 0, "failed": 0}
     assert persisted[-1]["value"] is None
     assert persisted[-1]["quality"] == "invalid"
 
@@ -361,14 +361,17 @@ def test_entity_physical_name_template_resolves_full_module_symbol(monkeypatch):
     requested_symbols = []
 
     class Connection:
+        closed = False
+
         def close(self):
-            pass
+            self.closed = True
 
     def resolve(_conn, token, *, vendor="", cache=None):
         requested_symbols.append(str(token))
         return entity_name_oid if str(token) == "ENTITY-MIB::entPhysicalName" else ""
 
-    monkeypatch.setattr(probe, "get_db_connection", lambda: Connection())
+    connection = Connection()
+    monkeypatch.setattr(probe, "get_db_connection", lambda: connection)
     monkeypatch.setattr(probe, "_resolve_mib_symbol", resolve)
     rule = {
         "id": "entity-name-template", "os_key": "example", "vendor": "Example",
@@ -383,16 +386,25 @@ def test_entity_physical_name_template_resolves_full_module_symbol(monkeypatch):
             }],
         },
     }
+    walk = _walk_from({
+        sensor_oid: [("1.2", "41")],
+        entity_name_oid: [("1", "Chassis"), ("2", "Line card")],
+    })
+    walk_connection_states = []
+
+    async def walk_after_database_release(*args):
+        walk_connection_states.append(connection.closed)
+        return await walk(*args)
+
     result = asyncio.run(probe.probe_librenms_hardware(
         "192.0.2.51", "test-only-community", 161, rule=rule,
         identity={"vendor": "Example"},
-        walk_func=_walk_from({
-            sensor_oid: [("1.2", "41")],
-            entity_name_oid: [("1", "Chassis"), ("2", "Line card")],
-        }),
+        walk_func=walk_after_database_release,
     ))
 
     assert "ENTITY-MIB::entPhysicalName" in requested_symbols
+    assert len(walk_connection_states) == 3
+    assert all(walk_connection_states)
     assert next(item for item in result["sensors"] if item["component_class"] == "temperature")["sensor_name"] == "Line card 2"
 
 
@@ -561,7 +573,7 @@ def test_vrp_fixture_executes_external_and_self_oid_skip_conditions(monkeypatch)
     poll_result = asyncio.run(probe.poll_hardware_inventory(
         "192.0.2.10", "test-only-community", 161, "2c", cpu_inventory, walk_func=walk,
     ))
-    assert poll_result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
+    assert poll_result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert samples == [("device-vrp", "cpu-1", None, "34", "missing")]
 
     rows[status_oid] = [("1", "2"), ("2", "2")]
@@ -1082,7 +1094,7 @@ def test_unimplemented_librenms_user_func_never_exports_raw_as_canonical(monkeyp
         [{**sensor, "device_id": "device-user-func", "lifecycle_status": "active", "enabled": True}],
         walk_func=_walk_from(rows),
     ))
-    assert poll_result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 1}
+    assert poll_result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 1, "failed": 0}
     assert writes == [(None, "86", "unsupported_mapping")]
 
 
@@ -1111,9 +1123,43 @@ def test_poll_batches_exact_instance_oids_without_table_walks(monkeypatch):
     ))
 
     assert requested_batches == [[f"{base_oid}.17"]]
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["raw_value"] == "420"
     assert persisted[0]["value"] == 42.0
+
+
+def test_poll_counts_transport_failed_instances_separately_from_missing(monkeypatch):
+    base_oid = "1.3.6.1.4.1.55555.20.2"
+    instance_oid = f"{base_oid}.17"
+    persisted = []
+
+    class FailedBatch(dict):
+        failed_oids = frozenset({instance_oid})
+
+    async def get_many(_ip, _community, oids, _port, _version):
+        assert oids == [instance_oid]
+        return FailedBatch({instance_oid: None})
+
+    monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", get_many)
+    monkeypatch.setattr(probe, "_persist_hardware_sensor_samples", lambda samples: persisted.extend(samples))
+
+    result = asyncio.run(probe.poll_hardware_inventory(
+        "192.0.2.53", "test-only-community", 161, "2c",
+        [{
+            "device_id": "device-get-failed",
+            "sensor_key": "temperature-17",
+            "measurement_type": "temperature_celsius",
+            "lifecycle_status": "active",
+            "enabled": True,
+            "metadata": {"poll_plan": {
+                "kind": "direct", "oid": base_oid, "index": "17",
+                "factor": 0.1, "offset": 0.0,
+            }},
+        }],
+    ))
+
+    assert result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 1}
+    assert persisted[0]["quality"] == "missing"
 
 
 def test_poll_table_sum_records_zero_for_a_complete_empty_table(monkeypatch):
@@ -1132,7 +1178,7 @@ def test_poll_table_sum_records_zero_for_a_complete_empty_table(monkeypatch):
         walk_func=_walk_from({oid: []}),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 0.0
     assert persisted[0]["quality"] == "good"
 
@@ -1153,7 +1199,7 @@ def test_poll_table_count_records_complete_table_row_count(monkeypatch):
         walk_func=_walk_from({oid: [("1", "12"), ("2", "7"), ("3", "0")]}),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 3.0
     assert persisted[0]["raw_value"] == "3"
     assert persisted[0]["quality"] == "good"
@@ -1175,7 +1221,7 @@ def test_poll_table_count_records_zero_for_complete_empty_table(monkeypatch):
         walk_func=_walk_from({oid: []}),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 0.0
     assert persisted[0]["raw_value"] == "0"
 
@@ -1203,7 +1249,7 @@ def test_poll_table_count_marks_incomplete_walk_missing(monkeypatch):
         walk_func=partial_walk,
     ))
 
-    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] is None
     assert persisted[0]["quality"] == "missing"
 
@@ -1237,7 +1283,7 @@ def test_poll_table_value_applies_offset_and_uses_fallback_only_after_complete_w
         walk_func=_walk_from({oid: [("1.1.36", "-80")]}),
     ))
 
-    assert result == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 2, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert sorted(sample["value"] for sample in persisted) == [0.0, 48.0]
     assert all(sample["quality"] == "good" for sample in persisted)
 
@@ -1274,7 +1320,7 @@ def test_poll_wireless_channel_transforms_keep_frequency_units_and_limits(monkey
         }),
     ))
 
-    assert result == {"good": 3, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 3, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert sorted(sample["value"] for sample in persisted) == [100.0, 5180.0, 5580.0]
 
 
@@ -1306,7 +1352,7 @@ def test_poll_table_group_sum_filters_labels_and_applies_factor(monkeypatch):
         walk_func=_walk_from(rows),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 7.0
     assert persisted[0]["raw_value"] == "70.0"
 
@@ -1348,7 +1394,7 @@ def test_poll_table_multi_sum_joins_same_index_and_sums_all_tables(monkeypatch):
         }),
     ))
 
-    assert result == {"good": 4, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 4, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     samples = {sample["sensor_key"]: sample for sample in persisted}
     assert samples["huawei-corp-all-bands"]["value"] == 7.0
     assert samples["huawei-only-2g"]["value"] == 2.0
@@ -1385,7 +1431,7 @@ def test_poll_table_multi_sum_requires_complete_walks_from_every_source(monkeypa
         walk_func=partial_walk,
     ))
 
-    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] is None
     assert persisted[0]["raw_value"] is None
     assert persisted[0]["quality"] == "missing"
@@ -1415,7 +1461,7 @@ def test_poll_table_group_sum_falls_back_to_row_suffix_when_label_row_is_missing
         }),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 12.0
     assert persisted[0]["quality"] == "good"
 
@@ -1436,7 +1482,7 @@ def test_poll_table_group_count_counts_string_rows_matching_ssid(monkeypatch):
         walk_func=_walk_from({oid: [("1", "Corp"), ("2", "Guest"), ("3", "Corp")]}),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 2.0
     assert persisted[0]["raw_value"] == "2"
     assert persisted[0]["quality"] == "good"
@@ -1458,7 +1504,7 @@ def test_poll_table_group_count_records_zero_for_complete_empty_table(monkeypatc
         walk_func=_walk_from({oid: []}),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] == 0.0
     assert persisted[0]["raw_value"] == "0"
 
@@ -1485,7 +1531,7 @@ def test_poll_table_group_count_marks_incomplete_walk_missing(monkeypatch):
         walk_func=partial_walk,
     ))
 
-    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] is None
     assert persisted[0]["quality"] == "missing"
 
@@ -1513,7 +1559,7 @@ def test_poll_table_sum_marks_incomplete_walk_missing_instead_of_good(monkeypatc
         walk_func=partial_walk,
     ))
 
-    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["value"] is None
     assert persisted[0]["raw_value"] is None
     assert persisted[0]["quality"] == "missing"
@@ -1545,7 +1591,7 @@ def test_poll_applies_explicit_value_map_to_truth_value_enum(monkeypatch):
         walk_func=_walk_from({oid: [("1.50.1", "false(2)")]}),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert persisted[0]["raw_value"] == "false(2)"
     assert persisted[0]["value"] == 0.0
 
@@ -1784,5 +1830,5 @@ def test_librenms_cisco_memory_ratio_plan_polls_used_and_free(monkeypatch):
         }),
     ))
 
-    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 1, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert [(sample["value"], sample["raw_value"], sample["quality"]) for sample in persisted] == [(40.0, "400", "good")]

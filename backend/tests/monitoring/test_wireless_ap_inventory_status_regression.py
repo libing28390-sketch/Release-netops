@@ -355,7 +355,7 @@ def test_complete_ap_absence_is_not_reported_and_recovery_reuses_identity(isolat
             "192.0.2.83", "test-only-community", 161, "2c",
             [missing_state], walk_func=unexpected_walk,
         ))
-        assert sample_result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+        assert sample_result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
         assert persisted_samples == []
         assert _stored_ap_state(conn, device_id, "SN-B")["last_raw_value"] == "not_reported"
 
@@ -445,5 +445,5 @@ def test_snapshot_only_ap_state_is_skipped_by_inventory_poller(monkeypatch):
         "192.0.2.82", "test-only-community", 161, "2c", [state], walk_func=unexpected_walk,
     ))
 
-    assert result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+    assert result == {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     assert samples == []

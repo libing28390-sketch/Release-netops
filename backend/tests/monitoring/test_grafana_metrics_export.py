@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import database
+import pytest
 from api import grafana_metrics
 from services.snmp_hardware_inventory_service import upsert_discovery_run
 
@@ -248,6 +249,7 @@ def test_hardware_export_reuses_source_checks_without_dropping_sensor_rows(monke
 def test_hardware_export_marks_stale_rows_without_mutating_fresh_rows(monkeypatch):
     from services import librenms_source_policy, snmp_hardware_inventory_service
 
+    render_hardware_metrics = snmp_hardware_inventory_service.render_hardware_metrics
     now = datetime.now(timezone.utc)
     fresh = {
         "source_type": "librenms_mib_rule",
@@ -291,8 +293,18 @@ def test_hardware_export_marks_stale_rows_without_mutating_fresh_rows(monkeypatc
     assert stale["last_quality"] == "good"
     assert rendered["fresh-sensor"]["last_quality"] == "good"
     assert rendered["stale-sensor"]["last_quality"] == "stale"
+    assert rendered["fresh-sensor"]["stale_age_seconds"] == pytest.approx(0, abs=1)
+    assert rendered["stale-sensor"]["stale_age_seconds"] == pytest.approx(86400, abs=1)
     assert "fresh-sensor good" in lines
     assert "stale-sensor stale" in lines
+
+    metric_lines = render_hardware_metrics(
+        captured,
+        {"device_id": "device-1", "asset_id": "asset-1"},
+    ).splitlines()
+    age_lines = [line for line in metric_lines if line.startswith("nexora_hw_sensor_stale_age_seconds")]
+    assert any('sensor_key="fresh-sensor"' in line and line.endswith("0") for line in age_lines)
+    assert any('sensor_key="stale-sensor"' in line and line.endswith("86400") for line in age_lines)
 
 
 def test_metrics_export_omits_unavailable_optional_source_instead_of_zero(monkeypatch):
@@ -305,6 +317,39 @@ def test_metrics_export_omits_unavailable_optional_source_instead_of_zero(monkey
     assert "# TYPE nexora_outbound_probe_samples gauge" not in body
     assert "# TYPE nexora_outbound_probe_availability_ratio gauge" not in body
     assert "nexora_alert_events_created_24h" in body
+
+
+def test_metrics_export_reports_source_failure_without_hiding_healthy_domains(monkeypatch):
+    connection = _MetricsConnection(outbound_available=False)
+    monkeypatch.setattr(grafana_metrics, "get_db_connection", lambda: connection)
+
+    body, _, _ = grafana_metrics._build_grafana_metrics()
+    body = body.decode("utf-8")
+
+    assert 'nexora_metrics_source_up{source="outbound"} 0' in body
+    assert 'nexora_metrics_source_up{source="alerts"} 1' in body
+    assert 'nexora_metrics_source_query_coverage_ratio{source="outbound"} 0' in body
+    assert 'nexora_metrics_source_query_coverage_ratio{source="alerts"} 1' in body
+    assert 'nexora_metrics_source_error{source="outbound",category="missing_relation"} 1' in body
+    assert 'nexora_metrics_source_last_success_timestamp_seconds{source="alerts"} ' in body
+    assert 'nexora_metrics_source_duration_seconds{source="alerts"} ' in body
+    assert "table missing" not in body
+
+
+def test_metrics_export_marks_all_sources_down_when_database_connection_fails(monkeypatch):
+    def fail_connection():
+        raise ConnectionError("connection refused; token=secret")
+
+    monkeypatch.setattr(grafana_metrics, "get_db_connection", fail_connection)
+
+    body, _, _ = grafana_metrics._build_grafana_metrics()
+    body = body.decode("utf-8")
+
+    assert "nexora_monitoring_database_available 0" in body
+    assert 'nexora_metrics_source_up{source="outbound"} 0' in body
+    assert 'nexora_metrics_source_query_coverage_ratio{source="outbound"} 0' in body
+    assert 'nexora_metrics_source_error{source="outbound",category="connection_error"} 1' in body
+    assert "token=secret" not in body
 
 
 def test_metrics_export_reports_zero_for_empty_outbox_after_successful_query(monkeypatch):

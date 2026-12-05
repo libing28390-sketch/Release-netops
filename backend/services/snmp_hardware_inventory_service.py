@@ -9,8 +9,10 @@ import math
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, Final, Iterable, Mapping, Sequence
 
 
 _DISCOVERY_STATUSES = {"success", "partial", "failed", "unsupported", "not_found"}
@@ -79,29 +81,127 @@ def is_sensor_poll_and_export_allowed(sensor: Mapping[str, Any]) -> bool:
         if value
     )
     return bool(group_blob and _WHITELISTED_ELECTRICAL_GROUPS_RE.search(group_blob))
-_METRIC_FAMILIES = {
-    "cpu_usage_percent": "nexora_hw_cpu_usage_percent",
-    "memory_used_bytes": "nexora_hw_memory_used_bytes",
-    "memory_total_bytes": "nexora_hw_memory_total_bytes",
-    "memory_usage_percent": "nexora_hw_memory_usage_percent",
-    "temperature_celsius": "nexora_hw_temperature_celsius",
-    "fan_speed_rpm": "nexora_hw_fan_speed_rpm",
-    "fan_speed_percent": "nexora_hw_fan_speed_percent",
-    "component_state": "nexora_hw_component_state",
-    "component_present": "nexora_hw_component_present",
-    "power_watts": "nexora_hw_power_watts",
-    "voltage_volts": "nexora_hw_voltage_volts",
-    "current_amperes": "nexora_hw_current_amperes",
-    "optical_power_dbm": "nexora_hw_optical_power_dbm",
-    "sensor_value": "nexora_hw_sensor_value",
-    "wireless_sensor_value": "nexora_wireless_sensor_value",
-}
+@dataclass(frozen=True, slots=True)
+class _HardwareMetricContract:
+    """One exported measurement's semantics and Prometheus representation."""
+
+    family: str
+    unit: str | None
+    component_scope: str
+    value_family: str
+    help: str
+    unit_label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _HardwareMetricExportContract:
+    """Shared identity, value-quality, and freshness contract for exports."""
+
+    required_identity_labels: tuple[str, ...]
+    authoritative_quality: str
+    last_success_family: str
+
+
+# Keyed by normalized measurement_type. ``unit=None`` means the original
+# sensor.unit label supplies the unit and the numeric value is passed through.
+# Scope is intentionally per component: processor CPU stays separate from
+# system CPU, and memory-pool measurements stay separate from device memory.
+_HARDWARE_METRIC_CONTRACTS: Final[Mapping[str, _HardwareMetricContract]] = MappingProxyType({
+    "cpu_usage_percent": _HardwareMetricContract(
+        family="nexora_hw_cpu_usage_percent", unit="percent",
+        component_scope="one processor sensor; not a system CPU rollup",
+        value_family="CPU utilization", help="CPU utilization percentage for one processor sensor.",
+    ),
+    "memory_used_bytes": _HardwareMetricContract(
+        family="nexora_hw_memory_used_bytes", unit="bytes",
+        component_scope="one memory pool; not a device-wide memory total",
+        value_family="memory used", help="Memory used in bytes for one memory pool.",
+    ),
+    "memory_total_bytes": _HardwareMetricContract(
+        family="nexora_hw_memory_total_bytes", unit="bytes",
+        component_scope="one memory pool; not a device-wide memory total",
+        value_family="memory capacity", help="Memory total in bytes for one memory pool.",
+    ),
+    "memory_usage_percent": _HardwareMetricContract(
+        family="nexora_hw_memory_usage_percent", unit="percent",
+        component_scope="one memory pool; not a device-wide memory percentage",
+        value_family="memory utilization", help="Memory utilization percentage for one memory pool.",
+    ),
+    "temperature_celsius": _HardwareMetricContract(
+        family="nexora_hw_temperature_celsius", unit="celsius",
+        component_scope="one temperature sensor", value_family="temperature",
+        help="Temperature in degrees Celsius for one sensor.",
+    ),
+    "fan_speed_rpm": _HardwareMetricContract(
+        family="nexora_hw_fan_speed_rpm", unit="rpm",
+        component_scope="one fan sensor", value_family="rotational speed",
+        help="Fan speed in revolutions per minute for one fan sensor.",
+    ),
+    "fan_speed_percent": _HardwareMetricContract(
+        family="nexora_hw_fan_speed_percent", unit="percent",
+        component_scope="one fan sensor", value_family="fan utilization",
+        help="Fan speed as a percentage for one fan sensor.",
+    ),
+    "component_state": _HardwareMetricContract(
+        family="nexora_hw_component_state", unit="state code",
+        component_scope="one hardware component", value_family="component state",
+        help="Normalized state code for one hardware component.",
+    ),
+    "power_watts": _HardwareMetricContract(
+        family="nexora_hw_power_watts", unit="watts",
+        component_scope="one hardware power measurement", value_family="power",
+        help="Power measurement in watts for one component sensor.",
+    ),
+    "voltage_volts": _HardwareMetricContract(
+        family="nexora_hw_voltage_volts", unit="volts",
+        component_scope="one explicitly allowed electrical component measurement",
+        value_family="voltage", help="Voltage measurement in volts for one component sensor.",
+    ),
+    "current_amperes": _HardwareMetricContract(
+        family="nexora_hw_current_amperes", unit="amperes",
+        component_scope="one explicitly allowed electrical component measurement",
+        value_family="current", help="Current measurement in amperes for one component sensor.",
+    ),
+    "optical_power_dbm": _HardwareMetricContract(
+        family="nexora_hw_optical_power_dbm", unit="dBm",
+        component_scope="one transceiver direction/channel sensor", value_family="optical power",
+        help="Optical receive or transmit power in dBm for one transceiver channel.",
+        unit_label="unit",
+    ),
+    "sensor_value": _HardwareMetricContract(
+        family="nexora_hw_sensor_value", unit=None,
+        component_scope="one vendor-defined hardware sensor", value_family="source-defined numeric value",
+        help="Source-provided numeric sensor value, preserved without conversion; unit is in the unit label.",
+        unit_label="unit",
+    ),
+    "wireless_sensor_value": _HardwareMetricContract(
+        family="nexora_wireless_sensor_value", unit=None,
+        component_scope="one controller, AP, radio, or BSS entity", value_family="source-defined wireless value",
+        help="LibreNMS-compatible value for one wireless entity; source unit is preserved in the unit label.",
+        unit_label="unit",
+    ),
+})
+
+_COMPONENT_PRESENT_CONTRACT: Final[_HardwareMetricContract] = _HardwareMetricContract(
+    family="nexora_hw_component_present", unit="boolean",
+    component_scope="one hardware component with a recognized state description",
+    value_family="component presence", help="Explicit hardware component presence state.",
+)
 _HARDWARE_DEVICE_LABELS = (
     "tenant_id", "asset_id", "device_id", "hostname", "site_name", "vendor", "platform", "role",
+)
+_HARDWARE_REQUIRED_IDENTITY_LABELS = (
+    "tenant_id", "asset_id", "device_id", "sensor_key", "source_type", "data_origin",
+    "component_class", "measurement_type",
 )
 _HARDWARE_SENSOR_IDENTITY_LABELS = (
     "sensor_key", "data_origin", "source_type", "component_class", "measurement_type",
     "native_instance_id", "native_device_id", "native_entity_id",
+)
+_HARDWARE_EXPORT_CONTRACT: Final[_HardwareMetricExportContract] = _HardwareMetricExportContract(
+    required_identity_labels=_HARDWARE_REQUIRED_IDENTITY_LABELS,
+    authoritative_quality="good",
+    last_success_family="nexora_hw_sensor_last_success_timestamp_seconds",
 )
 _WIRELESS_INDEX_LABELS = (
     # These are the bounded AP/Radio/SSID labels consumed by the wireless
@@ -109,26 +209,17 @@ _WIRELESS_INDEX_LABELS = (
     "ap_id", "ap_name", "ap_model", "ap_ip", "ap_mac", "radio_id", "ssid", "wlan_id",
 )
 _WIRELESS_AP_INFO_LABELS = ("ap_id", "ap_name", "ap_model", "ap_ip", "ap_mac")
-_FAMILY_HELP = {
+_AUXILIARY_FAMILY_HELP = {
     "nexora_hw_sensor_info": "Discovered hardware sensor metadata.",
     "nexora_hw_sensor_quality": "Current quality state for a hardware sensor.",
-    "nexora_hw_sensor_last_success_timestamp_seconds": "Unix timestamp of the last valid hardware sample.",
-    "nexora_hw_cpu_usage_percent": "CPU utilization percentage for one processor measurement.",
-    "nexora_hw_memory_used_bytes": "Memory used in bytes for one memory pool.",
-    "nexora_hw_memory_total_bytes": "Memory total in bytes for one memory pool.",
-    "nexora_hw_memory_usage_percent": "Memory utilization percentage for one memory pool.",
-    "nexora_hw_temperature_celsius": "Temperature in degrees Celsius for one sensor.",
-    "nexora_hw_fan_speed_rpm": "Fan speed in revolutions per minute.",
-    "nexora_hw_fan_speed_percent": "Fan speed as a percentage for one fan sensor.",
-    "nexora_hw_component_state": "Normalized state code for one hardware component.",
-    "nexora_hw_component_present": "Explicit hardware component presence state.",
-    "nexora_hw_power_watts": "Power measurement in watts.",
-    "nexora_hw_voltage_volts": "Voltage measurement in volts.",
-    "nexora_hw_current_amperes": "Current measurement in amperes.",
-    "nexora_hw_optical_power_dbm": "Optical receive or transmit power in dBm.",
-    "nexora_hw_sensor_value": "Numeric LibreNMS sensor value without Nexora unit conversion.",
-    "nexora_wireless_sensor_value": "Current LibreNMS-compatible wireless sensor value for one controller, AP, radio, or BSS entity.",
+    _HARDWARE_EXPORT_CONTRACT.last_success_family: "Unix timestamp of the last valid hardware sample, exposed separately from current value quality.",
+    "nexora_hw_sensor_stale_age_seconds": "Seconds since the last valid sample for a hardware sensor.",
 }
+_FAMILY_HELP: Final[Mapping[str, str]] = MappingProxyType({
+    **_AUXILIARY_FAMILY_HELP,
+    **{contract.family: contract.help for contract in _HARDWARE_METRIC_CONTRACTS.values()},
+    _COMPONENT_PRESENT_CONTRACT.family: _COMPONENT_PRESENT_CONTRACT.help,
+})
 
 
 class HardwareInventoryError(ValueError):
@@ -1191,7 +1282,8 @@ def list_hardware_metric_rows(
           JOIN devices d ON d.id = s.device_id
           LEFT JOIN physical_assets pa ON pa.id = d.asset_id
           LEFT JOIN sites si ON si.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
-         WHERE s.lifecycle_status <> 'retired' AND s.enabled = TRUE
+          WHERE s.lifecycle_status <> 'retired'
+            AND (s.enabled = TRUE OR s.lifecycle_status = 'pending_retirement')
            AND s.data_origin IN ('librenms_native', 'legacy_snmp')
            {"AND s.metadata_json->>'collection_version' = ?" if collection_version else ""}
          ORDER BY s.device_id, s.component_class, s.sensor_key
@@ -1219,6 +1311,11 @@ def list_hardware_metric_rows(
         for db_field, (public_field, fallback) in json_fields.items():
             item[public_field] = _decode_json_field(item.get(db_field), fallback=fallback)
             item.pop(db_field, None)
+        if str(item.get("lifecycle_status") or "").casefold() == "pending_retirement":
+            # Keep the last successful value visible as stale while a second
+            # independent complete discovery confirms absence. The sensor is
+            # disabled for sampling, but it is not yet retired.
+            item["last_quality"] = "stale"
         if not is_sensor_poll_and_export_allowed(item) or not is_vrp_hardware_sensor_allowed(
             item, platform=item.get("platform"), optical_power=optical_policies[device_id],
         ):
@@ -1354,7 +1451,9 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
         if not is_sensor_poll_and_export_allowed(sensor):
             continue
         lifecycle = str(sensor.get("lifecycle_status") or "active")
-        if lifecycle == "retired" or sensor.get("enabled") is False:
+        if lifecycle == "retired" or (
+            sensor.get("enabled") is False and lifecycle != "pending_retirement"
+        ):
             continue
         # The caller supplies the authoritative device identity. Sensor rows
         # may fill missing identifiers for direct renderer callers, but must
@@ -1368,6 +1467,8 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
         for identity_label in _HARDWARE_SENSOR_IDENTITY_LABELS:
             if identity_label != "sensor_key":
                 base[identity_label] = sensor.get(identity_label, "")
+        for identity_label in _HARDWARE_EXPORT_CONTRACT.required_identity_labels:
+            base.setdefault(identity_label, "")
         metadata = _decode_json_field(sensor.get("metadata", sensor.get("metadata_json")), fallback={})
         index_labels = _decode_json_field(sensor.get("index_labels", sensor.get("index_labels_json")), fallback={})
         component_is_wireless = str(sensor.get("component_class") or "").casefold().startswith("wireless_")
@@ -1443,23 +1544,25 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
         success_timestamp = _epoch_seconds(sensor.get("last_success"))
         if success_timestamp is not None:
             add(
-                "nexora_hw_sensor_last_success_timestamp_seconds",
+                _HARDWARE_EXPORT_CONTRACT.last_success_family,
                 base,
                 _metric_value(success_timestamp) or "0",
             )
+        stale_age_seconds = _metric_value(sensor.get("stale_age_seconds"))
+        if stale_age_seconds is not None:
+            add("nexora_hw_sensor_stale_age_seconds", base, stale_age_seconds)
 
-        family = _METRIC_FAMILIES.get(measurement_type)
-        if family and quality == "good":
+        metric_contract = _HARDWARE_METRIC_CONTRACTS.get(measurement_type)
+        if metric_contract is not None and quality == _HARDWARE_EXPORT_CONTRACT.authoritative_quality:
             value = _metric_value(sensor.get("last_value"))
             if value is not None:
                 sample_labels = dict(base)
-                if measurement_type in {"optical_power_dbm", "sensor_value"}:
-                    sample_labels["unit"] = sensor.get("unit", "")
+                if metric_contract.unit_label:
+                    sample_labels[metric_contract.unit_label] = sensor.get(metric_contract.unit_label, "")
                 if measurement_type == "wireless_sensor_value":
                     sample_labels["sensor_class"] = _clean_text(
                         metadata.get("wireless_sensor_class"), field="wireless sensor class", limit=64,
                     )
-                    sample_labels["unit"] = sensor.get("unit", "")
                 if measurement_type == "component_state":
                     raw_state = sensor.get("last_raw_value")
                     state_description = _state_description(raw_state, sensor.get("states"))
@@ -1468,8 +1571,8 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
                         sample_labels["state_description"] = state_description
                         presence_value = _presence_metric_value(state_description)
                         if presence_value is not None:
-                            add("nexora_hw_component_present", sample_labels, presence_value)
-                add(family, sample_labels, value)
+                            add(_COMPONENT_PRESENT_CONTRACT.family, sample_labels, presence_value)
+                add(metric_contract.family, sample_labels, value)
 
     output: list[str] = []
     for family in sorted(lines_by_family):

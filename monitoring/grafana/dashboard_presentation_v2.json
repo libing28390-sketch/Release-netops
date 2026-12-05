@@ -2,6 +2,60 @@
   "schema_version": 1,
   "skill_version": "2.0.0",
   "source_archive": "nexora-grafana-dashboard-skill-v2.zip",
+  "frontend_navigation": {
+    "default_refresh_rate": "1m",
+    "excluded_from_navigation": ["nexora-interface-detail"],
+    "categories": [
+      {
+        "id": "network",
+        "label_zh": "网络",
+        "label_en": "Network",
+        "dashboards": [
+          {"uid": "nexora-network-overview", "title_zh": "01 网络总览", "title_en": "01 Network Overview", "description_zh": "全网全局 KPI、有线/无线流量与负荷概况", "description_en": "Global KPIs, wired/wireless traffic and load overview", "icon": "BarChart2", "default_time_range": "6h"},
+          {"uid": "nexora-network-device", "title_zh": "02 设备详情", "title_en": "02 Device Detail", "description_zh": "单机多核 CPU、内存池、板卡温度与风扇电源", "description_en": "Multi-core CPU, memory pools, board temps and hardware health", "icon": "Server", "default_time_range": "6h"},
+          {"uid": "nexora-network-wireless", "title_zh": "03 无线专网", "title_en": "03 Wireless AP & Clients", "description_zh": "全网 AC/AP 控制器、AP 在线/离线、无线客户端分布与高密排行", "description_en": "AC/AP controllers, AP online/offline status, wireless clients and density ranking", "icon": "Wifi", "default_time_range": "15m"},
+          {"uid": "nexora-network-interface", "title_zh": "04 接口流量", "title_en": "04 Interface Traffic", "description_zh": "端口带宽利用率、速率走势、丢包与 CRC 错包诊断", "description_en": "Bandwidth utilization %, rates, discards and CRC diagnostics", "icon": "Activity", "default_time_range": "6h"}
+        ]
+      },
+      {
+        "id": "link-quality",
+        "label_zh": "链路质量",
+        "label_en": "Link Quality",
+        "dashboards": [
+          {"uid": "nexora-network-outbound", "title_zh": "06 互联网出口", "title_en": "06 Internet Outbound & WAN", "description_zh": "边界网关出入向实时带宽、利用率走势与出口链路丢包诊断", "description_en": "Gateway in/out bandwidth, utilization trends and WAN discards diagnostics", "icon": "Globe", "default_time_range": "6h"},
+          {"uid": "nexora-outbound-probe-quality", "title_zh": "11 WAN 链路健康与拨测", "title_en": "11 WAN Health & Probe Quality", "description_zh": "WAN 接口采样、DNS/TCP/HTTP/ICMP 拨测；逐线路 SLA 需源地址选路", "description_en": "WAN interface samples and DNS/TCP/HTTP/ICMP probes; per-circuit SLA needs routed probes", "icon": "Globe", "default_time_range": "24h"}
+        ]
+      },
+      {
+        "id": "hosts",
+        "label_zh": "主机",
+        "label_en": "Hosts",
+        "dashboards": [
+          {"uid": "nexora-linux-metrics", "title_zh": "07 Linux 服务器", "title_en": "07 Linux Server", "description_zh": "Linux CPU、负载、物理内存/Swap、磁盘空间与 IOPS、网络流量与 TCP 连接", "description_en": "Linux CPU, Load, Memory/Swap, disk space & IOPS, network traffic & TCP sockets", "icon": "HardDrive", "default_time_range": "6h"},
+          {"uid": "nexora-windows-metrics", "title_zh": "08 Windows 主机", "title_en": "08 Windows Host", "description_zh": "Windows CPU、物理内存、逻辑磁盘读写延迟、网络适配器与远程桌面会话", "description_en": "Windows CPU, physical memory, logical disk latency, NIC throughput & RDP sessions", "icon": "Monitor", "default_time_range": "6h"}
+        ]
+      },
+      {
+        "id": "platform-health",
+        "label_zh": "平台健康",
+        "label_en": "Platform Health",
+        "dashboards": [
+          {"uid": "nexora-monitoring-health", "title_zh": "05 采集健康", "title_en": "05 Scrape Health", "description_zh": "vmagent 探针在线率、SNMP Scrape 耗时分布与慢采集排行", "description_en": "vmagent probe up status, scrape durations and slowest targets ranking", "icon": "Layers", "default_time_range": "1h"},
+          {"uid": "nexora-platform-health", "title_zh": "10 监控平台健康", "title_en": "10 Monitoring Platform Health", "description_zh": "平台服务、写入队列、VictoriaMetrics 磁盘与容器资源", "description_en": "Platform services, write queue, VictoriaMetrics storage and container resources", "icon": "ShieldCheck", "default_time_range": "1h"},
+          {"uid": "nexora-alert-operations", "title_zh": "12 告警处置与通知", "title_en": "12 Alert Operations & Notifications", "description_zh": "告警持续时间、MTTA/MTTR、重复事件与通知投递效果", "description_en": "Alert age, MTTA/MTTR, duplicate open events and notification outcomes", "icon": "Activity", "default_time_range": "24h"},
+          {"uid": "nexora-postgres-performance", "title_zh": "13 PostgreSQL 数据库性能", "title_en": "13 PostgreSQL Database Performance", "description_zh": "pg_stat_statements 采集状态、Top SQL 调用速率/执行耗时/Rows 与数据库级 Shared Buffer 命中率；按 Query ID 展示，不含 SQL 文本", "description_en": "pg_stat_statements collection, Top SQL call rate/execution time/rows and database-level shared buffer hit rate; identified by Query ID without SQL text", "icon": "HardDrive", "default_time_range": "1h"}
+        ]
+      },
+      {
+        "id": "realtime-telemetry",
+        "label_zh": "实时遥测",
+        "label_en": "Real-time Telemetry",
+        "dashboards": [
+          {"uid": "nexora-telemetry-realtime", "title_zh": "14 Telemetry 实时遥测大盘", "title_en": "14 Telemetry Real-time Streaming", "description_zh": "华为 VRP / 华三 Comware V7 秒级 gRPC 遥测：CPU/内存、接口实时吞吐与错包丢包、光模块 DDM、单板温度、QoS 缓存与 PFC", "description_en": "Huawei VRP / H3C Comware V7 gRPC dial-out telemetry: CPU/Memory, interface traffic/errors, optical DDM, hardware temp, QoS buffer & PFC", "icon": "Activity", "default_time_range": "15m"}
+        ]
+      }
+    ]
+  },
   "dashboards": {
     "nexora-platform-health": {
       "title": "10 监控平台健康（Monitoring Platform Health）",
@@ -882,18 +936,13 @@
               }
             ]
           }
-        }
-      }
-    },
-    "nexora-network-device": {
-      "title": "02 网络设备详情 (Network Device Detail)",
-      "panels": {
-        "900": {
-          "title": "设备身份与健康摘要",
+        },
+        "904": {
+          "title": "应用指标源健康",
           "type": "row"
         },
-        "1": {
-          "title": "设备身份与 SNMP 连通性",
+        "21": {
+          "title": "应用指标域 SQL 查询状态",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -910,7 +959,183 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "SNMP 连通"
+                  "options": "状态"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "1": {
+                            "text": "可用",
+                            "color": "#22C55E"
+                          },
+                          "0": {
+                            "text": "降级",
+                            "color": "#F43F5E"
+                          }
+                        }
+                      },
+                      {
+                        "type": "special",
+                        "options": {
+                          "match": "null",
+                          "result": {
+                            "text": "暂无采集数据",
+                            "color": "#64748B"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "905": {
+          "title": "应用指标源质量",
+          "type": "row"
+        },
+        "22": {
+          "title": "应用指标域错误分类",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": []
+          }
+        },
+        "23": {
+          "title": "应用指标域最近成功时间",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "最近成功时间"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "dateTimeAsIso"
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "0": {
+                            "text": "尚未成功",
+                            "color": "#64748B"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "906": {
+          "title": "应用指标源查询指标",
+          "type": "row"
+        },
+        "24": {
+          "title": "应用指标域 SQL 查询覆盖率",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          }
+        },
+        "25": {
+          "title": "应用指标域投影耗时",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          }
+        }
+      }
+    },
+    "nexora-network-device": {
+      "title": "02 网络设备详情 (Network Device Detail)",
+      "panels": {
+        "900": {
+          "title": "设备身份与健康摘要",
+          "type": "row"
+        },
+        "1": {
+          "title": "设备身份与 SNMP 抓取状态",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "SNMP 抓取"
                 },
                 "properties": [
                   {
@@ -920,11 +1145,11 @@
                         "type": "value",
                         "options": {
                           "0": {
-                            "text": "不可达",
+                            "text": "抓取失败",
                             "color": "#F43F5E"
                           },
                           "1": {
-                            "text": "在线",
+                            "text": "抓取成功",
                             "color": "#22C55E"
                           }
                         }
@@ -1548,7 +1773,7 @@
           "type": "row"
         },
         "1": {
-          "title": "纳管设备数",
+          "title": "SNMP 抓取目标数",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -1593,7 +1818,7 @@
           }
         },
         "2": {
-          "title": "监控站点数",
+          "title": "配置 SNMP 目标的站点数",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -1638,7 +1863,7 @@
           }
         },
         "3": {
-          "title": "全网在线数",
+          "title": "SNMP抓取成功目标数",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -1830,7 +2055,7 @@
           "type": "row"
         },
         "7": {
-          "title": "接口总流量趋势",
+          "title": "采集接口吞吐合计趋势",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -4486,7 +4711,7 @@
           "type": "row"
         },
         "12": {
-          "title": "接口 Flap 次数：24h / 7d",
+          "title": "采样观测到的接口状态变化：24h / 7d",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -10548,7 +10773,7 @@
           }
         },
         "12": {
-          "title": "接口 Flap 次数：24h / 7d",
+          "title": "采样观测到的接口状态变化：24h / 7d",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -11811,6 +12036,456 @@
         "12": {
           "title": "pg_stat_statements 计数器说明",
           "type": "text"
+        }
+      }
+    },
+    "nexora-telemetry-realtime": {
+      "title": "14 Telemetry 实时遥测大盘",
+      "panels": {
+        "900": {
+          "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC Dial-out）",
+          "type": "row"
+        },
+        "1": {
+          "title": "当前有有效 Telemetry 数据的资产数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "暂无采集数据",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "2": {
+          "title": "所选时间范围内观测到的 Telemetry 序列数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "暂无采集数据",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  },
+                  {
+                    "color": "blue",
+                    "value": 1
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "3": {
+          "title": "最高设备 CPU 利用率",
+          "type": "gauge",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "noValue": "暂无数据",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 70
+                  },
+                  {
+                    "color": "red",
+                    "value": 85
+                  }
+                ]
+              },
+              "min": 0,
+              "max": 100
+            },
+            "overrides": []
+          }
+        },
+        "4": {
+          "title": "最高设备内存利用率",
+          "type": "gauge",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "noValue": "暂无数据",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 75
+                  },
+                  {
+                    "color": "red",
+                    "value": 90
+                  }
+                ]
+              },
+              "min": 0,
+              "max": 100
+            },
+            "overrides": []
+          }
+        },
+        "901": {
+          "title": "系统性能与硬件环境（CPU / 内存 / 单板温度 / 风扇）",
+          "type": "row"
+        },
+        "5": {
+          "title": "设备 CPU 利用率走势 (%)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "min": 0,
+              "max": 100,
+              "noValue": "暂无 Telemetry CPU 数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "6": {
+          "title": "设备内存利用率走势 (%)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "min": 0,
+              "max": 100,
+              "noValue": "暂无 Telemetry 内存数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "7": {
+          "title": "单板与芯片温度 (°C)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "celsius",
+              "noValue": "暂无温度遥测数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "8": {
+          "title": "风扇转速 (RPM) 与日志缓冲水位",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "暂无风扇/日志缓冲数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "902": {
+          "title": "接口实时吞吐、错包与丢包（秒级 Telemetry）",
+          "type": "row"
+        },
+        "9": {
+          "title": "接口入向实时速率 (bps) / 累计字节",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "noValue": "暂无接口入向流量数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "10": {
+          "title": "接口出向实时速率 (bps) / 累计字节",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "noValue": "暂无接口出向流量数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "11": {
+          "title": "接口错包与丢包计数 (Errors & Discards)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "暂无错包/丢包告警",
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 82,
+                "showPoints": "auto",
+                "barAlignment": 0,
+                "lineWidth": 1,
+                "gradientMode": "opacity",
+                "stacking": {
+                  "group": "A",
+                  "mode": "normal"
+                },
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "12": {
+          "title": "接口累计收发字节数快照（含单次模拟推流可见）",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "noValue": "暂无接口数据"
+            },
+            "overrides": []
+          }
+        },
+        "903": {
+          "title": "光模块 DDM 数字诊断（收 / 发光功率）",
+          "type": "row"
+        },
+        "13": {
+          "title": "光模块接收光功率 RxPower (dBm)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dBm",
+              "noValue": "暂无光模块收光功率数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "14": {
+          "title": "光模块发送光功率 TxPower (dBm)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dBm",
+              "noValue": "暂无光模块发光功率数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "904": {
+          "title": "数据中心 QoS 缓存 / PFC 无损网络 & 防火墙 / 无线业务",
+          "type": "row"
+        },
+        "15": {
+          "title": "数据中心 QoS 缓存与 PFC Headroom 水位 (Bytes)",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "noValue": "暂无 QoS 缓存数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "16": {
+          "title": "QoS 队列拥塞丢包与 PFC 暂停帧",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "暂无拥塞丢包/PFC 暂停帧",
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 82,
+                "showPoints": "auto",
+                "barAlignment": 0,
+                "lineWidth": 1,
+                "gradientMode": "opacity",
+                "stacking": {
+                  "group": "A",
+                  "mode": "normal"
+                },
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        "17": {
+          "title": "防火墙并发会话与无线 AC 在线 AP 数",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "暂无安全/无线遥测数据",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 26,
+                "showPoints": "auto",
+                "lineWidth": 2,
+                "gradientMode": "opacity",
+                "spanNulls": true,
+                "pointSize": 5
+              }
+            },
+            "overrides": []
+          }
         }
       }
     }

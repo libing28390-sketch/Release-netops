@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 import threading
+import time
 from typing import Any, Callable, Iterator
 
 from core.config import settings
@@ -24,6 +26,7 @@ from services.network_access_lease_service import (
     NetworkAccessLeaseError,
     acquire_network_ssh_lease,
 )
+from services.snmp_observability import SNMP_OBSERVABILITY
 
 
 class NetworkAccessLimitError(TimeoutError):
@@ -95,6 +98,169 @@ class _Counters:
     probe: int = 0
 
 
+class _SharedCapacityGate:
+    """FIFO process-wide gate usable by synchronous threads and async loops."""
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity = _positive_int(capacity, 1)
+        self._condition = threading.Condition()
+        self._waiters: deque[object] = deque()
+        self._active = 0
+        self._references = 0
+
+    def acquire(self, timeout: float) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        ticket = object()
+        with self._condition:
+            self._waiters.append(ticket)
+            self._condition.notify_all()
+            while True:
+                if self._waiters and self._waiters[0] is ticket and self._active < self.capacity:
+                    self._waiters.popleft()
+                    self._active += 1
+                    self._condition.notify_all()
+                    return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._remove_waiter(ticket)
+                    return False
+                self._condition.wait(remaining)
+
+    async def acquire_async(self, timeout: float) -> bool:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, float(timeout))
+        ticket = object()
+        with self._condition:
+            self._waiters.append(ticket)
+            self._condition.notify_all()
+        try:
+            while True:
+                with self._condition:
+                    if self._waiters and self._waiters[0] is ticket and self._active < self.capacity:
+                        self._waiters.popleft()
+                        self._active += 1
+                        self._condition.notify_all()
+                        return True
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        self._remove_waiter(ticket)
+                        return False
+                # Polling is non-blocking; a synchronous release wakes thread
+                # waiters and async waiters observe capacity on their next tick.
+                await asyncio.sleep(min(0.01, remaining))
+        except BaseException:
+            self._remove_waiter(ticket)
+            raise
+
+    def release(self) -> None:
+        with self._condition:
+            if self._active <= 0:
+                raise ValueError("shared network gate released without an owner")
+            self._active -= 1
+            self._condition.notify_all()
+
+    def retain(self) -> None:
+        with self._condition:
+            self._references += 1
+
+    def release_reference(self) -> None:
+        with self._condition:
+            if self._references <= 0:
+                raise ValueError("shared network gate reference released without an owner")
+            self._references -= 1
+            self._condition.notify_all()
+
+    def _remove_waiter(self, ticket: object) -> None:
+        with self._condition:
+            try:
+                self._waiters.remove(ticket)
+            except ValueError:
+                return
+            self._condition.notify_all()
+
+    @property
+    def idle(self) -> bool:
+        with self._condition:
+            return self._active == 0 and not self._waiters and self._references == 0
+
+
+def _network_target_key(device: Any, port: int | None = None) -> str:
+    """Identify a target independently of credentials, context, or tenant."""
+    if isinstance(device, dict):
+        device_id = _managed_device_id(device)
+        host = device.get("ip_address") or device.get("ip") or device.get("hostname")
+        target_port = port or device.get("snmp_port") or 161
+    else:
+        device_id = _managed_device_id(device)
+        host = (
+            device
+            if isinstance(device, (str, int))
+            else getattr(device, "ip_address", None)
+            or getattr(device, "ip", None)
+            or getattr(device, "hostname", None)
+        )
+        target_port = port or getattr(device, "snmp_port", None) or 161
+    normalized_host = str(host or "").strip().casefold()
+    # Prefer the actual endpoint so two records or credentials for the same
+    # physical target cannot create separate per-device lanes.
+    if normalized_host:
+        return f"host:{normalized_host}:{target_port}"
+    if device_id:
+        return f"id:{device_id}"
+    return f"host:unknown:{target_port}"
+
+
+def _acquire_gate_chain(
+    gates: list[tuple[_SharedCapacityGate, str]], timeout: float,
+) -> list[_SharedCapacityGate]:
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    acquired: list[_SharedCapacityGate] = []
+    try:
+        for gate, failure_message in gates:
+            remaining = max(0.0, deadline - time.monotonic())
+            if not gate.acquire(remaining):
+                raise NetworkAccessLimitError(failure_message)
+            acquired.append(gate)
+        return acquired
+    except BaseException:
+        for gate in reversed(acquired):
+            gate.release()
+        raise
+
+
+async def _acquire_gate_chain_async(
+    gates: list[tuple[_SharedCapacityGate, str]], timeout: float,
+) -> list[_SharedCapacityGate]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, float(timeout))
+    acquired: list[_SharedCapacityGate] = []
+    try:
+        for gate, failure_message in gates:
+            remaining = max(0.0, deadline - loop.time())
+            if not await gate.acquire_async(remaining):
+                raise NetworkAccessLimitError(failure_message)
+            acquired.append(gate)
+        return acquired
+    except BaseException:
+        for gate in reversed(acquired):
+            gate.release()
+        raise
+
+
+async def _finish_thread_task(task: asyncio.Task[Any]) -> tuple[Any, bool]:
+    """Wait for an offloaded acquire/release even if its caller is cancelled."""
+    cancelled = False
+    while True:
+        try:
+            return await asyncio.shield(task), cancelled
+        except asyncio.CancelledError:
+            cancelled = True
+            if task.cancelled():
+                raise
+            if task.done():
+                return task.result(), cancelled
+
+
 class NetworkAccessLimiter:
     """Process-wide SSH/SNMP/probe concurrency controller.
 
@@ -109,7 +275,9 @@ class NetworkAccessLimiter:
         ssh_global_limit: int | None = None,
         ssh_per_device_limit: int | None = None,
         snmp_global_limit: int | None = None,
+        snmp_per_device_limit: int | None = None,
         probe_global_limit: int | None = None,
+        probe_per_device_limit: int | None = None,
         acquire_timeout: float | None = None,
         ssh_lease_factory: Callable[..., Any] | None | object = _DEFAULT_LEASE_FACTORY,
     ) -> None:
@@ -128,10 +296,20 @@ class NetworkAccessLimiter:
             else getattr(settings, "NETWORK_SNMP_GLOBAL_CONCURRENCY", 30),
             30,
         )
+        self.snmp_per_device_limit = _positive_int(
+            snmp_per_device_limit if snmp_per_device_limit is not None
+            else getattr(settings, "NETWORK_SNMP_PER_DEVICE_CONCURRENCY", 4),
+            4,
+        )
         self.probe_global_limit = _positive_int(
             probe_global_limit if probe_global_limit is not None
             else getattr(settings, "NETWORK_PROBE_GLOBAL_CONCURRENCY", 50),
             50,
+        )
+        self.probe_per_device_limit = _positive_int(
+            probe_per_device_limit if probe_per_device_limit is not None
+            else getattr(settings, "NETWORK_PROBE_PER_DEVICE_CONCURRENCY", 4),
+            4,
         )
         self.acquire_timeout = float(
             acquire_timeout if acquire_timeout is not None
@@ -145,14 +323,12 @@ class NetworkAccessLimiter:
 
         self._ssh_global = threading.BoundedSemaphore(self.ssh_global_limit)
         self._cmdb_ssh_global = threading.BoundedSemaphore(CMDB_SSH_GLOBAL_CAPACITY)
-        self._snmp_global = threading.BoundedSemaphore(self.snmp_global_limit)
-        self._probe_global = threading.BoundedSemaphore(self.probe_global_limit)
-        self._snmp_async: asyncio.Semaphore | None = None
-        self._snmp_async_loop: asyncio.AbstractEventLoop | None = None
-        self._probe_async: asyncio.Semaphore | None = None
-        self._probe_async_loop: asyncio.AbstractEventLoop | None = None
+        self._snmp_global = _SharedCapacityGate(self.snmp_global_limit)
+        self._probe_global = _SharedCapacityGate(self.probe_global_limit)
         self._device_locks: dict[str, threading.BoundedSemaphore] = {}
         self._cmdb_device_locks: dict[str, threading.BoundedSemaphore] = {}
+        self._snmp_device_gates: dict[str, _SharedCapacityGate] = {}
+        self._probe_device_gates: dict[str, _SharedCapacityGate] = {}
         self._locks_guard = threading.Lock()
         self._counter_guard = threading.Lock()
         self._counters = _Counters()
@@ -166,6 +342,34 @@ class NetworkAccessLimiter:
                 lock = threading.BoundedSemaphore(capacity)
                 locks[key] = lock
             return lock
+
+    def _network_device_gate(
+        self,
+        gates: dict[str, _SharedCapacityGate],
+        device: Any,
+        port: int | None,
+        capacity: int,
+    ) -> _SharedCapacityGate | None:
+        if device is None:
+            return None
+        key = _network_target_key(device, port)
+        with self._locks_guard:
+            gate = gates.get(key)
+            if gate is not None:
+                gate.retain()
+                return gate
+            gate = _SharedCapacityGate(capacity)
+            gate.retain()
+            gates[key] = gate
+            # Keep target bookkeeping bounded without evicting gates that have
+            # an active request or a queued waiter.
+            if len(gates) > 4096:
+                for stale_key, stale_gate in list(gates.items()):
+                    if stale_key != key and stale_gate.idle:
+                        gates.pop(stale_key, None)
+                        if len(gates) <= 2048:
+                            break
+            return gate
 
     @staticmethod
     def _acquire(semaphore: threading.BoundedSemaphore, timeout: float) -> bool:
@@ -239,12 +443,35 @@ class NetworkAccessLimiter:
                     device_lock.release()
 
     @contextmanager
-    def snmp(self, *, timeout: float | None = None) -> Iterator[None]:
+    def snmp(
+        self,
+        *,
+        device: Any = None,
+        port: int | None = None,
+        timeout: float | None = None,
+    ) -> Iterator[None]:
         wait_timeout = self.acquire_timeout if timeout is None else timeout
-        if not self._acquire(self._snmp_global, wait_timeout):
-            raise NetworkAccessLimitError(
-                f"global SNMP concurrency limit reached ({self.snmp_global_limit})"
+        gates: list[tuple[_SharedCapacityGate, str]] = []
+        device_gate = self._network_device_gate(
+            self._snmp_device_gates, device, port, self.snmp_per_device_limit,
+        )
+        if device_gate is not None:
+            gates.append((device_gate, "per-device SNMP concurrency limit reached"))
+        gates.append((self._snmp_global, f"global SNMP concurrency limit reached ({self.snmp_global_limit})"))
+        queue_started = time.monotonic()
+        try:
+            acquired = _acquire_gate_chain(gates, wait_timeout)
+        except BaseException as exc:
+            outcome = (
+                "timeout" if isinstance(exc, (NetworkAccessLimitError, TimeoutError))
+                else "cancelled" if isinstance(exc, asyncio.CancelledError)
+                else "error"
             )
+            SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, outcome)
+            if device_gate is not None:
+                device_gate.release_reference()
+            raise
+        SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, "acquired")
         with self._counter_guard:
             self._counters.snmp += 1
         try:
@@ -252,15 +479,41 @@ class NetworkAccessLimiter:
         finally:
             with self._counter_guard:
                 self._counters.snmp = max(0, self._counters.snmp - 1)
-            self._snmp_global.release()
+            for gate in reversed(acquired):
+                gate.release()
+            if device_gate is not None:
+                device_gate.release_reference()
 
     @contextmanager
-    def probe(self, *, timeout: float | None = None) -> Iterator[None]:
+    def probe(
+        self,
+        *,
+        device: Any = None,
+        port: int | None = None,
+        timeout: float | None = None,
+    ) -> Iterator[None]:
         wait_timeout = self.acquire_timeout if timeout is None else timeout
-        if not self._acquire(self._probe_global, wait_timeout):
-            raise NetworkAccessLimitError(
-                f"global probe concurrency limit reached ({self.probe_global_limit})"
+        gates: list[tuple[_SharedCapacityGate, str]] = []
+        device_gate = self._network_device_gate(
+            self._probe_device_gates, device, port, self.probe_per_device_limit,
+        )
+        if device_gate is not None:
+            gates.append((device_gate, "per-device probe concurrency limit reached"))
+        gates.append((self._probe_global, f"global probe concurrency limit reached ({self.probe_global_limit})"))
+        queue_started = time.monotonic()
+        try:
+            acquired = _acquire_gate_chain(gates, wait_timeout)
+        except BaseException as exc:
+            outcome = (
+                "timeout" if isinstance(exc, (NetworkAccessLimitError, TimeoutError))
+                else "cancelled" if isinstance(exc, asyncio.CancelledError)
+                else "error"
             )
+            SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, outcome)
+            if device_gate is not None:
+                device_gate.release_reference()
+            raise
+        SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, "acquired")
         with self._counter_guard:
             self._counters.probe += 1
         try:
@@ -268,7 +521,10 @@ class NetworkAccessLimiter:
         finally:
             with self._counter_guard:
                 self._counters.probe = max(0, self._counters.probe - 1)
-            self._probe_global.release()
+            for gate in reversed(acquired):
+                gate.release()
+            if device_gate is not None:
+                device_gate.release_reference()
 
     @asynccontextmanager
     async def async_ssh(
@@ -290,43 +546,119 @@ class NetworkAccessLimiter:
             timeout=timeout,
             coordinated=coordinated,
         )
-        await asyncio.to_thread(lease.__enter__)
+        enter_task = asyncio.create_task(asyncio.to_thread(lease.__enter__))
+        try:
+            await asyncio.shield(enter_task)
+        except asyncio.CancelledError:
+            try:
+                await _finish_thread_task(enter_task)
+            except BaseException:
+                # A failed enter unwinds its own local permits in ssh().
+                pass
+            else:
+                exit_task = asyncio.create_task(
+                    asyncio.to_thread(lease.__exit__, None, None, None)
+                )
+                try:
+                    await _finish_thread_task(exit_task)
+                except BaseException:
+                    pass
+            raise
         try:
             yield
         finally:
-            await asyncio.to_thread(lease.__exit__, None, None, None)
+            exit_task = asyncio.create_task(
+                asyncio.to_thread(lease.__exit__, None, None, None)
+            )
+            _, cancelled_during_release = await _finish_thread_task(exit_task)
+            if cancelled_during_release:
+                raise asyncio.CancelledError
 
     @asynccontextmanager
-    async def async_snmp(self) -> Iterator[None]:
-        """Async SNMP gate shared by all OID GET/WALK operations."""
-        loop = asyncio.get_running_loop()
-        if self._snmp_async is None or self._snmp_async_loop is not loop:
-            self._snmp_async = asyncio.Semaphore(self.snmp_global_limit)
-            self._snmp_async_loop = loop
-        async with self._snmp_async:
+    async def async_snmp(
+        self,
+        *,
+        device: Any = None,
+        port: int | None = None,
+        timeout: float | None = None,
+    ) -> Iterator[None]:
+        """Async SNMP gate shared across threads and all event loops."""
+        wait_timeout = self.acquire_timeout if timeout is None else timeout
+        gates: list[tuple[_SharedCapacityGate, str]] = []
+        device_gate = self._network_device_gate(
+            self._snmp_device_gates, device, port, self.snmp_per_device_limit,
+        )
+        if device_gate is not None:
+            gates.append((device_gate, "per-device SNMP concurrency limit reached"))
+        gates.append((self._snmp_global, f"global SNMP concurrency limit reached ({self.snmp_global_limit})"))
+        queue_started = time.monotonic()
+        try:
+            acquired = await _acquire_gate_chain_async(gates, wait_timeout)
+        except BaseException as exc:
+            outcome = (
+                "timeout" if isinstance(exc, (NetworkAccessLimitError, TimeoutError))
+                else "cancelled" if isinstance(exc, asyncio.CancelledError)
+                else "error"
+            )
+            SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, outcome)
+            if device_gate is not None:
+                device_gate.release_reference()
+            raise
+        SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, "acquired")
+        with self._counter_guard:
+            self._counters.snmp += 1
+        try:
+            yield
+        finally:
             with self._counter_guard:
-                self._counters.snmp += 1
-            try:
-                yield
-            finally:
-                with self._counter_guard:
-                    self._counters.snmp = max(0, self._counters.snmp - 1)
+                self._counters.snmp = max(0, self._counters.snmp - 1)
+            for gate in reversed(acquired):
+                gate.release()
+            if device_gate is not None:
+                device_gate.release_reference()
 
     @asynccontextmanager
-    async def async_probe(self) -> Iterator[None]:
-        """Async probe gate for the A/B monitoring loops."""
-        loop = asyncio.get_running_loop()
-        if self._probe_async is None or self._probe_async_loop is not loop:
-            self._probe_async = asyncio.Semaphore(self.probe_global_limit)
-            self._probe_async_loop = loop
-        async with self._probe_async:
+    async def async_probe(
+        self,
+        *,
+        device: Any = None,
+        port: int | None = None,
+        timeout: float | None = None,
+    ) -> Iterator[None]:
+        """Async reachability gate shared across threads and all event loops."""
+        wait_timeout = self.acquire_timeout if timeout is None else timeout
+        gates: list[tuple[_SharedCapacityGate, str]] = []
+        device_gate = self._network_device_gate(
+            self._probe_device_gates, device, port, self.probe_per_device_limit,
+        )
+        if device_gate is not None:
+            gates.append((device_gate, "per-device probe concurrency limit reached"))
+        gates.append((self._probe_global, f"global probe concurrency limit reached ({self.probe_global_limit})"))
+        queue_started = time.monotonic()
+        try:
+            acquired = await _acquire_gate_chain_async(gates, wait_timeout)
+        except BaseException as exc:
+            outcome = (
+                "timeout" if isinstance(exc, (NetworkAccessLimitError, TimeoutError))
+                else "cancelled" if isinstance(exc, asyncio.CancelledError)
+                else "error"
+            )
+            SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, outcome)
+            if device_gate is not None:
+                device_gate.release_reference()
+            raise
+        SNMP_OBSERVABILITY.record_queue_wait(time.monotonic() - queue_started, "acquired")
+        with self._counter_guard:
+            self._counters.probe += 1
+        try:
+            yield
+        finally:
             with self._counter_guard:
-                self._counters.probe += 1
-            try:
-                yield
-            finally:
-                with self._counter_guard:
-                    self._counters.probe = max(0, self._counters.probe - 1)
+                self._counters.probe = max(0, self._counters.probe - 1)
+            for gate in reversed(acquired):
+                gate.release()
+            if device_gate is not None:
+                device_gate.release_reference()
 
     def snapshot(self) -> dict[str, int]:
         with self._counter_guard:
@@ -340,7 +672,9 @@ class NetworkAccessLimiter:
                 "ssh_global_limit": self.ssh_global_limit,
                 "ssh_per_device_limit": self.ssh_per_device_limit,
                 "snmp_global_limit": self.snmp_global_limit,
+                "snmp_per_device_limit": self.snmp_per_device_limit,
                 "probe_global_limit": self.probe_global_limit,
+                "probe_per_device_limit": self.probe_per_device_limit,
             }
 
 

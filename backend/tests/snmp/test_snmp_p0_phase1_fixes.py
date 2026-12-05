@@ -462,7 +462,7 @@ def test_p0_3_all_11_probe_dependent_os_rules_resolve_live(
     get_responses: dict[str, Any],
     expected_os: str,
 ) -> None:
-    conn = _bundled_conn(mib_symbols=mib_symbols)
+    monkeypatch.setattr(discovery, "get_db_connection", lambda: _bundled_conn(mib_symbols=mib_symbols))
 
     async def fake_get(_ip, _community, oid, _port, _version):
         return get_responses.get(str(oid).lstrip("."))
@@ -475,7 +475,6 @@ def test_p0_3_all_11_probe_dependent_os_rules_resolve_live(
 
     resolved = asyncio.run(
         discovery._resolve_live_librenms_rule(
-            conn,
             ip="192.0.2.55",
             community="test-community",
             port=161,

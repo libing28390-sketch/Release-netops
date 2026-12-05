@@ -36,7 +36,7 @@ def test_fast_loop_collection_status_write_runs_off_event_loop(monkeypatch):
 
     class Limiter:
         @asynccontextmanager
-        async def async_probe(self):
+        async def async_probe(self, **_kwargs):
             yield
 
     async def reachable(_ip: str, _port: int):
@@ -99,7 +99,7 @@ def test_offline_reachability_does_not_replace_native_hardware_values_with_zero(
 
     class Limiter:
         @asynccontextmanager
-        async def async_probe(self):
+        async def async_probe(self, **_kwargs):
             yield
 
     async def unreachable(_ip: str, _port: int):
@@ -135,7 +135,7 @@ def test_background_interface_poll_does_not_resolve_or_send_profile_oids(monkeyp
 
     class Limiter:
         @asynccontextmanager
-        async def async_probe(self):
+        async def async_probe(self, **_kwargs):
             yield
 
     async def reachable(_ip: str, _port: int):

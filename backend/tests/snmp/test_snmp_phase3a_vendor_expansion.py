@@ -139,6 +139,70 @@ def test_phase3a_vendor_registry_and_bundled_rule_verification() -> None:
         assert policy.verify_bundled_rule(rule) is True
 
 
+def test_transient_mib_symbol_query_error_is_not_cached(monkeypatch) -> None:
+    class _Result:
+        def fetchall(self):
+            return [("1.3.6.1.4.1.3320.1", "bdcom/NMS-CHASSIS", "a" * 64)]
+
+    class _Connection:
+        calls = 0
+
+        def execute(self, *_args):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary database outage")
+            return _Result()
+
+    monkeypatch.setattr(
+        probe,
+        "verified_librenms_mib_source_entries",
+        lambda **_kwargs: [{"platform_vendor_scope": "BDCOM"}],
+    )
+    conn = _Connection()
+    cache: dict[tuple[str, str], str] = {}
+
+    assert probe._resolve_mib_symbol(
+        conn, "NMS-CHASSIS::nmscardMEMUtilization", vendor="BDCOM", cache=cache
+    ) == ""
+    assert cache == {}
+    assert probe._resolve_mib_symbol(
+        conn, "NMS-CHASSIS::nmscardMEMUtilization", vendor="BDCOM", cache=cache
+    ) == "1.3.6.1.4.1.3320.1"
+    assert conn.calls == 2
+
+
+def test_transient_pinned_mib_query_error_is_not_cached(monkeypatch) -> None:
+    class _Result:
+        def fetchone(self):
+            return ("1.3.6.1.4.1.3320.1",)
+
+    class _Connection:
+        calls = 0
+
+        def execute(self, *_args):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary database outage")
+            return _Result()
+
+    monkeypatch.setattr(
+        probe,
+        "verified_librenms_mib_source_entries",
+        lambda **_kwargs: [{"bundle_path": "mibs/bdcom/NMS-CHASSIS", "sha256": "a" * 64}],
+    )
+    conn = _Connection()
+    cache: dict[tuple[str, str], str] = {}
+
+    assert probe._resolve_pinned_librenms_mib_symbol(
+        conn, "mibs/bdcom/NMS-CHASSIS", "nmscardMEMUtilization", cache=cache
+    ) == ""
+    assert cache == {}
+    assert probe._resolve_pinned_librenms_mib_symbol(
+        conn, "mibs/bdcom/NMS-CHASSIS", "nmscardMEMUtilization", cache=cache
+    ) == "1.3.6.1.4.1.3320.1"
+    assert conn.calls == 2
+
+
 def test_phase3a_rule_sync_cache_is_scoped_to_active_database(monkeypatch) -> None:
     import database.core as database_core
 

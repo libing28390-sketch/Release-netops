@@ -336,7 +336,7 @@ def test_collect_device_hardware_runs_due_discovery_and_sample(monkeypatch) -> N
         "id": "device-1", "ip_address": "192.0.2.10", "platform": "h3c_comware",
     }))
 
-    assert result["status"] == "collected"
+    assert result["status"] == "success"
     assert discovery_calls[0]["device"]["id"] == "device-1"
     assert discovery_calls[0]["version"] == "2c"
     assert discovery_calls[0]["port"] == 1161
@@ -417,7 +417,7 @@ def test_failed_discovery_is_persisted_and_uses_retry_backoff(monkeypatch) -> No
         "id": "device-2", "ip_address": "192.0.2.12", "platform": "h3c_comware",
     }))
 
-    assert result["status"] == "discovery_failed"
+    assert result["status"] == "failed"
     assert result["discovery"]["failure_persisted"] is True
     assert observed[0]["category_results"][0]["status"] == "failed"
     assert observed[0]["category_results"][0]["reason_code"] == "snmp_discovery_error"
@@ -618,7 +618,7 @@ def test_collect_device_hardware_uses_bound_snmpv3_profile_without_community(mon
         "id": "device-v3", "ip_address": "192.0.2.30", "platform": "h3c_comware",
     }))
 
-    assert result["status"] == "collected"
+    assert result["status"] == "success"
     assert discovery_calls[0]["version"] == "3"
     assert discovery_calls[0]["community"] is profile
     assert sample_calls[0] == ("192.0.2.30", profile, 1161, "3", [sensor])
@@ -682,7 +682,7 @@ def test_poll_only_run_skips_discovery_and_samples_due_inventory(monkeypatch) ->
         poll_only=True,
     ))
 
-    assert result["status"] == "collected"
+    assert result["status"] == "success"
     assert len(sample_calls) == 1
     assert sample_calls[0][-1] == [sensor]
 
@@ -710,7 +710,7 @@ def test_poll_only_run_skips_sensor_decode_and_credentials_until_due(monkeypatch
     assert result == {
         "status": "idle",
         "discovery": None,
-        "sample": {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0},
+        "sample": {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0},
     }
 
 
@@ -730,3 +730,131 @@ def test_snapshot_only_inventory_metrics_stay_fresh_until_next_discovery(monkeyp
     })
 
     assert threshold == poller.DISCOVERY_INTERVAL_SECONDS + poller.PARTIAL_DISCOVERY_RETRY_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("sample_result", "expected_status"),
+    [
+        ({"good": 0, "missing": 1, "invalid": 0, "unsupported_mapping": 0}, "no_data"),
+        ({"good": 1, "missing": 1, "invalid": 0, "unsupported_mapping": 0}, "partial"),
+        ({"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 1}, "failed"),
+    ],
+)
+def test_hardware_collection_status_reflects_sample_quality_counts(monkeypatch, sample_result, expected_status) -> None:
+    from services import snmp_hardware_probe_service, vault_service
+
+    sensor = {
+        "sensor_key": "cpu-0",
+        "last_sample_at": datetime.now(timezone.utc) - timedelta(minutes=10),
+        "enabled": True,
+        "metadata": {"poll_plan": {"kind": "direct", "oid": "1.3.6.1.4.1.9.1"}},
+    }
+    monkeypatch.setattr(vault_service, "resolve_collector_credentials", lambda _device: {
+        "snmp": {"server": "192.0.2.51", "community": "test-community", "port": 161, "version": "2c"},
+    })
+    monkeypatch.setattr(poller, "_discovery_due", lambda *_args: False)
+    monkeypatch.setattr(poller, "_load_active_sensors", lambda _device_id: [sensor])
+
+    async def sample(*_args):
+        return sample_result
+
+    monkeypatch.setattr(snmp_hardware_probe_service, "poll_hardware_inventory", sample)
+
+    result = asyncio.run(poller.collect_device_hardware({
+        "id": "device-quality", "ip_address": "192.0.2.51", "platform": "comware",
+    }))
+
+    assert result["status"] == expected_status
+    for key, value in sample_result.items():
+        assert result["sample"][key] == value
+    assert result["sample"]["failed"] == sample_result.get("failed", 0)
+
+
+def test_poll_due_ignores_snapshot_only_sensors(monkeypatch) -> None:
+    monkeypatch.setenv("SNMP_HARDWARE_SAMPLE_INTERVAL_SECONDS", "60")
+    old_sample = datetime.now(timezone.utc) - timedelta(hours=2)
+
+    assert poller._poll_due([{
+        "sensor_key": "ap-state-1",
+        "enabled": True,
+        "last_sample_at": old_sample,
+        "metadata": {"poll_plan": {"kind": "snapshot_only"}},
+    }], datetime.now(timezone.utc)) is False
+
+
+def test_device_sensor_poll_state_excludes_snapshot_only_inventory(monkeypatch) -> None:
+    class Cursor:
+        def __init__(self, query: str) -> None:
+            self.query = query
+
+        def fetchone(self):
+            if "snapshot_only" in self.query.casefold():
+                return {"has_active": False, "has_due": False}
+            return {"has_active": True, "has_due": True}
+
+    class Connection:
+        query = ""
+
+        def execute(self, query, params):
+            self.query = query
+            assert len(params) == 3
+            assert params[1:] == ("device-ap", poller.DISCOVERY_VERSION)
+            return Cursor(query)
+
+        def close(self):
+            pass
+
+    connection = Connection()
+    monkeypatch.setattr(poller, "get_db_connection", lambda: connection)
+
+    has_active, has_due = poller._device_sensor_poll_state("device-ap", datetime.now(timezone.utc))
+
+    assert (has_active, has_due) == (False, False)
+
+
+@pytest.mark.parametrize("entrypoint", ["poller", "diagnostic"])
+@pytest.mark.parametrize(
+    ("username", "expected_reason"),
+    [("poller-user", ""), ("", "username_missing")],
+)
+def test_snmpv3_fallback_uses_shared_credential_validation(monkeypatch, entrypoint, username, expected_reason) -> None:
+    from services import vault_service
+
+    profile = {
+        "version": "3",
+        "server": "192.0.2.52",
+        "port": 1161,
+        "community": "",
+        "username": username,
+        "security_level": "authPriv",
+        "auth_protocol": "SHA-256",
+        "auth_password": "test-auth-secret",
+        "priv_protocol": "AES",
+        "priv_password": "test-privacy-secret",
+        "context_name": "tenant-a",
+    }
+    discovery_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(vault_service, "resolve_collector_credentials", lambda _device: {"snmp": profile})
+    monkeypatch.setattr(poller, "_discovery_due", lambda *_args: True)
+
+    async def discover(**kwargs):
+        discovery_calls.append(kwargs)
+        return {"status": "success", "sensor_count": 1}
+
+    monkeypatch.setattr(poller, "_discover_device", discover)
+    monkeypatch.setattr(poller, "_load_active_sensors", lambda _device_id: [])
+
+    device = {"id": "device-v3-fallback", "ip_address": "192.0.2.52", "platform": "comware"}
+    if entrypoint == "poller":
+        result = asyncio.run(poller.collect_device_hardware(device))
+    else:
+        result = asyncio.run(poller.inspect_librenms_hardware_rules(device))
+
+    if expected_reason:
+        assert result["status"] == ("failed" if entrypoint == "poller" else "invalid_credentials")
+        assert result["reason_code"] == expected_reason
+        assert discovery_calls == []
+    else:
+        assert len(discovery_calls) == 1
+        assert discovery_calls[0]["version"] == "3"
+        assert discovery_calls[0]["community"] is profile

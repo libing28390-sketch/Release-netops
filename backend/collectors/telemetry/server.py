@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import ssl
@@ -25,7 +26,11 @@ except ImportError:  # pragma: no cover - allow ReceiverState unit tests without
     grpc = None  # type: ignore[assignment]
 import httpx
 
-from collectors.telemetry.normalizer import TelemetryPayloadError, normalize_message
+from collectors.telemetry.normalizer import (
+    TelemetryPayloadError,
+    _timestamp_ms as _telemetry_timestamp_ms,
+    normalize_message,
+)
 from collectors.telemetry.wire import (
     ProtobufWireError,
     decode_cisco_mdt_dialout_args,
@@ -50,6 +55,37 @@ _MAX_GRPC_MESSAGE_BYTES = 4 * 1024 * 1024
 _MAX_GLOBAL_FRAGMENT_BYTES = 32 * 1024 * 1024
 _MAX_GLOBAL_SERIES = 25_000
 _MAX_GLOBAL_SAMPLE_RATE = 5_000.0
+
+
+def _prometheus_label_value(value: Any) -> str:
+    return str(value or "").replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _subscription_runtime_states(
+    stats: dict[str, Any], interval_seconds: int, now_mono: float
+) -> tuple[str, str]:
+    interval = max(1, int(interval_seconds or 1))
+    last_received = stats.get("last_received_mono")
+    last_valid = stats.get("last_valid_mono")
+    connection_state = "AWAITING_DEVICE" if last_received is None else (
+        "CONNECTED" if now_mono - float(last_received) <= interval * 3 else "ERROR"
+    )
+    data_state = ("INVALID" if stats.get("error_code") else "NO_DATA") if last_valid is None else (
+        "FRESH" if now_mono - float(last_valid) <= interval * 3 else "STALE"
+    )
+    if stats.get("error_code") and data_state == "FRESH":
+        data_state = "PARTIAL"
+    return connection_state, data_state
+
+
+def _prometheus_number(value: Any) -> str:
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        return "0"
+    if not math.isfinite(number) or number < 0:
+        return "0"
+    return f"{number:.6f}"
 
 # Relaxed HTTP/2 Keepalive options prevent network devices that send frequent
 # keepalive PING frames from being disconnected with GOAWAY ENHANCE_YOUR_CALM.
@@ -353,6 +389,8 @@ class ReceiverState:
                     if subscription_id:
                         self.subscription_stats.setdefault(subscription_id, {
                             "last_received_at": None, "last_valid_at": None,
+                            "last_received_timestamp_seconds": None,
+                            "last_valid_timestamp_seconds": None,
                             "sample_rate": 0.0, "samples_since_status": 0,
                             "dropped_samples": 0, "error_code": "",
                             "last_status_at": time.monotonic(),
@@ -396,6 +434,8 @@ class ReceiverState:
         stats = self.subscription_stats.setdefault(subscription_id, {
             "last_received_at": None, "last_received_mono": None,
             "last_valid_at": None, "last_valid_mono": None,
+            "last_received_timestamp_seconds": None,
+            "last_valid_timestamp_seconds": None,
             "sample_rate": 0.0, "samples_since_status": 0,
             "dropped_samples": 0, "error_code": "",
             "clock_skew_ms": None,
@@ -403,9 +443,11 @@ class ReceiverState:
             "interval_seconds": int(subscription.get("interval_seconds") or 5),
         })
         now = time.monotonic()
-        now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        now_epoch = time.time()
+        now_iso = datetime.fromtimestamp(now_epoch, timezone.utc).replace(microsecond=0).isoformat()
         stats["last_received_at"] = now_iso
         stats["last_received_mono"] = now
+        stats["last_received_timestamp_seconds"] = now_epoch
         stats["interval_seconds"] = int(subscription.get("interval_seconds") or 5)
         fingerprints = self.series_by_subscription.setdefault(subscription_id, set())
         reservation = int(subscription.get("reserved_series") or 0)
@@ -494,6 +536,7 @@ class ReceiverState:
         if accepted:
             stats["last_valid_at"] = now_iso
             stats["last_valid_mono"] = now
+            stats["last_valid_timestamp_seconds"] = now_epoch
             stats["samples_since_status"] += len(accepted)
         stats["active_series"] = len(fingerprints)
         return accepted
@@ -513,6 +556,8 @@ class ReceiverState:
                 stats = self.subscription_stats.setdefault(subscription_id, {
                     "last_received_at": None, "last_received_mono": None,
                     "last_valid_at": None, "last_valid_mono": None,
+                    "last_received_timestamp_seconds": None,
+                    "last_valid_timestamp_seconds": None,
                     "sample_rate": 0.0, "samples_since_status": 0,
                     "dropped_samples": 0, "error_code": "",
                     "last_status_at": now, "state": "AWAITING_DEVICE",
@@ -522,16 +567,7 @@ class ReceiverState:
                 stats["sample_rate"] = float(stats.get("samples_since_status") or 0) / elapsed
                 stats["samples_since_status"] = 0
                 stats["last_status_at"] = now
-                last_received = stats.get("last_received_mono")
-                last_valid = stats.get("last_valid_mono")
-                connection_state = "AWAITING_DEVICE" if last_received is None else (
-                    "CONNECTED" if now - last_received <= interval * 3 else "ERROR"
-                )
-                data_state = ("INVALID" if stats.get("error_code") else "NO_DATA") if last_valid is None else (
-                    "FRESH" if now - last_valid <= interval * 3 else "STALE"
-                )
-                if stats.get("error_code") and data_state == "FRESH":
-                    data_state = "PARTIAL"
+                connection_state, data_state = _subscription_runtime_states(stats, interval, now)
                 rows.append({
                     "subscription_id": subscription_id,
                     "last_received_at": stats.get("last_received_at"),
@@ -554,6 +590,91 @@ class ReceiverState:
                 self.last_counter_value_by_series.pop(fingerprint, None)
                 self.counter_offset_by_series.pop(fingerprint, None)
             self.counter_bits_by_subscription.pop(stale_id, None)
+        return rows
+
+    def prometheus_subscription_metrics(self, *, now_mono: float | None = None) -> list[str]:
+        """Expose current per-subscription freshness without dashboard-range semantics."""
+        self.reload_config()
+        now = time.monotonic() if now_mono is None else now_mono
+        families: dict[str, tuple[str, list[str]]] = {
+            "nexora_telemetry_subscription_connection_state": (
+                "One-hot receiver connection state for each enabled telemetry subscription.", []
+            ),
+            "nexora_telemetry_subscription_data_state": (
+                "One-hot valid-data freshness state for each enabled telemetry subscription.", []
+            ),
+            "nexora_telemetry_subscription_last_received_timestamp_seconds": (
+                "Unix timestamp when the receiver last received a message for the subscription; zero means never.", []
+            ),
+            "nexora_telemetry_subscription_last_valid_timestamp_seconds": (
+                "Unix timestamp when the receiver last accepted valid samples; zero means never.", []
+            ),
+            "nexora_telemetry_subscription_expected_interval_seconds": (
+                "Configured expected telemetry sample interval for the subscription.", []
+            ),
+        }
+        for source in self.config.get("sources", []):
+            for subscription in source.get("subscriptions", []):
+                subscription_id = str(subscription.get("id") or "")
+                if not subscription_id:
+                    continue
+                interval = max(1, int(subscription.get("interval_seconds") or 5))
+                stats = self.subscription_stats.setdefault(subscription_id, {
+                    "last_received_at": None,
+                    "last_received_mono": None,
+                    "last_valid_at": None,
+                    "last_valid_mono": None,
+                    "last_received_timestamp_seconds": None,
+                    "last_valid_timestamp_seconds": None,
+                    "sample_rate": 0.0,
+                    "samples_since_status": 0,
+                    "dropped_samples": 0,
+                    "error_code": "",
+                    "last_status_at": now,
+                    "state": "AWAITING_DEVICE",
+                    "interval_seconds": interval,
+                    "active_series": 0,
+                })
+                stats["interval_seconds"] = interval
+                connection_state, data_state = _subscription_runtime_states(stats, interval, now)
+                labels = {
+                    "tenant_id": source.get("tenant_id"),
+                    "asset_id": source.get("asset_id"),
+                    "device_id": source.get("device_id"),
+                    "subscription_id": subscription_id,
+                    "hostname": source.get("hostname"),
+                    "vendor": source.get("vendor"),
+                }
+                rendered_labels = ",".join(
+                    f'{name}="{_prometheus_label_value(value)}"'
+                    for name, value in labels.items()
+                )
+                families["nexora_telemetry_subscription_connection_state"][1].append(
+                    f'nexora_telemetry_subscription_connection_state{{{rendered_labels},state="{connection_state}"}} 1'
+                )
+                families["nexora_telemetry_subscription_data_state"][1].append(
+                    f'nexora_telemetry_subscription_data_state{{{rendered_labels},state="{data_state}"}} 1'
+                )
+                families["nexora_telemetry_subscription_last_received_timestamp_seconds"][1].append(
+                    "nexora_telemetry_subscription_last_received_timestamp_seconds"
+                    f"{{{rendered_labels}}} {_prometheus_number(stats.get('last_received_timestamp_seconds'))}"
+                )
+                families["nexora_telemetry_subscription_last_valid_timestamp_seconds"][1].append(
+                    "nexora_telemetry_subscription_last_valid_timestamp_seconds"
+                    f"{{{rendered_labels}}} {_prometheus_number(stats.get('last_valid_timestamp_seconds'))}"
+                )
+                families["nexora_telemetry_subscription_expected_interval_seconds"][1].append(
+                    "nexora_telemetry_subscription_expected_interval_seconds"
+                    f"{{{rendered_labels}}} {interval}"
+                )
+
+        rows: list[str] = []
+        for metric_name, (help_text, samples) in families.items():
+            rows.extend((
+                f"# HELP {metric_name} {help_text}",
+                f"# TYPE {metric_name} gauge",
+                *samples,
+            ))
         return rows
 
 
@@ -676,19 +797,24 @@ def _record_subscription_error(subscription: dict[str, Any], error_code: str) ->
     stats = STATE.subscription_stats.setdefault(subscription_id, {
         "last_received_at": None, "last_received_mono": None,
         "last_valid_at": None, "last_valid_mono": None,
+        "last_received_timestamp_seconds": None,
+        "last_valid_timestamp_seconds": None,
         "sample_rate": 0.0, "samples_since_status": 0,
         "dropped_samples": 0, "error_code": "",
         "clock_skew_ms": None, "last_status_at": now_mono,
         "state": "AWAITING_DEVICE",
     })
-    stats["last_received_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    now_epoch = time.time()
+    stats["last_received_at"] = datetime.fromtimestamp(now_epoch, timezone.utc).replace(microsecond=0).isoformat()
     stats["last_received_mono"] = now_mono
+    stats["last_received_timestamp_seconds"] = now_epoch
     stats["interval_seconds"] = int(subscription.get("interval_seconds") or 5)
     stats["error_code"] = error_code
 
 
 async def _accept_message(context, *, vendor: str, protocol: str, source_path: str,
-                          payload: bytes, source_time: Any = None) -> None:
+                          payload: bytes, source_time: Any = None,
+                          source_row_timestamps: dict[int, int | None] | None = None) -> None:
     source = _resolve_source(context, vendor, protocol)
     if source is None:
         STATE.rejected_messages += 1
@@ -701,14 +827,27 @@ async def _accept_message(context, *, vendor: str, protocol: str, source_path: s
         STATE.rejected_messages += 1
         STATE.last_error_code = "SUBSCRIPTION_UNMAPPED"
         return
+    sample_timestamp_ms = _telemetry_timestamp_ms(source_time)
+    if sample_timestamp_ms is None:
+        error_code = (
+            "SOURCE_TIMESTAMP_MISSING"
+            if source_time is None or source_time == ""
+            else "SOURCE_TIMESTAMP_INVALID"
+        )
+        STATE.rejected_messages += 1
+        STATE.last_error_code = error_code
+        for subscription in subscriptions:
+            _record_subscription_error(subscription, error_code)
+        return
     produced_any = False
     last_err = ""
+    row_timestamp_error = ""
     for subscription in subscriptions:
         try:
             samples = normalize_message(
                 payload=payload,
                 source_path=source_path,
-                source_timestamp=source_time,
+                source_timestamp=sample_timestamp_ms,
                 device=source,
                 subscription=subscription,
             )
@@ -718,6 +857,17 @@ async def _accept_message(context, *, vendor: str, protocol: str, source_path: s
             last_err = exc.code
             _record_subscription_error(subscription, exc.code)
             continue
+        if source_row_timestamps is not None and samples:
+            samples, timestamp_error = _align_samples_to_source_row_timestamps(
+                samples, source_row_timestamps,
+            )
+            if timestamp_error:
+                row_timestamp_error = timestamp_error
+                last_err = timestamp_error
+                STATE.rejected_messages += 1
+                STATE.last_error_code = timestamp_error
+                _record_subscription_error(subscription, timestamp_error)
+                continue
         if not samples:
             last_err = "NO_MATCHING_FIELDS"
             STATE.last_error_code = "NO_MATCHING_FIELDS"
@@ -742,7 +892,7 @@ async def _accept_message(context, *, vendor: str, protocol: str, source_path: s
                 raise
     if produced_any:
         STATE.accepted_messages += 1
-        STATE.last_error_code = ""
+        STATE.last_error_code = row_timestamp_error
     elif last_err:
         STATE.last_error_code = last_err
 
@@ -946,6 +1096,58 @@ async def _h3c_v3_dialout(request_iterator: AsyncIterator[bytes], context: grpc.
             STATE.fragment_buffered_bytes = max(0, STATE.fragment_buffered_bytes - len(value[2]))
 
 
+def _cisco_source_timestamp_data(
+    canonical: dict[str, Any],
+) -> tuple[dict[int, int | None] | None, Any]:
+    """Return message and per-row Cisco timestamps in the normalizer's ms unit."""
+    rows = canonical.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return None, canonical.get("msg_timestamp")
+    message_timestamp = canonical.get("msg_timestamp")
+    message_timestamp_ms = _telemetry_timestamp_ms(message_timestamp)
+    row_timestamps: dict[int, int | None] = {}
+    fallback_source_time: Any = message_timestamp
+    for index, row in enumerate(rows):
+        raw_timestamp = row.get("timestamp") if isinstance(row, dict) else None
+        if raw_timestamp in (None, "", 0):
+            raw_timestamp = message_timestamp
+        row_timestamp_ms = _telemetry_timestamp_ms(raw_timestamp)
+        row_timestamps[index] = row_timestamp_ms
+        if message_timestamp_ms is None and row_timestamp_ms is not None:
+            message_timestamp_ms = row_timestamp_ms
+            fallback_source_time = row_timestamp_ms
+        elif fallback_source_time in (None, "") and raw_timestamp not in (None, ""):
+            fallback_source_time = raw_timestamp
+    return row_timestamps, message_timestamp_ms if message_timestamp_ms is not None else fallback_source_time
+
+
+def _align_samples_to_source_row_timestamps(
+    samples: list[str], row_timestamps: dict[int, int | None],
+) -> tuple[list[str], str | None]:
+    """Attach row time by the original wildcard index; reject ambiguous matches."""
+    unique_timestamps = set(row_timestamps.values())
+    if len(unique_timestamps) == 1 and None not in unique_timestamps:
+        timestamp_ms = next(iter(unique_timestamps))
+        assert timestamp_ms is not None
+        return [
+            f"{identity} {value} {timestamp_ms}"
+            for identity, value, _timestamp in (sample.rsplit(" ", 2) for sample in samples)
+        ], None
+
+    aligned: list[str] = []
+    for sample in samples:
+        identity, value, _timestamp = sample.rsplit(" ", 2)
+        labels = identity.partition("{")[2].rsplit("}", 1)[0]
+        index_match = re.search(r'(?:^|,)telemetry_index="([0-9]+)"(?:,|$)', labels)
+        if index_match is None:
+            return [], "SOURCE_TIMESTAMP_UNRESOLVED"
+        timestamp_ms = row_timestamps.get(int(index_match.group(1)))
+        if timestamp_ms is None:
+            return [], "SOURCE_TIMESTAMP_INVALID"
+        aligned.append(f"{identity} {value} {timestamp_ms}")
+    return aligned, None
+
+
 async def _cisco_mdt_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
     try:
         async for request in request_iterator:
@@ -970,6 +1172,7 @@ async def _cisco_mdt_dialout(request_iterator: AsyncIterator[bytes], context: gr
                     msg_ts = canonical.get("msg_timestamp")
                 if not encoding_path:
                     raise ProtobufWireError("Cisco MDT payload is missing encoding_path")
+                row_timestamps, source_time = _cisco_source_timestamp_data(canonical)
                 body = json.dumps(canonical, separators=(",", ":")).encode("utf-8")
                 await _accept_message(
                     context,
@@ -977,7 +1180,8 @@ async def _cisco_mdt_dialout(request_iterator: AsyncIterator[bytes], context: gr
                     protocol="cisco_mdt_grpc_dialout",
                     source_path=encoding_path,
                     payload=body,
-                    source_time=msg_ts,
+                    source_time=source_time if source_time is not None else msg_ts,
+                    source_row_timestamps=row_timestamps,
                 )
             except (ProtobufWireError, ValueError, UnicodeDecodeError):
                 STATE.rejected_messages += 1
@@ -1023,6 +1227,7 @@ async def _http_health(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                 "# TYPE nexora_telemetry_receiver_uptime_seconds gauge",
                 f"nexora_telemetry_receiver_uptime_seconds {uptime:.0f}",
             ]
+            rows.extend(STATE.prometheus_subscription_metrics())
             body, content_type = ("\n".join(rows) + "\n").encode(), "text/plain; version=0.0.4"
             status = "200 OK"
         writer.write(f"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii") + body)
