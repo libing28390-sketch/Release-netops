@@ -79,6 +79,7 @@ export interface UpdateRoutingContextMappingInput {
 }
 
 export interface RoutingContextCandidate {
+  security_tenant_id?: string;
   device_id: string;
   device_name: string;
   context_source: RoutingContextSource;

@@ -69,6 +69,33 @@ def test_discovery_freshness_windows_follow_hourly_collection(monkeypatch):
     assert discovery._mac_recent_minutes() == 122
 
 
+def test_endpoint_collection_interval_tracks_arp_interval_without_override(monkeypatch):
+    from services import ip_locator_service
+
+    assert ip_locator_service._endpoint_fact_interval_seconds({}) == 600
+
+    monkeypatch.setenv("ARP_SWEEP_INTERVAL_SECONDS", "600")
+    monkeypatch.delenv("ENDPOINT_FACT_INTERVAL_SECONDS", raising=False)
+    monkeypatch.delenv("IPAM_DISCOVERY_RECENT_MINUTES", raising=False)
+    monkeypatch.delenv("IPAM_DISCOVERY_MAC_RECENT_MINUTES", raising=False)
+
+    assert ip_locator_service._endpoint_fact_interval_seconds({
+        "ARP_SWEEP_INTERVAL_SECONDS": "600",
+    }) == 600
+    assert discovery._recent_minutes() == 22
+    assert discovery._mac_recent_minutes() == 22
+    monkeypatch.setenv("ENDPOINT_FACT_INTERVAL_SECONDS", "1800")
+    assert discovery._mac_recent_minutes() == 22
+    assert ip_locator_service._endpoint_fact_interval_seconds({
+        "ARP_SWEEP_INTERVAL_SECONDS": "600",
+        "ENDPOINT_FACT_INTERVAL_SECONDS": "900",
+    }) == 600
+    assert ip_locator_service._endpoint_fact_interval_seconds({
+        "ARP_SWEEP_INTERVAL_SECONDS": "900",
+        "ENDPOINT_FACT_INTERVAL_SECONDS": "600",
+    }) == 600
+
+
 def evidence(when, run, *, device="gateway-a", site="discovery-site-a", ip="192.0.2.10", mac=MAC, vlan="100", kind="arp", context="explicit_global", vrf="", projected=None):
     scope={"tenant_id":"tenant-default","site_id":site,"vrf_id":vrf,"vrf_context_status":context,"scope_status":"resolved" if context != "unknown" else "scope_pending"}
     with get_db_connection() as c:

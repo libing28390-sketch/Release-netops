@@ -755,7 +755,8 @@ describe('PrefixManagementTab creation defaults', () => {
       },
       {
         candidate_id: 'known-vrf-pending-candidate', prefix: '10.88.91.0/24', tenant_id: 'tenant-default',
-        site_id: 'site-1', vrf_id: 'vrf-prod', address_space_id: null, status: 'scope_pending', vrf_scope_pending: true,
+        site_id: 'site-1', vrf_id: null, observed_vrf_keys: ['vrf-prod'],
+        address_space_id: null, status: 'scope_pending', vrf_scope_pending: true,
         interface_count: 1, ip_count: 1,
         interfaces: [{ interface_id: null, device_id: 'device-2', device_name: 'core-2', interface_name: 'Vlan91', address: '10.88.91.1' }],
       },
@@ -792,7 +793,7 @@ describe('PrefixManagementTab creation defaults', () => {
     }));
 
     render(<MemoryRouter><PrefixManagementTab language="zh" t={(key) => key} /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: '从接口 IP 生成' }));
+    fireEvent.click(await screen.findByRole('button', { name: '从设备接口导入' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: '选择网段 10.88.90.0/24' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '选择网段 10.88.91.0/24' }));
 
@@ -809,11 +810,12 @@ describe('PrefixManagementTab creation defaults', () => {
     expect(within(bulkVrfTarget).queryByRole('option', { name: /other tenant/i })).toBeNull();
 
     const knownVrfSpace = screen.getByRole('combobox', { name: '为 10.88.91.0/24' });
+    expect(screen.getByText('设备 VRF vrf-prod')).toBeTruthy();
     expect(within(knownVrfSpace).queryByRole('option', { name: /Global/ })).toBeNull();
     expect(within(knownVrfSpace).getByRole('option', { name: /Production/ })).toBeTruthy();
     expect((knownVrfSpace as HTMLSelectElement).value).toBe('');
     fireEvent.change(knownVrfSpace, { target: { value: 'space-vrf-prod' } });
-    fireEvent.click(screen.getByRole('button', { name: '生成所选 (2)' }));
+    fireEvent.click(screen.getByRole('button', { name: '导入 / 同步所选 (2)' }));
     await confirmInterfaceImport();
 
     expect(await screen.findByText('已创建 2 个网段，并登记 2 个接口 IP')).toBeTruthy();

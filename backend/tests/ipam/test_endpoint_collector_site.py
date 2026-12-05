@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from database import get_db_connection
 from services import ip_locator_service
 
@@ -191,6 +193,106 @@ def test_collector_uses_cmdb_site_id_for_arp_fallback_and_best_mac(isolated_db, 
     assert rows['198.51.100.11']['switch_port'] == 'Gi1/0/10'
     assert rows['198.51.100.10']['site'] != 'SW-ARP'
     assert rows['198.51.100.11']['site'] != 'SW-MAC'
+
+
+@pytest.mark.parametrize('skip_failed_switch_due_to_backoff', [False, True])
+def test_partial_fdb_refresh_updates_complete_switches_and_preserves_failed_locations(
+    isolated_db, monkeypatch, skip_failed_switch_due_to_backoff,
+):
+    conn = get_db_connection()
+    try:
+        _insert_site(conn, 'site-partial-fdb', 'SITE-PARTIAL-FDB', 'Partial FDB Site')
+        _insert_device(conn, 'device-failed-fdb', 'SW-FAILED-FDB', 'site-partial-fdb')
+        _insert_device(conn, 'device-good-fdb', 'SW-GOOD-FDB', 'site-partial-fdb')
+        _insert_interface(
+            conn, 'interface-good-fdb', 'device-good-fdb', 'Gi1/0/10', access_vlan=10,
+        )
+        for ip, mac, port in (
+            ('198.51.100.71', '00aabbccddee', 'Gi1/0/7'),
+            ('198.51.100.73', '00aabbccddf3', 'Gi1/0/8'),
+        ):
+            conn.execute(
+                """INSERT INTO network_endpoints
+                   (id, ip, mac, hostname, switch_id, switch_port, vlan, vrf, site,
+                    source_type, confidence, first_seen, last_seen, is_active)
+                   VALUES (?, ?, ?, '', 'device-failed-fdb', ?, '10', 'global',
+                           'site-partial-fdb', 'arp', '98%', '2026-12-05T10:00:00+08:00',
+                           '2026-12-05T10:00:00+08:00', 1)""",
+                (f'endpoint-{ip}', ip, mac, port),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    devices = [
+        {'id': 'device-failed-fdb', 'hostname': 'SW-FAILED-FDB', 'platform': 'cisco_ios', 'role': 'switch'},
+        {'id': 'device-good-fdb', 'hostname': 'SW-GOOD-FDB', 'platform': 'cisco_ios', 'role': 'switch'},
+    ]
+    arp_entries = [
+        {
+            'ip': '198.51.100.71', 'mac_raw': '00aa.bbcc.ddee',
+            'device_id': 'device-failed-fdb', 'device': 'SW-FAILED-FDB',
+            'interface': 'Vlan10', 'vlan': '10', 'vrf': 'global',
+            'vrf_context_status': 'explicit_global',
+        },
+        {
+            'ip': '198.51.100.72', 'mac_raw': '00aa.bbcc.ddf2',
+            'device_id': 'device-good-fdb', 'device': 'SW-GOOD-FDB',
+            'interface': 'Vlan10', 'vlan': '10', 'vrf': 'global',
+            'vrf_context_status': 'explicit_global',
+        },
+    ]
+    _patch_collector(monkeypatch, devices, arp_entries, [])
+    monkeypatch.setattr(
+        ip_locator_service, '_load_mac_collection_state',
+        lambda: {'device-failed-fdb': {'skip_due': skip_failed_switch_due_to_backoff}},
+    )
+    monkeypatch.setattr(
+        ip_locator_service, '_arp_device_is_due',
+        lambda state, *_args: not bool(state.get('skip_due')),
+    )
+
+    def collect_mac_table(device, *, snmp_only=False):
+        assert snmp_only is True
+        if device['id'] == 'device-failed-fdb':
+            assert not skip_failed_switch_due_to_backoff
+            return {
+                'success': False, 'current_state_success': False,
+                'legacy_replace_safe': False, 'coverage_status': 'failed',
+                'records': [], 'transport': 'snmp', 'error': 'simulated timeout',
+                'failure_class': 'timeout',
+            }
+        return {
+            'success': True, 'current_state_success': True,
+            'legacy_replace_safe': True, 'coverage_status': 'complete',
+            'records': [{
+                'mac': '00aabbccddf2', 'switch_id': 'device-good-fdb',
+                'switch_name': 'SW-GOOD-FDB', 'port': 'Gi1/0/10', 'vlan': '10',
+                'vrf': 'global', 'vrf_context_status': 'explicit_global', 'type': 'dynamic',
+            }],
+            'transport': 'snmp',
+        }
+
+    monkeypatch.setattr(ip_locator_service, '_collect_full_mac_table_from_device', collect_mac_table)
+
+    ip_locator_service.run_endpoint_collector(
+        refresh_arp=False, sync_inventory=False, snmp_only=True,
+    )
+
+    rows = {row['ip']: row for row in _endpoint_rows()}
+    assert rows['198.51.100.71']['switch_id'] == 'device-failed-fdb'
+    assert rows['198.51.100.71']['switch_port'] == 'Gi1/0/7'
+    assert rows['198.51.100.73']['is_active'] == 1
+    assert rows['198.51.100.72']['switch_id'] == 'device-good-fdb'
+    assert rows['198.51.100.72']['switch_port'] == 'Gi1/0/10'
+    conn = get_db_connection()
+    try:
+        failed_row = conn.execute(
+            'SELECT last_seen FROM network_endpoints WHERE ip = ?', ('198.51.100.71',),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert failed_row['last_seen'] == '2026-12-05T10:00:00+08:00'
 
 
 def test_collector_does_not_project_unassigned_device_scope(isolated_db, monkeypatch):

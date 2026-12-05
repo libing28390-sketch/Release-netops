@@ -3,6 +3,7 @@
 from services.ipam_discovery_service import (
     _classify_current_endpoint_rows,
     _current_infrastructure_ip_keys,
+    _endpoint_inventory_observations,
 )
 
 
@@ -57,6 +58,117 @@ def test_current_arp_classification_requires_access_path_and_excludes_infrastruc
     assert rows[4]['switch_port'] == 'GE1/0/2'
     assert rows[4]['path_classification'] == 'access_edge'
     assert not rows[5].get('switch_port')
+
+
+def test_core_gateway_arp_does_not_claim_a_disconnected_access_fdb_path():
+    arp = _arp('10.0.0.50', '02:00:00:00:00:50')
+    arp.update({
+        'source_device_id': 'core-1', 'scope_status': 'resolved',
+        'address_space_id': 'global-space', 'vrf_id': '',
+    })
+    fdb = []
+    for device_id, port, path in (
+        ('core-1', 'BAGG2', 'trunk_tagged_interface'),
+        ('dist-1', 'BAGG3', 'trunk_tagged_interface'),
+        ('access-1', 'GE1/0/3', 'access_edge'),
+    ):
+        row = _fdb(arp['mac'], path=path)
+        row.update({
+            'source_device_id': device_id, 'switch_id': device_id,
+            'switch_name': device_id.upper(), 'switch_port': port,
+            'scope_status': 'resolved', 'address_space_id': 'global-space',
+            'vrf_id': '',
+        })
+        fdb.append(row)
+
+    _classify_current_endpoint_rows([arp], fdb, set(), set(), set())
+
+    assert arp['endpoint_class'] == 'candidate'
+    assert arp['endpoint_class_reason'] == 'access_path_not_confirmed'
+    assert arp['source_device_id'] == 'core-1'
+    assert arp.get('switch_id', '') == ''
+    assert arp.get('switch_port', '') == ''
+
+
+def test_core_gateway_arp_kept_while_non_edge_mac_rows_are_hidden():
+    rows = [
+        {'id': 'core-arp', 'source_type': 'arp', 'source_device_id': 'core-1', 'ip': '10.0.0.50'},
+        {'id': 'core-fdb', 'source_type': 'mac', 'source_device_id': 'core-1'},
+        {
+            'id': 'access-fdb', 'source_type': 'mac', 'source_device_id': 'access-1',
+            'path_classification': 'access_edge', 'path_ambiguity': False,
+            'evidence_status': 'recent', 'coverage_complete': True, 'switch_port': 'GE1/0/3',
+        },
+        {
+            'id': 'access-uplink', 'source_type': 'mac', 'source_device_id': 'access-1',
+            'path_classification': 'trunk_tagged_interface', 'evidence_status': 'recent',
+            'coverage_complete': True, 'switch_port': 'BAGG1',
+        },
+        {
+            'id': 'stale-edge-fdb', 'source_type': 'mac', 'source_device_id': 'access-1',
+            'path_classification': 'access_edge', 'evidence_status': 'stale',
+            'coverage_complete': True, 'switch_port': 'GE1/0/4',
+        },
+        {'id': 'dist-ndp', 'source_type': 'ndp', 'source_device_id': 'dist-1', 'ip': '2001:db8::50'},
+    ]
+
+    visible = _endpoint_inventory_observations(rows, {'access-1'})
+
+    assert [item['id'] for item in visible] == ['core-arp', 'access-fdb', 'dist-ndp']
+
+
+def test_current_discovered_endpoint_list_includes_core_arp_as_terminal_candidate(monkeypatch):
+    from datetime import datetime, timezone
+
+    from services import ipam_discovery_service as discovery
+
+    arp = _arp('172.16.10.100', '1a:c2:e7:97:10:06', vlan='10')
+    arp.update({
+        'id': 'core-arp-observation', 'source_device_id': 'core-1',
+        'source_device_name': 's6850_18', 'scope_status': 'resolved',
+        'source_type': 'arp',
+        'address_space_id': 'global-space', 'vrf_id': '',
+        'vrf_context_status': 'explicit_global', 'evidence_status': 'recent',
+        'coverage_complete': True, 'observed_at': datetime.now(timezone.utc).isoformat(),
+        'registration_status': 'unregistered', 'site_name': 'WH-DC-01',
+        'switch_id': '', 'switch_name': '', 'switch_port': '',
+    })
+
+    class Result:
+        def fetchall(self):
+            return [{'id': 'core-1', 'role': 'core'}]
+
+    class Connection:
+        closed = False
+
+        def execute(self, _sql, _params=()):
+            return Result()
+
+        def close(self):
+            self.closed = True
+
+    connection = Connection()
+    monkeypatch.setattr(discovery, 'get_db_connection', lambda: connection)
+    monkeypatch.setattr(
+        discovery, '_current_endpoint_projection',
+        lambda _conn, *, observation_source, **_kwargs: [arp] if observation_source == 'arp' else [],
+    )
+    monkeypatch.setattr(discovery, '_current_fdb_endpoint_projection', lambda _conn: [])
+    monkeypatch.setattr(
+        discovery, '_current_infrastructure_ip_keys',
+        lambda _conn, _visible: (set(), set(), set()),
+    )
+
+    result = discovery.list_current_discovered_endpoints(
+        kind='ip', endpoint_class='terminal', network_scope='all',
+    )
+
+    assert result['total'] == 1
+    assert result['items'][0]['ip'] == '172.16.10.100'
+    assert result['items'][0]['endpoint_class'] == 'candidate'
+    assert result['items'][0]['source_device_name'] == 's6850_18'
+    assert result['items'][0]['switch_port'] == ''
+    assert connection.closed is True
 
 
 def test_infrastructure_catalog_respects_visible_sites(monkeypatch):

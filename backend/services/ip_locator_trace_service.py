@@ -1488,8 +1488,23 @@ def _parse_lag_member_states(output: str, lag_norm: str = "") -> tuple[list[str]
     selected: dict[str, str] = {}
     unresolved: dict[str, str] = {}
     inactive: set[str] = set()
-    for line in str(output or "").splitlines():
+    lines = str(output or "").splitlines()
+    has_local_section = any(re.match(r"^\s*Local\s*:\s*$", line, re.IGNORECASE) for line in lines)
+    in_local_section = not has_local_section
+    for line in lines:
         stripped = line.strip()
+        # Comware's verbose output repeats physical member names in both
+        # Local and Remote actor tables. Only the Local table carries this
+        # device's S/U/I forwarding state; treating Remote rows as unknown
+        # local observations incorrectly invalidates a selected member.
+        if re.match(r"^Local\s*:\s*$", stripped, re.IGNORECASE):
+            in_local_section = True
+            continue
+        if re.match(r"^Remote\s*:\s*$", stripped, re.IGNORECASE):
+            in_local_section = False
+            continue
+        if has_local_section and not in_local_section:
+            continue
         if not stripped or stripped.startswith(("Loadsharing", "Aggregate Interface", "Aggregation Mode", "System ID")):
             continue
         for match in _PHYSICAL_MEMBER_TOKEN_RE.finditer(stripped):
@@ -1837,8 +1852,9 @@ def _lldp_neighbors(
     records: Any = None,
     source_status: dict[str, Any] | None = None,
     member_ports: Iterable[str] | None = None,
+    all_ports: bool = False,
 ) -> list[dict[str, Any]]:
-    """Normalize a full-device neighbor snapshot for one local port (supporting LAG member ports)."""
+    """Normalize LLDP neighbors for one local port, or all local ports when requested."""
     if records is None:
         try:
             records = legacy._collect_lldp_from_device(device)
@@ -1855,8 +1871,8 @@ def _lldp_neighbors(
         "unsupported_command", "truncated", "lldp_disabled", "command_failed",
     }:
         return _LocatorNeighborRecords([], status)
-    wanted_ports = {legacy.normalize_interface_name(port).lower()}
-    if member_ports:
+    wanted_ports = set() if all_ports else {legacy.normalize_interface_name(port).lower()}
+    if member_ports and not all_ports:
         wanted_ports.update(
             legacy.normalize_interface_name(str(mp)).lower()
             for mp in member_ports
@@ -1866,9 +1882,9 @@ def _lldp_neighbors(
     result = []
     for item in records or []:
         local = legacy.normalize_interface_name(item.get("local_interface") or "").lower()
-        if local not in wanted_ports or not item.get("neighbor"):
+        if (not all_ports and local not in wanted_ports) or not item.get("neighbor"):
             continue
-        result.append({
+        normalized = {
             "neighbor_id": item.get("neighbor_id") or "",
             "neighbor_name": item.get("neighbor") or "",
             "neighbor_port": item.get("neighbor_port") or "",
@@ -1876,7 +1892,10 @@ def _lldp_neighbors(
             "evidence": item.get("evidence") or "lldp_cli",
             "confidence": 0.6,
             "protocol": item.get("protocol") or "",
-        })
+        }
+        if all_ports:
+            normalized["local_interface"] = item.get("local_interface") or ""
+        result.append(normalized)
     return _LocatorNeighborRecords(
         result,
         {
@@ -1976,6 +1995,164 @@ def _leased_lag_member_query(
     return str(value or "")
 
 
+def _h3c_interface_config_command(device: Mapping[str, Any], port: str) -> str:
+    """Return a read-only H3C command for confirming a physical access port."""
+    plat = _normalise_platform(device)
+    if not (plat in {"hp_comware", "h3c_comware", "h3c"} or "comware" in plat or "h3c" in plat):
+        return ""
+    clean_port = re.sub(r"\s+", "", str(port or ""))
+    if not clean_port or not _PHYSICAL_MEMBER_TOKEN_RE.fullmatch(clean_port):
+        return ""
+    expanded = re.sub(r"^XGE(?=\d)", "Ten-GigabitEthernet", clean_port, flags=re.IGNORECASE)
+    expanded = re.sub(r"^GE(?=\d)", "GigabitEthernet", expanded, flags=re.IGNORECASE)
+    return f"display current-configuration interface {expanded}"
+
+
+def _parse_h3c_interface_config(output: str, expected_port: str, vlan_id: Any) -> dict[str, Any]:
+    """Accept only explicit Comware interface config matching the learned VLAN."""
+    text = str(output or "")
+    expected_norm = legacy.normalize_interface_name(expected_port).lower()
+    headers = list(re.finditer(r"(?im)^\s*interface\s+([^\r\n]+?)\s*$", text))
+    selected_block = ""
+    for index, header in enumerate(headers):
+        header_norm = legacy.normalize_interface_name(header.group(1).strip()).lower()
+        if header_norm != expected_norm:
+            continue
+        block_end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        selected_block = text[header.end():block_end]
+        break
+    if not selected_block:
+        return {
+            "mode": "unknown",
+            "is_access": False,
+            "is_trunk": False,
+            "access_evidence": [],
+            "reason": "interface_scope_unconfirmed",
+        }
+
+    text = selected_block
+    link_match = re.search(r"(?im)^\s*port\s+link-type\s+(access|trunk|hybrid)\b", text)
+    access_vlan_match = re.search(r"(?im)^\s*port\s+access\s+vlan\s+(\d+)\b", text)
+    mode = link_match.group(1).casefold() if link_match else ""
+    if mode in {"trunk", "hybrid"}:
+        return {
+            "mode": mode,
+            "is_access": False,
+            "is_trunk": True,
+            "access_evidence": [f"live_config:port_link_type_{mode}"],
+            "reason": "non_access_mode",
+        }
+
+    # `port access vlan` is valid on a Comware access interface and also
+    # appears when the default access link type is omitted from config.
+    if not mode and access_vlan_match:
+        mode = "access"
+    if mode != "access":
+        return {
+            "mode": mode or "unknown",
+            "is_access": False,
+            "is_trunk": False,
+            "access_evidence": [],
+            "reason": "mode_unconfirmed",
+        }
+
+    try:
+        target_vlan = int(str(vlan_id).strip())
+    except (TypeError, ValueError, OverflowError):
+        target_vlan = None
+    # Comware's default access VLAN is 1 when access mode is explicit and no
+    # `port access vlan` override is present.
+    access_vlan = int(access_vlan_match.group(1)) if access_vlan_match else 1
+    if target_vlan != access_vlan:
+        return {
+            "mode": "access",
+            "access_vlan": access_vlan,
+            "is_access": False,
+            "is_trunk": False,
+            "access_evidence": [],
+            "reason": "vlan_mismatch",
+        }
+
+    evidence = ["live_config:port_link_type_access" if link_match else "live_config:port_access_vlan"]
+    if access_vlan_match:
+        evidence.append(f"live_config:access_vlan_{access_vlan}")
+    else:
+        evidence.append("live_config:default_access_vlan_1")
+    return {
+        "mode": "access",
+        "access_vlan": access_vlan,
+        "is_access": True,
+        "is_trunk": False,
+        "access_evidence": evidence,
+        "reason": "access_vlan_confirmed",
+    }
+
+
+def _query_h3c_interface_config(
+    device: dict[str, Any],
+    port: str,
+    vlan_id: Any,
+    *,
+    scope: dict[str, Any],
+    scope_hash: str,
+    target_mac: str,
+    durable_run_id: str,
+    run_owner_id: str,
+    cancel_check: Any,
+    result: dict[str, Any],
+    deadline: float,
+) -> tuple[str, dict[str, Any]]:
+    """Read one physical port's current Comware config under the locator lease."""
+    command = _h3c_interface_config_command(device, port)
+    if not command:
+        return "", {
+            "mode": "unknown",
+            "is_access": False,
+            "is_trunk": False,
+            "access_evidence": [],
+            "reason": "unsupported_interface",
+        }
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or (callable(cancel_check) and cancel_check()):
+        raise TimeoutError("locator interface-config query budget exhausted")
+
+    normalized_port = legacy.normalize_interface_name(port).lower()
+    target = {
+        "snapshot": "terminal_port_config",
+        "port": normalized_port,
+        "platform": _normalise_platform(device),
+        "command": command,
+        "vlan_id": str(vlan_id or ""),
+    }
+    raw = _run_cli_with_device_lease(
+        device,
+        "interface",
+        lambda: legacy._send_command(device, command, force_refresh=True),
+        owner_id=f"{result.get('run_id')}:terminal-port-config",
+        task_context=_cli_task_context(
+            device=device,
+            scope=scope,
+            scope_hash=scope_hash,
+            target_ip="",
+            target_mac=target_mac,
+            vlan_id=vlan_id,
+            operation="interface",
+            force_refresh=True,
+            durable_run_id=durable_run_id,
+            run_owner_id=run_owner_id,
+            bridge_domain=f"terminal-port-config:{normalized_port}:{vlan_id or ''}",
+            target=target,
+            cancel_check=cancel_check,
+        ),
+        wait_seconds=max(1, min(30, int(remaining))),
+    )
+    output, collected_at, _, _ = _cli_result_parts(raw)
+    if not collected_at or time.monotonic() >= deadline:
+        raise TimeoutError("locator interface-config query has no valid timestamp or exceeded deadline")
+    _include_evidence_timestamp(result, collected_at)
+    return command, _parse_h3c_interface_config(str(output or ""), port, vlan_id)
+
+
 def _load_lldp_snapshot(
     device: dict[str, Any],
     port: str,
@@ -1996,6 +2173,7 @@ def _load_lldp_snapshot(
     wait_seconds: int,
     expanded_member_ports: set[str] | None = None,
     physical_member_names: list[str] | None = None,
+    all_ports: bool = False,
 ) -> tuple[list[dict[str, Any]], str, str, dict[str, Any]]:
     """Reuse a complete topology snapshot before falling back to device CLI."""
     device_id = str(device.get("id") or "")
@@ -2242,9 +2420,17 @@ def _load_lldp_snapshot(
     if shared_selected and shared_dependency_marker:
         _record_topology_snapshot_dependency(result, shared_dependency_marker)
 
-    member_ports: set[str] | None = set(expanded_member_ports) if expanded_member_ports is not None else None
-    phys_ports: list[str] = list(physical_member_names) if physical_member_names is not None else []
-    if member_ports is None or physical_member_names is None:
+    member_ports: set[str] | None = (
+        set(expanded_member_ports)
+        if expanded_member_ports is not None
+        else set() if all_ports else None
+    )
+    phys_ports: list[str] = (
+        list(physical_member_names)
+        if physical_member_names is not None
+        else []
+    )
+    if not all_ports and (member_ports is None or physical_member_names is None):
         try:
             lag_conn = get_db_connection()
             try:
@@ -2274,10 +2460,12 @@ def _load_lldp_snapshot(
             records=snapshot,
             source_status=snapshot_status,
             member_ports=member_ports,
+            all_ports=all_ports,
         )
     )
     should_try_per_port_lldp = (
-        not selected
+        not all_ports
+        and not selected
         and bool(phys_ports)
         and _can_run_live_cli(device)
     )
@@ -4780,15 +4968,38 @@ def _trace_ip_uncached(
                         continue
                     mac_status = str(status.get("status") or "").strip().lower() if isinstance(status, dict) else ""
                     gateway_id = str(arp.get("device_id") or arp.get("source_device_id") or "")
-                    if (
+                    arp_egress_port = str(arp.get("interface") or "").strip()
+                    arp_egress_norm = re.sub(
+                        r"\s+", "", legacy.normalize_interface_name(arp_egress_port).lower()
+                    )
+                    arp_egress_is_physical = bool(
+                        arp_egress_norm
+                        and (
+                            _LAG_NAME_RE.match(arp_egress_norm)
+                            or _PHYSICAL_MEMBER_TOKEN_RE.fullmatch(
+                                re.sub(r"\s+", "", arp_egress_port)
+                            )
+                        )
+                    )
+                    can_follow_arp_egress = (
                         mac_status in {"unsupported", "disabled"}
-                        and current_id == gateway_id
-                    ):
+                        or (
+                            mac_status == "not_found"
+                            and current_id == gateway_id
+                            and arp_egress_is_physical
+                        )
+                    )
+                    if can_follow_arp_egress and current_id == gateway_id:
                         lookup_ports = []
-                        for candidate_port in (
-                            arp.get("interface"),
-                            (l3_path[-1].get("interface") if l3_path else ""),
-                        ):
+                        candidate_ports = (
+                            (arp_egress_port,)
+                            if mac_status == "not_found"
+                            else (
+                                arp.get("interface"),
+                                (l3_path[-1].get("interface") if l3_path else ""),
+                            )
+                        )
+                        for candidate_port in candidate_ports:
                             selected_port = str(candidate_port or "").strip()
                             normalized_port = legacy.normalize_interface_name(selected_port).lower()
                             if selected_port and all(
@@ -4799,6 +5010,11 @@ def _trace_ip_uncached(
                         downstream = []
                         discovered_port = ""
                         for candidate_port in lookup_ports:
+                            if mac_status == "not_found":
+                                _log_trace_step(
+                                    result,
+                                    f"[{label}] 目标 MAC 未命中本机 MAC 表，沿 ARP 出接口 {candidate_port} 查询下联邻居",
+                                )
                             downstream = (
                                 _topology_neighbors(conn, current_id, candidate_port)
                                 if conn is not None and not force_refresh else []
@@ -4875,10 +5091,112 @@ def _trace_ip_uncached(
                         result["coverage_gaps"].append(
                             f"l2_entry_unknown:{current_id}:{discovered_port or (lookup_ports[0] if lookup_ports else 'unknown')}"
                         )
-                        result["errors"].append(
-                            f"{label} 无 MAC/FDB 能力，且 ARP 出接口无法映射到唯一的下游交换机"
+                        reason = (
+                            "目标 MAC 未命中，且 ARP 出接口无法映射到唯一的下游交换机"
+                            if mac_status == "not_found"
+                            else "无 MAC/FDB 查询能力，且 ARP 出接口无法映射到唯一的下游交换机"
                         )
+                        result["errors"].append(f"{label} {reason}")
                         continue
+                    if mac_status == "not_found" and path and operation_budget_available():
+                        _log_trace_step(
+                            result,
+                            f"[{label}] 本机 MAC 表未命中，沿已确认拓扑检查未访问的 LLDP 下游交换机",
+                        )
+                        all_neighbors, _neighbor_at, _neighbor_task, all_neighbor_status = _load_lldp_snapshot(
+                            current,
+                            "",
+                            cache=cache,
+                            scope=scope,
+                            scope_hash=scope_hash,
+                            tenant_id=tenant_id,
+                            target_ip=target_ip,
+                            network_domain_id=network_domain_id,
+                            site_id=site_id,
+                            vrf=vrf,
+                            force_refresh=force_refresh,
+                            durable_run_id=durable_run_id,
+                            run_owner_id=run_owner_id,
+                            cancel_check=cancel_check,
+                            result=result,
+                            wait_seconds=max(1, min(30, int(deadline - time.monotonic()))),
+                            all_ports=True,
+                        )
+                        all_neighbor_status_name = str(all_neighbor_status.get("status") or "").lower()
+                        if all_neighbor_status_name in {"unsupported", "query_failed", "parse_incomplete"}:
+                            result["coverage_gaps"].append(
+                                f"neighbor_{all_neighbor_status_name}:{current_id}:full_snapshot"
+                            )
+                        else:
+                            if len(all_neighbors) > limits.max_candidates_per_hop:
+                                result["coverage_gaps"].append(
+                                    f"neighbor_candidate_budget_exceeded:{current_id}:full_snapshot"
+                                )
+                            upstream_device_ids = set(visited)
+                            upstream_device_ids.update(
+                                str(step.get("device_id") or "")
+                                for step in l3_path
+                                if isinstance(step, Mapping) and step.get("device_id")
+                            )
+                            children: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+                            for neighbor in all_neighbors[: limits.max_candidates_per_hop]:
+                                local_port = str(neighbor.get("local_interface") or "").strip()
+                                if not local_port:
+                                    result["coverage_gaps"].append(
+                                        f"neighbor_local_port_missing:{current_id}"
+                                    )
+                                    continue
+                                neighbor_candidates = (
+                                    _neighbor_device_candidates(conn, neighbor, by_id)
+                                    if conn is not None else []
+                                )
+                                if len(neighbor_candidates) > 1:
+                                    result["coverage_gaps"].append(
+                                        f"neighbor_ambiguous:{neighbor.get('neighbor_ip') or neighbor.get('neighbor_name') or current_id}"
+                                    )
+                                    continue
+                                if not neighbor_candidates:
+                                    if neighbor.get("neighbor_name") or neighbor.get("neighbor_ip"):
+                                        result["coverage_gaps"].append(
+                                            f"neighbor_unmanaged:{neighbor.get('neighbor_name') or neighbor.get('neighbor_ip')}"
+                                        )
+                                    continue
+                                child = neighbor_candidates[0]
+                                child_id = str(child.get("id") or "")
+                                if child_id and child_id not in upstream_device_ids:
+                                    children.setdefault(child_id, (child, neighbor))
+                            if children:
+                                for child, neighbor in children.values():
+                                    local_port = str(neighbor.get("local_interface") or "").strip()
+                                    child_id = str(child.get("id") or "")
+                                    bridge_hop = {
+                                        "device_id": current_id,
+                                        "device": label,
+                                        "port": local_port,
+                                        "mac": mac,
+                                        "vlan": vlan_hint,
+                                        "type": "topology_search",
+                                        "source": "lldp_topology_search",
+                                        "is_uplink": True,
+                                        "neighbors": [{
+                                            "device_id": child_id,
+                                            "device": _device_label(child),
+                                        }],
+                                    }
+                                    result["l2_paths"].append({
+                                        "l3_path": l3_path,
+                                        "hops": path + [bridge_hop],
+                                    })
+                                    _log_trace_step(
+                                        result,
+                                        f"[{label}] LLDP 端口 {local_port} 的唯一受管邻居是 {_device_label(child)}，继续检查 MAC 表",
+                                    )
+                                    queue.append((child, path + [bridge_hop], visited))
+                                continue
+                        result["coverage_gaps"].append(f"l2_entry_unknown:{current_id}:lldp")
+                        result["errors"].append(
+                            f"{label} 的 MAC 表未命中，且 LLDP 未提供可继续追踪的唯一受管下游交换机"
+                        )
                     if mac_status in {"unsupported", "disabled"}:
                         result["coverage_gaps"].append(f"mac_unsupported:{current_id}")
                         result["coverage_gaps"].append(f"l2_entry_unknown:{current_id}:unknown")
@@ -5098,6 +5416,88 @@ def _trace_ip_uncached(
                             )
                         )
                     )
+                    if (
+                        lldp_confirmed_empty
+                        and not unmanaged_neighbors_on_port
+                        and not is_lag_port
+                        and not identity.get("is_terminal")
+                        and not identity.get("is_trunk")
+                        and not identity.get("is_aggregation")
+                    ):
+                        interface_config_command = _h3c_interface_config_command(current, port)
+                        if interface_config_command and _can_run_live_cli(current):
+                            _log_trace_step(
+                                result,
+                                f"[{label}] 查询接口 {port} 当前配置，核对终端 VLAN 和端口模式",
+                            )
+                            try:
+                                interface_config_command, config_identity = _query_h3c_interface_config(
+                                    current,
+                                    port,
+                                    hop["vlan"],
+                                    scope=scope,
+                                    scope_hash=scope_hash,
+                                    target_mac=mac,
+                                    durable_run_id=durable_run_id,
+                                    run_owner_id=run_owner_id,
+                                    cancel_check=cancel_check,
+                                    result=result,
+                                    deadline=deadline,
+                                )
+                            except Exception as exc:
+                                result["coverage_gaps"].append(
+                                    f"terminal_port_config_failed:{current_id}:{port}"
+                                )
+                                _log_trace_step(
+                                    result,
+                                    f"[{label}] 接口 {port} 配置查询失败（{_brief_query_error(exc)}）",
+                                )
+                            else:
+                                if config_identity.get("is_access"):
+                                    identity.update({
+                                        "is_terminal": True,
+                                        "is_physical": True,
+                                        "is_access": True,
+                                        "is_trunk": False,
+                                        "is_aggregation": False,
+                                        "access_evidence": list(config_identity.get("access_evidence") or []),
+                                        "port_mode": config_identity.get("mode"),
+                                        "access_vlan": config_identity.get("access_vlan"),
+                                        "reason": "live_interface_config",
+                                    })
+                                    _log_trace_step(
+                                        result,
+                                        f"[{label}] `{interface_config_command}` 确认接口 {port} 为 Access VLAN {config_identity['access_vlan']}",
+                                    )
+                                elif config_identity.get("is_trunk"):
+                                    identity.update({
+                                        "is_trunk": True,
+                                        "port_mode": config_identity.get("mode"),
+                                        "reason": "live_interface_config_trunk",
+                                    })
+                                    _log_trace_step(
+                                        result,
+                                        f"[{label}] `{interface_config_command}` 显示接口 {port} 为 {config_identity.get('mode')} 模式",
+                                    )
+                                elif config_identity.get("reason") == "vlan_mismatch":
+                                    identity.update({
+                                        "port_mode": config_identity.get("mode"),
+                                        "access_vlan": config_identity.get("access_vlan"),
+                                        "reason": "live_interface_vlan_mismatch",
+                                    })
+                                    result["coverage_gaps"].append(
+                                        f"terminal_port_vlan_mismatch:{current_id}:{port}"
+                                    )
+                                    _log_trace_step(
+                                        result,
+                                        f"[{label}] 接口 {port} 配置 VLAN {config_identity.get('access_vlan')} 与 MAC 学习 VLAN {hop['vlan']} 不一致，未确认终端口",
+                                    )
+                                else:
+                                    _log_trace_step(
+                                        result,
+                                        f"[{label}] `{interface_config_command}` 未返回可确认的 Access VLAN 证据",
+                                    )
+                            hop["terminal_evidence"] = identity
                     if (is_lag_port and lag_members_resolved and physical_member_names
                             and not unmanaged_neighbors_on_port and lldp_confirmed_empty):
                         candidate_payload: dict[str, Any] = {
@@ -5425,6 +5825,18 @@ def _trace_ip_uncached(
                 "vlan": arp_hits[0][1].get("vlan") or "",
                 "confidence": "arp_only",
             }
+    # A failed current FDB lookup must not erase the last successfully
+    # confirmed access location. The UI renders this in its dedicated
+    # historical panel and keeps it separate from the current `location`.
+    if not result.get("found") or not result.get("location") or result.get("conclusion") == "arp_only":
+        _attach_historical_last_seen(
+            result,
+            target_ip,
+            tenant_id=tenant_id,
+            site_id=site_id,
+            vrf=vrf,
+            authorized_device_ids=authorized_device_ids,
+        )
     result["completed_at"] = _now_iso()
     if (
         cache is not None

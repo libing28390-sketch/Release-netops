@@ -1220,6 +1220,7 @@ def list_wan_link_options(
             if normalized_mode == "interfaces":
                 start = (page - 1) * page_size
                 interface_rows = deduplicated[start:start + page_size]
+                _add_interface_vrf_options(conn, interface_rows)
             else:
                 interface_rows = deduplicated
         interfaces = interface_rows
@@ -1238,6 +1239,32 @@ def list_wan_link_options(
         return result
     finally:
         conn.close()
+
+
+def _add_interface_vrf_options(conn, interfaces: list[dict[str, Any]]) -> None:
+    """Publish a local VRF only when the current interface evidence agrees."""
+    from core.interface_utils import normalize_interface_name
+    from services.ipam_service import _current_cmdb_interface_ip_observations
+
+    device_ids = sorted({str(row["device_id"]) for row in interfaces})
+    if not device_ids:
+        return
+
+    def interface_key(row):
+        return (str(row["device_id"]), normalize_interface_name(row["interface_name"]).strip().casefold())
+
+    contexts = {}
+    for row in _current_cmdb_interface_ip_observations(conn, device_ids=device_ids):
+        local_vrf = str(row.get("local_context_key") or "").strip()
+        vrf_id = row.get("mapped_vrf_id")
+        context = (vrf_id, local_vrf) if vrf_id and local_vrf and row.get("context_type") == "vrf" else None
+        contexts.setdefault(interface_key(row), set()).add(context)
+    for row in interfaces:
+        matches = contexts.get(interface_key(row), set())
+        if len(matches) == 1:
+            context = next(iter(matches))
+            if context is not None:
+                row["vrf_id"], row["vrf_name"] = context
 
 
 def _empty_wan_options(mode: str, page: int, page_size: int) -> dict[str, Any]:

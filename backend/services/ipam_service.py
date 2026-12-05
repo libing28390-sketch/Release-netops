@@ -740,7 +740,7 @@ def _build_prefix_gateway_item(prefix: dict, gateway: str) -> dict:
     return _mark_prefix_gateway_item(item, prefix, virtual=True)
 
 
-def _current_cmdb_interface_ip_observations(conn) -> list[dict]:
+def _current_cmdb_interface_ip_observations(conn, *, device_ids: list[str] | None = None) -> list[dict]:
     """Return current successful interface rows and uniquely mapped contexts.
 
     Typed contexts match source/type/key. An unknown context with a non-empty
@@ -748,6 +748,9 @@ def _current_cmdb_interface_ip_observations(conn) -> list[dict]:
     An empty unknown context may resolve only through an explicit global mapping
     keyed ``--``; absent or ambiguous mappings remain unresolved.
     """
+    if device_ids == []:
+        return []
+    device_filter = "WHERE observation.device_id = ANY(?::text[])" if device_ids is not None else ""
     rows = conn.execute(
         """WITH current_addresses AS (
                 SELECT address.device_id, address.normalized_interface_name,
@@ -849,8 +852,10 @@ def _current_cmdb_interface_ip_observations(conn) -> list[dict]:
                                  OR (candidate.context_type = 'global' AND space.kind = 'global')))
                        )
               ) AS routing_mapping ON TRUE
+              """ + device_filter + """
               ORDER BY device.hostname, observation.normalized_interface_name,
-                       observation.ip_address"""
+                       observation.ip_address""",
+        (device_ids,) if device_ids is not None else (),
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -2923,6 +2928,7 @@ def _load_interface_prefix_candidates(
             '_scope_resolution_sources': set(),
             '_scope_resolution_observation_count': 0,
             '_observation_count': 0,
+            '_observed_vrf_keys': set(),
             'existing_prefix_id': (existing_prefix or {}).get('id'),
             'existing_prefix_name': (existing_prefix or {}).get('name') or '',
             'interface_count': 0,
@@ -2968,6 +2974,10 @@ def _load_interface_prefix_candidates(
             if len(item['_site_ids']) > 1 and not item.get('existing_prefix_id'):
                 item['site_id'] = None
         item['_observation_count'] += 1
+        if row.get('_context_type') == 'vrf':
+            local_vrf_key = str(row.get('_local_context_key') or '').strip()
+            if local_vrf_key:
+                item['_observed_vrf_keys'].add(local_vrf_key)
         if scope_resolution_source:
             item['_scope_resolution_sources'].add(scope_resolution_source)
             item['_scope_resolution_observation_count'] += 1
@@ -2987,6 +2997,7 @@ def _load_interface_prefix_candidates(
             })
 
     for item in candidates.values():
+        item['observed_vrf_keys'] = sorted(item.pop('_observed_vrf_keys'))
         item['_search_text'] = ' '.join(sorted(item.pop('_search_values', set()))).casefold()
         if (
             item['_scope_resolution_sources'] == {'registered_interface_ip'}
@@ -3183,7 +3194,10 @@ def preview_interface_prefix_import(
                 if not address_space or str(address_space.get('status') or '') != 'active':
                     raise ValueError('候选映射的地址空间无效、未启用或与候选租户不匹配')
                 target_vrf_id = str(address_space.get('vrf_id') or '').strip()
-                if known_vrf_ids and target_vrf_id and known_vrf_ids != {target_vrf_id}:
+                # Resolved observations carry the canonical CMDB ID. Their
+                # local context key can be an alias configured on the device.
+                candidate_vrf_id = str(candidate.get('vrf_id') or '').strip()
+                if candidate_vrf_id and candidate_vrf_id != target_vrf_id:
                     raise ValueError('候选映射的地址空间与接口已知 VRF 不兼容')
                 candidate['address_space_id'] = str(address_space['id'])
                 candidate['vrf_id'] = target_vrf_id or None

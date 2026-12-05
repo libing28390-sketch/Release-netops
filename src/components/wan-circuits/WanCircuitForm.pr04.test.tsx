@@ -15,7 +15,7 @@ afterEach(() => cleanup());
 describe('WanCircuitForm structured WAN model', () => {
   it('loads candidates without polling and submits structured classification and endpoint roles', async () => {
     const device = { id: 'device-a', site_id: 'site-a', hostname: 'edge-a' };
-    const iface = { id: 'interface-a', device_id: 'device-a', interface_name: 'GigabitEthernet0/0', if_index: 17 };
+    const iface = { id: 'interface-a', device_id: 'device-a', interface_name: 'GigabitEthernet0/0', if_index: 17, vrf_name: 'branch-blue' };
     const onLoadOptions = vi.fn(async (query: WanCircuitOptionQuery) => {
       if (query.mode === 'devices') {
         return { sites: [], devices: [device], interfaces: [], total: 1, page: 1, page_size: 50, has_more: false };
@@ -54,7 +54,7 @@ describe('WanCircuitForm structured WAN model', () => {
     fireEvent.click(screen.getByText('高级分类与端点属性'));
     fireEvent.change(screen.getByLabelText('A 端角色'), { target: { value: 'ce' } });
     fireEvent.change(screen.getByLabelText('Z 端角色'), { target: { value: 'pe' } });
-    fireEvent.change(screen.getByLabelText('A 端 VRF'), { target: { value: 'branch-blue' } });
+    expect((screen.getByLabelText('A 端 VRF') as HTMLInputElement).value).toBe('branch-blue');
     fireEvent.change(screen.getByLabelText('Z 端 VLAN（1–4094）'), { target: { value: '321' } });
     fireEvent.click(screen.getByRole('button', { name: '保存线路' }));
 

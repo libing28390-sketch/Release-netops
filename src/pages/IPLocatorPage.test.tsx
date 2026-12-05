@@ -56,6 +56,46 @@ describe('IPLocatorPage search controls', () => {
     expect(await screen.findByText('IP Address Not Found')).toBeTruthy();
   });
 
+  it('distinguishes an ARP hit with an unconfirmed access port from a missing IP', async () => {
+    vi.mocked(locateIpWithRun).mockResolvedValue({
+      target_ip: '172.16.10.100',
+      found: false,
+      mac: '1ac2-e797-1006',
+      mac_display: '1ac2-e797-1006',
+      arp_source: {
+        device_id: 'core',
+        device: 's6850_18',
+        interface: 'Vlan-interface10',
+        vlan: '10',
+      },
+      locations: [],
+      searched_devices: { arp: ['s6850_18'], mac: ['s6850_18', 's6850_19', 's6850_20'], lldp: [] },
+      timestamp: '2026-12-05T15:06:53+08:00',
+      errors: ['s6850_20 MAC table did not contain the target MAC'],
+      historical_last_seen: {
+        status: 'offline_historical_snapshot',
+        ip: '172.16.10.100',
+        mac: '1ac2-e797-1006',
+        device_id: 'edge',
+        device: 's6850_20',
+        port: 'GE1/0/2',
+        vlan: '10',
+        last_seen: '2026-12-05T14:19:48+08:00',
+        source: 'locator_observations',
+      },
+    });
+
+    renderLocator();
+    const ipInput = screen.getByRole('textbox', { name: 'IP or MAC address' });
+    fireEvent.change(ipInput, { target: { value: '172.16.10.100' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Locate' }));
+
+    expect(await screen.findByText('Current access port unconfirmed')).toBeTruthy();
+    expect(screen.getByText('Last observed location (not confirmed current)')).toBeTruthy();
+    expect(screen.getByText('s6850_20 : GE1/0/2 (VLAN 10) · MAC 1ac2-e797-1006')).toBeTruthy();
+    expect(screen.queryByText('IP Address Not Found')).toBeNull();
+  });
+
   it('ignores a second form submission while a lookup is still loading', async () => {
     let finishLookup: ((value: Awaited<ReturnType<typeof locateIpWithRun>>) => void) | undefined;
     vi.mocked(locateIpWithRun).mockImplementation(() => new Promise((resolve) => {

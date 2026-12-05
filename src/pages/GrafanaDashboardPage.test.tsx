@@ -6,6 +6,7 @@ import GrafanaDashboardPage, {
   DEFAULT_GRAFANA_REFRESH_RATE,
   GRAFANA_DASHBOARDS,
   GRAFANA_DASHBOARD_CATEGORIES,
+  normalizeOutboundDashboardVariables,
 } from './GrafanaDashboardPage';
 
 beforeEach(() => {
@@ -51,6 +52,52 @@ describe('Grafana dashboard refresh default', () => {
     expect(params.has('refresh')).toBe(false);
     expect(params.get('from')).toBe('now-24h');
     expect(params.get('var-asset_id')).toBe('asset-1');
+  });
+
+  it('uses explicit prompts instead of restoring remembered device and interface filters', () => {
+    const url = buildGrafanaDashboardUrl({
+      selectedDashboard: 'nexora-network-outbound',
+      theme: 'light',
+      timeRangeOverride: null,
+      refreshRate: '1m',
+    });
+    const params = new URLSearchParams(url.split('?')[1].replace('&kiosk', ''));
+
+    expect(params.get('var-device')).toBe('请选择设备');
+    expect(params.get('var-interface')).toBe('请选择接口');
+    expect(params.get('var-interface_role')).toBe('$__all');
+  });
+
+  it('removes placeholder values when a real device or interface is selected', () => {
+    expect(normalizeOutboundDashboardVariables({
+      device: ['请选择设备', 's6850_18'],
+      interface: ['请选择接口', 'Bridge-Aggregation2'],
+    })).toMatchObject({
+      device: ['s6850_18'],
+      interface: ['Bridge-Aggregation2'],
+    });
+  });
+
+  it('preserves selected outbound filters when the parent dashboard controls reload Grafana', () => {
+    const url = buildGrafanaDashboardUrl({
+      selectedDashboard: 'nexora-network-outbound',
+      theme: 'dark',
+      timeRangeOverride: '24h',
+      refreshRate: 'off',
+      outboundVariables: {
+        site: ['WH-DC-01'],
+        vendor: ['$__all'],
+        role: ['$__all'],
+        device: ['s6850_18'],
+        interface_role: ['$__all'],
+        interface: ['Bridge-Aggregation2'],
+      },
+    });
+    const params = new URLSearchParams(url.split('?')[1].replace('&kiosk', ''));
+
+    expect(params.get('var-site')).toBe('WH-DC-01');
+    expect(params.get('var-device')).toBe('s6850_18');
+    expect(params.get('var-interface')).toBe('Bridge-Aggregation2');
   });
 });
 

@@ -262,11 +262,14 @@ def get_wan_service(
         item["endpoints"] = [
             _row_dict(row) or {}
             for row in conn.execute(
-                """SELECT id, endpoint_key, endpoint_role, endpoint_type, site_id, endpoint_name,
-                          device_id, interface_id, if_index, created_at, updated_at
-                     FROM wan_service_endpoints
-                    WHERE tenant_id = ? AND service_id = ?
-                    ORDER BY endpoint_key""",
+                """SELECT e.id, e.endpoint_key, e.endpoint_role, e.endpoint_type, e.site_id,
+                          COALESCE(NULLIF(s.site_name, ''), e.site_id) AS site_name,
+                          e.endpoint_name, e.device_id, e.interface_id, e.if_index,
+                          e.created_at, e.updated_at
+                     FROM wan_service_endpoints e
+                     LEFT JOIN sites s ON s.id = e.site_id AND s.tenant_id = e.tenant_id
+                    WHERE e.tenant_id = ? AND e.service_id = ?
+                    ORDER BY e.endpoint_key""",
                 (item["tenant_id"], item["id"]),
             ).fetchall()
         ]

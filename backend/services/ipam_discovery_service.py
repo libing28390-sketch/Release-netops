@@ -117,9 +117,9 @@ def _recent_minutes() -> int:
     except ValueError:
         pass
     try:
-        arp_interval_seconds = max(300, int(os.getenv("ARP_SWEEP_INTERVAL_SECONDS", "3600")))
+        arp_interval_seconds = max(300, int(os.getenv("ARP_SWEEP_INTERVAL_SECONDS", "600")))
     except ValueError:
-        arp_interval_seconds = 3600
+        arp_interval_seconds = 600
     # Two collection intervals plus two minutes of scheduler/device jitter.
     return min(max((arp_interval_seconds * 2 + 120 + 59) // 60, 1), 1440)
 
@@ -132,9 +132,17 @@ def _mac_recent_minutes() -> int:
     except ValueError:
         pass
     try:
-        endpoint_interval_seconds = max(300, int(os.getenv("ENDPOINT_FACT_INTERVAL_SECONDS", "3600")))
+        arp_interval_seconds = max(300, int(os.getenv("ARP_SWEEP_INTERVAL_SECONDS", "600")))
     except ValueError:
-        endpoint_interval_seconds = 3600
+        arp_interval_seconds = 600
+    try:
+        endpoint_interval_seconds = max(
+            300,
+            int(os.getenv("ENDPOINT_FACT_INTERVAL_SECONDS", str(arp_interval_seconds))),
+        )
+    except ValueError:
+        endpoint_interval_seconds = arp_interval_seconds
+    endpoint_interval_seconds = min(endpoint_interval_seconds, arp_interval_seconds)
     # Match the paired ARP/FDB schedule: tolerate one missed cycle plus jitter.
     return min(max((endpoint_interval_seconds * 2 + 120 + 59) // 60, 1), 10080)
 
@@ -2618,6 +2626,29 @@ def _classify_current_endpoint_rows(
         item['endpoint_class_reason'] = reason
 
 
+def _endpoint_inventory_observations(
+    items: list[dict[str, Any]], terminal_device_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Keep L3 IP evidence and only current, proven edge MAC-only evidence."""
+    visible: list[dict[str, Any]] = []
+    for item in items:
+        source_type = str(item.get('source_type') or '').strip().lower()
+        source_device_id = str(item.get('source_device_id') or '')
+        if source_type in {'arp', 'ndp'} and item.get('ip'):
+            visible.append(item)
+        elif (
+            source_type == 'mac'
+            and source_device_id in terminal_device_ids
+            and item.get('path_classification') == 'access_edge'
+            and not item.get('path_ambiguity')
+            and item.get('evidence_status') == 'recent'
+            and item.get('coverage_complete')
+            and item.get('switch_port')
+        ):
+            visible.append(item)
+    return visible
+
+
 def _current_endpoint_identity(item: dict[str, Any]) -> tuple[str, ...]:
     space = str(item.get('address_space_id') or '')
     context = space or ':'.join(str(item.get(key) or '') for key in (
@@ -2739,10 +2770,11 @@ def list_current_discovered_endpoints(
         )
         fdb_projection = _current_fdb_endpoint_projection(conn)
         all_items = [*arp_projection, *ndp_projection, *fdb_projection]
-        # The terminal inventory is sourced only from explicitly classified
-        # access switches and APs. Keep other devices' observations in storage
-        # for IP locator/reconciliation, but do not present them as endpoint
-        # collection results here. Generic "switch" is not an access role.
+        # IP-to-MAC observations belong to the L3 device that answered ARP/ND,
+        # which is often a core gateway. Keep those IP observations visible;
+        # only MAC-only rows need an explicitly classified access/AP source.
+        # This prevents core gateway ARP rows from disappearing from endpoint
+        # discovery while avoiding uplink-only FDB rows as terminal inventory.
         source_device_ids = sorted({
             str(item.get("source_device_id") or "") for item in all_items
             if item.get("source_device_id")
@@ -2765,10 +2797,7 @@ def list_current_discovered_endpoints(
                     "wireless-ap", "无线ap", "无线接入点",
                 }
             }
-            all_items = [
-                item for item in all_items
-                if str(item.get("source_device_id") or "") in terminal_role_ids
-            ]
+            all_items = _endpoint_inventory_observations(all_items, set(terminal_role_ids))
         if visible_scopes is not None:
             all_items = [
                 item for item in all_items

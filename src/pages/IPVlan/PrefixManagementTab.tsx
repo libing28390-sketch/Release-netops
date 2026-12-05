@@ -210,6 +210,7 @@ interface InterfacePrefixCandidate {
   address_space_id?: string | null;
   status: 'existing' | 'to_create' | 'scope_pending';
   vrf_scope_pending?: boolean;
+  observed_vrf_keys?: string[];
   scope_review_reason?: string;
   interface_count: number;
   ip_count: number;
@@ -221,7 +222,16 @@ interface InterfacePrefixCandidate {
     device_ip?: string;
     interface_name: string;
     address: string;
+    context_type?: string;
+    local_context_key?: string;
   }>;
+}
+
+function interfaceCandidateVrfKeys(candidate: InterfacePrefixCandidate): string[] {
+  const observedKeys = candidate.observed_vrf_keys ?? candidate.interfaces
+    .filter((item) => item.context_type === 'vrf')
+    .map((item) => item.local_context_key?.trim() || '');
+  return [...new Set([candidate.vrf_id || '', ...observedKeys].filter(Boolean))];
 }
 
 type InterfaceCandidateFilter = 'to_create' | 'existing' | 'scope_pending' | 'all';
@@ -748,10 +758,14 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       || (!candidate.vrf_scope_pending && candidate.vrf_id && findVrfAddressSpace(candidate.vrf_id)));
   const interfaceCandidateNeedsManualSpace = (candidate: InterfacePrefixCandidate) =>
     Boolean(candidate.vrf_scope_pending || (!candidate.vrf_id && !candidate.address_space_id));
-  const interfaceCandidateSpaceOptions = (candidate: InterfacePrefixCandidate) =>
-    addressSpaces.filter((space) => space.status === 'active'
+  const interfaceCandidateAllowsSpace = (candidate: InterfacePrefixCandidate, space: AddressSpace) => {
+    const vrfKeys = interfaceCandidateVrfKeys(candidate);
+    return space.status === 'active'
       && (!candidate.tenant_id || space.security_tenant_id === candidate.tenant_id)
-      && (!candidate.vrf_id || (space.kind === 'vrf' && space.vrf_id === candidate.vrf_id)));
+      && (vrfKeys.length === 0 || (space.kind === 'vrf' && vrfKeys.every((key) => key === space.vrf_id)));
+  };
+  const interfaceCandidateSpaceOptions = (candidate: InterfacePrefixCandidate) =>
+    addressSpaces.filter((space) => interfaceCandidateAllowsSpace(candidate, space));
   const selectedInterfaceCandidateItems = Array.from(selectedInterfaceCandidates)
     .map((candidateId) => selectedInterfaceCandidateSnapshots[candidateId]
       || interfaceCandidates.find((candidate) => candidate.candidate_id === candidateId))
@@ -759,14 +773,12 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
   const selectedInterfacePendingScopeCandidates = selectedInterfaceCandidateItems
     .filter((candidate) => Boolean(candidate.vrf_scope_pending) && !interfaceCandidateHasResolvedSpace(candidate));
   const selectedInterfaceUnscopedCandidates = selectedInterfacePendingScopeCandidates
-    .filter((candidate) => !candidate.vrf_id);
+    .filter((candidate) => interfaceCandidateVrfKeys(candidate).length === 0);
   const selectedInterfaceCommonVrfSpaces = addressSpaces.filter((space) =>
     space.status === 'active'
     && space.kind === 'vrf'
     && selectedInterfacePendingScopeCandidates.length > 0
-    && selectedInterfacePendingScopeCandidates.every((candidate) =>
-      (!candidate.tenant_id || candidate.tenant_id === space.security_tenant_id)
-      && (!candidate.vrf_id || candidate.vrf_id === space.vrf_id)));
+    && selectedInterfacePendingScopeCandidates.every((candidate) => interfaceCandidateAllowsSpace(candidate, space)));
   const activeGlobalInterfaceSpaces = addressSpaces.filter((space) => space.status === 'active' && space.kind === 'global');
   const selectedInterfaceCommonGlobalSpaces = activeGlobalInterfaceSpaces.filter((space) =>
     selectedInterfaceUnscopedCandidates.length > 0
@@ -1315,12 +1327,9 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       const missingMetadataCount = selectedInterfaceCandidateMetadataMissing;
       const invalidVrfOverride = selectedInterfaceCandidateItems.find((candidate) => {
         const overrideId = selectedInterfaceSpaces[candidate.candidate_id];
-        if (!overrideId || !candidate.vrf_id) return false;
+        if (!overrideId) return false;
         const target = addressSpaces.find((space) => space.id === overrideId && space.status === 'active');
-        return !target
-          || (candidate.tenant_id && target.security_tenant_id !== candidate.tenant_id)
-          || target.kind !== 'vrf'
-          || target.vrf_id !== candidate.vrf_id;
+        return !target || !interfaceCandidateAllowsSpace(candidate, target);
       });
       if (missingCandidates.length > 0 || missingMetadataCount > 0) {
         const names = missingCandidates.map((candidate) => candidate.prefix).slice(0, 5);
@@ -3074,7 +3083,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
                         {zh ? '仅对本次勾选的候选项生效（含 VRF 的候选需选对应 VRF 空间）。' : 'Applies to selected candidates in this import only.'}
                       </p>
                     </div>
-                    {selectedInterfacePendingScopeCandidates.length > 0 && (
+                    {selectedInterfaceCommonVrfSpaces.length > 0 && (
                       <div className="grid gap-2 sm:grid-cols-[minmax(180px,1fr)_auto] sm:items-end">
                         <label className="block text-[10px] font-semibold text-gray-700">
                           <span>{zh ? '统一选择待确认候选的 VRF 地址空间' : 'Choose one VRF space for the selected pending candidates'}</span>
@@ -3271,6 +3280,11 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
                           />
                           <div className="min-w-0">
                             <div className="truncate font-mono text-xs font-bold text-gray-800 sm:text-sm">{candidate.prefix}</div>
+                            {!!candidate.observed_vrf_keys?.length && (
+                              <div className="mt-0.5 break-words text-[10px] text-gray-600">
+                                {zh ? '设备 VRF' : 'Device VRF'} {candidate.observed_vrf_keys.join(', ')}
+                              </div>
+                            )}
                             <div className="mt-1 space-y-0.5 text-[10px] text-gray-500">
                               {candidate.interfaces.slice(0, 3).map((item, index) => (
                                 <div key={`${item.interface_id}-${index}`} className="truncate">{item.device_name} · {item.interface_name} · {item.address}</div>
@@ -3280,7 +3294,15 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
                           </div>
                           <span className="text-xs tabular-nums text-gray-600">{candidate.interface_count.toLocaleString()}</span>
                           <span className="text-xs tabular-nums text-gray-600">{candidate.ip_count.toLocaleString()}</span>
-                          {interfaceCandidateNeedsManualSpace(candidate) ? (
+                          {interfaceCandidateNeedsManualSpace(candidate) && interfaceCandidateVrfKeys(candidate).length > 0
+                            && !addressSpacesLoading && !addressSpacesError && interfaceCandidateSpaceOptions(candidate).length === 0 ? (
+                            <a
+                              href={`/ipam/routing-contexts?device_id=${encodeURIComponent(candidate.interfaces[0]?.device_id || '')}`}
+                              className="text-[10px] font-semibold text-cyan-700 underline"
+                            >
+                              {zh ? '配置设备上下文映射' : 'Configure device context mapping'}
+                            </a>
+                          ) : interfaceCandidateNeedsManualSpace(candidate) ? (
                             <select
                               aria-label={`${zh ? '为' : 'Choose address space for'} ${candidate.prefix}`}
                               value={selectedInterfaceSpaces[candidate.candidate_id] || candidate.address_space_id || ''}

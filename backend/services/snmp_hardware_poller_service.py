@@ -812,7 +812,7 @@ async def _discover_device(
         except Exception as exc:
             logger.debug("Standard MIB hardware fallback failed for device %s (%s)", device.get("id"), type(exc).__name__)
 
-    from services.librenms_source_policy import is_trusted_hardware_sensor
+    from services.librenms_source_policy import is_trusted_hardware_sensor, verify_bundled_rule
     sensors = [sensor for sensor in sensors if is_trusted_hardware_sensor(sensor)]
 
     if not category_results:
@@ -904,6 +904,7 @@ async def _discover_device(
             "source_path": str(rule.get("discovery_source_path") or rule.get("source_path") or ""),
             "source_commit": str(rule.get("source_commit") or ""),
         } if rule else None),
+        "rule_verified": bool(rule and verify_bundled_rule(rule)),
         "sensors": sensors if not persist else [],
     }
 

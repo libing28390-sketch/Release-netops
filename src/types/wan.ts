@@ -115,7 +115,7 @@ export interface WanLinkOptionsResponse {
     recommended?: boolean;
     recommendation_reason?: string;
   }>;
-  interfaces: Array<{ id: string; device_id: string; interface_name: string; if_index?: number | null; description?: string; speed?: number; oper_status?: string }>;
+  interfaces: Array<{ id: string; device_id: string; interface_name: string; if_index?: number | null; description?: string; speed?: number; oper_status?: string; vrf_id?: string; vrf_name?: string }>;
   sites: Array<{ id: string; site_name: string; site_code?: string; timezone?: string }>;
   mode?: 'legacy' | 'sites' | 'devices' | 'interfaces';
   page?: number;

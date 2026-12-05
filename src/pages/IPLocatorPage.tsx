@@ -1505,6 +1505,17 @@ ${rep.repair_commands}
     : macLookup?.status === 'query_failed'
       ? 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200/70 dark:border-rose-500/20'
       : 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-500/20';
+  const hasUnconfirmedIpAccess = Boolean(
+    result
+    && result.query_type !== 'mac'
+    && (
+      (result.mac && result.mac !== 'N/A')
+      || ((result.searched_devices?.arp?.length ?? 0) > 0 && result.arp_source?.vlan)
+    ),
+  );
+  const notFoundTitle = result?.query_type === 'mac'
+    ? (zh ? '未找到该 MAC 地址' : 'MAC Address Not Found')
+    : (zh ? '未找到该 IP 地址' : 'IP Address Not Found');
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
@@ -1901,7 +1912,7 @@ ${rep.repair_commands}
                   {result.historical_last_seen && (
                     <div className="mt-3 rounded-xl border border-amber-300/60 dark:border-amber-500/30 bg-white/80 dark:bg-black/20 px-3.5 py-2.5 text-xs">
                       <p className="font-semibold text-amber-800 dark:text-amber-300">
-                        {zh ? '离线历史归档快照（最后在线位置）' : 'Offline Historical Snapshot (Last Seen)'}
+                        {zh ? '历史最后观测位置（当前未确认）' : 'Last observed location (not confirmed current)'}
                       </p>
                       <p className="mt-1 font-mono text-black/75 dark:text-white/80">
                         {result.historical_last_seen.device} : {result.historical_last_seen.port || '-'}
@@ -1909,7 +1920,7 @@ ${rep.repair_commands}
                         {result.historical_last_seen.mac ? ` · MAC ${result.historical_last_seen.mac}` : ''}
                       </p>
                       <p className="mt-0.5 text-[11px] text-black/50 dark:text-white/50">
-                        {zh ? '最后在线时间' : 'Last seen'}: {formatExactTime(result.historical_last_seen.last_seen, zh)}
+                        {zh ? '最后观测时间' : 'Last observed'}: {formatExactTime(result.historical_last_seen.last_seen, zh)}
                       </p>
                     </div>
                   )}
@@ -1934,7 +1945,11 @@ ${rep.repair_commands}
               <div className="flex items-start gap-3">
                 <AlertCircle size={18} className="text-amber-500 mt-0.5 flex-shrink-0" />
                 <div>
-                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">{zh ? '未找到该 IP 地址' : 'IP Address Not Found'}</p>
+                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
+                    {hasUnconfirmedIpAccess
+                      ? (zh ? '当前接入口未确认' : 'Current access port unconfirmed')
+                      : notFoundTitle}
+                  </p>
                   {result.errors?.map((err, i) => (
                     <p key={i} className="text-xs text-amber-600 mt-0.5">{err}</p>
                   ))}
@@ -1946,7 +1961,7 @@ ${rep.repair_commands}
                   {result.historical_last_seen && (
                     <div className="mt-3 rounded-xl border border-amber-300/60 dark:border-amber-500/30 bg-white/80 dark:bg-black/20 px-3.5 py-2.5 text-xs">
                       <p className="font-semibold text-amber-800 dark:text-amber-300">
-                        {zh ? '离线历史归档快照（最后在线位置）' : 'Offline Historical Snapshot (Last Seen)'}
+                        {zh ? '历史最后观测位置（当前未确认）' : 'Last observed location (not confirmed current)'}
                       </p>
                       <p className="mt-1 font-mono text-black/75 dark:text-white/80">
                         {result.historical_last_seen.device} : {result.historical_last_seen.port || '-'}
@@ -1954,7 +1969,7 @@ ${rep.repair_commands}
                         {result.historical_last_seen.mac ? ` · MAC ${result.historical_last_seen.mac}` : ''}
                       </p>
                       <p className="mt-0.5 text-[11px] text-black/50 dark:text-white/50">
-                        {zh ? '最后在线时间' : 'Last seen'}: {formatExactTime(result.historical_last_seen.last_seen, zh)}
+                        {zh ? '最后观测时间' : 'Last observed'}: {formatExactTime(result.historical_last_seen.last_seen, zh)}
                       </p>
                     </div>
                   )}

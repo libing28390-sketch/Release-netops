@@ -1382,11 +1382,15 @@ def test_snmp_only_fdb_collection_does_not_use_cli_when_snmp_is_disabled(monkeyp
     assert result["failure_class"] == "unsupported"
 
 
-def test_snmp_endpoint_cycle_uses_all_fdb_devices_except_explicit_opt_out(monkeypatch):
+def test_snmp_endpoint_cycle_uses_switch_roles_and_explicit_fdb_opt_ins(monkeypatch):
     devices = [
         {"id": "router", "hostname": "R1", "role": "router"},
         {"id": "core", "hostname": "C1", "role": "core"},
         {"id": "access", "hostname": "A1", "role": "access"},
+        {"id": "firewall", "hostname": "FW1", "role": "firewall"},
+        {"id": "server", "hostname": "APP1", "role": "application_server"},
+        {"id": "firewall-opt-in", "hostname": "FW2", "role": "firewall",
+         "collection_policy_json": '{"collectors":{"mac_table":true}}'},
         {"id": "disabled", "hostname": "A2", "role": "access",
          "collection_policy_json": '{"collectors":{"mac_table":false}}'},
     ]
@@ -1407,7 +1411,7 @@ def test_snmp_endpoint_cycle_uses_all_fdb_devices_except_explicit_opt_out(monkey
         refresh_arp=False, sync_inventory=False, snmp_only=True,
     )
 
-    assert {device_id for device_id, _snmp_only in collected} == {"router", "core", "access"}
+    assert {device_id for device_id, _snmp_only in collected} == {"core", "access", "firewall-opt-in"}
     assert all(snmp_only for _device_id, snmp_only in collected)
 
 
@@ -1602,7 +1606,7 @@ def test_full_arp_collection_returns_failure_metadata(monkeypatch):
     assert result["entries"] == []
 
 
-def test_arp_sweep_reports_skipped_backoff_and_does_not_abort(monkeypatch):
+def test_arp_sweep_reports_skipped_backoff_and_does_not_abort(isolated_db, monkeypatch):
     monkeypatch.setattr(
         ip_locator_service,
         "_load_arp_sweep_devices",
@@ -1625,7 +1629,9 @@ def test_arp_sweep_reports_skipped_backoff_and_does_not_abort(monkeypatch):
     )
     monkeypatch.setattr(ip_locator_service, "record_collection_results", lambda *_args, **_kwargs: None)
 
-    result = ip_locator_service.run_arp_sweep()
+    # Exercise the locked worker directly; this test covers sweep behavior,
+    # not Redis/process lease acquisition.
+    result = ip_locator_service._run_arp_sweep_locked()
     assert result["total_eligible_devices"] == 3
     assert result["skipped_backoff_devices"] == 2
     assert result["device_results"][0]["status"] == "failed"

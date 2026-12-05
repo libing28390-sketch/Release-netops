@@ -281,7 +281,7 @@ describe('DiscoveredEndpointsTab', () => {
         return response({
           items: [pendingScopeItem], total: 1, page: 1, page_size: 20, has_more: false,
           summary: { discovered_ip_count: 1, mac_only_count: 0, registered_count: 0, unregistered_count: 0, scope_pending_count: 1 },
-          sites: [{ site_id: 'site-1', site_name: 'WH-DC-01' }], vrfs: [{ id: '__unknown__', name: '所属网络待确认' }],
+          sites: [{ site_id: 'site-1', site_name: 'WH-DC-01' }], vrfs: [{ id: '__unknown__', name: '网络归属待确认' }],
           devices: [{ device_id: 'switch-1', device_name: 'SW-01' }],
         });
       }
@@ -298,10 +298,10 @@ describe('DiscoveredEndpointsTab', () => {
     renderPage();
     expect(await screen.findByText('172.16.5.10')).toBeTruthy();
     const pendingRow = screen.getByRole('row', { name: /172\.16\.5\.10/ });
-    expect(within(pendingRow).getByText('网络待确认')).toBeTruthy();
+    expect(within(pendingRow).getByText('尚未确认网络归属')).toBeTruthy();
     fireEvent.change(screen.getByRole('combobox', { name: '网段范围筛选' }), { target: { value: 'business_vlan' } });
     expect(await screen.findByText('10.10.1.21')).toBeTruthy();
-    expect(screen.getByText(/所属网络尚未确认的记录/)).toBeTruthy();
+    expect(screen.getByText(/网络归属尚未确认的记录/)).toBeTruthy();
     fireEvent.change(screen.getByRole('combobox', { name: '网段范围筛选' }), { target: { value: 'all' } });
     expect(await screen.findByText('172.16.5.10')).toBeTruthy();
     const fetchMock = vi.mocked(fetch);
@@ -318,10 +318,15 @@ describe('DiscoveredEndpointsTab', () => {
     })).toBe(true);
     const exportedCsv = await blobs[1].text();
     expect(exportedCsv).toContain('172.16.5.10');
-    expect(exportedCsv).toContain('所属网络待确认');
+    expect(exportedCsv).toContain('网络归属待确认');
 
-    fireEvent.click(within(screen.getByRole('row', { name: /172\.16\.5\.10/ })).getByRole('button', { name: '查看详情' }));
+    fireEvent.click(within(screen.getByRole('row', { name: /172\.16\.5\.10/ })).getByRole('button', { name: '查看归属说明' }));
     const detail = await screen.findByRole('dialog', { name: '终端详情' });
+    const guidance = within(detail).getByRole('note');
+    expect(guidance.textContent).toContain('系统已采到 IP/MAC');
+    expect(guidance.textContent).toContain('暂不自动登记或更新归属');
+    expect(within(guidance).getByRole('link', { name: '设备 VRF 映射' })).toBeTruthy();
+    expect(within(guidance).getByRole('link', { name: 'IPAM 网段归属' })).toBeTruthy();
     const detailValues = Array.from(detail.querySelectorAll('dl > div')).map((field) => ({
       label: field.querySelector('dt')?.textContent,
       value: field.querySelector('dd')?.textContent,
@@ -329,7 +334,7 @@ describe('DiscoveredEndpointsTab', () => {
     expect(detailValues).toContainEqual({ label: '当前数据批次', value: '21' });
     expect(detailValues).toContainEqual({ label: '上次成功批次', value: '21' });
     expect(detailValues).toContainEqual({ label: '最近采集批次', value: '21' });
-    expect(detailValues).toContainEqual({ label: '最新采集状态', value: '所属网络待确认' });
+    expect(detailValues).toContainEqual({ label: '最新采集状态', value: '网络归属待确认' });
     expect(detailValues).toContainEqual({ label: '最近成功时间', value: '2026-11-11 02:33:19' });
   });
 
@@ -394,7 +399,7 @@ describe('DiscoveredEndpointsTab', () => {
     const fdbRow = screen.getByRole('row', { name: /00:11:22:33:44:99/ });
     expect(within(fdbRow).getByText('仅有 MAC，无法登记 IP')).toBeTruthy();
     expect(within(fdbRow).getByText('MAC 地址表（FDB）')).toBeTruthy();
-    expect(within(fdbRow).getByText('网络待确认')).toBeTruthy();
+    expect(within(fdbRow).getByText('尚未确认网络归属')).toBeTruthy();
     expect(within(fdbRow).getByText('路径歧义')).toBeTruthy();
     expect(within(fdbRow).getByText(/聚合成员 · Port-channel1 · 虚拟网关 MAC/)).toBeTruthy();
 
@@ -404,13 +409,13 @@ describe('DiscoveredEndpointsTab', () => {
     const [header, row] = csv.replace(/^\uFEFF/, '').split('\r\n');
     expect(header).toBe('"IP","MAC","终端类型","说明","来源","IPAM 主机名","IPAM 登记","站点","VRF","VLAN","采集设备","接入接口 / 路径","采集时间","采集情况"');
     expect(row.startsWith('"","00:11:22:33:44:99","仅有 MAC","未获取到对应 IP","MAC 地址表（FDB）"')).toBe(true);
-    expect(row).toContain('"仅有 MAC，无法登记 IP 所属网络待确认"');
+    expect(row).toContain('"仅有 MAC，无法登记 IP 网络归属待确认"');
     expect(row).not.toMatch(/"\d{1,3}(?:\.\d{1,3}){3}"/);
 
-    fireEvent.click(within(fdbRow).getByRole('button', { name: '查看详情' }));
+    fireEvent.click(within(fdbRow).getByRole('button', { name: '查看归属说明' }));
     const dialog = await screen.findByRole('dialog', { name: '终端详情' });
     expect(within(dialog).getByText('MAC 地址表（FDB）')).toBeTruthy();
-    expect(within(dialog).getByText('所属网络待确认')).toBeTruthy();
+    expect(within(dialog).getByText('网络归属待确认')).toBeTruthy();
     expect(within(dialog).getByText(/聚合成员 · Port-channel1 · 虚拟网关 MAC/)).toBeTruthy();
   });
 

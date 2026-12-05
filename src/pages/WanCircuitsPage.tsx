@@ -17,6 +17,7 @@ import { EmptyState, ErrorState, ForbiddenState, LoadingState } from '../compone
 
 const DEFAULT_OPTIONS: WanCircuitOptions = { devices: [], interfaces: [], sites: [] };
 const pageSizeOptions = [10, 20, 50, 100];
+const LIST_FILTER_DEBOUNCE_MS = 180;
 const serviceTypeFilters: WanServiceType[] = ['dia', 'broadband', 'mpls_l3vpn', 'mpls_l2vpn', 'ethernet_private', 'cloud_private', 'dark_fiber', 'other', 'unknown'];
 const businessPurposeFilters: WanBusinessPurpose[] = ['internet_access', 'branch_interconnect', 'dc_interconnect', 'cloud_interconnect', 'other', 'unknown'];
 
@@ -163,6 +164,7 @@ export const WanCircuitsPage: React.FC = () => {
     const response = await fetch(`/api/monitoring/wan-links?${query.toString()}`, { headers: authHeaders(), signal });
     if (!response.ok) throw await responseError(response, zh ? '专线列表加载失败' : 'Circuit list failed to load');
     const body = await response.json() as WanCircuitListResponse;
+    if (signal.aborted) return;
     setItems(Array.isArray(body.items) ? body.items : []); setTotal(Number(body.total || 0)); setSummary(body.summary || {});
     if (!body.items?.length && !routeCircuitId) { setSelectedId(''); setDetail(null); }
     setListLoading(false);
@@ -170,13 +172,16 @@ export const WanCircuitsPage: React.FC = () => {
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadList(controller.signal).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      setListLoading(false);
-      if (isForbidden(error)) setForbidden(true);
-      else setListError(error instanceof Error ? error.message : (zh ? '专线列表加载失败' : 'Circuit list failed to load'));
-    });
-    return () => controller.abort();
+    setListLoading(true); setListError(''); setForbidden(false);
+    const timer = window.setTimeout(() => {
+      void loadList(controller.signal).catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setListLoading(false);
+        if (isForbidden(error)) setForbidden(true);
+        else setListError(error instanceof Error ? error.message : (zh ? '专线列表加载失败' : 'Circuit list failed to load'));
+      });
+    }, LIST_FILTER_DEBOUNCE_MS);
+    return () => { window.clearTimeout(timer); controller.abort(); };
   }, [loadList, reloadToken, zh]);
 
   useEffect(() => {

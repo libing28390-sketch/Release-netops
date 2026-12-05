@@ -173,11 +173,10 @@ def test_device_snmp_test_uses_only_the_librenms_rule_probe(monkeypatch) -> None
             "identity": {"sys_name": "edge-01", "sys_descr": "H3C Comware", "sys_object_id": ".1.3.6.1.4.1.25506"},
             "rule": {
                 "os_key": "comware", "vendor": "H3C", "platform": "comware",
-                "source_path": "resources/definitions/os_detection/comware.yaml",
-                "discovery_source_path": "resources/definitions/os_discovery/comware.yaml",
-                "hardware_definitions": {"processors": [{}]},
+                "source_path": "resources/definitions/os_discovery/comware.yaml",
                 "source_commit": PINNED_LIBRENMS_COMMIT,
             },
+            "rule_verified": True,
             "sensor_count": 0, "sensors": [], "category_results": [],
         }
 
@@ -189,7 +188,7 @@ def test_device_snmp_test_uses_only_the_librenms_rule_probe(monkeypatch) -> None
 
     assert result["success"] is True
     assert result["collection_mode"] == "pinned_librenms_rule_diagnostic"
-    assert result["rule_source_path"] == "resources/definitions/os_detection/comware.yaml"
+    assert result["rule_source_path"] == "resources/definitions/os_discovery/comware.yaml"
     assert result["hardware_metrics"] == {}
     assert result["sensors"] == []
 
@@ -217,11 +216,10 @@ def test_librenms_rule_diagnostic_accepts_only_managed_device_id(monkeypatch) ->
             "identity": {"sys_object_id": ".1.3.6.1.4.1.25506", "sys_descr": "H3C Comware", "sys_name": "edge-01"},
             "rule": {
                 "id": "rule-comware", "os_key": "comware", "vendor": "H3C", "platform": "comware",
-                "source_path": "resources/definitions/os_detection/comware.yaml",
-                "discovery_source_path": "resources/definitions/os_discovery/comware.yaml",
-                "hardware_definitions": {"processors": [{}]},
+                "source_path": "resources/definitions/os_discovery/comware.yaml",
                 "source_commit": PINNED_LIBRENMS_COMMIT,
             },
+            "rule_verified": True,
             "category_results": [], "sensor_count": 1,
             "sensors": [{"source_type": "librenms_rule", "source_id": "cpu-1", "component_class": "processor",
                 "measurement_type": "usage", "sensor_name": "CPU", "oid": "1.3.6.1.4.1.25506.2.6.1",
@@ -235,7 +233,7 @@ def test_librenms_rule_diagnostic_accepts_only_managed_device_id(monkeypatch) ->
     result = asyncio.run(devices_api.test_librenms_rule_probe(
         {"device_id": "device-1"}, user={"role": "Operator", "tenant_id": "tenant-1"},
     ))
-    assert result["data"]["rule_source_path"] == "resources/definitions/os_detection/comware.yaml"
+    assert result["data"]["rule_source_path"] == "resources/definitions/os_discovery/comware.yaml"
     assert result["data"]["rule_source_commit"] == PINNED_LIBRENMS_COMMIT
     assert result["data"]["sensors"][0]["source_type"] == "librenms_rule"
 

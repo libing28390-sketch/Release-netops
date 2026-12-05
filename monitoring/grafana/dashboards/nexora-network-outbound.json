@@ -106,6 +106,21 @@
   ],
   "panels": [
     {
+      "id": 17,
+      "title": "读取提示",
+      "type": "text",
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "先选出口设备和确认过的出口接口。`0 b/s` 表示已采集到零流量；`暂无采集数据` 表示当前筛选和时间范围内没有有效样本。\n\n利用率还需要接口状态及 `ifHighSpeed` / `ifSpeed` 容量样本；缺少容量时会保留为无数据，不折算成 `0%`。接口用途为`未分类`时，请在接口资料中补充用途标签，系统不会根据接口名称猜测。"
+      }
+    },
+    {
       "id": 900,
       "title": "出口接口概览",
       "type": "row",
@@ -114,7 +129,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 3
       },
       "panels": []
     },
@@ -130,7 +145,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 1
+        "y": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -212,7 +227,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 1
+        "y": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -294,7 +309,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 1
+        "y": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -361,7 +376,8 @@
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "需要流量样本及有效 ifHighSpeed / ifSpeed 容量数据；容量缺失时显示暂无采集数据，不代表 0%。"
     },
     {
       "id": 4,
@@ -375,7 +391,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 1
+        "y": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -442,7 +458,8 @@
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "需要流量样本及有效 ifHighSpeed / ifSpeed 容量数据；容量缺失时显示暂无采集数据，不代表 0%。"
     },
     {
       "id": 5,
@@ -456,7 +473,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 1
+        "y": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -546,7 +563,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 1
+        "y": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -618,6 +635,193 @@
     },
     {
       "id": 901,
+      "title": "采样质量",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "title": "最旧接口样本年龄",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#22C55E",
+                "value": null
+              },
+              {
+                "color": "#F59E0B",
+                "value": 120
+              },
+              {
+                "color": "#F43F5E",
+                "value": 300
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "max(time() - max_over_time((timestamp(ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"}))[6h:1m]))",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "description": "在最近 6 小时内查找所选接口的最新 ifName 采样；显示所选接口中最旧样本的年龄。无样本时保持暂无采集数据。"
+    },
+    {
+      "id": 16,
+      "title": "可计算利用率的接口数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#64748B",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "count((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)))) or on() ((count(ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"}) > 0) * 0)",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "description": "统计当前运行且具有 ifHighSpeed 或 ifSpeed 容量样本的所选接口。若为 0，利用率面板不会用零值代替缺失容量。"
+    },
+    {
+      "id": 902,
       "title": "进出流量趋势",
       "type": "row",
       "collapsed": false,
@@ -625,7 +829,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 12
       },
       "panels": []
     },
@@ -641,7 +845,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 6
+        "y": 13
       },
       "fieldConfig": {
         "defaults": {
@@ -714,7 +918,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 6
+        "y": 13
       },
       "fieldConfig": {
         "defaults": {
@@ -776,7 +980,7 @@
       ]
     },
     {
-      "id": 902,
+      "id": 903,
       "title": "端口利用率热点",
       "type": "row",
       "collapsed": false,
@@ -784,7 +988,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 14
+        "y": 21
       },
       "panels": []
     },
@@ -800,7 +1004,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 15
+        "y": 22
       },
       "fieldConfig": {
         "defaults": {
@@ -873,7 +1077,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 15
+        "y": 22
       },
       "fieldConfig": {
         "defaults": {
@@ -935,7 +1139,7 @@
       ]
     },
     {
-      "id": 903,
+      "id": 904,
       "title": "链路质量与异常排行",
       "type": "row",
       "collapsed": true,
@@ -943,7 +1147,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 30
       },
       "panels": [
         {

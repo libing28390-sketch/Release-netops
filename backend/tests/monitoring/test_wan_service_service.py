@@ -125,6 +125,7 @@ def test_wan_service_crud_scope_version_and_independent_path_evidence(isolated_d
     ]
     assert len({item["site_id"] for item in created["endpoints"]}) == 3
     assert next(item for item in created["endpoints"] if item["endpoint_key"] == "branch-ce")["if_index"] == 101
+    assert next(item for item in created["endpoints"] if item["endpoint_key"] == "branch-ce")["site_name"] == "WAN Service Site A"
     assert created["members"][0]["circuit_id"] == "wan-service-circuit-a"
     assert created["service_path_status"] == "unknown"
     assert created["service_path_reason"] == "insufficient_data"

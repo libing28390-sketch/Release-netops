@@ -2751,47 +2751,60 @@ def build_outbound_dashboard():
     speed_bps = f'(((ifHighSpeed{{{sel}}} > 0) * 1000000) or (ifSpeed{{{sel}}} > 0))'
     util_in = f'(({in_rate} * 8) / {speed_bps} * 100)'
     util_out = f'(({out_rate} * 8) / {speed_bps} * 100)'
+    oldest_sample_age = (
+        f"max(time() - max_over_time((timestamp(ifName{{{profile_sel}}}))[6h:1m]))"
+    )
+    utilization_capacity_interfaces = (
+        f"count({speed_bps} {if_join}) or on() "
+        f"((count(ifName{{{profile_sel}}}) > 0) * 0)"
+    )
 
     panels = [
         stat_panel(1, "出口总入向实时带宽 (Inbound)", f"sum({in_rate} {if_join}) * 8", 0, 0, 4, 4, unit="bps", color=INBOUND_COLOR),
         stat_panel(2, "出口总出向实时带宽 (Outbound)", f"sum({out_rate} {if_join}) * 8", 4, 0, 4, 4, unit="bps", color=OUTBOUND_COLOR),
-        stat_panel(3, "出口最高入向利用率", f"max({util_in} {if_join})", 8, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS),
-        stat_panel(4, "出口最高出向利用率", f"max({util_out} {if_join})", 12, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS),
+        stat_panel(3, "出口最高入向利用率", f"max({util_in} {if_join})", 8, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="需要流量样本及有效 ifHighSpeed / ifSpeed 容量数据；容量缺失时显示暂无采集数据，不代表 0%。"),
+        stat_panel(4, "出口最高出向利用率", f"max({util_out} {if_join})", 12, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="需要流量样本及有效 ifHighSpeed / ifSpeed 容量数据；容量缺失时显示暂无采集数据，不代表 0%。"),
         stat_panel(5, "出口链路错误与丢弃总速率", f"sum({error_rate} + {discard_rate})", 16, 0, 4, 4, unit="pps", thresholds=[
             {"color": NEUTRAL_COLOR, "value": None}, {"color": WARNING_COLOR, "value": 10}, {"color": CRITICAL_COLOR, "value": 100}
         ]),
         stat_panel(6, "筛选接口数", f"count(count by ({INTERFACE_JOIN_LABELS}) (ifOperStatus{{{sel}}} {if_join})) or on() ((count(ifOperStatus{{{sel}}}) > 0) * 0)", 20, 0, 4, 4, unit="none"),
+        stat_panel(15, "最旧接口样本年龄", oldest_sample_age, 0, 4, 12, 3, unit="s", thresholds=[
+            {"color": HEALTHY_COLOR, "value": None},
+            {"color": WARNING_COLOR, "value": 120},
+            {"color": CRITICAL_COLOR, "value": 300},
+        ], description="在最近 6 小时内查找所选接口的最新 ifName 采样；显示所选接口中最旧样本的年龄。无样本时保持暂无采集数据。"),
+        stat_panel(16, "可计算利用率的接口数", utilization_capacity_interfaces, 12, 4, 12, 3, unit="none", color=NEUTRAL_COLOR, description="统计当前运行且具有 ifHighSpeed 或 ifSpeed 容量样本的所选接口。若为 0，利用率面板不会用零值代替缺失容量。"),
         timeseries_panel(7, "出口设备入向流量趋势 (Inbound bps)", [
             {"expr": f"sum by (tenant_id, asset_id, hostname, site_name) ({in_rate} * 8 {if_join})", "legendFormat": "{{site_name}} / {{hostname}} 入向", "refId": "A"}
-        ], 0, 4, 12, 8, unit="bps", color_overrides=[
+        ], 0, 9, 12, 8, unit="bps", color_overrides=[
             timeseries_color_override("byRegexp", ".*入向$", INBOUND_COLOR),
         ]),
         timeseries_panel(8, "出口设备出向流量趋势 (Outbound bps)", [
             {"expr": f"sum by (tenant_id, asset_id, hostname, site_name) ({out_rate} * 8 {if_join})", "legendFormat": "{{site_name}} / {{hostname}} 出向", "refId": "A"}
-        ], 12, 4, 12, 8, unit="bps", color_overrides=[
+        ], 12, 9, 12, 8, unit="bps", color_overrides=[
             timeseries_color_override("byRegexp", ".*出向$", OUTBOUND_COLOR),
         ]),
         timeseries_panel(9, "出口端口入向利用率 Top 10", [
             {"expr": f"topk(10, {util_in} {if_join})", "legendFormat": "{{site_name}} / {{hostname}} / {{ifName}} 入向", "refId": "A"}
-        ], 0, 12, 12, 8, unit="percent", color_overrides=[
+        ], 0, 17, 12, 8, unit="percent", color_overrides=[
             timeseries_color_override("byRegexp", ".*入向$", INBOUND_COLOR),
         ]),
         timeseries_panel(10, "出口端口出向利用率 Top 10", [
             {"expr": f"topk(10, {util_out} {if_join})", "legendFormat": "{{site_name}} / {{hostname}} / {{ifName}} 出向", "refId": "A"}
-        ], 12, 12, 12, 8, unit="percent", color_overrides=[
+        ], 12, 17, 12, 8, unit="percent", color_overrides=[
             timeseries_color_override("byRegexp", ".*出向$", OUTBOUND_COLOR),
         ]),
         timeseries_panel(11, "出口链路错误与丢弃时序 (PPS)", [
             {"expr": f"sum by (hostname, site_name) ({error_rate})", "legendFormat": "{{site_name}} / {{hostname}} 错包/秒", "refId": "A"},
             {"expr": f"sum by (hostname, site_name) ({discard_rate})", "legendFormat": "{{site_name}} / {{hostname}} 丢弃/秒", "refId": "B"}
-        ], 0, 20, 24, 8, unit="pps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[], color_overrides=[
+        ], 0, 25, 24, 8, unit="pps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[], color_overrides=[
             timeseries_color_override("byRegexp", ".*错包/秒$", ERROR_COLOR),
             timeseries_color_override("byRegexp", ".*丢弃/秒$", DISCARD_COLOR),
         ]),
         table_panel(
             12, "出口端口入向利用率排行 Top 10",
             f"topk(10, {util_in} {if_join})",
-            0, 28, 12, 8, unit="percent",
+            0, 33, 12, 8, unit="percent",
             transformations=clean_organize_transformation("带宽利用率", interface_description_label="ifAlias"),
             value_col_name="带宽利用率",
             gauge=True,
@@ -2800,7 +2813,7 @@ def build_outbound_dashboard():
         table_panel(
             13, "出口端口出向利用率排行 Top 10",
             f"topk(10, {util_out} {if_join})",
-            12, 28, 12, 8, unit="percent",
+            12, 33, 12, 8, unit="percent",
             transformations=clean_organize_transformation("带宽利用率", interface_description_label="ifAlias"),
             value_col_name="带宽利用率",
             gauge=True,
@@ -2809,7 +2822,7 @@ def build_outbound_dashboard():
         table_panel(
             14, "出口端口错误与丢弃排行 Top 10",
             f"topk(10, {error_and_discard_rate})",
-            0, 36, 24, 8, unit="pps",
+            0, 41, 24, 8, unit="pps",
             transformations=clean_organize_transformation("错误/丢弃率 (pps)", interface_description_label="ifAlias"),
             value_col_name="错误/丢弃率 (pps)"
         )
@@ -2817,11 +2830,33 @@ def build_outbound_dashboard():
 
     panels = insert_section_rows(panels, [
         ("出口接口概览", 0),
-        ("进出流量趋势", 4),
-        ("端口利用率热点", 12),
-        ("链路质量与异常排行", 20),
+        ("采样质量", 4),
+        ("进出流量趋势", 9),
+        ("端口利用率热点", 17),
+        ("链路质量与异常排行", 25),
     ])
     panels = normalize_summary_cards(panels)
+    for panel in panels:
+        grid_pos = panel.get("gridPos")
+        if grid_pos:
+            grid_pos["y"] = int(grid_pos.get("y", 0)) + 3
+    panels.append({
+        "id": 17,
+        "title": "读取提示",
+        "type": "text",
+        "gridPos": {"h": 3, "w": 24, "x": 0, "y": 0},
+        "options": {
+            "mode": "markdown",
+            "content": (
+                "先选出口设备和确认过的出口接口。`0 b/s` 表示已采集到零流量；"
+                "`暂无采集数据` 表示当前筛选和时间范围内没有有效样本。\n\n"
+                "利用率还需要接口状态及 `ifHighSpeed` / `ifSpeed` 容量样本；"
+                "缺少容量时会保留为无数据，不折算成 `0%`。接口用途为`未分类`时，"
+                "请在接口资料中补充用途标签，系统不会根据接口名称猜测。"
+            ),
+        },
+    })
+    panels.sort(key=lambda panel: (panel.get("gridPos", {}).get("y", 0), panel.get("gridPos", {}).get("x", 0)))
 
     return {
         "annotations": {"list": []},

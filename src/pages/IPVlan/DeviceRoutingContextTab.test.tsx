@@ -219,11 +219,18 @@ describe('DeviceRoutingContextTab', () => {
   it('lists discovered routing context candidates and confirms ownership without manual key entry', async () => {
     const fetchMock = setup({
       onRequest: (url) => {
+        if (url === '/api/ipam/address-spaces') {
+          return response({ items: [
+            { id: 'space-vrf', kind: 'vrf', status: 'active', name: 'Corporate', vrf_name: 'CORP-VRF', security_tenant_id: 'tenant-default' },
+            { id: 'space-other', kind: 'vrf', status: 'active', name: 'Other tenant', vrf_name: 'CORP-VRF', security_tenant_id: 'tenant-other' },
+          ] });
+        }
         if (url === '/api/ipam/routing-contexts/candidates?device_id=device-1') {
           return response({
             items: [
               {
                 device_id: 'device-1',
+                security_tenant_id: 'tenant-default',
                 device_name: 'SW-01',
                 context_source: 'cli',
                 context_type: 'vrf',
@@ -272,7 +279,8 @@ describe('DeviceRoutingContextTab', () => {
     expect(within(candidateSection).getAllByText('CORP-VRF').length).toBeGreaterThan(0);
     expect(within(candidateSection).getByText('缺少可靠上下文（待确认）')).toBeTruthy();
 
-    fireEvent.change(within(candidateSection).getByLabelText('目标地址空间 CORP-VRF'), { target: { value: 'space-vrf' } });
+    expect((within(candidateSection).getByLabelText('目标地址空间 CORP-VRF') as HTMLSelectElement).value).toBe('space-vrf');
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     fireEvent.click(within(candidateSection).getByRole('button', { name: '确认归属' }));
 
     await waitFor(() => {

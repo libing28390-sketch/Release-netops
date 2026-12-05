@@ -488,6 +488,309 @@ def test_unsupported_target_filters_use_one_shared_full_snapshot_per_device(monk
     assert result["status"] == "partial"
 
 
+def _trace_after_gateway_mac_miss(
+    monkeypatch,
+    neighbor_mode,
+    *,
+    mac_on_edge=False,
+    mac_fail_device="",
+    downstream_lldp_status="found",
+):
+    target_ip = "172.16.10.100"
+    target_mac = "1ac2e7971006"
+    gateway = {
+        "id": "gateway",
+        "hostname": "s6850_18",
+        "ip_address": "10.254.1.15",
+        "platform": "hp_comware",
+        "role": "core",
+    }
+    downstream = {
+        "id": "downstream",
+        "hostname": "s6850_19",
+        "ip_address": "10.254.1.14",
+        "platform": "hp_comware",
+        "role": "distribution",
+    }
+    edge = {
+        "id": "edge",
+        "hostname": "s6850_20",
+        "ip_address": "10.254.1.17",
+        "platform": "hp_comware",
+        "role": "access",
+    }
+    other = {
+        "id": "other-downstream",
+        "hostname": "s6850_19-duplicate",
+        "ip_address": "10.254.1.14",
+        "platform": "hp_comware",
+        "role": "distribution",
+    }
+    devices = [gateway, downstream, edge, other] if neighbor_mode == "ambiguous" else [gateway, downstream, edge]
+    lldp_calls = []
+
+    class _Rows:
+        def __init__(self, rows=()):
+            self.rows = list(rows)
+
+        def fetchall(self):
+            return self.rows
+
+    class _Conn:
+        def close(self):
+            return None
+
+        def execute(self, sql, _params=()):
+            if neighbor_mode == "ambiguous" and "TRIM(ip_address) = ?" in sql:
+                return _Rows([{"id": "downstream"}, {"id": "other-downstream"}])
+            return _Rows()
+
+    monkeypatch.setattr(trace_service, "_load_devices", lambda **_kwargs: devices)
+    monkeypatch.setattr(trace_service, "_cached_route_rows", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(trace_service, "_cache_for_scope", lambda _scope: (None, "scope-hash"))
+    monkeypatch.setattr(trace_service, "get_db_connection", lambda: _Conn())
+    monkeypatch.setattr(
+        trace_service,
+        "_parse_target_route_output",
+        lambda output, *_args: ([{
+            "destination": "172.16.10.0/24",
+            "protocol": "connected",
+            "next_hop": "direct",
+            "interface": "Vlan10",
+            "last_updated": "2026-12-05T00:00:00+00:00",
+        }] if output == "gateway-route" else []),
+    )
+    monkeypatch.setattr(
+        locator_service,
+        "_send_command",
+        lambda device, _command, force_refresh=False: "gateway-route" if device["id"] == "gateway" else "",
+    )
+    monkeypatch.setattr(
+        locator_service,
+        "_targeted_arp_query_status",
+        lambda device, _ip, _vrf=None, **_kwargs: {
+            "status": "found",
+            "record": {
+                "ip": target_ip,
+                "mac": target_mac,
+                "interface": "Bridge-Aggregation2",
+                "vlan": "10",
+                "source_device_id": "gateway",
+                "source_device": "s6850_18",
+            },
+        } if device["id"] == "gateway" else {"status": "not_found", "record": None},
+    )
+    def targeted_mac_query(device, mac, **_kwargs):
+        if device["id"] == mac_fail_device:
+            return locator_service._mac_query_result(
+                device, [], "query_failed", reason="synthetic query failure",
+            )
+        if device["id"] == "edge" and mac_on_edge:
+            return locator_service._mac_query_result(
+                device,
+                [{"mac": mac, "port": "GE1/0/2", "vlan": "10", "type": "dynamic"}],
+                "found",
+            )
+        return locator_service._mac_query_result(
+            device, [], "not_found", reason="complete table without target MAC",
+        )
+
+    monkeypatch.setattr(locator_service, "_targeted_mac_query", targeted_mac_query)
+    monkeypatch.setattr(
+        trace_service,
+        "_run_cli_with_device_lease",
+        lambda _device, _operation, callback, **_kwargs: callback(),
+    )
+    monkeypatch.setattr(trace_service, "_persist_observation", lambda **_kwargs: {"generation": 1})
+    monkeypatch.setattr(trace_service, "_find_fresh_observation", lambda **_kwargs: None)
+    monkeypatch.setattr(trace_service, "_topology_neighbors", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        trace_service,
+        "_terminal_evidence",
+        lambda _conn, device_id, port, _vlan: {
+            "is_terminal": True,
+            "is_physical": True,
+            "is_access": True,
+            "is_trunk": False,
+            "is_aggregation": False,
+            "access_evidence": ["test_access_evidence"],
+        } if device_id == "edge" and port == "GE1/0/2" else {"is_terminal": False},
+    )
+    monkeypatch.setattr(trace_service, "_pending_fact_invalidation", lambda *_args: False)
+    monkeypatch.setattr(trace_service, "_manifest_is_current_for_code", lambda _manifest: True)
+    monkeypatch.setattr(
+        "services.ip_locator_task_service.get_locator_dependency_generation",
+        lambda *_args: {"generation": 1},
+    )
+
+    if neighbor_mode == "none":
+        neighbors = []
+    elif neighbor_mode == "ambiguous":
+        neighbors = [{
+            "neighbor_name": "s6850_19",
+            "neighbor_ip": "10.254.1.14",
+            "neighbor_port": "GE1/0/2",
+        }]
+    else:
+        neighbors = [{
+            "neighbor_name": "s6850_19",
+            "neighbor_id": "downstream",
+            "neighbor_ip": "10.254.1.14",
+            "neighbor_port": "GE1/0/2",
+        }]
+
+    def load_lldp(device, port, *, result, all_ports=False, **_kwargs):
+        device_id = str(device.get("id") or "")
+        lldp_calls.append(device_id)
+        result["queried_devices"]["lldp"].append(str(device.get("hostname") or ""))
+        if device_id == "gateway":
+            status = "found" if neighbors else "not_found"
+            return neighbors, "2026-12-05T00:00:00+00:00", "lldp-gateway", {"status": status, "coverage": "targeted"}
+        if device_id == "downstream" and all_ports:
+            return [
+                {"neighbor_id": "gateway", "neighbor_name": "s6850_18", "neighbor_ip": gateway["ip_address"], "neighbor_port": "GE1/0/2", "local_interface": "GE1/0/2"},
+                {"neighbor_id": "edge", "neighbor_name": "s6850_20", "neighbor_ip": edge["ip_address"], "neighbor_port": "GE1/0/1", "local_interface": "GE1/0/1"},
+            ], "2026-12-05T00:00:00+00:00", "lldp-downstream", {
+                "status": downstream_lldp_status,
+                "coverage": "full" if downstream_lldp_status == "found" else "partial",
+            }
+        if device_id == "edge" and all_ports:
+            return [
+                {"neighbor_id": "downstream", "neighbor_name": "s6850_19", "neighbor_ip": downstream["ip_address"], "neighbor_port": "GE1/0/1", "local_interface": "GE1/0/1"},
+            ], "2026-12-05T00:00:00+00:00", "lldp-edge-full", {"status": "found", "coverage": "full"}
+        if device_id == "edge" and port == "GE1/0/2":
+            return [], "2026-12-05T00:00:00+00:00", "lldp-edge-port", {"status": "empty", "coverage": "targeted"}
+        pytest.fail(f"unexpected LLDP request for {device_id} port={port!r} all_ports={all_ports}")
+
+    monkeypatch.setattr(trace_service, "_load_lldp_snapshot", load_lldp)
+    if neighbor_mode == "ambiguous":
+        monkeypatch.setattr(
+            trace_service,
+            "_neighbor_device_candidates",
+            lambda _conn, _neighbor, by_id: [by_id["downstream"], by_id["other-downstream"]],
+        )
+
+    result = trace_ip(target_ip, start_device_id="gateway", force_refresh=True)
+    return result, lldp_calls
+
+
+@pytest.mark.parametrize("neighbor_mode", ["unique", "none", "ambiguous"])
+def test_gateway_mac_miss_walks_only_unique_managed_arp_egress_neighbors(monkeypatch, neighbor_mode):
+    result, lldp_calls = _trace_after_gateway_mac_miss(monkeypatch, neighbor_mode)
+
+    assert "Bridge-Aggregation2" in " ".join(result["trace_steps"])
+    if neighbor_mode == "unique":
+        assert lldp_calls == ["gateway", "downstream", "edge"]
+        assert result["queried_devices"]["mac"] == ["s6850_18", "s6850_19", "s6850_20"]
+        assert "mac_not_found:edge" in result["coverage_gaps"]
+        assert not result.get("location")
+        assert not result.get("terminal_candidates")
+    else:
+        assert not result.get("location")
+        assert not result.get("terminal_candidates")
+        assert result["queried_devices"]["mac"] == ["s6850_18"]
+        assert lldp_calls == ["gateway"]
+        assert any(str(gap).startswith("l2_entry_unknown:gateway:") for gap in result["coverage_gaps"])
+
+
+def test_gateway_mac_miss_walks_full_lldp_path_when_edge_mac_matches(monkeypatch):
+    result, lldp_calls = _trace_after_gateway_mac_miss(monkeypatch, "unique", mac_on_edge=True)
+
+    assert lldp_calls == ["gateway", "downstream", "edge"]
+    assert result["location"]["device_id"] == "edge"
+    assert result["location"]["port"] == "GE1/0/2"
+    assert result["location"]["vlan"] == "10"
+    assert result["found"] is True
+
+
+def test_downstream_mac_query_failure_does_not_walk_topology(monkeypatch):
+    result, lldp_calls = _trace_after_gateway_mac_miss(
+        monkeypatch, "unique", mac_fail_device="downstream",
+    )
+
+    assert lldp_calls == ["gateway"]
+    assert result["queried_devices"]["mac"] == ["s6850_18", "s6850_19"]
+    assert "mac_query_failed:downstream" in result["coverage_gaps"]
+    assert not result.get("location")
+    assert not result.get("terminal_candidates")
+
+
+def test_incomplete_downstream_lldp_snapshot_does_not_follow_partial_neighbors(monkeypatch):
+    result, lldp_calls = _trace_after_gateway_mac_miss(
+        monkeypatch, "unique", downstream_lldp_status="parse_incomplete",
+    )
+
+    assert lldp_calls == ["gateway", "downstream"]
+    assert result["queried_devices"]["mac"] == ["s6850_18", "s6850_19"]
+    assert "neighbor_parse_incomplete:downstream:full_snapshot" in result["coverage_gaps"]
+    assert not result.get("location")
+    assert not result.get("terminal_candidates")
+
+
+def test_mac_miss_attaches_last_seen_location_without_claiming_it_is_current(monkeypatch):
+    historical = {
+        "status": "offline_historical_snapshot",
+        "device_id": "edge",
+        "device": "s6850_20",
+        "port": "GE1/0/2",
+        "vlan": "10",
+        "mac": "1ac2-e797-1006",
+        "last_seen": "2026-12-05T14:19:48+08:00",
+        "scope_status": "historical_unverified",
+    }
+    attached = []
+
+    def attach(result, target_ip, **kwargs):
+        attached.append((target_ip, kwargs.get("site_id"), kwargs.get("tenant_id")))
+        result["historical_last_seen"] = historical
+
+    monkeypatch.setattr(trace_service, "_attach_historical_last_seen", attach)
+    result, _ = _trace_after_gateway_mac_miss(monkeypatch, "unique")
+
+    assert attached == [("172.16.10.100", "", "tenant-default")]
+    assert result["found"] is False
+    assert result.get("location") is None
+    assert result["historical_last_seen"] == historical
+
+
+def test_endpoint_cache_scope_recognizes_persisted_global_vrf_sentinel():
+    class Rows:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchall(self):
+            return self.rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+    class Conn:
+        def execute(self, sql, params=()):
+            normalized = " ".join(sql.lower().split())
+            if "select id, site_code, site_name from sites" in normalized:
+                value = str(params[0] or "")
+                return Rows([{
+                    "id": "site-1",
+                    "site_code": "WH-DC-01",
+                    "site_name": "Warehouse",
+                }] if value in {"site-1", "WH-DC-01", "Warehouse"} else [])
+            if "select tenant_id from sites where id = ?" in normalized:
+                return Rows([{"tenant_id": "tenant-default"}] if params == ("site-1",) else [])
+            pytest.fail(f"Unexpected endpoint scope query: {sql}")
+
+    existing = {"site": "site-1", "switch_id": "", "vrf": "global"}
+    incoming = {
+        "site": "site-1",
+        "tenant_id": "tenant-default",
+        "vrf": "global",
+        "vrf_context_status": "explicit_global",
+    }
+
+    assert locator_service._endpoint_scope_relation(Conn(), existing, incoming) == "same"
+    unresolved = {**incoming, "vrf": "", "vrf_context_status": "unknown"}
+    assert locator_service._endpoint_scope_relation(Conn(), existing, unresolved) == "unknown"
+
+
 @pytest.mark.parametrize("arp_cached", [False, True], ids=["cli-arp", "redis-arp"])
 def test_trace_follows_core_to_direct_then_arp_mac_and_terminal(monkeypatch, arp_cached):
     devices = [

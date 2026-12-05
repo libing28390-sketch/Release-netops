@@ -369,13 +369,14 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
         site_id: siteId,
         device_id: '',
         interface_id: '',
+        aVrfName: '',
         timezone: options.sites.find((site) => site.id === siteId)?.timezone || 'Asia/Shanghai',
         customTimezone: false,
       }));
     } else {
       setForm((current) => ({
         ...current,
-        zEndpoint: { ...current.zEndpoint, site_id: siteId, device_id: null, interface_id: null, if_index: null, side: 'Z' },
+        zEndpoint: { ...current.zEndpoint, site_id: siteId, device_id: null, interface_id: null, if_index: null, vrf_name: null, side: 'Z' },
       }));
     }
     setDeviceOptions((current) => ({ ...current, [side]: [] }));
@@ -392,9 +393,9 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
     if (interfaceSearchTimers.current[side]) clearTimeout(interfaceSearchTimers.current[side]);
     requestSequence.current.interfaces[side] += 1;
     if (side === 'A') {
-      setForm((current) => ({ ...current, device_id: deviceId, interface_id: '' }));
+      setForm((current) => ({ ...current, device_id: deviceId, interface_id: '', aVrfName: '' }));
     } else {
-      updateZ({ device_id: deviceId || null, interface_id: null, if_index: null });
+      updateZ({ device_id: deviceId || null, interface_id: null, if_index: null, vrf_name: null });
     }
     setVerifiedDeviceIds((current) => ({ ...current, [side]: deviceId }));
     setVerifiedInterfaces((current) => ({ ...current, [side]: { deviceId: '', ids: [] } }));
@@ -750,7 +751,10 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                 <SelectField
                     label={zh ? '本端连接专线的端口 *' : 'Local circuit port *'}
                   value={form.interface_id}
-                  onChange={(value) => update('interface_id', value)}
+                  onChange={(value) => setForm((current) => ({
+                    ...current, interface_id: value,
+                    aVrfName: visibleInterfaces.find((entry) => entry.id === value)?.vrf_name || '',
+                  }))}
                   options={aInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
                   language={language}
                   disabled={interfaceRefreshing.A || interfaceQueryStatus.A.loading || !form.device_id}
@@ -778,7 +782,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                     label={zh ? '对端类型' : 'Remote endpoint type'}
                     value={form.zEndpoint.endpoint_type}
                     onChange={(value) => {
-                      updateZ({ endpoint_type: value as 'managed' | 'unmanaged', device_id: null, interface_id: null, if_index: null });
+                      updateZ({ endpoint_type: value as 'managed' | 'unmanaged', device_id: null, interface_id: null, if_index: null, vrf_name: null });
                       void refreshDeviceInterfaces('Z', '');
                     }}
                     options={[
@@ -834,7 +838,10 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
                   <SelectField
                     label={zh ? '对端连接专线的端口 *' : 'Remote circuit port *'}
                     value={form.zEndpoint.interface_id || ''}
-                    onChange={(value) => updateZ({ interface_id: value, if_index: zInterfaces.find((entry) => entry.id === value)?.if_index ?? null })}
+                    onChange={(value) => {
+                      const selected = zInterfaces.find((entry) => entry.id === value);
+                      updateZ({ interface_id: value, if_index: selected?.if_index ?? null, vrf_name: selected?.vrf_name ?? null });
+                    }}
                     options={zInterfaceChoices.map((entry) => ({ value: entry.id, label: `${entry.interface_name}${hasValidIfIndex(entry.if_index) ? '' : (zh ? ' · ifIndex 不可用' : ' · ifIndex unavailable')}` }))}
                     language={language}
                     disabled={interfaceRefreshing.Z || interfaceQueryStatus.Z.loading || !form.zEndpoint.device_id}

@@ -7,6 +7,30 @@ from services.rack_scope_service import RackScope
 from services.wan_link_service import list_wan_link_options
 
 
+def test_interface_options_use_only_unique_mapped_local_vrf(monkeypatch):
+    from services import ipam_service, wan_link_service
+
+    interfaces = [
+        {"device_id": "a", "interface_name": "GE1/0/1"},
+        {"device_id": "a", "interface_name": "GE1/0/2"},
+    ]
+    mapped = {"device_id": "a", "context_type": "vrf", "mapped_vrf_id": "cmdb-prod", "local_context_key": "branch-prod"}
+
+    def observations(conn, *, device_ids):
+        assert device_ids == ["a"]
+        return [
+            {**mapped, "interface_name": "GigabitEthernet1/0/1"},
+            {**mapped, "interface_name": "GE1/0/2"},
+            {**mapped, "interface_name": "GE1/0/2", "mapped_vrf_id": None},
+        ]
+
+    monkeypatch.setattr(ipam_service, "_current_cmdb_interface_ip_observations", observations)
+    wan_link_service._add_interface_vrf_options(None, interfaces)
+    assert interfaces[0]["vrf_name"] == "branch-prod"
+    assert interfaces[0]["vrf_id"] == "cmdb-prod"
+    assert "vrf_name" not in interfaces[1]
+
+
 def _seed_options_inventory() -> None:
     conn = get_db_connection()
     try:

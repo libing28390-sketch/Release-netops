@@ -46,6 +46,7 @@ from services.collection_plan_service import (
     explicit_collector_override,
     filter_devices,
     normalize_device_role,
+    parse_collection_policy,
     should_collect,
 )
 from services.collection_status_service import record_collection_results
@@ -83,13 +84,36 @@ def _calc_arp_sweep_workers(device_count: int) -> int:
     return max(1, min(_calc_ssh_workers(device_count), ARP_SWEEP_MAX_WORKERS))
 
 # ARP 缓存：按 target_ip 懒加载，不做全网全量预采集。
-# 周期 ARP/FDB 任务默认每小时执行一次；ARP 缓存至少保留两个扫描周期。
-ARP_SWEEP_INTERVAL_SECONDS = max(300, int(os.environ.get('ARP_SWEEP_INTERVAL_SECONDS', '3600')))
+# 周期 ARP/FDB 任务默认每 10 分钟执行一次；ARP 缓存至少保留两个扫描周期。
+def _configured_interval_seconds(variable: str, default_seconds: int, environ=None) -> int:
+    settings = os.environ if environ is None else environ
+    try:
+        configured = int(settings.get(variable, str(default_seconds)))
+    except (TypeError, ValueError):
+        configured = default_seconds
+    return max(300, configured)
+
+
+def _endpoint_fact_interval_seconds(environ=None) -> int:
+    arp_interval = _configured_interval_seconds('ARP_SWEEP_INTERVAL_SECONDS', 600, environ)
+    endpoint_interval = _configured_interval_seconds(
+        'ENDPOINT_FACT_INTERVAL_SECONDS', arp_interval, environ,
+    )
+    # The paired ARP/FDB cycle cannot be less fresh than its configured ARP
+    # cadence. A slower legacy endpoint override must not silently lengthen it.
+    return min(endpoint_interval, arp_interval)
+
+
+# Default to the documented 10-minute ARP cadence; cap concurrency below so
+# the paired FDB refresh stays bounded on larger inventories.
+ARP_SWEEP_INTERVAL_SECONDS = _configured_interval_seconds('ARP_SWEEP_INTERVAL_SECONDS', 600)
 ARP_CACHE_TTL_SECONDS = max(ARP_SWEEP_INTERVAL_SECONDS * 2, 600)
 ARP_CACHE_MAX_ENTRIES = 5000
 ARP_SWEEP_MAX_WORKERS = max(1, min(8, int(os.environ.get('ARP_SWEEP_MAX_WORKERS', '2'))))
 ENDPOINT_CACHE_TTL_SECONDS = 600
-ENDPOINT_FACT_INTERVAL_SECONDS = max(300, int(os.environ.get('ENDPOINT_FACT_INTERVAL_SECONDS', '10800')))
+# ARP and FDB are collected as one bounded endpoint cycle. Keep their default
+# schedule aligned; a dedicated endpoint override may make it run faster.
+ENDPOINT_FACT_INTERVAL_SECONDS = _endpoint_fact_interval_seconds()
 ROUTE_SWEEP_INTERVAL_SECONDS = max(300, int(os.environ.get('ROUTE_SWEEP_INTERVAL_SECONDS', '300')))
 ARP_MAX_DEVICES_PER_SWEEP = max(0, int(os.environ.get('ARP_MAX_DEVICES_PER_SWEEP', '500')))
 
@@ -98,6 +122,11 @@ _ARP_L3_ROLES = frozenset({
     'aggregation', 'l3switch', 'firewall', 'load-balancer',
 })
 _ARP_SVI_ROLES = frozenset({'access', 'switch', 'dist', 'distribution', 'aggregation', 'l3switch'})
+_ENDPOINT_MAC_TABLE_ROLES = frozenset({
+    'access', 'switch', 'core', 'distribution', 'l3switch',
+    'access-layer-switch', 'edge', 'edge-switch',
+    '接入交换机', '核心交换机', '汇聚交换机', '交换机',
+})
 _ROUTE_L3_ROLES = frozenset({
     'router', 'gateway', 'core', 'dist', 'distribution',
     'aggregation', 'l3switch', 'firewall', 'load-balancer',
@@ -7004,8 +7033,17 @@ def _endpoint_scope_relation(conn, existing: dict[str, Any], incoming: dict[str,
         existing_device_tenant = str(device_row['tenant_id'] or '').strip() if device_row else ''
     existing_tenant_id = existing_site_tenant or existing_device_tenant or DEFAULT_TENANT_ID
     incoming_tenant_id = str(incoming.get('tenant_id') or DEFAULT_TENANT_ID).strip()
-    existing_vrf_key = _canonical_endpoint_vrf_key(
-        conn, existing_tenant_id, _endpoint_vrf_key(existing),
+    # `network_endpoints.vrf` stores the canonical literal `global` when the
+    # source explicitly reported the default/global table. This legacy table
+    # does not store vrf_context_status separately, so recover that persisted
+    # sentinel here; raw observation rows still require explicit context.
+    stored_vrf = str(existing.get('vrf') or '').strip().casefold()
+    existing_vrf_key = (
+        ('explicit_global', '')
+        if stored_vrf == 'global'
+        else _canonical_endpoint_vrf_key(
+            conn, existing_tenant_id, _endpoint_vrf_key(existing),
+        )
     )
     incoming_vrf_key = _canonical_endpoint_vrf_key(
         conn, incoming_tenant_id, _endpoint_vrf_key(incoming),
@@ -8548,6 +8586,22 @@ def _filter_endpoints_for_device_scope(
     ]
 
 
+def _endpoint_mac_collection_enabled(device: dict[str, Any]) -> bool:
+    """Keep scheduled FDB polling on switching roles unless explicitly enabled."""
+    override = explicit_collector_override(device, 'mac_table')
+    if override is False:
+        return False
+    if override is True:
+        return True
+    template = parse_collection_policy(device.get('collection_policy_json')).get('template')
+    if template and template not in {'role_default', 'custom'}:
+        return should_collect(device, 'mac_table')
+    if should_collect(device, 'mac_table'):
+        return True
+    role_value = device.get('physical_asset_device_role') or device.get('role')
+    return normalize_device_role(role_value) in _ENDPOINT_MAC_TABLE_ROLES
+
+
 def run_endpoint_collector(
     *,
     refresh_arp: bool = True,
@@ -8588,18 +8642,26 @@ def run_endpoint_collector(
     )
     if device_ids is not None:
         all_eligible = [device for device in all_eligible if str(device.get('id') or '') in device_ids]
-    _MAC_EXCLUDED_ROLES = frozenset({'router', 'firewall', 'gateway', 'server', 'linux', 'windows'})
     retry_state: dict[str, dict[str, Any]] = {}
     if snmp_only:
+        # The scheduled SNMP-only job must not probe every SNMP-capable asset.
+        # Core/distribution/access switches remain included; other roles need
+        # an explicit MAC-table opt-in or an enabled collection template.
+        mac_scope_devices = [device for device in all_eligible if _endpoint_mac_collection_enabled(device)]
         retry_state = _load_mac_collection_state()
         now = datetime.now(timezone.utc)
         switch_devices = [
-            device for device in all_eligible
-            if explicit_collector_override(device, 'mac_table') is not False
-            and _arp_device_is_due(retry_state.get(str(device.get('id') or ''), {}), now)
+            device for device in mac_scope_devices
+            if _arp_device_is_due(retry_state.get(str(device.get('id') or ''), {}), now)
         ]
     else:
         switch_devices = [d for d in filter_devices(all_eligible, "mac_table") if should_collect(d, "endpoint_location")]
+        mac_scope_devices = switch_devices
+    mac_scope_device_ids = {
+        str(device.get('id') or '').strip()
+        for device in mac_scope_devices
+        if str(device.get('id') or '').strip()
+    }
     if not switch_devices:
         logger.info("[Endpoint Collector] No eligible switch devices found.")
         if device_ids is None and sync_inventory:
@@ -8764,17 +8826,27 @@ def run_endpoint_collector(
             }])
 
     incomplete_devices = [snapshot for snapshot in mac_device_snapshots if not snapshot.get('success')]
-    if incomplete_devices:
+    attempted_mac_device_ids = {
+        str(snapshot.get('device_id') or '').strip()
+        for snapshot in mac_device_snapshots
+        if str(snapshot.get('device_id') or '').strip()
+    }
+    complete_mac_device_ids = {
+        str(snapshot.get('device_id') or '').strip()
+        for snapshot in mac_device_snapshots
+        if snapshot.get('success') and str(snapshot.get('device_id') or '').strip()
+    }
+    mac_coverage_complete = (
+        not incomplete_devices
+        and attempted_mac_device_ids == mac_scope_device_ids
+        and complete_mac_device_ids == mac_scope_device_ids
+    )
+    partial_mac_coverage = not mac_coverage_complete
+    if partial_mac_coverage:
         logger.warning(
-            "[Endpoint Collector] Preserving endpoint locations because %d/%d switch MAC snapshots are incomplete.",
-            len(incomplete_devices), len(switch_devices),
+            "[Endpoint Collector] MAC coverage partial; updating %d/%d eligible devices and preserving locations outside complete snapshots.",
+            len(complete_mac_device_ids), len(mac_scope_device_ids),
         )
-        if device_ids is None and sync_inventory:
-            try:
-                sync_ip_inventory()
-            except Exception as exc:
-                logger.error("[Endpoint Collector] Error syncing IP Inventory after partial MAC collection: %s", exc)
-        return
 
     if not all_mac_records:
         logger.warning("[Endpoint Collector] No complete MAC observations were collected; preserving endpoint locations.")
@@ -9039,7 +9111,12 @@ def run_endpoint_collector(
                     existing_before_refresh = {
                         str(row['ip']): dict(row) for row in previous_rows
                     }
-                if device_ids is None:
+                deactivation_scope_ids = (
+                    complete_mac_device_ids
+                    if device_ids is not None or partial_mac_coverage
+                    else None
+                )
+                if deactivation_scope_ids is None:
                     if unprojectable_ip_addresses:
                         blocked_placeholders = ','.join('?' for _ in unprojectable_ip_addresses)
                         conn.execute(
@@ -9048,19 +9125,19 @@ def run_endpoint_collector(
                         )
                     else:
                         conn.execute("UPDATE network_endpoints SET is_active = 0")
-                else:
-                    scope_placeholders = ','.join('?' for _ in device_ids)
+                elif deactivation_scope_ids:
+                    scope_placeholders = ','.join('?' for _ in deactivation_scope_ids)
                     if unprojectable_ip_addresses:
                         blocked_placeholders = ','.join('?' for _ in unprojectable_ip_addresses)
                         conn.execute(
                             f"UPDATE network_endpoints SET is_active = 0 "
                             f"WHERE switch_id IN ({scope_placeholders}) AND ip NOT IN ({blocked_placeholders})",
-                            (*tuple(device_ids), *tuple(sorted(unprojectable_ip_addresses))),
+                            (*tuple(sorted(deactivation_scope_ids)), *tuple(sorted(unprojectable_ip_addresses))),
                         )
                     else:
                         conn.execute(
                             f"UPDATE network_endpoints SET is_active = 0 WHERE switch_id IN ({scope_placeholders})",
-                            tuple(device_ids),
+                            tuple(sorted(deactivation_scope_ids)),
                         )
 
                 last_seen = _beijing_now_iso()
@@ -9082,6 +9159,20 @@ def run_endpoint_collector(
                                 ep['ip'], relation,
                             )
                             continue
+                    if (
+                        partial_mac_coverage
+                        and existing
+                        and str(existing.get('switch_id') or '').strip()
+                        and not str(ep.get('device_id') or '').strip()
+                    ):
+                        # ARP can still refresh raw IP/MAC evidence while one
+                        # FDB device is missing. Do not turn that gap into a
+                        # false loss of a previously confirmed switch port.
+                        logger.info(
+                            "[Endpoint Collector] Preserving last endpoint port for %s because MAC coverage is partial",
+                            ep['ip'],
+                        )
+                        continue
                     if (
                         device_ids is not None
                         and existing

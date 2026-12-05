@@ -186,7 +186,7 @@ export function getDiscoveryEvidenceLabel(status: string | undefined, zh: boolea
   const labels: Record<string, [string, string]> = {
     recent: ['最近采集', 'Recent collection'],
     stale: ['采集记录较旧', 'Older collection data'],
-    scope_pending: ['所属网络待确认', 'Network scope pending'],
+    scope_pending: ['网络归属待确认', 'Network assignment pending'],
     conflict: ['IP/MAC 冲突', 'IP/MAC conflict'],
     unknown: ['采集时间未知（暂不参与对账）', 'Observation time unknown (excluded from reconciliation)'],
   };
@@ -198,7 +198,7 @@ export function getDiscoveryCollectionStatusLabel(status: string | undefined, zh
   const labels: Record<string, [string, string]> = {
     complete: ['采集完成', 'Collection complete'],
     complete_empty: ['采集完成（空结果）', 'Collection complete (empty)'],
-    scope_unknown: ['所属网络待确认', 'Network scope pending'],
+    scope_unknown: ['网络归属待确认', 'Network assignment pending'],
     partial: ['部分采集', 'Partial collection'],
     failed: ['采集失败', 'Collection failed'],
     unsupported: ['设备不支持', 'Unsupported by device'],
@@ -207,11 +207,55 @@ export function getDiscoveryCollectionStatusLabel(status: string | undefined, zh
   return label ? label[zh ? 0 : 1] : (status || (zh ? '状态待确认' : 'Status pending'));
 }
 
+export interface DiscoveryScopeGuidance {
+  kind: 'pending' | 'conflict';
+  title: string;
+  explanation: string;
+  nextStep: string;
+}
+
+export function getDiscoveryScopeGuidance(
+  item: Pick<DiscoveredEndpointRow, 'scope_status' | 'collection_status'>,
+  zh: boolean,
+): DiscoveryScopeGuidance | null {
+  if (item.scope_status === 'conflict') {
+    return zh
+      ? {
+        kind: 'conflict',
+        title: '网络归属信息不一致',
+        explanation: '采集到的设备信息与 IPAM 现有归属不一致。为避免把终端写入错误的站点、租户或 VRF，系统保留现有记录，暂不自动覆盖。',
+        nextStep: '请核对来源设备的站点/租户、设备 VRF 映射和该网段所属地址空间，再刷新采集。',
+      }
+      : {
+        kind: 'conflict',
+        title: 'Network assignment does not match',
+        explanation: 'The collected device context differs from the existing IPAM assignment. The current record is kept to avoid moving the endpoint to the wrong site, tenant, or VRF.',
+        nextStep: 'Check the source device site/tenant, its VRF mapping, and the IPAM prefix assignment, then refresh collection.',
+      };
+  }
+  if (item.scope_status === 'scope_pending' || item.collection_status === 'scope_unknown') {
+    return zh
+      ? {
+        kind: 'pending',
+        title: '尚未确认网络归属',
+        explanation: '系统已采到 IP/MAC，但还不能唯一确认它所属的站点、租户或地址空间/VRF，因此暂不自动登记或更新归属。',
+        nextStep: '请核对来源设备的站点/租户，以及设备 VRF 与 IPAM 地址空间的映射；确认后刷新采集。',
+      }
+      : {
+        kind: 'pending',
+        title: 'Network assignment is not confirmed',
+        explanation: 'The IP/MAC was collected, but its site, tenant, or address space/VRF cannot yet be uniquely identified. Registration and assignment updates are paused.',
+        nextStep: 'Check the source device site/tenant and its VRF-to-IPAM address-space mapping, then refresh collection.',
+      };
+  }
+  return null;
+}
+
 export function getDiscoveryRegistrationLabel(status: string | undefined, zh: boolean): string {
   const labels: Record<string, [string, string]> = {
     registered: ['已登记', 'Registered'],
     unregistered: ['未登记', 'Unregistered'],
-    scope_pending: ['所属网络待确认', 'Network scope pending'],
+    scope_pending: ['网络归属待确认', 'Network assignment pending'],
     not_applicable: ['仅有 MAC，无法登记 IP', 'MAC only; IP registration unavailable'],
   };
   const label = labels[status || ''];
@@ -240,7 +284,7 @@ export function getDiscoveryCoverageLabel(status: string | undefined, zh: boolea
     partial: ['采集或网络归属待核实', 'Scope or coverage needs review'],
     unavailable: ['暂无可用采集记录', 'No usable discovery evidence'],
     no_inputs: ['暂无数据', 'No data yet'],
-    scope_pending: ['所属网络待确认', 'Network scope pending'],
+    scope_pending: ['网络归属待确认', 'Network assignment pending'],
   };
   return labels[status || '']?.[zh ? 0 : 1] || (zh ? '数据状态未知' : 'Data status unknown');
 }

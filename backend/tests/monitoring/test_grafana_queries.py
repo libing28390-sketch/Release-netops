@@ -59,7 +59,37 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 293
+    assert panel_count == 297
+
+
+def test_outbound_dashboard_reports_sample_age_and_capacity_coverage(catalog):
+    dashboard = catalog["nexora-network-outbound"][1]
+    panels = _panels_by_id(dashboard)
+
+    sample_age = panels[15]
+    sample_age_query = sample_age["targets"][0]["expr"]
+    assert "max_over_time((timestamp(ifName{" in sample_age_query
+    assert ")[6h:1m]" in sample_age_query
+    assert "or vector(0)" not in sample_age_query
+    assert sample_age["fieldConfig"]["defaults"]["noValue"] == "暂无采集数据"
+
+    capacity_coverage = panels[16]
+    capacity_query = capacity_coverage["targets"][0]["expr"]
+    assert "ifHighSpeed" in capacity_query
+    assert "ifSpeed" in capacity_query
+    assert "count(ifName{" in capacity_query
+    assert "or on()" in capacity_query
+
+    guidance = panels[17]["options"]["content"]
+    assert "0 b/s" in guidance
+    assert "暂无采集数据" in guidance
+    assert "未分类" in guidance
+
+    device_variable = next(
+        item for item in dashboard["templating"]["list"] if item["name"] == "device"
+    )
+    assert device_variable["current"]["selected"] is False
+    assert device_variable["includeAll"] is False
 
 
 @pytest.mark.parametrize(

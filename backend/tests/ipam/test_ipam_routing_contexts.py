@@ -22,6 +22,37 @@ def _id(prefix: str) -> str:
     return f'{prefix}-{uuid.uuid4().hex[:10]}'
 
 
+def test_prefix_preview_uses_mapped_vrf_id_instead_of_device_alias(monkeypatch):
+    from services import ipam_service
+
+    class EmptyLookup:
+        def execute(self, *_args):
+            return self
+
+        def fetchall(self):
+            return []
+
+        def close(self):
+            pass
+
+    candidate = {
+        'candidate_id': 'candidate', 'prefix': '192.0.2.0/24',
+        'tenant_id': 'tenant-default', 'address_space_id': 'space',
+        'vrf_id': 'vrf-canonical', 'interfaces': [{
+            'device_id': 'edge', 'interface_name': 'Vlan10', 'address': '192.0.2.1',
+            'context_type': 'vrf', 'local_context_key': 'branch-blue',
+        }],
+    }
+    monkeypatch.setattr(ipam_service, 'get_db_connection', EmptyLookup)
+    monkeypatch.setattr(ipam_service, '_load_interface_prefix_candidates', lambda *a, **kw: {'candidates': [candidate]})
+    monkeypatch.setattr(ipam_service, '_get_address_space', lambda *a: {
+        'id': 'space', 'kind': 'vrf', 'status': 'active', 'vrf_id': 'vrf-canonical',
+    })
+    monkeypatch.setattr(ipam_service, '_table_exists', lambda *a: False)
+    result = ipam_service.preview_interface_prefix_import(['candidate'])
+    assert result['groups'][0]['status'] == 'to_create'
+
+
 def _space(name: str, *, tenant_id: str = 'tenant-default', kind: str = 'global') -> dict:
     return create_address_space(
         name=name,

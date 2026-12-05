@@ -291,6 +291,7 @@ def list_device_routing_context_candidates(
                 mapping_status = 'unknown_context'
             candidates.append({
                 'device_id': bucket['device_id'],
+                'security_tenant_id': device_tenant,
                 'device_name': bucket['device_name'],
                 'context_source': bucket['context_source'],
                 'context_type': ctype,

@@ -19,6 +19,7 @@ import {
   getDiscoveryObservationSourceLabel,
   getDiscoveryPathLabel,
   getDiscoveryRegistrationLabel,
+  getDiscoveryScopeGuidance,
   normalizeDiscoveryOptions,
   type DiscoveredEndpointFilters,
   type DiscoveredEndpointRow,
@@ -334,9 +335,10 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
     const rows = await fetchAllIpamExportItems<DiscoveredEndpointRow>('/api/ipam/endpoints', buildDiscoveredEndpointQuery(filters));
     return {
       headers: ['IP', 'MAC', zh ? '终端类型' : 'Host type', zh ? '说明' : 'Notes', zh ? '来源' : 'Source', zh ? 'IPAM 主机名' : 'IPAM hostname', zh ? 'IPAM 登记' : 'IPAM registration', zh ? '站点' : 'Site', 'VRF', 'VLAN', zh ? '采集设备' : 'Collector device', zh ? '接入接口 / 路径' : 'Access port / path', zh ? '采集时间' : 'Collected at', zh ? '采集情况' : 'Collection condition'],
-      rows: rows.map(item => [item.ip || '', item.mac || '', getEndpointClassLabel(item.endpoint_class, zh), getEndpointClassReason(item.endpoint_class_reason, zh), getDiscoveryObservationSourceLabel(item.observation_source, item.source_type, zh), item.hostname?.trim() || '', item.registration_status ? `${(item.registration_status === 'scope_pending' ? (zh ? '未登记' : 'Unregistered') : getDiscoveryRegistrationLabel(item.registration_status, zh))} ${item.scope_status === 'scope_pending' ? (zh ? '所属网络待确认' : 'Scope pending') : ''} ${item.subnet_prefix || ''}`.trim() : item.subnet_prefix || '', item.site_name || '', item.vrf_context_inferred ? '' : item.vrf_name || '', item.vlan || '', item.source_device_names?.join('、') || item.source_device_name || item.switch_name || '', [item.switch_port || '', getDiscoveryPathLabel(item, zh), item.path_ambiguity ? (zh ? '路径有歧义' : 'Path ambiguous') : ''].filter(Boolean).join(' · '), item.observed_at || '', item.evidence_status ? getDiscoveryEvidenceLabel(item.evidence_status, zh) : '']),
+      rows: rows.map(item => [item.ip || '', item.mac || '', getEndpointClassLabel(item.endpoint_class, zh), getEndpointClassReason(item.endpoint_class_reason, zh), getDiscoveryObservationSourceLabel(item.observation_source, item.source_type, zh), item.hostname?.trim() || '', item.registration_status ? `${(item.registration_status === 'scope_pending' ? (zh ? '未登记' : 'Unregistered') : getDiscoveryRegistrationLabel(item.registration_status, zh))} ${item.scope_status === 'scope_pending' ? (zh ? '网络归属待确认' : 'Network assignment pending') : ''} ${item.subnet_prefix || ''}`.trim() : item.subnet_prefix || '', item.site_name || '', item.vrf_context_inferred ? '' : item.vrf_name || '', item.vlan || '', item.source_device_names?.join('、') || item.source_device_name || item.switch_name || '', [item.switch_port || '', getDiscoveryPathLabel(item, zh), item.path_ambiguity ? (zh ? '路径有歧义' : 'Path ambiguous') : ''].filter(Boolean).join(' · '), item.observed_at || '', item.evidence_status ? getDiscoveryEvidenceLabel(item.evidence_status, zh) : '']),
     };
   }, [filters, zh]);
+  const detailScopeGuidance = detail ? getDiscoveryScopeGuidance(detail, zh) : null;
 
 
   return (
@@ -381,7 +383,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
         {filters.kind !== 'mac' && filters.networkScope === 'business_vlan' && (
           <p className="text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">
             {zh
-              ? '这里只看已归入业务网段的 IP。找不到终端时，切回“全部采集结果”；所属网络尚未确认的记录也在那里。'
+              ? '这里只看已归入业务网段的 IP。找不到终端时，切回“全部采集结果”；网络归属尚未确认的记录也在那里。'
               : 'Only IPs in managed business networks are shown. Switch to All collected records to include hosts whose network is still unresolved.'}
           </p>
         )}
@@ -421,7 +423,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
               VRF
               <select aria-label={zh ? 'VRF筛选' : 'Filter by VRF'} value={filters.vrfId} onChange={(event) => updateFilter('vrfId', event.target.value)} className="h-9 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2 text-[var(--ui-text-body)] text-[var(--ui-fg)]">
                 <option value="">{zh ? '全部 VRF' : 'All VRFs'}</option>
-                {vrfs.map((vrf) => <option key={vrf.id} value={vrf.id}>{vrf.id === '__unknown__' ? (zh ? '所属网络待确认' : 'Network pending') : vrf.name}</option>)}
+                {vrfs.map((vrf) => <option key={vrf.id} value={vrf.id}>{vrf.id === '__unknown__' ? (zh ? '网络归属待确认' : 'Network assignment pending') : vrf.name}</option>)}
               </select>
             </label>
             <label className="flex min-w-0 flex-col gap-1 text-[var(--ui-text-label)] font-medium text-[var(--ui-fg-muted)]">
@@ -430,7 +432,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                 <option value="">{zh ? '全部状态' : 'All statuses'}</option>
                 <option value="recent">{zh ? '最近采集' : 'Recent'}</option>
                 <option value="stale">{zh ? '采集记录较旧' : 'Older collection data'}</option>
-                <option value="scope_pending">{zh ? '所属网络待确认' : 'Scope pending'}</option>
+                <option value="scope_pending">{zh ? '网络归属待确认' : 'Network assignment pending'}</option>
                 <option value="conflict">{zh ? 'IP/MAC 冲突' : 'IP/MAC conflict'}</option>
               </select>
             </label>
@@ -440,7 +442,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                 <option value="">{zh ? '全部登记状态' : 'All registration states'}</option>
                 <option value="registered">{zh ? '已登记' : 'Registered'}</option>
                 <option value="unregistered">{zh ? '未登记' : 'Unregistered'}</option>
-                <option value="scope_pending">{zh ? '所属网络待确认' : 'Scope pending'}</option>
+                <option value="scope_pending">{zh ? '网络归属待确认' : 'Network assignment pending'}</option>
               </select>
             </label>
           </div>
@@ -492,14 +494,17 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                     </td>
                     <td>
                       {item.registration_status && item.registration_status !== 'scope_pending' && <div>{getDiscoveryRegistrationLabel(item.registration_status, zh)}</div>}
-                      {item.scope_status === 'scope_pending' && (
-                        <div className="text-[var(--ui-text-caption)] text-amber-700">
-                          {zh ? '网络待确认' : 'Network pending'}{' '}
+                      {(item.scope_status === 'scope_pending' || item.scope_status === 'conflict') && (
+                        <div
+                          className={item.scope_status === 'conflict' ? 'text-[var(--ui-text-caption)] text-rose-700' : 'text-[var(--ui-text-caption)] text-amber-700'}
+                          title={getDiscoveryScopeGuidance(item, zh)?.explanation}
+                        >
+                          {getDiscoveryScopeGuidance(item, zh)?.title}{' '}
                           <Link
                             className="text-[var(--ui-accent)] hover:underline"
-                            to={item.source_device_id ? `/ipam/routing-contexts?device_id=${encodeURIComponent(item.source_device_id)}` : '/ipam/routing-contexts'}
+                            to={item.scope_status === 'conflict' ? '/ipam/prefixes' : (item.source_device_id ? `/ipam/routing-contexts?device_id=${encodeURIComponent(item.source_device_id)}` : '/ipam/routing-contexts')}
                           >
-                            {zh ? '确认' : 'Review'}
+                            {zh ? (item.scope_status === 'conflict' ? '核对网段' : '核对设备归属') : (item.scope_status === 'conflict' ? 'Review prefix' : 'Review device scope')}
                           </Link>
                         </div>
                       )}
@@ -513,7 +518,11 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                     <td title={item.observed_at ? formatObserved(item.observed_at) : undefined} className="tabular-nums">{item.observed_at ? formatObservedCompact(item.observed_at) : ''}</td>
                     <TableActionCell>
                       <div className="flex justify-end gap-1">
-                        <ActionIconButton icon={Eye} label={zh ? '查看详情' : 'View details'} onClick={() => setSelected(item)} />
+                        <ActionIconButton
+                          icon={Eye}
+                          label={zh ? (item.scope_status === 'scope_pending' || item.scope_status === 'conflict' ? '查看归属说明' : '查看详情') : (item.scope_status === 'scope_pending' || item.scope_status === 'conflict' ? 'View assignment explanation' : 'View details')}
+                          onClick={() => setSelected(item)}
+                        />
                         {canRegisterEndpoint(item) && <ActionIconButton icon={Plus} label={zh ? '登记到 IPAM' : 'Register in IPAM'} onClick={() => setRegisterItem(item)} />}
                       </div>
                     </TableActionCell>
@@ -546,6 +555,34 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
               {detailError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-[var(--ui-text-body)] text-rose-800">{detailError}</div>}
               {detail && (
                 <>
+                  {detailScopeGuidance && (
+                    <div
+                      role="note"
+                      className={`mb-4 rounded-xl border p-4 ${detailScopeGuidance.kind === 'conflict' ? 'border-rose-200 bg-rose-50 text-rose-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <Info size={16} className="mt-0.5 shrink-0" />
+                        <div>
+                          <strong>{detailScopeGuidance.title}</strong>
+                          <p className="mt-1">{detailScopeGuidance.explanation}</p>
+                          <p className="mt-1">{detailScopeGuidance.nextStep}</p>
+                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-semibold">
+                            <Link
+                              className="underline"
+                              to={detail.source_device_id || selected?.source_device_id
+                                ? `/ipam/routing-contexts?device_id=${encodeURIComponent(detail.source_device_id || selected?.source_device_id || '')}`
+                                : '/ipam/routing-contexts'}
+                            >
+                              {zh ? '设备 VRF 映射' : 'Device VRF mapping'}
+                            </Link>
+                            <Link className="underline" to="/ipam/prefixes">
+                              {zh ? 'IPAM 网段归属' : 'IPAM prefix assignment'}
+                            </Link>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <dl className="grid grid-cols-1 gap-4 text-[var(--ui-text-body)] sm:grid-cols-2">
                     {[
                       ['IP', detail.ip || ''],
@@ -558,7 +595,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                       [zh ? '关联交换机' : 'Related switch', detail.switch_name || ''],
                       [zh ? '接入接口' : 'Access port', detail.switch_port || ''],
                       [zh ? '接入路径' : 'Access path', getDiscoveryPathLabel(detail, zh)],
-                      [zh ? '网络归属' : 'Network assignment', detail.scope_status === 'resolved' ? (zh ? '已确认' : 'Confirmed') : detail.scope_status === 'scope_pending' ? (zh ? '所属网络待确认' : 'Network pending') : detail.scope_status === 'conflict' ? (zh ? '归属有冲突' : 'Conflicting assignment') : (zh ? '待核实' : 'Needs review')],
+                      [zh ? '网络归属' : 'Network assignment', detail.scope_status === 'resolved' ? (zh ? '已确认' : 'Confirmed') : detail.scope_status === 'scope_pending' ? (zh ? '网络归属待确认' : 'Network assignment pending') : detail.scope_status === 'conflict' ? (zh ? '归属信息不一致' : 'Assignment mismatch') : (zh ? '待核实' : 'Needs review')],
                       [zh ? '来源' : 'Source', getDiscoveryObservationSourceLabel(detail.observation_source, detail.source_type, zh)],
                       ...(detail.generation !== undefined ? [[zh ? '当前数据批次' : 'Current successful generation', String(detail.generation)]] : []),
                       ...(detail.last_success_generation !== undefined ? [[zh ? '上次成功批次' : 'Last successful generation', String(detail.last_success_generation)]] : []),

@@ -94,7 +94,7 @@ const pathStatusLabel = (value: string | null | undefined, zh: boolean) => {
 const slaReasonLabel = (status: string | null | undefined, reason: string | null | undefined, zh: boolean) => {
   const normalized = String(status || '').trim().toLowerCase();
   const unknown = !normalized || normalized === 'unknown' || normalized === 'insufficient_data';
-  if (reason === 'policy_and_coverage_unavailable') return zh ? '尚无 SLA 策略或覆盖率计算。' : 'SLA policy and coverage calculation are not available yet.';
+  if (reason === 'policy_and_coverage_unavailable') return zh ? '服务级路径采集器、SLA 策略与覆盖率计算尚未配置。' : 'Service path collection, SLA policy and coverage calculation are not configured.';
   if (unknown && (!reason || reason === 'insufficient_data')) return zh ? '暂无独立路径证据' : 'No independent path evidence';
   return reason || (zh ? '未提供 SLA 原因' : 'No SLA reason supplied');
 };
@@ -879,7 +879,7 @@ const ServiceDetail: React.FC<ServiceDetailProps> = ({ item, language, canEdit, 
                       <p>{pathStatusLabel(sample.latest_path_status || sample.path_status || sample.effective_status || sample.status, zh)} · {formatTimestamp(sample.observed_at, zh)}</p>
                       <p>{sample.latest_path_reason || sample.path_reason || sample.effective_reason || sample.reason || '--'}{sample.latency_ms != null ? ` · ${sample.latency_ms} ms` : ''}{sample.packet_loss_percent != null ? ` · ${sample.packet_loss_percent}%` : ''}</p>
                     </div>)}
-                    <p className="mt-2 text-[9px] text-amber-700">{zh ? '当前尚无 SLA 策略与覆盖率计算；单次路径样本不代表 SLA 达标。' : 'SLA policy and coverage are not calculated yet; a single path sample is not SLA compliance.'}</p>
+                    <p className="mt-2 text-[9px] text-amber-700">{zh ? '服务级路径采集器、SLA 策略与覆盖率计算尚未配置；单次路径样本不代表 SLA 达标。' : 'Service path collection, SLA policy and coverage are not configured; a single path sample is not SLA compliance.'}</p>
                   </>}
           </div>;
         })}

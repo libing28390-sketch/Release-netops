@@ -3189,7 +3189,7 @@ async def snmp_test(device_id: str, user=require_role("Operator")):
     probe = await inspect_librenms_hardware_rules(device)
     identity = probe.get("identity") if isinstance(probe.get("identity"), Mapping) else {}
     rule = probe.get("rule") if isinstance(probe.get("rule"), Mapping) else None
-    if not verify_bundled_rule(rule or {}):
+    if not probe.get("rule_verified") and not verify_bundled_rule(rule or {}):
         rule = None
     sensors = [
         sensor for sensor in (probe.get("sensors") or [])
@@ -3315,7 +3315,7 @@ async def test_librenms_rule_probe(payload: dict = Body(...), user=require_role(
 
     probe = await inspect_librenms_hardware_rules(device)
     rule = probe.get("rule") if isinstance(probe.get("rule"), Mapping) else None
-    if not verify_bundled_rule(rule or {}):
+    if not probe.get("rule_verified") and not verify_bundled_rule(rule or {}):
         rule = None
     sensors = [
         sensor for sensor in (probe.get("sensors") or [])

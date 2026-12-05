@@ -460,6 +460,8 @@ async def api_trigger_arp_sweep(user=require_role("Operator")):
         table = await get_arp_table_async()
         collected = int((sweep or {}).get('collected_entries') or 0)
         eligible = int((sweep or {}).get('eligible_devices') or 0)
+        total_eligible = int((sweep or {}).get('total_eligible_devices') or eligible)
+        skipped_backoff = int((sweep or {}).get('skipped_backoff_devices') or 0)
         device_results = (sweep or {}).get('device_results') or []
         failed = sum(1 for item in device_results if item.get('status') == 'failed')
         no_data = sum(1 for item in device_results if item.get('status') == 'no_data')
@@ -469,7 +471,19 @@ async def api_trigger_arp_sweep(user=require_role("Operator")):
             suffix = f'其中 {failed} 台失败、{no_data} 台无条目。' if failed or no_data else ''
             message = f'本次从 {eligible} 台设备采集到 {collected} 条 ARP 记录，当前共 {table["total"]} 条。{suffix}'
         elif eligible:
-            message = f'已检查 {eligible} 台设备，但本次没有解析到新的 ARP 记录（失败 {failed} 台、无条目 {no_data} 台）；当前表保留 {table["total"]} 条历史数据。'
+            backoff_note = f'；另有 {skipped_backoff} 台设备处于退避期，本轮未重试' if skipped_backoff else ''
+            message = (
+                f'已检查 {eligible} 台设备，但本次没有解析到新的 ARP 记录'
+                f'（失败 {failed} 台、无条目 {no_data} 台）{backoff_note}；'
+                f'当前表保留 {table["total"]} 条历史数据。'
+            )
+        elif total_eligible and skipped_backoff:
+            message = (
+                f'当前有 {total_eligible} 台设备在 ARP 采集范围内，其中 {skipped_backoff} 台因上次失败处于退避期；'
+                f'本轮未重新连接设备，当前表保留 {table["total"]} 条历史数据。'
+            )
+        elif total_eligible:
+            message = f'当前有 {total_eligible} 台设备在 ARP 采集范围内，但本轮没有到期设备；当前表保留 {table["total"]} 条历史数据。'
         else:
             message = '当前没有配置可用于 ARP 采集的在线设备。'
         return {

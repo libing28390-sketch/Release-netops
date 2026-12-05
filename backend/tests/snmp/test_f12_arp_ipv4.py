@@ -153,7 +153,7 @@ def test_arp_does_not_fall_back_to_legacy_on_ambiguous_rfc4293_failure(monkeypat
     ))
 
 
-def test_arp_does_not_fall_back_after_an_unverified_empty_rfc4293_walk(monkeypatch):
+def test_arp_fails_closed_when_both_complete_rfc4293_and_legacy_tables_are_empty(monkeypatch):
     empty = {
         oid: _walk_result(status="complete_empty", complete=True)
         for oid in (
@@ -168,10 +168,43 @@ def test_arp_does_not_fall_back_after_an_unverified_empty_rfc4293_walk(monkeypat
         asyncio.run(snmp_service.collect_arp_table("192.0.2.10", "fixture"))
 
     assert set(walks) == set(empty)
-    assert not any(oid in completed for oid in (
-        snmp_service.IP_NET_TO_MEDIA_PHYS_ADDRESS,
-        snmp_service.IP_NET_TO_MEDIA_TYPE,
-    ))
+    assert snmp_service.IP_NET_TO_MEDIA_PHYS_ADDRESS in completed
+    assert snmp_service.IP_NET_TO_MEDIA_TYPE in completed
+
+
+def test_arp_uses_complete_legacy_table_when_rfc4293_is_complete_empty(monkeypatch):
+    empty = {
+        oid: _walk_result(status="complete_empty", complete=True)
+        for oid in (
+            snmp_service.IP_NET_TO_PHYSICAL_PHYS_ADDRESS,
+            snmp_service.IP_NET_TO_PHYSICAL_TYPE,
+            snmp_service.IP_NET_TO_PHYSICAL_STATE,
+        )
+    }
+    legacy = {
+        snmp_service.IP_NET_TO_MEDIA_PHYS_ADDRESS: [
+            ("1.172.16.10.100", bytes.fromhex("1ac2e7971006")),
+        ],
+        snmp_service.IP_NET_TO_MEDIA_TYPE: [("1.172.16.10.100", 3)],
+    }
+    walks, completed = _install_rfc_walks(
+        monkeypatch, empty,
+        if_names=[("1", b"GigabitEthernet1/0/2")],
+        legacy_rows=legacy,
+    )
+
+    result = asyncio.run(snmp_service.collect_arp_table("192.0.2.10", "fixture"))
+
+    assert set(walks) == set(empty)
+    assert snmp_service.IP_NET_TO_MEDIA_PHYS_ADDRESS in completed
+    assert snmp_service.IP_NET_TO_MEDIA_TYPE in completed
+    assert result == [{
+        "ip_address": "172.16.10.100",
+        "mac_address": "1a:c2:e7:97:10:06",
+        "interface": "GigabitEthernet1/0/2",
+        "if_index": 1,
+        "type": "dynamic",
+    }]
 
 
 def test_arp_filters_ipv6_rows_without_using_legacy_arp(monkeypatch):

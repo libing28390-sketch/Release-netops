@@ -9,11 +9,22 @@ import {
   getDiscoveryObservationSourceLabel,
   getDiscoveryPortLabel,
   getDiscoveryRegistrationLabel,
+  getDiscoveryScopeGuidance,
   getDiscoveryTypeLabel,
   normalizeDiscoveryOptions,
 } from './ipamDiscoveryPresentation';
 
 describe('discovered endpoint query and presentation', () => {
+  it('explains pending and conflicting network assignments in user language', () => {
+    const pending = getDiscoveryScopeGuidance({ scope_status: 'scope_pending', collection_status: 'scope_unknown' }, true);
+    const conflict = getDiscoveryScopeGuidance({ scope_status: 'conflict', collection_status: 'complete' }, true);
+
+    expect(pending?.explanation).toContain('系统已采到 IP/MAC');
+    expect(pending?.nextStep).toContain('设备 VRF');
+    expect(conflict?.explanation).toContain('保留现有记录');
+    expect(conflict?.nextStep).toContain('地址空间');
+  });
+
   it('sends the default IP view and combines server filters and pagination', () => {
     const query = buildDiscoveredEndpointQuery({
       siteId: 'site-1', vrfId: 'vrf-2', deviceId: 'device-3', query: ' 10.1.2.3 ',
@@ -84,9 +95,9 @@ describe('discovered endpoint query and presentation', () => {
   });
 
   it('labels collection scope and failure states without treating them as inferred VRFs', () => {
-    expect(getDiscoveryEvidenceLabel('scope_pending', true)).toBe('所属网络待确认');
-    expect(getDiscoveryRegistrationLabel('scope_pending', true)).toBe('所属网络待确认');
-    expect(getDiscoveryCollectionStatusLabel('scope_unknown', true)).toBe('所属网络待确认');
+    expect(getDiscoveryEvidenceLabel('scope_pending', true)).toBe('网络归属待确认');
+    expect(getDiscoveryRegistrationLabel('scope_pending', true)).toBe('网络归属待确认');
+    expect(getDiscoveryCollectionStatusLabel('scope_unknown', true)).toBe('网络归属待确认');
     expect(getDiscoveryCollectionStatusLabel('failed', true)).toBe('采集失败');
     expect(getDiscoveryCollectionStatusLabel('vendor-state', false)).toBe('vendor-state');
   });

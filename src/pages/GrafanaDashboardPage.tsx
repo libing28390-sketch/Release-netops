@@ -26,6 +26,45 @@ interface GrafanaDashboardPageProps {
 }
 
 type GrafanaStatus = 'checking' | 'ready' | 'unavailable';
+const OUTBOUND_DASHBOARD_VARIABLE_NAMES = ['site', 'vendor', 'role', 'device', 'interface_role', 'interface'] as const;
+type OutboundDashboardVariableName = typeof OUTBOUND_DASHBOARD_VARIABLE_NAMES[number];
+type OutboundDashboardVariables = Partial<Record<OutboundDashboardVariableName, string[]>>;
+const OUTBOUND_FILTER_PROMPTS = {
+  device: '请选择设备',
+  interface: '请选择接口',
+} as const;
+
+function createDefaultOutboundDashboardVariables(): OutboundDashboardVariables {
+  return {
+    site: ['$__all'],
+    vendor: ['$__all'],
+    role: ['$__all'],
+    device: [OUTBOUND_FILTER_PROMPTS.device],
+    interface_role: ['$__all'],
+    interface: [OUTBOUND_FILTER_PROMPTS.interface],
+  };
+}
+
+export function normalizeOutboundDashboardVariables(
+  variables: OutboundDashboardVariables,
+): OutboundDashboardVariables {
+  const defaults = createDefaultOutboundDashboardVariables();
+  return Object.fromEntries(
+    OUTBOUND_DASHBOARD_VARIABLE_NAMES.map(name => {
+      const values = variables[name] ?? defaults[name] ?? [''];
+      const placeholder = name === 'device'
+        ? OUTBOUND_FILTER_PROMPTS.device
+        : name === 'interface'
+          ? OUTBOUND_FILTER_PROMPTS.interface
+          : null;
+      const normalized = placeholder && values.includes(placeholder) && values.some(value => value !== placeholder)
+        ? values.filter(value => value !== placeholder)
+        : values;
+      return [name, normalized];
+    }),
+  ) as OutboundDashboardVariables;
+}
+
 type GrafanaDashboardCategory = {
   id: string;
   labelZh: string;
@@ -83,8 +122,9 @@ export function buildGrafanaDashboardUrl(options: {
   timeRangeOverride: string | null;
   refreshRate: string;
   assetId?: string;
+  outboundVariables?: OutboundDashboardVariables;
 }): string {
-  const { selectedDashboard, theme, timeRangeOverride, refreshRate, assetId = '' } = options;
+  const { selectedDashboard, theme, timeRangeOverride, refreshRate, assetId = '', outboundVariables } = options;
   const params = new URLSearchParams();
   params.set('orgId', '1');
   if (refreshRate !== 'off') {
@@ -97,6 +137,20 @@ export function buildGrafanaDashboardUrl(options: {
   params.set('theme', theme);
   if (selectedDashboard === 'nexora-network-device' && assetId) {
     params.set('var-asset_id', assetId);
+  }
+  if (selectedDashboard === 'nexora-network-outbound') {
+    const variables = normalizeOutboundDashboardVariables({
+      ...createDefaultOutboundDashboardVariables(),
+      ...outboundVariables,
+    });
+    for (const name of OUTBOUND_DASHBOARD_VARIABLE_NAMES) {
+      const values = variables[name] ?? [''];
+      if (values.length === 0) {
+        params.append(`var-${name}`, '');
+      } else {
+        for (const value of values) params.append(`var-${name}`, value);
+      }
+    }
   }
   return `/grafana/d/${selectedDashboard}/${selectedDashboard}?${params.toString()}&kiosk`;
 }
@@ -159,11 +213,62 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
   const [refreshRate, setRefreshRate] = useState<string>(DEFAULT_GRAFANA_REFRESH_RATE);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [outboundVariablesRevision, setOutboundVariablesRevision] = useState(0);
+  const grafanaFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const outboundDashboardVariablesRef = useRef<OutboundDashboardVariables | null>(
+    dashboardContext.dashboard === 'nexora-network-outbound'
+      ? createDefaultOutboundDashboardVariables()
+      : null,
+  );
+
+  const captureOutboundDashboardVariables = useCallback(() => {
+    if (selectedDashboard !== 'nexora-network-outbound') return;
+    try {
+      const location = grafanaFrameRef.current?.contentWindow?.location;
+      if (!location || !location.pathname.includes('/grafana/d/nexora-network-outbound/')) return;
+      const search = new URLSearchParams(location.search);
+      if (!OUTBOUND_DASHBOARD_VARIABLE_NAMES.some(name => search.has(`var-${name}`))) return;
+
+      const defaults = createDefaultOutboundDashboardVariables();
+      const currentVariables = Object.fromEntries(
+        OUTBOUND_DASHBOARD_VARIABLE_NAMES.map(name => [
+          name,
+          search.getAll(`var-${name}`).length > 0
+            ? search.getAll(`var-${name}`)
+            : (defaults[name] ?? ['']),
+        ]),
+      ) as OutboundDashboardVariables;
+      const normalizedVariables = normalizeOutboundDashboardVariables(currentVariables);
+      const previousVariables = outboundDashboardVariablesRef.current ?? defaults;
+      const variablesChanged = JSON.stringify(previousVariables) !== JSON.stringify(normalizedVariables);
+      outboundDashboardVariablesRef.current = normalizedVariables;
+      if (variablesChanged) setOutboundVariablesRevision(revision => revision + 1);
+    } catch {
+      // Keep the explicit device/interface prompts if Grafana is not same-origin.
+    }
+  }, [selectedDashboard]);
+
+  const selectDashboard = (dashboardUid: string) => {
+    if (selectedDashboard === dashboardUid) return;
+    outboundDashboardVariablesRef.current = dashboardUid === 'nexora-network-outbound'
+      ? createDefaultOutboundDashboardVariables()
+      : null;
+    setSelectedDashboard(dashboardUid);
+    setLoaded(false);
+  };
+
+  useEffect(() => {
+    if (selectedDashboard !== 'nexora-network-outbound') return undefined;
+    captureOutboundDashboardVariables();
+    const interval = window.setInterval(captureOutboundDashboardVariables, 400);
+    return () => window.clearInterval(interval);
+  }, [selectedDashboard, captureOutboundDashboardVariables]);
 
   // Sync theme with Nexora's top-level data-theme attribute
   useEffect(() => {
     const observer = new MutationObserver(() => {
       const current = resolveSystemTheme();
+      captureOutboundDashboardVariables();
       setTheme(prev => (prev !== current ? current : prev));
     });
     observer.observe(document.documentElement, {
@@ -171,7 +276,7 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
       attributeFilter: ['data-theme', 'class'],
     });
     return () => observer.disconnect();
-  }, []);
+  }, [captureOutboundDashboardVariables]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -270,8 +375,11 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
       timeRangeOverride,
       refreshRate,
       assetId: dashboardContext.assetId,
+      outboundVariables: selectedDashboard === 'nexora-network-outbound'
+        ? outboundDashboardVariablesRef.current ?? createDefaultOutboundDashboardVariables()
+        : undefined,
     }),
-    [selectedDashboard, theme, timeRangeOverride, refreshRate, dashboardContext.assetId],
+    [selectedDashboard, theme, timeRangeOverride, refreshRate, dashboardContext.assetId, outboundVariablesRevision],
   );
 
   const selectCategory = (category: GrafanaDashboardCategory) => {
@@ -279,8 +387,7 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
       category.dashboardUids.includes(dashboard.uid),
     );
     if (firstDashboard && firstDashboard.uid !== selectedDashboard) {
-      setSelectedDashboard(firstDashboard.uid);
-      setLoaded(false);
+      selectDashboard(firstDashboard.uid);
     }
   };
 
@@ -366,7 +473,10 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
             </button>
             <button
               type="button"
-              onClick={() => void checkGrafana({ forceReload: true })}
+              onClick={() => {
+                captureOutboundDashboardVariables();
+                void checkGrafana({ forceReload: true });
+              }}
               disabled={status === 'checking'}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 shadow-sm hover:border-cyan-300 disabled:cursor-wait disabled:opacity-60 cursor-pointer"
             >
@@ -439,10 +549,7 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
                   aria-label={zh ? '选择监控大盘' : 'Select dashboard'}
                   value={selectedDashboard}
                   onChange={event => {
-                    if (selectedDashboard !== event.target.value) {
-                      setSelectedDashboard(event.target.value);
-                      setLoaded(false);
-                    }
+                    selectDashboard(event.target.value);
                   }}
                   className="max-w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 outline-none hover:border-cyan-300 cursor-pointer"
                 >
@@ -485,7 +592,10 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
                   <Clock size={13} />
                   <select
                     value={timeRangeOverride || 'dashboard-default'}
-                    onChange={e => setTimeRangeOverride(e.target.value === 'dashboard-default' ? null : e.target.value)}
+                    onChange={e => {
+                      captureOutboundDashboardVariables();
+                      setTimeRangeOverride(e.target.value === 'dashboard-default' ? null : e.target.value);
+                    }}
                     className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-zinc-200 outline-none hover:border-cyan-300 cursor-pointer"
                   >
                     <option value="dashboard-default">
@@ -502,7 +612,10 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
                 {/* Refresh Rate Selector */}
                 <select
                   value={refreshRate}
-                  onChange={e => setRefreshRate(e.target.value)}
+                  onChange={e => {
+                    captureOutboundDashboardVariables();
+                    setRefreshRate(e.target.value);
+                  }}
                   className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-zinc-200 outline-none hover:border-cyan-300 cursor-pointer"
                 >
                   {REFRESH_RATES.map(item => (
@@ -533,10 +646,14 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
               className="relative flex flex-1 min-h-[560px] md:min-h-[calc(100vh-260px)] overflow-hidden rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm"
             >
               <iframe
+                ref={grafanaFrameRef}
                 key={`${frameKey}-${theme}`}
                 title={zh ? 'Grafana 监控大盘' : 'Grafana monitoring dashboard'}
                 src={dashboardUrl}
-                onLoad={() => setLoaded(true)}
+                onLoad={() => {
+                  setLoaded(true);
+                  captureOutboundDashboardVariables();
+                }}
                 className="h-full w-full flex-1 border-0"
                 allow="fullscreen"
               />

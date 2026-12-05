@@ -26,6 +26,7 @@ interface DeviceOption {
 }
 
 interface AddressSpaceOption {
+  security_tenant_id?: string;
   id: string;
   name: string;
   kind: RoutingContextType;
@@ -402,11 +403,20 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
   const candidateRowKey = (candidate: RoutingContextCandidate) => (
     `${candidate.context_source}:${candidate.context_type}:${candidate.local_context_key}`
   );
+  const suggestedCandidateSpace = (candidate: RoutingContextCandidate) => {
+    if (candidate.context_type !== 'vrf' || candidate.mapping_status !== 'pending' || !candidate.security_tenant_id) return '';
+    const localName = candidate.local_context_key.trim().toLowerCase();
+    if (!localName) return '';
+    const matches = addressSpaces.filter((space) => space.status === 'active' && space.kind === 'vrf'
+      && space.security_tenant_id === candidate.security_tenant_id
+      && space.vrf_name?.trim().toLowerCase() === localName);
+    return matches.length === 1 ? matches[0].id : '';
+  };
 
   const handleConfirmCandidate = async (candidate: RoutingContextCandidate) => {
     if (!selectedDeviceId || !candidate.can_confirm || candidate.context_type === 'unknown') return;
     const key = candidateRowKey(candidate);
-    const selectedSpaceId = candidateSpaceSelection[key] || '';
+    const selectedSpaceId = candidateSpaceSelection[key] ?? suggestedCandidateSpace(candidate);
     if (!selectedSpaceId) {
       setMutationError(zh ? '请先为该候选选择目标地址空间。' : 'Select a target address space for this candidate first.');
       return;
@@ -710,7 +720,8 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                     const matchingSpaces = candidate.context_type === 'unknown'
                       ? []
                       : addressSpaces.filter((space) => space.kind === candidate.context_type);
-                    const selectedSpace = candidateSpaceSelection[key] || '';
+                    const suggestedSpace = suggestedCandidateSpace(candidate);
+                    const selectedSpace = candidateSpaceSelection[key] ?? suggestedSpace;
                     const isConfirming = confirmingCandidateKey === key;
                     return (
                       <tr key={key} className="border-b border-slate-100 dark:border-zinc-800/80 last:border-0 hover:bg-slate-50/60 dark:hover:bg-zinc-800/40 transition-colors">
@@ -780,7 +791,9 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                               >
                                 <option value="">{zh ? '选择目标地址空间…' : 'Select address space…'}</option>
                                 {matchingSpaces.map((space) => (
-                                  <option key={space.id} value={space.id}>{addressSpaceLabel(space, zh)}</option>
+                                  <option key={space.id} value={space.id}>
+                                    {addressSpaceLabel(space, zh)}{space.id === suggestedSpace ? (zh ? '（同名建议）' : ' (name match)') : ''}
+                                  </option>
                                 ))}
                               </select>
                               <button
