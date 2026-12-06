@@ -1,7 +1,5 @@
 name: IPAM hierarchy differential benchmark
 on:
-  push:
-    branches: [perf/ipam-prefix-hierarchy]
   workflow_dispatch:
   pull_request:
     paths:
