@@ -740,6 +740,33 @@ def _build_prefix_gateway_item(prefix: dict, gateway: str) -> dict:
     return _mark_prefix_gateway_item(item, prefix, virtual=True)
 
 
+def _synthesize_prefix_gateways(all_items: list[dict], prefix_catalog: list[dict]) -> None:
+    """Annotate inventory rows or append configured gateways without a full scan per prefix."""
+    items_by_subnet: dict[str, list[dict]] = {}
+    for item in all_items:
+        items_by_subnet.setdefault(str(item.get('subnet_id') or ''), []).append(item)
+    for prefix in prefix_catalog:
+        gateway = _configured_prefix_gateway(prefix)
+        if not gateway:
+            continue
+        subnet_items = items_by_subnet.setdefault(str(prefix['id']), [])
+        matching_items = []
+        for item in subnet_items:
+            try:
+                item_address = _normalize_address(str(item.get('address') or ''))
+            except ValueError:
+                continue
+            if item_address == gateway:
+                matching_items.append(item)
+        if matching_items:
+            for item in matching_items:
+                _mark_prefix_gateway_item(item, prefix)
+        else:
+            item = _build_prefix_gateway_item(prefix, gateway)
+            all_items.append(item)
+            subnet_items.append(item)
+
+
 def _current_cmdb_interface_ip_observations(conn, *, device_ids: list[str] | None = None) -> list[dict]:
     """Return current successful interface rows and uniquely mapped contexts.
 
@@ -5238,28 +5265,7 @@ def list_ip_inventory(*, site_id: str = 'all', prefix_id: str = '', q: str = '',
                 ) in visible_scopes
             ]
 
-        # Prefix gateway configuration is authoritative even when no IPAM row
-        # or discovery fact exists for the address. Reuse an existing inventory
-        # row when present; otherwise expose one explicit read-only view row.
-        for prefix in prefix_catalog:
-            gateway = _configured_prefix_gateway(prefix)
-            if not gateway:
-                continue
-            matching_items = []
-            for item in all_items:
-                if str(item.get('subnet_id') or '') != str(prefix['id']):
-                    continue
-                try:
-                    item_address = _normalize_address(str(item.get('address') or ''))
-                except ValueError:
-                    continue
-                if item_address == gateway:
-                    matching_items.append(item)
-            if matching_items:
-                for item in matching_items:
-                    _mark_prefix_gateway_item(item, prefix)
-            else:
-                all_items.append(_build_prefix_gateway_item(prefix, gateway))
+        _synthesize_prefix_gateways(all_items, prefix_catalog)
 
         for item in all_items:
             if item.get('_registered_ipam_record') and (
