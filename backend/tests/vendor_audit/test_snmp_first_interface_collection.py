@@ -1,6 +1,7 @@
 import pytest
 from core.interface_utils import normalize_interface_name
 from database import get_db_connection
+from services.snmp_result_types import SnmpInterfaceResult
 from services.interface_collection_service import (
     _collect_snmp_interfaces,
     _upsert_snmp_interfaces,
@@ -163,7 +164,11 @@ def test_on_demand_wan_interface_refresh_collects_and_persists_one_device(monkey
         }
     }
     calls = {}
-    collected = [{"name": "GigabitEthernet0/0", "if_index": 42, "status": "up", "speed_mbps": 1000}]
+    collected = SnmpInterfaceResult(
+        [{"name": "GigabitEthernet0/0", "if_index": 42, "status": "up", "speed_mbps": 1000}],
+        expected_interface_count=1,
+        observed_interface_count=1,
+    )
 
     monkeypatch.setattr(interface_collection_service, "_load_device", lambda device_id: device)
     monkeypatch.setattr("services.vault_service.resolve_collector_credentials", lambda _device: credentials)
@@ -183,7 +188,7 @@ def test_on_demand_wan_interface_refresh_collects_and_persists_one_device(monkey
 
     result = interface_collection_service.refresh_snmp_interface_inventory("wan-refresh-device")
 
-    assert result == {"device_id": "wan-refresh-device", "interface_count": 1, "updated_count": 1}
+    assert result == {"device_id": "wan-refresh-device", "interface_count": 1, "updated_count": 1, "coverage_status": "verified", "expected_interface_count": 1, "observed_interface_count": 1}
     assert calls["collector"] == ("192.0.2.11", "test-only-community", 1161, "2c")
     assert calls["upsert"][0] is device
     assert calls["upsert"][1][0]["if_index"] == 42
