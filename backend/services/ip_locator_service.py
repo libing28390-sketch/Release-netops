@@ -7712,6 +7712,21 @@ def _collect_full_mac_table_from_device(device_info: dict, *, snmp_only: bool = 
         }
 
 
+def _mac_snapshot_insert_batches(records, batch_size: int = 500):
+    """Bound SQL size; repeated conflict keys must execute in input order."""
+    batch = []
+    keys = set()
+    for record in records:
+        key = record[0]
+        if len(batch) == batch_size or key in keys:
+            yield batch
+            batch, keys = [], set()
+        batch.append(record)
+        keys.add(key)
+    if batch:
+        yield batch
+
+
 def _persist_mac_table_records(device_snapshots: list[dict]) -> int:
     """Replace only devices with complete MAC snapshots; retain last-known rows on failures."""
     if not device_snapshots:
@@ -7750,19 +7765,20 @@ def _persist_mac_table_records(device_snapshots: list[dict]) -> int:
 
         for device_id, records in complete_snapshots:
             conn.execute('DELETE FROM mac_table WHERE device_id = ?', (device_id,))
-            for row_id, row_device_id, mac, interface_name, vlan_id, entry_type in records:
+            for batch in _mac_snapshot_insert_batches(records):
+                values = ', '.join(['(?, ?, ?, ?, ?, ?, ?)'] * len(batch))
                 conn.execute(
-                    '''INSERT INTO mac_table
+                    f'''INSERT INTO mac_table
                        (id, device_id, mac_address, interface_name, vlan_id, entry_type, last_updated)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       VALUES {values}
                        ON CONFLICT(id) DO UPDATE SET
                            interface_name = excluded.interface_name,
                            vlan_id = excluded.vlan_id,
                            entry_type = excluded.entry_type,
                            last_updated = excluded.last_updated''',
-                    (row_id, row_device_id, mac, interface_name, vlan_id, entry_type, last_updated),
+                    tuple(value for record in batch for value in (*record, last_updated)),
                 )
-                persisted += 1
+                persisted += len(batch)
         conn.commit()
     except Exception:
         conn.rollback()
