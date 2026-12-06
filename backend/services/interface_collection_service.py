@@ -467,6 +467,24 @@ def _load_ip_inventory(device_id: str) -> dict[str, dict[str, Any]]:
         conn.close()
 
 
+def _resolve_interface_snmp_target(device: dict[str, Any]) -> tuple[tuple | None, str]:
+    """Resolve the same SNMP endpoint and authentication for inventory and polling."""
+    from services.vault_service import resolve_collector_credentials
+
+    snmp_cred = resolve_collector_credentials(device).get("snmp") or {}
+    if not snmp_cred.get("configured"):
+        return None, "not_configured"
+    target_ip = snmp_cred.get("server") or str(device.get("ip_address") or "").strip()
+    if not target_ip:
+        return None, "target_missing"
+    version = str(snmp_cred.get("version") or "2c").strip().casefold()
+    is_v3 = version in {"3", "v3", "snmpv3"}
+    community_or_profile = dict(snmp_cred) if is_v3 else str(snmp_cred.get("community") or "")
+    if not is_v3 and not community_or_profile:
+        return None, "community_missing"
+    return (target_ip, community_or_profile, int(snmp_cred.get("port") or 161), version), ""
+
+
 def _collect_snmp_interface_domains(
     device: dict[str, Any],
     *,
@@ -498,31 +516,17 @@ def _collect_snmp_interface_domains(
     if not is_snmp_collection_enabled(device):
         return result
     try:
-        from services.vault_service import resolve_collector_credentials
         from services.snmp_service import (
             collect_interface_ip_addresses,
             collect_interface_status_data,
             collect_qbridge_interface_vlan_data,
         )
 
-        creds = resolve_collector_credentials(device)
-        snmp_cred = creds.get("snmp") or {}
-        if not snmp_cred.get("configured"):
-            result["errors"]["credentials"] = "not_configured"
+        target, error = _resolve_interface_snmp_target(device)
+        if target is None:
+            result["errors"]["credentials"] = error
             return result
-
-        target_ip = snmp_cred.get("server") or str(device.get("ip_address") or "").strip()
-        if not target_ip:
-            result["errors"]["credentials"] = "target_missing"
-            return result
-
-        version = str(snmp_cred.get("version") or "2c").strip().casefold()
-        is_v3 = version in {"3", "v3", "snmpv3"}
-        community_or_profile = dict(snmp_cred) if is_v3 else str(snmp_cred.get("community") or "")
-        if not is_v3 and not community_or_profile:
-            result["errors"]["credentials"] = "community_missing"
-            return result
-        port = int(snmp_cred.get("port") or 161)
+        target_ip, community_or_profile, port, version = target
         result.update({"configured": True, "version": version})
 
         interfaces: list[dict[str, Any]] | None = None
@@ -616,24 +620,12 @@ def _collect_snmp_interfaces(device: dict[str, Any]) -> list[dict[str, Any]] | N
     if not is_snmp_collection_enabled(device):
         return None
     try:
-        from services.vault_service import resolve_collector_credentials
         from services.snmp_service import collect_interface_status_data
 
-        creds = resolve_collector_credentials(device)
-        snmp_cred = creds.get("snmp") or {}
-        if not snmp_cred.get("configured"):
+        target, _ = _resolve_interface_snmp_target(device)
+        if target is None:
             return None
-
-        target_ip = snmp_cred.get("server") or str(device.get("ip_address") or "").strip()
-        if not target_ip:
-            return None
-
-        version = str(snmp_cred.get("version") or "2c").strip().casefold()
-        is_v3 = version in {"3", "v3", "snmpv3"}
-        community_or_profile = dict(snmp_cred) if is_v3 else str(snmp_cred.get("community") or "")
-        if not is_v3 and not community_or_profile:
-            return None
-        port = int(snmp_cred.get("port") or 161)
+        target_ip, community_or_profile, port, version = target
         interfaces = _run_async(collect_interface_status_data(
             target_ip,
             community=community_or_profile,
