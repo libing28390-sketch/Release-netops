@@ -15,6 +15,7 @@ from typing import Any, Mapping
 
 from database import get_db_connection
 from services.snmp_hardware_inventory_service import (
+    build_sensor_key,
     is_sensor_poll_and_export_allowed,
     list_hardware_sensors,
     list_presence_reprobe_sensors,
@@ -572,6 +573,68 @@ async def _resolve_identity_and_rule_live(
     )
 
 
+def _deduplicate_sensor_aliases(
+    sensors: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Merge repeated labels for the same sensor only when the sample agrees."""
+    deduplicated: list[dict[str, Any]] = []
+    positions: dict[str, int] = {}
+    merged_count = 0
+
+    def identity_key(sensor: Mapping[str, Any]) -> str:
+        metadata = sensor.get("metadata") if isinstance(sensor.get("metadata"), Mapping) else {}
+        measurement_type = str(sensor.get("measurement_type") or "").strip().casefold()
+        variant = sensor.get("series_variant") or metadata.get("series_variant")
+        if not variant and measurement_type == "cpu_usage_percent":
+            variant = metadata.get("window") or "unknown"
+        return build_sensor_key(
+            str(sensor.get("source_type") or ""),
+            str(sensor.get("component_class") or ""),
+            measurement_type,
+            sensor.get("index", []),
+            str(variant or ""),
+        )
+
+    def sample_signature(sensor: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (
+            str(sensor.get("oid") or "").strip(),
+            sensor.get("value"),
+            sensor.get("raw_value"),
+            str(sensor.get("quality") or "missing").strip().casefold(),
+            str(sensor.get("presence_status") or "present").strip().casefold(),
+            sensor.get("sample_at"),
+            sensor.get("scale", 1),
+            sensor.get("offset", 0),
+            sensor.get("states") or {},
+            sensor.get("thresholds") or {},
+        )
+
+    def display_rank(sensor: Mapping[str, Any]) -> tuple[int, int, int]:
+        name = str(sensor.get("sensor_name") or "").strip()
+        normalized = name.casefold()
+        generic = normalized.startswith(("power measurement ", "component state "))
+        entity_name = str(sensor.get("entity_name") or "").strip()
+        return (int(bool(name) and not generic), int(bool(name) and name != entity_name), len(name))
+
+    for raw_sensor in sensors:
+        sensor = dict(raw_sensor)
+        key = identity_key(sensor)
+        position = positions.get(key)
+        if position is None:
+            positions[key] = len(deduplicated)
+            deduplicated.append(sensor)
+            continue
+
+        existing = deduplicated[position]
+        if sample_signature(existing) != sample_signature(sensor):
+            raise ValueError("Duplicate hardware sensor identity has conflicting sample data")
+        if display_rank(sensor) > display_rank(existing):
+            deduplicated[position] = sensor
+        merged_count += 1
+
+    return deduplicated, merged_count
+
+
 def _persist_discovery(
     *,
     device_id: str,
@@ -595,6 +658,13 @@ def _persist_discovery(
                 "poll_interval_seconds": hardware_sample_interval_seconds(),
             }
             trusted_sensors.append(trusted)
+        trusted_sensors, merged_alias_count = _deduplicate_sensor_aliases(trusted_sensors)
+        if merged_alias_count:
+            logger.warning(
+                "Merged %d duplicate hardware sensor alias row(s) for device %s before persistence",
+                merged_alias_count,
+                device_id,
+            )
         rule_version = str((rule or {}).get("source_commit") or "bundled-snmp-rules")
         outcome = upsert_discovery_run(
             conn,
