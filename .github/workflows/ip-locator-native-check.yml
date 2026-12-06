@@ -75,7 +75,7 @@ jobs:
               raise SystemExit("PostgreSQL/Redis not ready")
           PY
       - name: Focused collection and authority regression
-        run: python -m pytest backend/tests/vendor_audit/test_targeted_interface_refresh.py backend/tests/ipam/test_cmdb_bulk_authority_backfill.py backend/tests/ipam/test_ipam_assignment_writer_compatibility.py backend/tests/vendor_audit/test_collection_plan_service.py backend/tests/vendor_audit/test_collection_template_runtime.py backend/tests/vendor_audit/test_snmp_first_interface_collection.py backend/tests/snmp/test_snmp_interface_v3_contract.py backend/tests/monitoring/test_snmp_collection_policy_service.py backend/tests/snmp/test_snmp_walk_completeness_contract.py backend/tests/ip_locator/test_fdb_current_projection_collector.py -q --junitxml=focused-native.xml
+        run: python -m pytest backend/tests/vendor_audit/test_targeted_interface_refresh.py backend/tests/ipam/test_cmdb_bulk_authority_backfill.py backend/tests/ipam/test_ipam_assignment_writer_compatibility.py backend/tests/vendor_audit/test_collection_plan_service.py backend/tests/vendor_audit/test_collection_template_runtime.py backend/tests/vendor_audit/test_snmp_first_interface_collection.py backend/tests/monitoring/test_wan_interface_refresh_service.py backend/tests/snmp/test_snmp_interface_v3_contract.py backend/tests/monitoring/test_snmp_collection_policy_service.py backend/tests/snmp/test_snmp_walk_completeness_contract.py backend/tests/ip_locator/test_fdb_current_projection_collector.py -q --junitxml=focused-native.xml
       - name: Upload early focused test results
         if: always()
         uses: actions/upload-artifact@v4
