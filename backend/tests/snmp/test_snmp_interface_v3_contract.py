@@ -381,12 +381,15 @@ def test_on_demand_interface_inventory_passes_v3_profile_and_context(monkeypatch
         return snmp.SnmpInterfaceResult(
             [{"name": "GigabitEthernet0/0", "if_index": 42}],
             collection_status="success",
+            expected_interface_count=1,
+            observed_interface_count=1,
         )
 
     monkeypatch.setattr(snmp, "collect_interface_inventory", fake_inventory)
     result = interface_service.refresh_snmp_interface_inventory("v3-inventory")
 
     assert result["interface_count"] == 1
+    assert result["coverage_status"] == "verified"
     assert received[0][0] == "192.0.2.192"
     assert received[0][1]["context_name"] == "tenant-e"
     assert received[0][2:] == (1162, "3")
