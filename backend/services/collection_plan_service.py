@@ -216,65 +216,20 @@ def normalize_device_role(value: Any) -> str:
     return _ROLE_ALIASES.get(normalized, normalized.replace(" ", "-"))
 
 
-def _role(device: dict[str, Any]) -> str:
-    return normalize_device_role(device.get("role"))
-
-
-def _platform(device: dict[str, Any]) -> str:
-    return str(device.get("platform") or "").strip().lower()
-
-
-def _is_server(device: dict[str, Any]) -> bool:
-    return _role(device) in _SERVER_ROLES or _platform(device) in _SERVER_PLATFORMS
-
-
-def _default_plan(device: dict[str, Any]) -> dict[str, bool]:
-    """Return the lightweight default plan used for ordinary device inventory.
-
-    The default plan contains basic telemetry and interface facts. L3 roles
-    retain ARP, route-table, and BGP eligibility for explicit/manual NSOT
-    refreshes; background B-Loop protocol polling is separately disabled.
-    Other topology, L2 tables, and routing protocols remain opt-in.
-    """
-    if _is_server(device):
-        return {
-            "reachability": True,
-            "health_metrics": True,
-            "interface_status": True,
-            "interface_ip": False,
-            "lldp": False,
-            "arp": False,
-            "mac_table": False,
-            "vlan": False,
-            "routes": False,
-            "bgp": False,
-            "ospf": False,
-            "eigrp": False,
-            "isis": False,
-            "rip": False,
-            "bfd": False,
-            "endpoint_location": False,
-            "prefix_projection": False,
-        }
-
-    plan = {
-        collector: (
-            collector in _BASIC_COLLECTORS
-            or (
-                collector == "arp"
-                and (
-                    _role(device) in _ARP_L3_ROLES
-                    or (_role(device) in _ARP_SVI_ROLES and bool(device.get("_has_svi")))
-                )
-            )
-            or (collector == "routes" and _role(device) in _ROUTE_TABLE_ROLES)
-            or (collector == "bgp" and _role(device) in _ROUTING_ROLES)
-        )
-        for collector in COLLECTORS
-    }
-    if plan["interface_ip"]:
-        plan["prefix_projection"] = True
-    return plan
+def _default_plan(role: str, is_server: bool, has_svi: bool) -> dict[str, bool]:
+    """Basic inventory plus explicitly supported L3 discovery capabilities."""
+    enabled = set(_BASIC_COLLECTORS)
+    if is_server:
+        enabled.discard("interface_ip")
+    else:
+        enabled.add("prefix_projection")
+        if role in _ARP_L3_ROLES or (role in _ARP_SVI_ROLES and has_svi):
+            enabled.add("arp")
+        if role in _ROUTE_TABLE_ROLES:
+            enabled.add("routes")
+        if role in _ROUTING_ROLES:
+            enabled.add("bgp")
+    return {collector: collector in enabled for collector in COLLECTORS}
 
 
 def _policy_template(policy: dict[str, Any]) -> str:
@@ -293,14 +248,16 @@ def _policy_overrides(policy: dict[str, Any]) -> dict[str, Any]:
     return policy
 
 
-def _template_defaults(template_id: str, device: dict[str, Any]) -> dict[str, bool]:
+def _template_defaults(template_id: str, role: str, is_server: bool, has_svi: bool) -> dict[str, bool]:
     if template_id in {"role_default", "custom"}:
-        return _default_plan(device)
+        return _default_plan(role, is_server, has_svi)
     enabled = _TEMPLATE_COLLECTORS[template_id]
-    defaults = {collector: collector in enabled for collector in COLLECTORS}
-    if not _is_server(device) and defaults["interface_ip"]:
-        defaults["prefix_projection"] = True
-    return defaults
+    return {
+        collector: collector in enabled or (
+            collector == "prefix_projection" and not is_server and "interface_ip" in enabled
+        )
+        for collector in COLLECTORS
+    }
 
 
 def resolve_collection_plan(device: dict[str, Any]) -> dict[str, Any]:
@@ -311,7 +268,10 @@ def resolve_collection_plan(device: dict[str, Any]) -> dict[str, Any]:
     """
     policy = parse_collection_policy(device.get("collection_policy_json"))
     template_id = _policy_template(policy)
-    defaults = _template_defaults(template_id, device)
+    role = normalize_device_role(device.get("role"))
+    platform = str(device.get("platform") or "").strip().lower()
+    is_server = role in _SERVER_ROLES or platform in _SERVER_PLATFORMS
+    defaults = _template_defaults(template_id, role, is_server, bool(device.get("_has_svi")))
     overrides = _policy_overrides(policy)
     ignored: list[str] = []
     effective = dict(defaults)
@@ -328,9 +288,9 @@ def resolve_collection_plan(device: dict[str, Any]) -> dict[str, Any]:
         applied[key] = parsed
 
     return {
-        "profile": "server" if _is_server(device) else (_role(device) or "network-default"),
-        "role": _role(device),
-        "platform": _platform(device),
+        "profile": "server" if is_server else (role or "network-default"),
+        "role": role,
+        "platform": platform,
         "template_id": template_id,
         "template_name_zh": _TEMPLATE_NAMES[template_id][0],
         "template_name_en": _TEMPLATE_NAMES[template_id][1],
