@@ -85,8 +85,9 @@ jobs:
           if-no-files-found: warn
       - name: Native locator and IPAM regression
         run: python -m pytest backend/tests/ip_locator backend/tests/ipam backend/tests/ai/test_neural_memory_graph.py -q -s --junitxml=locator-native.xml
+      # Do not spend up to 90 minutes on the full suite when an earlier focused gate failed.
       - name: Full backend regression (P0 merge gate)
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.full_backend) }}
+        if: ${{ success() && (github.event_name == 'pull_request' || inputs.full_backend) }}
         run: python -m pytest backend/tests -q --junitxml=backend-native.xml
       - name: Upload test results
         if: always()
