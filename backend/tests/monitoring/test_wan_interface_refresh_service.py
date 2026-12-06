@@ -31,10 +31,14 @@ def test_refresh_snmp_interface_inventory_persists_only_valid_indexed_ports(monk
 
     async def fake_collect(ip, community, port, version='2c'):
         collection_calls.append((ip, community, port, version))
-        return [
-            {"name": "GigabitEthernet0/0", "if_index": 17},
-            {"name": "GigabitEthernet0/1", "if_index": 0},
-        ]
+        return snmp_service.SnmpInterfaceResult(
+            [
+                {"name": "GigabitEthernet0/0", "if_index": 17},
+                {"name": "GigabitEthernet0/1", "if_index": 0},
+            ],
+            expected_interface_count=1,
+            observed_interface_count=1,
+        )
 
     monkeypatch.setattr(snmp_service, "collect_interface_inventory", fake_collect)
     monkeypatch.setattr(
@@ -46,7 +50,7 @@ def test_refresh_snmp_interface_inventory_persists_only_valid_indexed_ports(monk
     result = interface_collection_service.refresh_snmp_interface_inventory("device-a")
 
     assert collection_calls == [("192.0.2.25", "read-only-test", 1161, "2c")]
-    assert result == {"device_id": "device-a", "interface_count": 1, "updated_count": 1}
+    assert result == {"device_id": "device-a", "interface_count": 1, "updated_count": 1, "coverage_status": "verified", "expected_interface_count": 1, "observed_interface_count": 1}
     assert [row["if_index"] for row in persisted] == [17]
 
 
@@ -137,3 +141,26 @@ def test_refresh_snmp_interface_inventory_rejects_missing_read_only_community(mo
 
     assert error.value.code == "snmp_not_configured"
     assert "SNMP 只读凭据" in str(error.value)
+
+
+def test_refresh_snmp_interface_inventory_rejects_missing_coverage_metadata(monkeypatch) -> None:
+    from services import interface_collection_service, snmp_service
+
+    device = {"id": "device-no-coverage", "ip_address": "192.0.2.10"}
+    _configured_device_credentials(monkeypatch, device)
+
+    async def legacy_list_collector(*_args, **_kwargs):
+        return [{"name": "GigabitEthernet0/0", "if_index": 17}]
+
+    monkeypatch.setattr(snmp_service, "collect_interface_inventory", legacy_list_collector)
+    monkeypatch.setattr(
+        interface_collection_service,
+        "_upsert_snmp_interfaces",
+        lambda *_args: pytest.fail("unverified inventory must never replace the saved snapshot"),
+    )
+
+    with pytest.raises(interface_collection_service.InterfaceInventorySyncError) as error:
+        interface_collection_service.refresh_snmp_interface_inventory("device-no-coverage")
+
+    assert error.value.code == "snmp_interface_coverage_unverified"
+    assert "coverage_status=unverified" in str(error.value)
