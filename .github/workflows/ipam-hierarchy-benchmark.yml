@@ -13,6 +13,11 @@ on:
       - '.github/workflows/ipam-hierarchy-benchmark.yml'
 permissions:
   contents: read
+
+# Keep only the newest validation for this PR/branch; stale queued commits are superseded.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   benchmark:
     runs-on: ubuntu-latest
