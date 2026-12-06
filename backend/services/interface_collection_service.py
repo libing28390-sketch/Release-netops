@@ -1675,14 +1675,16 @@ def collect_interface_status_for_online_devices(target_device_ids: set[str] | No
     """
     conn = get_db_connection()
     try:
+        query = "SELECT * FROM devices WHERE status = 'online'"
+        params = ()
+        if target_device_ids is not None:
+            query += " AND id = ANY(?::text[])"
+            params = (list(target_device_ids),)
         device_rows = [dict(row) for row in conn.execute(
-            "SELECT * FROM devices WHERE status = 'online' ORDER BY hostname, ip_address"
+            query + " ORDER BY hostname, ip_address", params
         ).fetchall()]
     finally:
         conn.close()
-
-    if target_device_ids is not None:
-        device_rows = [device for device in device_rows if str(device.get('id') or '') in target_device_ids]
 
     device_ids = _select_interface_collection_devices(device_rows)
 
