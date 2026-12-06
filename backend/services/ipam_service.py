@@ -1493,31 +1493,30 @@ def rebuild_prefixes_hierarchy(conn=None, *, scope_keys: set[tuple] | None = Non
                 net = ipaddress.ip_network(r['prefix'], strict=False)
                 items_by_scope.setdefault(scope_key, []).append({
                     'id': r['id'],
-                    'prefix': r['prefix'],
                     'current_parent_id': r['parent_prefix_id'],
                     'net': net,
-                    'prefixlen': net.prefixlen,
                 })
             except ValueError:
                 continue
 
         updated_count = 0
         for scope_items in items_by_scope.values():
-            scope_items.sort(key=lambda x: x['prefixlen'])
-            for i, item in enumerate(scope_items):
-                best_parent = None
-                best_len = -1
-                for j, candidate in enumerate(scope_items):
-                    if i == j:
-                        continue
-                    if item['net'].version != candidate['net'].version:
-                        continue
-                    if candidate['prefixlen'] >= item['prefixlen']:
-                        continue
-                    if item['net'].subnet_of(candidate['net']):
-                        if candidate['prefixlen'] > best_len:
-                            best_len = candidate['prefixlen']
-                            best_parent = candidate['id']
+            # CIDR intervals are disjoint or nested. Visit enclosing networks
+            # first and retain only the active ancestors (stable ties preserve
+            # the first duplicate as the parent of more-specific prefixes).
+            scope_items.sort(key=lambda item: (
+                item['net'].version, int(item['net'].network_address), item['net'].prefixlen,
+            ))
+            stack = []
+            for item in scope_items:
+                net = item['net']
+                while stack and (net.version != stack[-1]['net'].version or not net.subnet_of(stack[-1]['net'])):
+                    stack.pop()
+                if stack and net == stack[-1]['net']:
+                    best_parent = stack[-2]['id'] if len(stack) > 1 else None
+                else:
+                    best_parent = stack[-1]['id'] if stack else None
+                    stack.append(item)
                 if item['current_parent_id'] != best_parent:
                     conn.execute(
                         f'UPDATE prefixes SET parent_prefix_id = {_PH} WHERE id = {_PH}',
