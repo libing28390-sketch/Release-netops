@@ -1090,20 +1090,24 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                         <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${form.snmp_collection_enabled === false ? 'translate-x-0.5' : 'translate-x-[18px]'}`} />
                       </button>
                     </div>
-                    {isEditMode && editingAsset?.device_id && ['huawei_vrp', 'huawei_vrpv8'].includes(String(form.platform || '').toLowerCase()) && (
+                    {(!isEditMode || editingAsset?.device_id) && (
                       <label className="mb-2 block text-xs font-semibold text-gray-700">
-                        {zh ? '光模块收发功率（可选）' : 'Optical Rx/Tx power (optional)'}
+                        {zh ? '光模块收发功率' : 'Optical Rx/Tx power'}
                         <select
-                          value={form.snmp_optical_power_mode === 'on' ? 'on' : 'off'}
+                          value={form.snmp_optical_power_mode ?? (isEditMode ? 'auto' : 'on')}
                           onChange={event => {
-                            const mode = event.target.value === 'on' ? 'on' : 'off';
+                            const mode = event.target.value === 'off' ? 'off' : event.target.value === 'auto' ? 'auto' : 'on';
                             setForm(f => ({ ...f, snmp_optical_power_mode: mode }));
                           }}
                           className="mt-1 block w-full rounded-lg border border-black/10 bg-white px-2 py-1.5"
                         >
-                          <option value="off">{zh ? '关闭（默认）' : 'Off (default)'}</option>
                           <option value="on">{zh ? '启用' : 'Enabled'}</option>
+                          <option value="off">{zh ? '关闭' : 'Off'}</option>
+                          <option value="auto">{zh ? '自动（按平台）' : 'Automatic (by platform)'}</option>
                         </select>
+                        <span className="mt-1 block font-normal text-black/50">
+                          {zh ? '需启用 SNMP 采集，并由设备提供光功率数据。' : 'Requires SNMP collection and optical readings from the device.'}
+                        </span>
                       </label>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">

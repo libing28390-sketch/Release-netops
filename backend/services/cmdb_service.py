@@ -2823,7 +2823,13 @@ def create_site(conn, *, site_code: str | None = None, site_name: str, country: 
 
 
 def update_site(conn, site_id: str, **fields) -> dict:
-    get_site(conn, site_id)
+    from services.site_identity_service import is_reserved_system_site
+
+    current = get_site(conn, site_id)
+    if is_reserved_system_site(site_id) or is_reserved_system_site(current.get('site_code')):
+        if any(fields.get(key) is not None and fields[key] != current.get(key)
+               for key in ('site_name', 'site_code')):
+            raise ValueError("系统默认站点不能改名或修改编码，请新建普通站点。")
     if 'site_code' in fields and fields['site_code'] is not None:
         dup = conn.execute(
             "SELECT 1 FROM sites WHERE site_code = ? AND id != ?", (fields['site_code'], site_id)

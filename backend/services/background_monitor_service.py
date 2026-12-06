@@ -24,7 +24,6 @@ from services.snmp_counter_service import (
     load_interface_counter_sample,
     save_interface_counter_sample,
 )
-from services.operational_data_service import collect_operational_data
 from services.network_access_limiter import get_network_access_limiter
 from services.collection_status_service import record_collection_result
 from services.vault_service import resolve_collector_credentials
@@ -37,7 +36,6 @@ from services.alert_control_service import (
     load_active_silence_candidates,
     transition_state,
 )
-from core.crypto import decrypt_credential
 
 logger = logging.getLogger(__name__)
 
@@ -1120,101 +1118,44 @@ async def _collect_protocol_neighbor_alerts(
     *,
     collected_snapshots: dict[str, list[dict[str, Any]]] | None = None,
 ):
-    device_info = dict(device_row)
-    collector_credentials: Mapping[str, Any] = {}
-    snmp_credentials: Mapping[str, Any] = {}
-    has_ssh_credentials = False
-    if collected_snapshots is None:
-        try:
-            collector_credentials = await asyncio.to_thread(resolve_collector_credentials, device_row)
-        except Exception as exc:
-            logger.debug(
-                "[Protocol Monitor] Credential resolution for %s failed (%s)",
-                ip_address,
-                type(exc).__name__,
-            )
+    from services.routing_neighbor_service import collect_device_routing_neighbors_snmp
+    from services.snmp_bfd_service import collect_device_bfd_sessions_snmp
 
-        snmp_enabled = is_snmp_collection_enabled(device_row)
-        snmp_credentials = (collector_credentials.get('snmp') or {}) if snmp_enabled and isinstance(collector_credentials, Mapping) else {}
-        ssh_credentials = (collector_credentials.get('ssh') or {}) if isinstance(collector_credentials, Mapping) else {}
-        username = str(ssh_credentials.get('username') or device_row.get('username') or '').strip()
-        decrypted_password = str(ssh_credentials.get('password') or decrypt_credential(device_row.get('password')) or '')
-        has_ssh_credentials = bool(username and decrypted_password)
-        if has_ssh_credentials:
-            device_info['username'] = username
-            device_info['password'] = decrypted_password
-            device_info['enable_password'] = ssh_credentials.get('enable_password') or device_info.get('enable_password') or ''
-
-    categories: dict[str, dict[str, Any]] = {
-        str(protocol).strip().lower(): {
-            'key': str(protocol).strip().lower(), 'success': True, 'records': records,
-        }
+    categories = {
+        protocol: {'success': True, 'records': records}
         for protocol, records in (collected_snapshots or {}).items()
-        if str(protocol).strip().lower() in {'bgp', 'ospf'} and isinstance(records, list)
+        if protocol in {'bgp', 'ospf', 'bfd'} and isinstance(records, list)
+        and (records or protocol == 'ospf')
     }
-    cli_categories: list[str] = []
-    for protocol in ('bgp', 'ospf'):
-        if collected_snapshots is not None:
-            break
-        if not should_collect(device_row, protocol):
-            continue
-        if not snmp_credentials.get('configured'):
-            cli_categories.append(protocol)
-            continue
-        try:
-            from services.routing_neighbor_service import collect_device_routing_neighbors_snmp
-
-            snapshot = await asyncio.to_thread(
-                collect_device_routing_neighbors_snmp,
-                device_info,
-                protocol,
-                snmp_credentials=snmp_credentials,
-            )
-            if snapshot.get('status') != 'success' or not snapshot.get('records'):
-                # An empty or incomplete table is not a peer-down snapshot.
-                cli_categories.append(protocol)
+    if collected_snapshots is None and is_snmp_collection_enabled(device_row):
+        for protocol in ('bgp', 'bfd'):
+            if not should_collect(device_row, protocol):
                 continue
-            categories[protocol] = {
-                'key': protocol,
-                'success': True,
-                'records': snapshot['records'],
-            }
-        except Exception as exc:
-            logger.info(
-                "SNMP %s neighbor collection for %s failed (%s); trying CLI fallback",
-                protocol,
-                device_row.get('hostname') or ip_address,
-                type(exc).__name__,
+            try:
+                if protocol == 'bfd':
+                    snapshot = await asyncio.to_thread(collect_device_bfd_sessions_snmp, device_row)
+                else:
+                    snapshot = await asyncio.to_thread(collect_device_routing_neighbors_snmp, device_row, protocol)
+            except Exception as exc:
+                logger.info(
+                    "SNMP %s alert collection failed for device %s (%s)",
+                    protocol, device_row['id'], type(exc).__name__,
+                )
+                await asyncio.to_thread(
+                    record_collection_result, device_row['id'], f'snmp_{protocol}',
+                    status='failed', transport='snmp', source='snmp',
+                    error_code='protocol_snapshot_unavailable',
+                    error_message='SNMP session table could not be collected',
+                )
+                continue
+            records = snapshot['records']
+            await asyncio.to_thread(
+                record_collection_result, device_row['id'], f'snmp_{protocol}',
+                status=snapshot['status'], transport='snmp', source='snmp',
+                coverage_total=len(records), coverage_supported=len(records),
             )
-            cli_categories.append(protocol)
-
-    # Legacy callers without supplied snapshots may collect BFD via CLI.
-    # Periodic protocol polling is disabled; explicit BGP/OSPF jobs pass
-    # snapshots and must not start an additional BFD query here.
-    if collected_snapshots is None and has_ssh_credentials and should_collect(device_row, 'bfd'):
-        cli_categories.append('bfd')
-
-    if collected_snapshots is None and cli_categories and has_ssh_credentials:
-        try:
-            payload = await asyncio.to_thread(collect_operational_data, device_info, cli_categories)
-            for item in payload.get('categories') or []:
-                if not isinstance(item, dict):
-                    continue
-                category_key = str(item.get('key') or '')
-                if category_key not in cli_categories:
-                    continue
-                # An unmatched CLI parser can report success with zero rows.
-                # Preserve the last known peer set instead of treating that as
-                # a complete table and raising false missing-neighbor alerts.
-                if category_key in {'bgp', 'ospf'} and not item.get('records'):
-                    continue
-                categories[category_key] = item
-        except Exception as exc:
-            logger.debug(
-                "[Protocol Monitor] CLI fallback for %s failed (%s)",
-                ip_address,
-                type(exc).__name__,
-            )
+            if records:
+                categories[protocol] = {'success': True, 'records': records}
 
     if not categories:
         return
@@ -1245,7 +1186,8 @@ async def _collect_protocol_neighbor_alerts(
             if not peer:
                 continue
 
-            current_peers[peer] = object_name or peer
+            peer_key = str(record.get('peer_key') or peer)
+            current_peers[peer_key] = object_name or peer
             if is_down is None:
                 continue
 
@@ -1253,46 +1195,43 @@ async def _collect_protocol_neighbor_alerts(
             if metric_type == 'bgp_neighbor_down':
                 active_message = f"BGP 邻居 {peer} 状态由 UP 变为 DOWN（当前状态: {state_display}）"
                 resolved_message = f"BGP 邻居 {peer} 状态由 DOWN 恢复为 UP（当前状态: {state_display}）"
-                missing_message = f"BGP 邻居 {peer} 上一轮为 UP，本轮未采集到，按 DOWN 处理"
             elif metric_type == 'ospf_neighbor_down':
                 active_message = f"OSPF 邻居 {peer} 状态由 UP 变为 DOWN（当前状态: {state_display}）"
                 resolved_message = f"OSPF 邻居 {peer} 状态由 DOWN 恢复为 UP（当前状态: {state_display}）"
-                missing_message = f"OSPF 邻居 {peer} 上一轮为 UP，本轮未采集到，按 DOWN 处理"
             else:
                 suffix = f" ({interface_name})" if interface_name else ''
                 active_message = f"BFD 会话 {peer}{suffix} 状态由 UP 变为 DOWN（当前状态: {state_display}）"
                 resolved_message = f"BFD 会话 {peer}{suffix} 状态由 DOWN 恢复为 UP（当前状态: {state_display}）"
-                missing_message = f"BFD 会话 {peer}{suffix} 上一轮为 UP，本轮未采集到，按 DOWN 处理"
 
             peer_events.append({
-                'dedupe_key': f"{metric_type}:{device_row['id']}:{peer}",
-                'peer': peer,
-                'object_name': current_peers[peer],
+                'dedupe_key': f"{metric_type}:{device_row['id']}:{peer_key}",
+                'peer': peer_key,
+                'object_name': current_peers[peer_key],
                 'is_down': bool(is_down),
                 'message': active_message if is_down else resolved_message,
             })
 
-        for peer, object_name in previous_peers.items():
-            if peer in current_peers:
-                continue
-
-            if metric_type == 'bgp_neighbor_down':
-                missing_message = f"BGP 邻居 {peer} 上一轮为 UP，本轮未采集到，按 DOWN 处理"
-            elif metric_type == 'ospf_neighbor_down':
-                missing_message = f"OSPF 邻居 {peer} 上一轮为 UP，本轮未采集到，按 DOWN 处理"
-            else:
-                missing_suffix = f" ({object_name})" if object_name and object_name != peer else ''
-                missing_message = f"BFD 会话 {peer}{missing_suffix} 上一轮为 UP，本轮未采集到，按 DOWN 处理"
-
-            peer_events.append({
-                'dedupe_key': f"{metric_type}:{device_row['id']}:{peer}",
-                'peer': peer,
-                'object_name': object_name,
-                'is_down': True,
-                'message': missing_message,
-            })
+        # A missing SNMP row does not establish a BGP/BFD state transition.
+        if metric_type == 'ospf_neighbor_down':
+            for peer, object_name in previous_peers.items():
+                if peer in current_peers:
+                    continue
+                peer_events.append({
+                    'dedupe_key': f"{metric_type}:{device_row['id']}:{peer}",
+                    'peer': peer,
+                    'object_name': object_name,
+                    'is_down': True,
+                    'message': f"OSPF 邻居 {peer} 上一轮为 UP，本轮未采集到，按 DOWN 处理",
+                })
 
         down_peers = [str(event['peer']) for event in peer_events if event['is_down']]
+        if metric_type != 'ospf_neighbor_down':
+            # Keep already active sessions in the summary until SNMP supplies
+            # a state for them again. A missing row creates no peer event.
+            for peer, object_name in previous_peers.items():
+                if peer not in current_peers and f"{metric_type}:{device_row['id']}:{peer}" in open_alerts:
+                    current_peers[peer] = object_name
+                    down_peers.append(peer)
         aggregate_active = len(down_peers) >= protocol_aggregate_threshold
 
         def peer_alert_updates():
@@ -1336,9 +1275,7 @@ async def _collect_protocol_neighbor_alerts(
 
 def _set_protocol_alerts_for_device_offline(device_row: dict, ip_address: str):
     metric_titles = {
-        'bgp_neighbor_down': 'BGP Neighbor Down',
         'ospf_neighbor_down': 'OSPF Neighbor Down',
-        'bfd_session_down': 'BFD Session Down',
     }
     for metric_type, title in metric_titles.items():
         peer_map = protocol_peer_cache.get((metric_type, device_row['id']), {})
@@ -1360,13 +1297,7 @@ def _set_protocol_alerts_for_device_offline(device_row: dict, ip_address: str):
                 if not rule:
                     continue
                 down_peers.append(peer)
-                if metric_type == 'bgp_neighbor_down':
-                    message = f"设备离线，BGP 邻居 {peer} 上一轮为 UP，现按 DOWN 处理"
-                elif metric_type == 'ospf_neighbor_down':
-                    message = f"设备离线，OSPF 邻居 {peer} 上一轮为 UP，现按 DOWN 处理"
-                else:
-                    suffix = f" ({object_name})" if object_name and object_name != peer else ''
-                    message = f"设备离线，BFD 会话 {peer}{suffix} 上一轮为 UP，现按 DOWN 处理"
+                message = f"设备离线，OSPF 邻居 {peer} 上一轮为 UP，现按 DOWN 处理"
                 yield {
                     "args": (
                         f"{metric_type}:{device_row['id']}:{peer}",
@@ -2069,10 +2000,7 @@ async def _process_device_raw(device, cycle_tick: int):
         poll_profile = _device_poll_profile(device)
         collect_intf = _should_collect(cycle_tick, poll_profile['interface'])
         collect_info = _should_collect(cycle_tick, poll_profile['info'])
-        # Routing neighbors are collected only by explicitly approved scheduled
-        # jobs. Keeping them out of the 60-second B-Loop prevents role-based
-        # SNMP/CLI polling from adding continuous device and database I/O.
-        collect_protocol = False
+        collect_protocol = _should_collect(cycle_tick, poll_profile['protocol'])
 
         def mark_offline_and_clear_cache():
             # Keep UI consistent with real reachability: when a device is offline,

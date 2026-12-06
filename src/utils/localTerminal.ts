@@ -115,6 +115,12 @@ export function formatTerminalAgentError(error: unknown, isZh: boolean): string 
       : 'Terminal Agent is running, but the current Nexora page origin is not allowed. Add the page origin to NEXORA_AGENT_ALLOWED_ORIGINS and restart the Agent.';
   }
 
+  if (/certificate_verify_failed|certificate verify failed|untrusted_root|self.signed certificate|unable to get local issuer certificate/.test(normalized)) {
+    return isZh
+      ? '本机 Terminal Agent 无法验证 Nexora 的 HTTPS 证书。请使用证书匹配且受本机信任的访问地址，或由管理员配置正确的证书链后重试。'
+      : 'The local Terminal Agent cannot verify the Nexora HTTPS certificate. Use a trusted address that matches the certificate, or ask an administrator to configure the certificate chain.';
+  }
+
   if (
     error instanceof TypeError
     || /failed to fetch|networkerror|network request failed|load failed/.test(normalized)

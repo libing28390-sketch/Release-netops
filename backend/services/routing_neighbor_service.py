@@ -68,10 +68,15 @@ def collect_device_routing_neighbors_snmp(
         port,
         version=version,
         timeout=max(1.0, float(timeout)),
+        **({"platform": str(device.get("platform") or device.get("vendor") or "")}
+           if normalized_protocol == "bgp" else {}),
     ))
     if not isinstance(records, list):
         raise RuntimeError("SNMP routing-neighbor collector returned an invalid result")
+    collection_status = str(getattr(records, "collection_status", "success") or "success")
     if not records:
+        if collection_status != "no_neighbors":
+            raise RuntimeError("SNMP routing-neighbor collector returned an empty unverified snapshot")
         return {"protocol": normalized_protocol, "status": "no_neighbors", "records": []}
     if any(not isinstance(record, dict) for record in records):
         raise RuntimeError("SNMP routing-neighbor snapshot contains invalid rows")

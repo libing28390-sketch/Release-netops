@@ -63,6 +63,7 @@ export interface WanLink {
   application_status?: string;
   collection_status?: string;
   health_status?: WanHealthStatus;
+  health_status_reason?: string | null;
   active_alert_count?: number;
   last_success_at?: string | null;
 }

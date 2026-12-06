@@ -60,6 +60,8 @@ class _MetricsConnection:
             }])
         if "FROM wan_link_current_status" in sql:
             return _Result([{"status": "healthy", "link_count": 2}])
+        if "FROM wan_alert_events" in sql:
+            return _Result([{"active_link_count": 0}])
         if "FROM wan_link_samples_1m" in sql:
             return _Result([{
                 "sample_count": 60,

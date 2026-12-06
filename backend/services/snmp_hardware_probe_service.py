@@ -2719,6 +2719,7 @@ async def probe_librenms_hardware(
     version: str = "2c",
     walk_func: Callable[..., Awaitable[list[tuple[str, str]]]] | None = None,
     vrp_scope: Literal["all", "core", "optical_power"] = "all",
+    include_optical_power: bool = True,
 ) -> dict[str, Any]:
     """Probe every structured OS rule row and retain each returned index."""
     if not verify_bundled_rule(rule) or not _pinned_hardware_definition_matches(rule):
@@ -2739,14 +2740,19 @@ async def probe_librenms_hardware(
         rows = hardware.get(section)
         if isinstance(rows, list):
             definitions.extend(dict(item) for item in rows if isinstance(item, Mapping))
-    if vrp_scope != "all":
+    if vrp_scope != "all" or not include_optical_power:
         from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
 
         scoped_definitions = []
         for definition in definitions:
             measurement = _measurement_for_entry(definition)
-            if vrp_scope == "optical_power":
-                allowed = bool(measurement and measurement[0] == "optical_power")
+            is_optical_power = bool(measurement and measurement[0] == "optical_power")
+            if is_optical_power and not include_optical_power:
+                continue
+            if vrp_scope == "all":
+                allowed = True
+            elif vrp_scope == "optical_power":
+                allowed = is_optical_power
             else:
                 allowed = is_vrp_hardware_sensor_allowed(
                     {

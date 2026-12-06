@@ -488,6 +488,8 @@ async def probe_standard_mib_hardware(
 
     # 3. CISCO-ENTITY-SENSOR-MIB (Cisco devices only, supports dBm(14) + thresholds)
     cisco_env_classes = {"temperature", "fan", "voltage", "current", "power_measurement", "optical_power"}
+    if not include_transceivers:
+        cisco_env_classes.discard("optical_power")
     if is_cisco and (cisco_env_classes - covered_classes):
         cisco_oids = {
             OID_CISCO_SENSOR_TYPE,
@@ -529,7 +531,7 @@ async def probe_standard_mib_hardware(
             if mapped is None:
                 continue
             component_class, measurement_type, unit = mapped
-            if component_class in covered_classes:
+            if component_class not in cisco_env_classes or component_class in covered_classes:
                 continue
             raw_num = _float_val(raw_val)
             if raw_num is None:

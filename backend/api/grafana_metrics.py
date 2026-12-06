@@ -638,6 +638,27 @@ def _collect_wan(lines: list[str], conn: Any, cutoffs: dict[str, str]) -> None:
         lines.append(_metric_line(active_name, active_down))
         lines.append(_metric_line(duration_name, max(outage_seconds, default=0)))
 
+    zero_traffic_rows = _safe_query(
+        conn,
+        """
+            SELECT COUNT(DISTINCT e.link_id) AS active_link_count
+              FROM wan_alert_events e
+              JOIN wan_links l ON l.id = e.link_id
+             WHERE l.enabled = TRUE
+               AND e.metric = 'zero_traffic'
+               AND e.status IN ('firing', 'acknowledged')
+        """,
+    )
+    if zero_traffic_rows is not None:
+        metric_name = "nexora_wan_zero_traffic_alert_links"
+        _append_header(
+            lines,
+            metric_name,
+            "Count of enabled WAN circuits with an active zero-traffic alert; aggregate only, without circuit identifiers.",
+        )
+        row = zero_traffic_rows[0] if zero_traffic_rows else {}
+        lines.append(_metric_line(metric_name, _numeric(_row_value(row, "active_link_count", 0, 0), 0)))
+
     metric_names = {
         "samples": "nexora_wan_interface_samples",
         "collection_success": "nexora_wan_interface_collection_success_ratio",

@@ -2,7 +2,8 @@
 
 ``wan_links.id`` remains the root identity used by the existing collectors and
 alert/group readers.  This module stores the A/Z circuit model around that
-identity and deliberately does not infer path SLA from interface state.
+identity. Interface state drives circuit liveness; it does not substitute for
+latency/loss SLA measurement.
 """
 
 from __future__ import annotations
@@ -600,7 +601,84 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
                 item[key] = item["current"][key]
     else:
         item["current"] = None
-    return _apply_contract_utilization(item)
+    item = _apply_contract_utilization(item)
+    return _apply_health_status_reason(item)
+
+
+def _apply_health_status_reason(item: dict[str, Any]) -> dict[str, Any]:
+    """Derive the circuit status explanation from the latest A/Z IF-MIB samples."""
+    status = _text(item.get("health_status") or "unknown").lower()
+    collection_status = _text(item.get("collection_status") or "unknown").lower()
+    sampled_at = item.get("sampled_at") or (item.get("current") or {}).get("sampled_at")
+    endpoints = item.get("endpoints") if isinstance(item.get("endpoints"), list) else []
+    endpoint_by_side = {
+        _text(endpoint.get("side")).upper(): endpoint
+        for endpoint in endpoints
+        if isinstance(endpoint, dict)
+    }
+
+    def _endpoint_signal(side: str, field: str) -> str:
+        endpoint = endpoint_by_side.get(side, {})
+        sample = endpoint.get("current") if isinstance(endpoint.get("current"), dict) else {}
+        current_field = ("current_" if side == "A" else "current_z_") + field
+        value = _text(sample.get(field) or item.get(current_field) or item.get(field if side == "A" else f"z_{field}") or "unknown").lower()
+        return value.replace(" ", "_").replace("-", "_")
+
+    try:
+        observed_at = datetime.fromisoformat(str(sampled_at).replace("Z", "+00:00"))
+        if observed_at.tzinfo is None:
+            observed_at = observed_at.replace(tzinfo=timezone.utc)
+        freshness_seconds = max(180, int(_num(item.get("collection_interval_sec")) or 60) * 3)
+        sample_age = (_now() - observed_at).total_seconds()
+        sample_is_fresh = 0 <= sample_age <= freshness_seconds
+    except (TypeError, ValueError):
+        sample_is_fresh = False
+
+    if not sample_is_fresh:
+        status = "unknown"
+        item["health_status"] = status
+        item["transport_status"] = "unknown"
+        item["health_status_reason"] = "interface_status_stale"
+    else:
+        down_reason = ""
+        for side in ("A", "Z"):
+            if _endpoint_signal(side, "admin_status") in {"down", "administratively_down"}:
+                down_reason = "interface_admin_down"
+                break
+            if _endpoint_signal(side, "oper_status") == "down":
+                down_reason = "interface_oper_down"
+                break
+        if down_reason:
+            item["health_status"] = "unavailable"
+            item["transport_status"] = "down"
+            item["health_status_reason"] = down_reason
+        elif collection_status != "success":
+            item["health_status"] = "unknown"
+            item["transport_status"] = "unknown"
+            item["health_status_reason"] = "endpoint_collection_incomplete"
+        elif set(endpoint_by_side) != {"A", "Z"}:
+            item["health_status"] = "unknown"
+            item["transport_status"] = "unknown"
+            item["health_status_reason"] = "endpoint_pair_incomplete"
+        elif all(
+            _endpoint_signal(side, "admin_status") in {"up", "1"}
+            and _endpoint_signal(side, "oper_status") in {"up", "1"}
+            for side in ("A", "Z")
+        ):
+            item["health_status"] = "healthy"
+            item["transport_status"] = "up"
+            item["health_status_reason"] = None
+        else:
+            item["health_status"] = "unknown"
+            item["transport_status"] = "unknown"
+            item["health_status_reason"] = "interface_state_unknown"
+    status = _text(item.get("health_status") or "unknown").lower()
+    current = item.get("current")
+    if isinstance(current, dict):
+        for field in ("health_status", "transport_status", "application_status"):
+            if field in item:
+                current[field] = item[field]
+    return item
 
 
 def save_wan_circuit(
@@ -964,7 +1042,7 @@ def list_wan_circuits(
         page = max(1, int(page))
         page_size = max(1, min(100, int(page_size)))
         if site_ids is not None and len(site_ids) == 0:
-            return {"items": [], "total": 0, "page": page, "page_size": page_size, "summary": {"total": 0, "healthy": 0, "risky": 0, "active_alerts": 0}}
+            return {"items": [], "total": 0, "page": page, "page_size": page_size, "summary": {"total": 0, "healthy": 0, "risky": 0, "unknown": 0, "active_alerts": 0}}
         clauses: list[str] = []
         params: list[Any] = []
         if tenant_id:
@@ -973,7 +1051,7 @@ def list_wan_circuits(
         if site_ids is not None:
             normalized_sites = tuple(_text(value) for value in site_ids if _text(value))
             if not normalized_sites:
-                return {"items": [], "total": 0, "page": page, "page_size": page_size, "summary": {"total": 0, "healthy": 0, "risky": 0, "active_alerts": 0}}
+                return {"items": [], "total": 0, "page": page, "page_size": page_size, "summary": {"total": 0, "healthy": 0, "risky": 0, "unknown": 0, "active_alerts": 0}}
             clauses.append("l.site_id IN (" + ",".join("?" for _ in normalized_sites) + ")")
             params.extend(normalized_sites)
         elif site_id:
@@ -983,7 +1061,22 @@ def list_wan_circuits(
             clauses.append("l.provider = ?")
             params.append(provider)
         if health_status:
-            clauses.append("COALESCE(c.health_status, 'unknown') = ?")
+            clauses.append(
+                """CASE WHEN c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                           AND c.sampled_at <= CURRENT_TIMESTAMP
+                           AND c.collection_status = 'success'
+                           AND c.admin_status IN ('up', '1') AND c.oper_status IN ('up', '1')
+                           AND c.z_admin_status IN ('up', '1') AND c.z_oper_status IN ('up', '1')
+                           THEN 'healthy'
+                       WHEN c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                           AND c.sampled_at <= CURRENT_TIMESTAMP
+                           AND (c.admin_status IN ('down', 'administratively_down')
+                                OR c.oper_status = 'down'
+                                OR c.z_admin_status IN ('down', 'administratively_down')
+                                OR c.z_oper_status = 'down')
+                           THEN 'unavailable'
+                       ELSE 'unknown' END = ?"""
+            )
             params.append(health_status)
         if link_role:
             if link_role not in {"standalone", "primary", "backup", "load_balanced"}:
@@ -1013,6 +1106,7 @@ def list_wan_circuits(
         total = int(conn.execute(f"SELECT COUNT(*) FROM wan_links l {where}", tuple(params)).fetchone()[0])
         rows = conn.execute(
             f"""SELECT l.*, c.health_status, c.oper_status, c.collection_status, c.active_alert_count, c.sampled_at,
+                      c.download_bps, c.upload_bps,
                       c.admin_status, c.z_admin_status, c.z_oper_status,
                       c.transport_status, c.application_status
                    FROM wan_links l LEFT JOIN wan_link_current_status c ON c.link_id = l.id
@@ -1038,19 +1132,46 @@ def list_wan_circuits(
                 endpoints_by_link.setdefault(str(endpoint["link_id"]), []).append(endpoint)
             for item in items:
                 item["endpoints"] = endpoints_by_link.get(str(item["id"]), [])
-                if item.get("transport_status") in (None, "unknown") and item.get("application_status") in (None, "unknown"):
+                if item.get("transport_status") in (None, "unknown"):
                     item["health_status"] = "unknown"
                 item.update(_apply_contract_utilization(item))
+                _apply_health_status_reason(item)
         summary_row = conn.execute(f"""SELECT COUNT(*) AS total,
-                       COALESCE(SUM(CASE WHEN COALESCE(a.measurement_scope, 'shared_interface') = 'dedicated'
-                                              AND COALESCE(c.transport_status, 'unknown') <> 'unknown'
-                                              AND COALESCE(c.application_status, 'unknown') <> 'unknown'
-                                              AND c.health_status = 'healthy' THEN 1 ELSE 0 END), 0) AS healthy,
-                       COALESCE(SUM(CASE WHEN COALESCE(c.transport_status, 'unknown') <> 'unknown' AND c.health_status IN ('critical', 'unavailable') THEN 1 ELSE 0 END), 0) AS risky,
+                       COALESCE(SUM(CASE WHEN c.collection_status = 'success'
+                                              AND c.admin_status IN ('up', '1') AND c.oper_status IN ('up', '1')
+                                              AND c.z_admin_status IN ('up', '1') AND c.z_oper_status IN ('up', '1')
+                                              AND c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                                              AND c.sampled_at <= CURRENT_TIMESTAMP
+                                         THEN 1 ELSE 0 END), 0) AS healthy,
+                       COALESCE(SUM(CASE WHEN c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                                              AND c.sampled_at <= CURRENT_TIMESTAMP
+                                              AND (c.admin_status IN ('down', 'administratively_down')
+                                                   OR c.oper_status = 'down'
+                                                   OR c.z_admin_status IN ('down', 'administratively_down')
+                                                   OR c.z_oper_status = 'down')
+                                         THEN 1 ELSE 0 END), 0) AS risky,
+                       COALESCE(SUM(CASE WHEN c.sampled_at IS NULL
+                                              OR c.sampled_at < CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                                              OR c.sampled_at > CURRENT_TIMESTAMP
+                                              OR (
+                                                  NOT (
+                                                      c.admin_status IN ('down', 'administratively_down')
+                                                      OR c.oper_status = 'down'
+                                                      OR c.z_admin_status IN ('down', 'administratively_down')
+                                                      OR c.z_oper_status = 'down'
+                                                  )
+                                                  AND (
+                                                      COALESCE(c.collection_status, '') <> 'success'
+                                                      OR COALESCE(c.admin_status, 'unknown') NOT IN ('up', '1')
+                                                      OR COALESCE(c.oper_status, 'unknown') NOT IN ('up', '1')
+                                                      OR COALESCE(c.z_admin_status, 'unknown') NOT IN ('up', '1')
+                                                      OR COALESCE(c.z_oper_status, 'unknown') NOT IN ('up', '1')
+                                                  )
+                                              )
+                                         THEN 1 ELSE 0 END), 0) AS unknown,
                        COALESCE(SUM(c.active_alert_count), 0) AS active_alerts
                   FROM wan_links l
                   LEFT JOIN wan_link_current_status c ON c.link_id = l.id
-                  LEFT JOIN wan_link_endpoints a ON a.link_id = l.id AND a.side = 'A'
                   {where}""", tuple(params)).fetchone()
         return {"items": items, "total": total, "page": page, "page_size": page_size, "summary": dict(summary_row or {})}
     finally:

@@ -409,6 +409,15 @@ def _register_periodic_scheduler_jobs(schedule_cfg: dict) -> None:
         'interval', minutes=1, id='device_telemetry_sampler', replace_existing=True
     )
 
+    from services.interface_status_alert_service import run_interface_status_alert_monitor
+    scheduler.add_job(
+        synchronized_scheduler_job('interface_status_alert_monitor', expire_seconds=110)(
+            run_interface_status_alert_monitor
+        ),
+        'interval', seconds=60, id='interface_status_alert_monitor',
+        replace_existing=True, max_instances=1, coalesce=True,
+    )
+
     from services.playbook_output_service import cleanup_expired_playbook_outputs
     scheduler.add_job(
         synchronized_scheduler_job('playbook_output_retention', expire_seconds=23 * 3600)(cleanup_expired_playbook_outputs),

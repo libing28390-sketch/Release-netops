@@ -420,6 +420,14 @@ BGP4_PEER_LOCAL_ADDRESS = '1.3.6.1.2.1.15.3.1.5'
 BGP4_PEER_REMOTE_ADDRESS = '1.3.6.1.2.1.15.3.1.7'
 BGP4_PEER_REMOTE_AS = '1.3.6.1.2.1.15.3.1.9'
 BGP4_PEER_FSM_ESTABLISHED_TIME = '1.3.6.1.2.1.15.3.1.16'
+# BGPv2/Cisco extensions expose IPv6 transport peers that the RFC 4273
+# BGP4-MIB IPv4-indexed table cannot represent.
+CISCO_BGP_PEER2_STATE = '1.3.6.1.4.1.9.9.187.1.2.5.1.1.3'
+H3C_BGP4V2_PEER_STATE = '1.3.6.1.4.1.25506.2.183.1.1.1.3'
+JUNIPER_BGP2_PEER_STATE = '1.3.6.1.4.1.2636.5.1.1.2.1.1.1.2'
+JUNIPER_BGP2_PEER_REMOTE_ADDR_TYPE = '1.3.6.1.4.1.2636.5.1.1.2.1.1.1.10'
+JUNIPER_BGP2_PEER_REMOTE_ADDR = '1.3.6.1.4.1.2636.5.1.1.2.1.1.1.11'
+JUNIPER_BGP2_PEER_ROUTING_INSTANCE = '1.3.6.1.4.1.2636.5.1.1.2.1.1.1.15'
 RIP2_PEER_ADDRESS = '1.3.6.1.2.1.23.4.1.1'
 RIP2_PEER_DOMAIN = '1.3.6.1.2.1.23.4.1.2'
 RIP2_PEER_LAST_UPDATE = '1.3.6.1.2.1.23.4.1.3'
@@ -3858,8 +3866,13 @@ async def _snmp_walk_columns_complete(
     *,
     version: str,
     timeout: float,
+    allow_empty: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Walk related table columns and require exact, non-empty row coverage."""
+    """Walk related table columns and require exact row coverage.
+
+    Empty tables are accepted only for callers that explicitly opt in. A
+    missing object, partial column set, or malformed walk still raises.
+    """
     names = list(columns)
     walked = await asyncio.gather(*(
         _snmp_bulk_walk_complete(
@@ -3883,7 +3896,7 @@ async def _snmp_walk_columns_complete(
         elif suffixes != expected_suffixes:
             raise RuntimeError(f'SNMP {name} table column does not cover the same complete row set')
         values_by_column[name] = values
-    if not expected_suffixes:
+    if not expected_suffixes and not allow_empty:
         raise RuntimeError('SNMP protocol neighbor table returned no rows')
     return values_by_column
 
@@ -3918,6 +3931,41 @@ def _snmp_ipv4_value(value: Any, label: str) -> str:
         return str(ipaddress.IPv4Address(str(value).strip()))
     except (TypeError, ValueError) as exc:
         raise RuntimeError(f'SNMP {label} value is not a valid IPv4 address') from exc
+
+
+def _snmp_inet_address_value(address_type: Any, value: Any, label: str) -> str:
+    """Decode an INET-ADDRESS-MIB address while retaining scoped IPv6 zones."""
+    import ipaddress
+
+    try:
+        normalized_type = int(address_type)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f'SNMP {label} has an invalid InetAddressType') from exc
+    raw = _snmp_octets_value(value, label)
+
+    expected_lengths = {1: 4, 2: 16, 3: 8, 4: 20}
+    expected_length = expected_lengths.get(normalized_type)
+    if expected_length is None or len(raw) != expected_length:
+        raise RuntimeError(f'SNMP {label} has an unsupported address type or length')
+    zone_length = 4 if normalized_type in {3, 4} else 0
+    address_bytes = raw[:-zone_length] if zone_length else raw
+    try:
+        address = ipaddress.ip_address(address_bytes)
+    except ValueError as exc:
+        raise RuntimeError(f'SNMP {label} is not a valid IP address') from exc
+    if zone_length:
+        zone = int.from_bytes(raw[-zone_length:], 'big')
+        if zone:
+            return f'{address}%{zone}'
+    return str(address)
+
+
+class SNMPRoutingNeighborRecords(list):
+    """List-compatible SNMP snapshot with an explicit empty-table status."""
+
+    def __init__(self, records=(), *, collection_status: str = 'success'):
+        super().__init__(records)
+        self.collection_status = collection_status
 
 
 async def _snmp_map_if_indexes(
@@ -3983,6 +4031,171 @@ async def _snmp_map_if_indexes(
     return names
 
 
+def _snmp_bgp_state(value: Any) -> str:
+    state_number = _snmp_integer_value(value)
+    state_names = {
+        1: 'idle',
+        2: 'connect',
+        3: 'active',
+        4: 'opensent',
+        5: 'openconfirm',
+        6: 'established',
+    }
+    if state_number not in state_names:
+        raise RuntimeError('BGP SNMP peer has an unknown FSM state')
+    return state_names[state_number]
+
+
+def _decode_inet_address_index_suffix(suffix: str, label: str) -> tuple[int, str]:
+    """Decode INDEX { InetAddressType, InetAddress } from a numeric OID suffix."""
+    try:
+        arcs = [int(part) for part in str(suffix).strip('.').split('.') if part != '']
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f'SNMP {label} index is not numeric') from exc
+    if len(arcs) < 2:
+        raise RuntimeError(f'SNMP {label} index is truncated')
+    address_type, address_length = arcs[0], arcs[1]
+    address_arcs = arcs[2:]
+    if address_length not in {4, 8, 16, 20} or len(address_arcs) != address_length:
+        raise RuntimeError(f'SNMP {label} index has an invalid InetAddress length')
+    if any(arc < 0 or arc > 255 for arc in address_arcs):
+        raise RuntimeError(f'SNMP {label} index contains an invalid address octet')
+    return address_type, _snmp_inet_address_value(address_type, bytes(address_arcs), label)
+
+
+async def _collect_cisco_bgp_peers(
+    ip: str,
+    community_or_profile: str | Mapping[str, Any],
+    port: int,
+    *,
+    version: str,
+    timeout: float,
+) -> SNMPRoutingNeighborRecords:
+    columns = await _snmp_walk_columns_complete(
+        ip,
+        community_or_profile,
+        {'state': CISCO_BGP_PEER2_STATE},
+        port,
+        version=version,
+        timeout=timeout,
+        allow_empty=True,
+    )
+    records = []
+    for suffix, raw_state in columns['state'].items():
+        _address_type, peer_ip = _decode_inet_address_index_suffix(suffix, 'Cisco BGP peer')
+        records.append({
+            'protocol': 'bgp',
+            'neighbor_ip': peer_ip,
+            'peer_ip': peer_ip,
+            'state': _snmp_bgp_state(raw_state),
+            'local_as': 0,
+            'remote_as': 0,
+            'uptime_seconds': None,
+            'peer_key': peer_ip,
+            'snmp_mib': 'CISCO-BGP4-MIB',
+        })
+    return SNMPRoutingNeighborRecords(
+        records,
+        collection_status='success' if records else 'no_neighbors',
+    )
+
+
+async def _collect_h3c_bgp_ipv6_peers(
+    ip: str,
+    community_or_profile: str | Mapping[str, Any],
+    port: int,
+    *,
+    version: str,
+    timeout: float,
+) -> SNMPRoutingNeighborRecords:
+    columns = await _snmp_walk_columns_complete(
+        ip,
+        community_or_profile,
+        {'state': H3C_BGP4V2_PEER_STATE},
+        port,
+        version=version,
+        timeout=timeout,
+        allow_empty=True,
+    )
+    import ipaddress
+
+    records = []
+    for suffix, raw_state in columns['state'].items():
+        try:
+            octets = bytes(int(part) for part in suffix.split('.'))
+            if len(octets) != 16:
+                raise ValueError('IPv6 BGP peer index must contain 16 octets')
+            peer_ip = str(ipaddress.IPv6Address(octets))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeError('H3C BGP IPv6 peer index is malformed') from exc
+        records.append({
+            'protocol': 'bgp',
+            'neighbor_ip': peer_ip,
+            'peer_ip': peer_ip,
+            'state': _snmp_bgp_state(raw_state),
+            'local_as': 0,
+            'remote_as': 0,
+            'uptime_seconds': None,
+            'peer_key': peer_ip,
+            'snmp_mib': 'HH3C-BGP4V2-MIB',
+        })
+    return SNMPRoutingNeighborRecords(
+        records,
+        collection_status='success' if records else 'no_neighbors',
+    )
+
+
+async def _collect_juniper_bgp_peers(
+    ip: str,
+    community_or_profile: str | Mapping[str, Any],
+    port: int,
+    *,
+    version: str,
+    timeout: float,
+) -> SNMPRoutingNeighborRecords:
+    columns = await _snmp_walk_columns_complete(
+        ip,
+        community_or_profile,
+        {
+            'state': JUNIPER_BGP2_PEER_STATE,
+            'remote_address_type': JUNIPER_BGP2_PEER_REMOTE_ADDR_TYPE,
+            'remote_address': JUNIPER_BGP2_PEER_REMOTE_ADDR,
+            'routing_instance': JUNIPER_BGP2_PEER_ROUTING_INSTANCE,
+        },
+        port,
+        version=version,
+        timeout=timeout,
+        allow_empty=True,
+    )
+    records = []
+    for suffix, raw_state in columns['state'].items():
+        peer_ip = _snmp_inet_address_value(
+            columns['remote_address_type'][suffix],
+            columns['remote_address'][suffix],
+            'Juniper BGP peer address',
+        )
+        routing_instance = _snmp_integer_value(columns['routing_instance'][suffix])
+        if routing_instance is None or routing_instance < 0:
+            raise RuntimeError('Juniper BGP peer has an invalid routing-instance index')
+        peer_key = peer_ip if routing_instance == 0 else f'{peer_ip}|ri={routing_instance}'
+        records.append({
+            'protocol': 'bgp',
+            'neighbor_ip': peer_ip,
+            'peer_ip': peer_ip,
+            'state': _snmp_bgp_state(raw_state),
+            'local_as': 0,
+            'remote_as': 0,
+            'uptime_seconds': None,
+            'peer_key': peer_key,
+            'routing_instance': routing_instance,
+            'snmp_mib': 'BGP4-V2-MIB-JUNIPER',
+        })
+    return SNMPRoutingNeighborRecords(
+        records,
+        collection_status='success' if records else 'no_neighbors',
+    )
+
+
 async def collect_snmp_routing_neighbors(
     ip: str,
     community_or_profile: str | Mapping[str, Any],
@@ -3991,13 +4204,14 @@ async def collect_snmp_routing_neighbors(
     *,
     version: str = '2c',
     timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
+    platform: str = '',
 ) -> list[dict[str, Any]]:
-    """Collect one routing protocol's neighbors from its standard/vendor MIB.
+    """Collect one routing protocol's neighbors from SNMP MIB tables.
 
     Supported protocols are BGP4-MIB (IPv4 peers), RIPv2-MIB, Cisco's
     CISCO-EIGRP-MIB, OSPF-MIB (OSPFv2), OSPFV3-MIB, and ISIS-MIB. All required
-    columns are completely walked and cross-checked. Unsupported MIBs, empty
-    tables, or incomplete mappings raise so the caller can run its CLI fallback.
+    columns are completely walked and cross-checked. This function never uses
+    CLI; callers decide whether a failed SNMP snapshot should be retried.
     """
     import ipaddress
 
@@ -4015,6 +4229,24 @@ async def collect_snmp_routing_neighbors(
         raise ValueError(f'Unsupported standard SNMP routing protocol: {protocol}')
 
     if normalized_protocol == 'bgp':
+        platform_key = str(platform or '').strip().lower().replace('-', '_')
+        vendor_collector = None
+        if 'cisco' in platform_key:
+            vendor_collector = _collect_cisco_bgp_peers
+        elif 'juniper' in platform_key or 'junos' in platform_key:
+            vendor_collector = _collect_juniper_bgp_peers
+        if vendor_collector is not None:
+            try:
+                vendor_records = await vendor_collector(
+                    ip, community_or_profile, port, version=version, timeout=timeout,
+                )
+                if vendor_records:
+                    return vendor_records
+            except Exception as exc:
+                logger.info(
+                    'BGP vendor SNMP table unavailable for %s (%s); trying BGP4-MIB',
+                    ip, type(exc).__name__,
+                )
         columns = await _snmp_walk_columns_complete(
             ip, community_or_profile,
             {
@@ -4025,7 +4257,7 @@ async def collect_snmp_routing_neighbors(
                 'remote_address': BGP4_PEER_REMOTE_ADDRESS,
                 'remote_as': BGP4_PEER_REMOTE_AS,
             },
-            port, version=version, timeout=timeout,
+            port, version=version, timeout=timeout, allow_empty=True,
         )
         try:
             established_time_rows = await _snmp_bulk_walk_complete(
@@ -4081,8 +4313,25 @@ async def collect_snmp_routing_neighbors(
                 'admin_status': admin_names[admin_status],
                 'if_index': None,
                 'interface': None,
+                'peer_key': peer_ip,
+                'snmp_mib': 'BGP4-MIB',
             })
-        return records
+        if 'h3c' in platform_key or 'comware' in platform_key:
+            # Comware's BGP4-MIB has the RFC 4273 IPv4-indexed peer table;
+            # HH3C-BGP4V2-MIB adds its IPv6 transport peers.
+            try:
+                ipv6_records = await _collect_h3c_bgp_ipv6_peers(
+                    ip, community_or_profile, port, version=version, timeout=timeout,
+                )
+                records.extend(ipv6_records)
+            except Exception as exc:
+                if not records:
+                    raise
+                logger.info('H3C IPv6 BGP SNMP table unavailable for %s (%s)', ip, type(exc).__name__)
+        return SNMPRoutingNeighborRecords(
+            records,
+            collection_status='success' if records else 'no_neighbors',
+        )
 
     if normalized_protocol == 'rip':
         columns = await _snmp_walk_columns_complete(

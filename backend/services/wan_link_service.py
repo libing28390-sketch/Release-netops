@@ -79,21 +79,24 @@ def _measurement_scope(item: dict[str, Any] | None) -> str:
     return "shared_interface"
 
 
-def _apply_contract_utilization(item: dict[str, Any]) -> dict[str, Any]:
+def _apply_contract_utilization(
+    item: dict[str, Any],
+    *,
+    preserve_observed_utilization: bool = False,
+) -> dict[str, Any]:
     """Calculate circuit utilization only for an explicitly dedicated A port."""
-    if "health_status" in item and (
-        str(item.get("transport_status") or "unknown").lower() == "unknown"
-        or str(item.get("application_status") or "unknown").lower() == "unknown"
-    ):
+    if "health_status" in item and str(item.get("transport_status") or "unknown").lower() == "unknown":
         item["health_status"] = "unknown"
     if _measurement_scope(item) != "dedicated":
         item["download_util_pct"] = None
         item["upload_util_pct"] = None
         item["measurement_scope"] = _measurement_scope(item)
-        if "health_status" in item:
-            # Port state is evidence about that endpoint only. It cannot
-            # establish end-to-end circuit health.
-            item["health_status"] = "unknown"
+        return item
+    item["measurement_scope"] = "dedicated"
+    if preserve_observed_utilization:
+        # History rows already carry utilization calculated with the contract
+        # version active at sample time. They do not include the contract
+        # bandwidth columns, so recalculating here would erase valid values.
         return item
     for direction in ("download", "upload"):
         rate = _num(item.get(f"{direction}_bps"))
@@ -318,9 +321,59 @@ def _calculate_rates(link: dict[str, Any], current: dict[str, Any], previous: di
     return values, flags
 
 
+def _derive_interface_link_state(
+    endpoints: list[dict[str, Any]],
+    samples: list[dict[str, Any]],
+) -> tuple[str, str, str]:
+    """Derive circuit transport state from fresh A/Z interface observations.
+
+    Traffic rates are deliberately not used as a liveness signal: an idle
+    circuit is still healthy when both endpoint interfaces are administratively
+    and operationally up.  A positive interface counter is activity evidence,
+    not proof of end-to-end SLA quality.
+    """
+    by_side = {
+        str(sample.get("side") or "").upper(): sample
+        for sample in samples
+        if str(sample.get("side") or "").upper() in {"A", "Z"}
+    }
+    endpoint_sides = {str(endpoint.get("side") or "").upper() for endpoint in endpoints}
+
+    # An explicit, successfully collected DOWN at either endpoint is enough
+    # to report the circuit unavailable, even if the other poll failed.
+    for side in ("A", "Z"):
+        sample = by_side.get(side)
+        if not sample or str(sample.get("collection_status") or "").lower() != "success":
+            continue
+        admin = str(sample.get("admin_status") or "unknown").strip().lower().replace(" ", "_").replace("-", "_")
+        oper = str(sample.get("oper_status") or "unknown").strip().lower()
+        if admin in {"down", "administratively_down"} or oper == "down":
+            reason = "interface_admin_down" if admin in {"down", "administratively_down"} else "interface_oper_down"
+            return "unavailable", "down", reason
+
+    if endpoint_sides != {"A", "Z"}:
+        return "unknown", "unknown", "endpoint_pair_incomplete"
+    if any(
+        side not in by_side or str(by_side[side].get("collection_status") or "").lower() != "success"
+        for side in ("A", "Z")
+    ):
+        return "unknown", "unknown", "endpoint_collection_incomplete"
+
+    states = []
+    for side in ("A", "Z"):
+        sample = by_side[side]
+        admin = str(sample.get("admin_status") or "unknown").strip().lower().replace(" ", "_").replace("-", "_")
+        oper = str(sample.get("oper_status") or "unknown").strip().lower()
+        states.append(admin in {"up", "1"} and oper in {"up", "1"})
+    if all(states):
+        return "healthy", "up", ""
+    return "unknown", "unknown", "endpoint_state_unknown"
+
+
 def _ensure_alert_rules(conn, link: dict[str, Any], now: str) -> None:
     defaults = [
         ("interface_down", "critical", None, 180, None, 120),
+        ("zero_traffic", "warning", 0, 0, 0, 60),
         ("util_70", "info", 70, 600, 60, 300),
         ("util_85", "warning", 85, 300, 70, 300),
         ("util_95", "critical", 95, 120, 85, 300),
@@ -342,6 +395,16 @@ def _sample_value(sample: dict[str, Any], metric: str) -> float | bool | None:
         # observation.  ``unknown``/``testing``/partial walks and transport
         # failures must never be promoted to an interface-down alarm.
         return str(sample.get("oper_status") or "unknown").lower() == "down" and str(sample.get("collection_status")) == "success"
+    if metric == "zero_traffic":
+        if _measurement_scope(sample) != "dedicated":
+            return None
+        if str(sample.get("collection_status") or "").lower() != "success":
+            return None
+        download = _num(sample.get("download_bps"))
+        upload = _num(sample.get("upload_bps"))
+        if download is None or upload is None:
+            return None
+        return download <= 0 and upload <= 0
     if metric.startswith("util_"):
         if _measurement_scope(sample) == "shared_interface":
             return None
@@ -366,11 +429,11 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
     in_maintenance = is_wan_link_in_maintenance(conn, str(link["id"]), str(link.get("site_id") or ""), now)
     shared_scope = _measurement_scope(link) == "shared_interface"
     if shared_scope:
-        # Utilization events raised under a previous dedicated binding are no
-        # longer actionable once the source counter is known to aggregate
-        # multiple circuits.
+        # Traffic-derived circuit events raised under a previous dedicated
+        # binding are no longer actionable once the source counter is known to
+        # aggregate multiple circuits.
         active_util_events = conn.execute(
-            "SELECT id, details FROM wan_alert_events WHERE link_id = ? AND metric LIKE 'util_%' AND status IN ('firing', 'acknowledged')",
+            "SELECT id, details FROM wan_alert_events WHERE link_id = ? AND (metric LIKE 'util_%' OR metric = 'zero_traffic') AND status IN ('firing', 'acknowledged')",
             (link["id"],),
         ).fetchall()
         for event_row in active_util_events:
@@ -384,7 +447,7 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
     for rule_row in rules:
         rule = dict(rule_row)
         metric = str(rule["metric"])
-        if shared_scope and metric.startswith("util_"):
+        if shared_scope and (metric.startswith("util_") or metric == "zero_traffic"):
             continue
         trigger_value = _num(rule.get("threshold_value"))
         recovery_value = _num(rule.get("recovery_threshold"))
@@ -437,14 +500,28 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
                 details = _json_object(event_dict.get("details"))
                 if in_maintenance:
                     details.update({"suppressed": True, "reason": "maintenance_window"})
+                event_metric_value = 0 if metric == "zero_traffic" and current_value is True else current_value if not isinstance(current_value, bool) else None
                 conn.execute(
-                    "UPDATE wan_alert_events SET last_seen_at = ?, metric_value = ?, details = ?, updated_at = ? WHERE id = ?",
-                    (now, current_value if not isinstance(current_value, bool) else None, json.dumps(details, ensure_ascii=False), now, event_dict["id"]),
+                    "UPDATE wan_alert_events SET last_seen_at = ?, metric_value = COALESCE(?, metric_value), details = ?, updated_at = ? WHERE id = ?",
+                    (now, event_metric_value, json.dumps(details, ensure_ascii=False), now, event_dict["id"]),
                 )
                 active_count += 1
         elif triggered >= trigger_required:
-            title = "接口 Down" if metric == "interface_down" else f"出口带宽利用率达到 {int(trigger_value or 0)}%"
-            direction = ""
+            if metric == "interface_down":
+                title = "接口 Down"
+                message = "成功采集到接口运行状态为 DOWN"
+                direction = ""
+                metric_value = None
+            elif metric == "zero_traffic":
+                title = "专线零流量"
+                message = "成功采集到上下行速率均为 0，已触发告警"
+                direction = "both"
+                metric_value = 0
+            else:
+                title = f"出口带宽利用率达到 {int(trigger_value or 0)}%"
+                message = "达到持续时间阈值，已生成出口链路告警"
+                direction = ""
+                metric_value = current_value if not isinstance(current_value, bool) else None
             if metric.startswith("util_"):
                 down = _num(latest.get("download_util_pct"))
                 up = _num(latest.get("upload_util_pct"))
@@ -459,7 +536,7 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
                      metric_value, threshold_value, direction, started_at, last_seen_at, details, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, 'firing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (f"wan-event-{uuid.uuid4().hex}", event_key, link["id"], metric, rule["severity"], title,
-                 "达到持续时间阈值，已生成出口链路告警", current_value if not isinstance(current_value, bool) else None,
+                 message, metric_value,
                  trigger_value, direction, now, now, json.dumps(details, ensure_ascii=False), now, now),
             )
             active_count += 1
@@ -734,6 +811,17 @@ async def _collect_link(
             ))
         a_sample = next((sample for sample in endpoint_samples if sample.get("side") == "A"), None)
         z_sample = next((sample for sample in endpoint_samples if sample.get("side") == "Z"), None)
+        health, transport_status, health_reason = _derive_interface_link_state(endpoints, endpoint_samples)
+        successful_endpoints = sum(
+            1 for sample in endpoint_samples
+            if str(sample.get("collection_status") or "").lower() == "success"
+        )
+        if endpoints and successful_endpoints == len(endpoints):
+            link_collection_status = "success"
+        elif successful_endpoints:
+            link_collection_status = "partial"
+        else:
+            link_collection_status = str((endpoint_samples[0] if endpoint_samples else {}).get("collection_status") or "failed")
 
         active_alerts = _evaluate_alerts(conn, link, sampled_at)
         previous_current_row = conn.execute(
@@ -741,9 +829,6 @@ async def _collect_link(
             (link["id"],),
         ).fetchone()
         previous_down_count = int((dict(previous_current_row).get("consecutive_down_count") or 0) if previous_current_row else 0)
-        # No path-probe or application evidence is collected here. A healthy
-        # local interface must not be presented as a healthy WAN circuit.
-        health = "unknown"
         z_admin_status = str((z_sample or {}).get("admin_status") or "unknown")
         z_oper_status = str((z_sample or {}).get("oper_status") or "unknown")
         conn.execute(
@@ -752,7 +837,7 @@ async def _collect_link(
                  admin_status, oper_status, collection_status, health_status, active_alert_count,
                  last_success_at, consecutive_down_count, z_admin_status, z_oper_status,
                  transport_status, application_status, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'unknown', ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?)
                ON CONFLICT(link_id) DO UPDATE SET
                  sampled_at = excluded.sampled_at,
                  download_bps = COALESCE(excluded.download_bps, wan_link_current_status.download_bps),
@@ -762,21 +847,27 @@ async def _collect_link(
                  admin_status = excluded.admin_status, oper_status = excluded.oper_status,
                  collection_status = excluded.collection_status, health_status = excluded.health_status,
                  z_admin_status = excluded.z_admin_status, z_oper_status = excluded.z_oper_status,
-                 transport_status = excluded.transport_status, application_status = excluded.application_status,
+                 transport_status = excluded.transport_status,
                  active_alert_count = excluded.active_alert_count,
                  last_success_at = COALESCE(excluded.last_success_at, wan_link_current_status.last_success_at),
                  consecutive_down_count = excluded.consecutive_down_count, updated_at = excluded.updated_at""",
             (link["id"], sampled_at, derived["download_bps"], derived["upload_bps"], derived["download_util_pct"], derived["upload_util_pct"],
-             current.get("admin_status") or "unknown", status, collection_status, health, active_alerts, sampled_at if collection_status == "success" else None,
-             previous_down_count + 1 if status == "down" else 0, z_admin_status, z_oper_status, sampled_at, scope, scope),
+             current.get("admin_status") or "unknown", status, link_collection_status, health, active_alerts, sampled_at if link_collection_status == "success" else None,
+             previous_down_count + 1 if transport_status == "down" else 0, z_admin_status, z_oper_status, transport_status, sampled_at, scope, scope),
         )
+        current_health_row = conn.execute(
+            "SELECT health_status, transport_status, application_status FROM wan_link_current_status WHERE link_id = ?",
+            (link["id"],),
+        ).fetchone()
+        current_health = dict(current_health_row or {})
         conn.commit()
         return {
             "link_id": link["id"],
-            "collection_status": collection_status,
-            "health_status": health,
-            "transport_status": "unknown",
-            "application_status": "unknown",
+            "collection_status": link_collection_status,
+            "health_status": current_health.get("health_status") or health,
+            "transport_status": current_health.get("transport_status") or transport_status,
+            "application_status": current_health.get("application_status") or "unknown",
+            "health_status_reason": health_reason or None,
             "endpoint_samples": endpoint_samples,
         }
     except Exception as exc:
@@ -1474,7 +1565,7 @@ def get_wan_link_history(link_id: str, history_hours: int = 1, *, history_minute
                               if datetime.fromisoformat(str(version["valid_from"]).replace("Z", "+00:00")) <= sample_time
                               and (version.get("valid_to") is None or sample_time < datetime.fromisoformat(str(version["valid_to"]).replace("Z", "+00:00")))), None)
             sample["measurement_scope"] = str((effective or {}).get("measurement_scope") or "shared_interface")
-            history_rows.append(_apply_contract_utilization(sample))
+            history_rows.append(_apply_contract_utilization(sample, preserve_observed_utilization=True))
         return {
             "link": link_dict, "history_hours": round(duration_minutes / 60, 4), "history_minutes": duration_minutes, "resolution": _history_resolution(duration_minutes),
             "start_time": cutoff_dt.isoformat(), "end_time": _iso(),

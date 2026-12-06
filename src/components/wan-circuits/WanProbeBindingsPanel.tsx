@@ -446,7 +446,7 @@ export const WanProbeBindingsPanel: React.FC<Props> = ({ linkId, language, canEd
         <div>
           <h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '探针绑定' : 'Probe bindings'}</h3>
           <p className="mt-1 text-[11px] text-[var(--muted-text)]">
-            {zh ? '路径证据由后端执行器核验；探测成功本身不代表线路路径已验证或 SLA 达标。' : 'Path evidence is verified by a backend executor; a successful probe alone does not verify a circuit path or SLA.'}
+            {zh ? 'SLA 策略只设定目标；还需启用“可用性”探针，并由支持路径核验的执行器采样，才会产生线路健康和 SLA 时段。目标可达本身不证明经过这条专线。' : 'An SLA policy sets targets only. Enable an availability probe and use an executor that verifies the route to create circuit health and SLA slots. Target reachability alone does not prove traffic used this circuit.'}
           </p>
         </div>
         {!canEdit && <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] text-slate-600">{zh ? '只读' : 'Read only'}</span>}

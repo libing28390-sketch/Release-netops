@@ -4309,7 +4309,7 @@ def build_outbound_probe_quality_dashboard():
             "nexora_wan_interface_active_down_links",
             0,
             44,
-            6,
+            8,
             4,
             unit="none",
             thresholds=[
@@ -4322,25 +4322,40 @@ def build_outbound_probe_quality_dashboard():
             21,
             "连续 DOWN 时长估算（最长）",
             "nexora_wan_interface_continuous_down_estimate_max_seconds",
-            6,
+            8,
             44,
-            6,
+            8,
             4,
             unit="s",
             description="按采样结果估算，实际故障起点可能不同。",
+        ),
+        stat_panel(
+            22,
+            "当前零流量告警专线数",
+            "nexora_wan_zero_traffic_alert_links",
+            16,
+            44,
+            8,
+            4,
+            unit="none",
+            thresholds=[
+                {"color": NEUTRAL_COLOR, "value": None},
+                {"color": CRITICAL_COLOR, "value": 1},
+            ],
+            description="有效专用接口样本中，上下行速率同时为 0 即触发。此处为系统汇总数；专线告警明细在 Nexora 专线中心的告警事件页查看。",
         ),
     ]
 
     for panel in panels:
         grid = panel.get("gridPos") or {}
-        if panel.get("id") in {20, 21}:
+        if panel.get("id") in {20, 21, 22}:
             grid["y"] = 8
         elif int(grid.get("y", -1)) >= 8:
             grid["y"] = int(grid["y"]) + 4
 
     panels = insert_section_rows(panels, [
         ("1h / 24h 拨测概览", 0),
-        ("当前 WAN 连续故障", 8),
+        ("当前 WAN 接口故障与零流量告警", 8),
         ("拨测质量趋势", 12),
         ("WAN 接口健康与流量", 28),
     ])
@@ -4960,6 +4975,7 @@ NOC_V3_PANEL_DESCRIPTIONS = {
     ("nexora-outbound-probe-quality", 18): "近 24 小时滚动统计的 WAN 出口平均下行与上行速率波形。",
     ("nexora-outbound-probe-quality", 20): "当前处于连续中断（DOWN）状态的已启用 WAN 专线数量。",
     ("nexora-outbound-probe-quality", 21): "当前故障 WAN 链路的最长连续中断估算时长，便于评估业务影响范围。",
+    ("nexora-outbound-probe-quality", 22): "当前存在零流量告警的已启用专线数量；专线明细在 Nexora 专线中心的告警事件页查看。",
     # 12 告警处置与通知效果
     ("nexora-alert-operations", 6): "近 24 小时已完成发送的通知中成功触达的比例，衡量告警通道可靠性。",
     ("nexora-alert-operations", 13): "平均首次响应时间（MTTA）：从告警产生到运维人员首次确认的平均耗时。",
@@ -5064,6 +5080,19 @@ def _build_noc_quick_links(current_uid):
             "tooltip": f"切换到 {title}",
             "type": "link",
             "url": f"/grafana/d/{target_uid}/{target_uid}",
+        })
+    if current_uid == "nexora-outbound-probe-quality":
+        links.append({
+            "asDropdown": False,
+            "icon": "external link",
+            "includeVars": False,
+            "keepTime": False,
+            "tags": [],
+            "targetBlank": False,
+            "title": "专线告警明细",
+            "tooltip": "打开 Nexora 专线告警事件列表",
+            "type": "link",
+            "url": "/monitor/outbound?view=alerts",
         })
     links.append({
         "asDropdown": False,

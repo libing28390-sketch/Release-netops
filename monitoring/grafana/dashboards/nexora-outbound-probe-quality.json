@@ -85,6 +85,18 @@
       "includeVars": false,
       "keepTime": false,
       "tags": [],
+      "targetBlank": false,
+      "title": "专线告警明细",
+      "tooltip": "打开 Nexora 专线告警事件列表",
+      "type": "link",
+      "url": "/monitor/outbound?view=alerts"
+    },
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": false,
+      "tags": [],
       "targetBlank": true,
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
@@ -776,7 +788,7 @@
     },
     {
       "id": 901,
-      "title": "当前 WAN 连续故障",
+      "title": "当前 WAN 接口故障与零流量告警",
       "type": "row",
       "collapsed": false,
       "gridPos": {
@@ -797,7 +809,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 8,
         "x": 0,
         "y": 10
       },
@@ -884,8 +896,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
+        "w": 8,
+        "x": 8,
         "y": 10
       },
       "fieldConfig": {
@@ -965,6 +977,93 @@
         }
       ],
       "description": "当前故障 WAN 链路的最长连续中断估算时长，便于评估业务影响范围。"
+    },
+    {
+      "id": 22,
+      "title": "当前零流量告警专线数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#22C55E",
+                "value": null
+              },
+              {
+                "color": "#F43F5E",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_zero_traffic_alert_links",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "description": "当前存在零流量告警的已启用专线数量；专线明细在 Nexora 专线中心的告警事件页查看。"
     },
     {
       "id": 902,

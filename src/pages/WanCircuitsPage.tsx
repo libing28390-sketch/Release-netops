@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cable, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import PageHero from '../components/PageHero';
@@ -93,6 +93,7 @@ export const WanCircuitsPage: React.FC = () => {
   const [listError, setListError] = useState('');
   const [forbidden, setForbidden] = useState(false);
   const [selectedId, setSelectedId] = useState('');
+  const detailDialogRef = useRef<HTMLDivElement>(null);
   const [detail, setDetail] = useState<WanCircuitItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
@@ -221,7 +222,46 @@ export const WanCircuitsPage: React.FC = () => {
   const triggerReload = () => setReloadToken((value) => value + 1);
   const applySearch = (event: React.FormEvent) => { event.preventDefault(); setPage(1); setAppliedKeyword(keyword); };
   const selectCircuit = (item: WanCircuitItem) => { setSelectedId(item.id); navigate(`/monitor/circuits/${encodeURIComponent(item.id)}`); };
-  const closeCircuitDetail = () => { setSelectedId(''); navigate('/monitor/circuits'); };
+  const closeCircuitDetail = useCallback(() => { setSelectedId(''); navigate('/monitor/circuits'); }, [navigate]);
+  useEffect(() => {
+    if (!selectedId) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    const focusDialog = window.requestAnimationFrame(() => detailDialogRef.current?.focus());
+    document.body.style.overflow = 'hidden';
+    const handleDialogKeys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeCircuitDetail();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = detailDialogRef.current?.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusable?.length) {
+        event.preventDefault();
+        detailDialogRef.current?.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleDialogKeys);
+    return () => {
+      window.cancelAnimationFrame(focusDialog);
+      document.removeEventListener('keydown', handleDialogKeys);
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    };
+  }, [closeCircuitDetail, selectedId]);
   const openEdit = (item: WanCircuitItem) => { if (canEditWan) setFormItem(item); };
   const openCreate = () => { if (canEditWan) setFormItem(null); };
   const changeView = (next: 'circuits' | 'services') => {
@@ -282,7 +322,7 @@ export const WanCircuitsPage: React.FC = () => {
     [zh ? '线路总数' : 'Circuits', summary.total ?? total],
     [zh ? '正常' : 'Healthy', summary.healthy ?? items.filter((item) => item.health_status === 'healthy').length],
     [zh ? '需关注' : 'Attention', summary.risky ?? summary.degraded ?? items.filter((item) => item.health_status === 'degraded' || item.health_status === 'critical').length],
-    [zh ? '无数据' : 'No data', summary.unknown ?? '--'],
+    [zh ? '未知' : 'Unknown', summary.unknown ?? '--'],
   ];
 
   return (
@@ -314,23 +354,21 @@ export const WanCircuitsPage: React.FC = () => {
             <select value={pageSize} onChange={(event) => { setPageSize(Math.min(100, Math.max(10, Number(event.target.value)))); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '每页条数' : 'Items per page'}>{pageSizeOptions.map((size) => <option key={size} value={size}>{size} / {zh ? '页' : 'page'}</option>)}</select>
           </form>
           {optionsError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>{optionsError}</span><button type="button" className="font-semibold underline" onClick={triggerReload}>{zh ? '重试' : 'Retry'}</button></div>}
-          <div className={selectedId ? 'grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(26rem,42%)]' : ''}>
-            <div className="min-w-0 space-y-2">
-              {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} canEdit={canEditWan} onSelect={selectCircuit} onEdit={openEdit} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
-            </div>
-            {selectedId && <aside aria-label={zh ? '线路详情' : 'Circuit details'}
-              className="fixed inset-y-0 right-0 z-30 flex w-full max-w-xl flex-col rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-xl xl:sticky xl:top-2 xl:z-auto xl:max-h-[calc(100dvh-8rem)] xl:max-w-none xl:shadow-sm"
-              onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) closeCircuitDetail(); }}>
-              <div className="flex items-center justify-between border-b border-[var(--ui-border)] px-3 py-2">
-                <h2 className="text-sm font-semibold text-[var(--heading-text)]">{zh ? '线路详情' : 'Circuit details'}</h2>
+          <div className="min-w-0 space-y-2">
+            {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} canEdit={canEditWan} onSelect={selectCircuit} onEdit={openEdit} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
+          </div>
+          {selectedId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-[2px] sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCircuitDetail(); }}>
+            <div ref={detailDialogRef} role="dialog" aria-modal="true" aria-labelledby="wan-circuit-detail-title" tabIndex={-1} className="flex max-h-[90dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl outline-none">
+              <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] px-5 py-3">
+                <h2 id="wan-circuit-detail-title" className="text-base font-semibold text-[var(--heading-text)]">{zh ? '线路详情' : 'Circuit details'}</h2>
                 <ActionButton icon={X} size="sm" onClick={closeCircuitDetail}>{zh ? '关闭详情' : 'Close details'}</ActionButton>
               </div>
-              <div key={selectedId} className="min-h-0 space-y-3 overflow-y-auto p-2">
+              <div key={selectedId} className="min-h-0 space-y-4 overflow-y-auto p-4 sm:p-5">
                 <WanCircuitDetail item={detail?.id === selectedId ? detail : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={triggerReload} historyLoading={detailLoading} slaLoading={detailLoading} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
                 {detail?.id === selectedId && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan} showToast={showToast} />}
               </div>
-            </aside>}
-          </div>
+            </div>
+          </div>}
         </>}
       </main>
       {formItem !== undefined && <WanCircuitForm item={formItem} options={options} language={language} saving={saving} onLoadOptions={loadCandidateOptions} onRefreshDeviceInterfaces={refreshDeviceInterfaces} onSubmit={saveCircuit} onClose={() => setFormItem(undefined)} />}

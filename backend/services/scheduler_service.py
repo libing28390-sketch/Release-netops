@@ -2924,6 +2924,7 @@ def sync_routing_neighbors_job(
             'device_id': dev_id,
             'success': False,
             'protocols': [],
+            'snmp_protocols': [],
             'neighbors': [],
         }
         if not categories:
@@ -2931,6 +2932,7 @@ def sync_routing_neighbors_job(
 
         neighbors: list[dict] = []
         successful_protocols: set[str] = set()
+        successful_snmp_protocols: set[str] = set()
         cli_categories: list[str] = []
 
         snmp_credentials = {}
@@ -2989,6 +2991,8 @@ def sync_routing_neighbors_job(
                         variant,
                         snmp_port,
                         version=snmp_version,
+                        **({'platform': str(dev.get('platform') or dev.get('vendor') or '')}
+                           if variant == 'bgp' else {}),
                     ))
                     if not isinstance(records, list):
                         raise RuntimeError('SNMP routing-neighbor helper returned an invalid result')
@@ -3014,6 +3018,7 @@ def sync_routing_neighbors_job(
                 # A verified empty MIB table is a successful current snapshot;
                 # do not open SSH just to confirm it.
                 successful_protocols.add(protocol)
+                successful_snmp_protocols.add(protocol)
 
             protocol_neighbors: list[dict] = []
             for record in variant_records:
@@ -3036,6 +3041,7 @@ def sync_routing_neighbors_job(
                     protocol_neighbors.append({
                         'device_id': dev_id,
                         'protocol': 'bgp',
+                        'peer_key': record.get('peer_key') or neighbor_ip,
                         'neighbor_id': neighbor_id,
                         'neighbor_ip': neighbor_ip,
                         'state': str(record.get('state') or ''),
@@ -3093,9 +3099,11 @@ def sync_routing_neighbors_job(
                 # do not mix rows from only one successful SNMP MIB variant
                 # with that fallback result.
                 successful_protocols.discard(protocol)
+                successful_snmp_protocols.discard(protocol)
                 continue
             if len(protocol_neighbors) != len(variant_records):
                 successful_protocols.discard(protocol)
+                successful_snmp_protocols.discard(protocol)
                 if protocol not in cli_categories:
                     cli_categories.append(protocol)
                 logger.info(
@@ -3106,6 +3114,7 @@ def sync_routing_neighbors_job(
                 continue
             if not protocol_neighbors and not complete_empty_snapshot:
                 successful_protocols.discard(protocol)
+                successful_snmp_protocols.discard(protocol)
                 if protocol not in cli_categories:
                     cli_categories.append(protocol)
                 continue
@@ -3250,6 +3259,7 @@ def sync_routing_neighbors_job(
             'device_id': dev_id,
             'success': bool(successful_protocols),
             'protocols': sorted(successful_protocols),
+            'snmp_protocols': sorted(successful_snmp_protocols),
             'neighbors': neighbors,
         }
 
@@ -3265,6 +3275,7 @@ def sync_routing_neighbors_job(
                     'device_id': str(device.get('id') or ''),
                     'success': False,
                     'protocols': [],
+                    'snmp_protocols': [],
                     'neighbors': [],
                 })
 
@@ -3313,13 +3324,20 @@ def sync_routing_neighbors_job(
             if not device or not result.get('success'):
                 continue
             protocol_rows: dict[str, list[dict[str, Any]]] = {}
-            for protocol in result.get('protocols') or []:
+            snmp_protocols_for_alerts = {
+                str(protocol or '').strip().lower()
+                for protocol in (result.get('snmp_protocols') or [])
+            }
+            alert_protocols = snmp_protocols_for_alerts & {'bgp'}
+            if 'ospf' in (result.get('protocols') or []):
+                alert_protocols.add('ospf')
+            for protocol in alert_protocols:
                 normalized_protocol = str(protocol or '').strip().lower()
                 if normalized_protocol in {'bgp', 'ospf'}:
                     protocol_rows[normalized_protocol] = []
             for row in result.get('neighbors') or []:
                 protocol = str(row.get('protocol') or '').strip().lower()
-                if protocol in {'bgp', 'ospf'} and protocol in (result.get('protocols') or []):
+                if protocol in alert_protocols:
                     protocol_rows.setdefault(protocol, []).append(row)
             if protocol_rows:
                 try:

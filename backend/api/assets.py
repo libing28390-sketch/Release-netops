@@ -1263,6 +1263,12 @@ def _create_linked_device(conn, asset_id: str, body, user: dict) -> str:
         'UPDATE devices SET snmp_collection_enabled = ? WHERE id = ?',
         (bool(getattr(body, 'snmp_collection_enabled', True)), device_id),
     )
+    optical_mode = getattr(body, 'snmp_optical_power_mode', 'on')
+    if body.asset_type == 'network_device' and optical_mode in {'on', 'off'}:
+        conn.execute(
+            'UPDATE devices SET collection_policy_json = ? WHERE id = ?',
+            (json.dumps({'snmp_optical_power': optical_mode == 'on'}), device_id),
+        )
     conn.execute(
         '''UPDATE physical_assets
            SET credential_id = ?, admin_credential_id = ?, snmp_credential_id = ?,
@@ -2059,6 +2065,7 @@ class AssetCreate(BaseModel):
     community: Optional[str] = None
     snmp_port: int = 161
     snmp_collection_enabled: bool = True
+    snmp_optical_power_mode: Literal['auto', 'on', 'off'] = 'on'
     management_port: int = 22
     winrm_enabled: bool = False
     winrm_port: int = 5986

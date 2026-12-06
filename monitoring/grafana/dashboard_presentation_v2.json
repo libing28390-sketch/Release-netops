@@ -8494,7 +8494,7 @@
           }
         },
         "901": {
-          "title": "当前 WAN 连续故障",
+          "title": "当前 WAN 接口故障与零流量告警",
           "type": "row"
         },
         "20": {
@@ -8575,6 +8575,55 @@
                     }
                   }
                 },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "22": {
+          "title": "当前零流量告警专线数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#22C55E",
+                    "value": null
+                  },
+                  {
+                    "color": "#F43F5E",
+                    "value": 1
+                  }
+                ]
+              },
+              "mappings": [
                 {
                   "type": "special",
                   "options": {

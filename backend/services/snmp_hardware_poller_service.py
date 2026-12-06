@@ -758,6 +758,9 @@ async def _discover_device(
     sensors: list[dict[str, Any]] = []
     category_results: list[dict[str, Any]] = []
     probe_errors: list[str] = []
+    from services.collection_plan_service import parse_collection_policy
+
+    optical_disabled = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power") is False
     split_vrp = (
         rule and str(rule.get("os_key") or "").strip().casefold() == "vrp"
         and str(identity.get("status") or "").casefold() != "conflict"
@@ -772,6 +775,7 @@ async def _discover_device(
                 identity=identity,
                 version=version,
                 **({"vrp_scope": "core"} if split_vrp else {}),
+                **({"include_optical_power": False} if optical_disabled and not split_vrp else {}),
             )
             sensors.extend(native.get("sensors") or [])
             category_results.extend(native.get("category_results") or [])
@@ -852,10 +856,8 @@ async def _discover_device(
                 })
 
     from services import snmp_standard_hardware_service
-    from services.collection_plan_service import parse_collection_policy
 
     standard_probe = snmp_standard_hardware_service.probe_standard_mib_hardware
-    optical_disabled = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power") is False
     yaml_probe_mocked = getattr(probe_librenms_hardware, "__module__", "") != "services.snmp_hardware_probe_service"
     std_probe_mocked = getattr(standard_probe, "__module__", "") != "services.snmp_standard_hardware_service"
     has_identity = bool(sys_object_id or sys_descr or sys_name)

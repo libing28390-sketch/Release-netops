@@ -317,6 +317,16 @@ def upsert_probe_binding(payload: dict[str, Any], actor: dict[str, Any], binding
             )
         after_row = conn.execute("SELECT * FROM wan_probe_bindings WHERE id = ?", (item_id,)).fetchone()
         conn.execute("INSERT INTO wan_probe_binding_audit (id, binding_id, action, actor_id, actor_name, before_json, after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (f"wan-binding-audit-{uuid.uuid4().hex}", item_id, "update" if before_row else "create", str(actor.get("id") or ""), str(actor.get("username") or ""), json.dumps(dict(before_row) if before_row else {}, default=str), json.dumps(dict(after_row) if after_row else {}, default=str), now))
+        affected_links = {str(values["link_id"])}
+        if before_row:
+            affected_links.add(str(before_row["link_id"]))
+        for affected_link_id in affected_links:
+            conn.execute(
+                """UPDATE wan_link_current_status
+                      SET application_status = 'unknown', updated_at = ?
+                    WHERE link_id = ?""",
+                (now, affected_link_id),
+            )
         conn.commit()
         return dict(after_row)
     finally:
@@ -572,6 +582,12 @@ def delete_probe_binding(binding_id: str, actor: dict[str, Any]) -> bool:
         now = _now()
         conn.execute("DELETE FROM wan_probe_bindings WHERE id = ?", (binding_id,))
         conn.execute("INSERT INTO wan_probe_binding_audit (id, binding_id, action, actor_id, actor_name, before_json, after_json, created_at) VALUES (?, ?, 'delete', ?, ?, ?, '{}', ?)", (f"wan-binding-audit-{uuid.uuid4().hex}", binding_id, str(actor.get("id") or ""), str(actor.get("username") or ""), json.dumps(dict(before), default=str), now))
+        conn.execute(
+            """UPDATE wan_link_current_status
+                  SET application_status = 'unknown', updated_at = ?
+                WHERE link_id = ?""",
+            (now, str(before["link_id"])),
+        )
         conn.commit()
         return True
     finally:

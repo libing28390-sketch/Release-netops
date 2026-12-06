@@ -232,9 +232,9 @@ def _default_plan(device: dict[str, Any]) -> dict[str, bool]:
     """Return the lightweight default plan used for ordinary device inventory.
 
     The default plan contains basic telemetry and interface facts. L3 roles
-    retain ARP, route-table, and BGP eligibility for explicit/manual NSOT
-    refreshes; background B-Loop protocol polling is separately disabled.
-    Other topology, L2 tables, and routing protocols remain opt-in.
+    retain ARP and route-table eligibility for NSOT refreshes and use SNMP
+    for BGP and BFD alert polling. Other topology and protocol collectors
+    remain opt-in.
     """
     if _is_server(device):
         return {
@@ -268,7 +268,7 @@ def _default_plan(device: dict[str, Any]) -> dict[str, bool]:
                 )
             )
             or (collector == "routes" and _role(device) in _ROUTE_TABLE_ROLES)
-            or (collector == "bgp" and _role(device) in _ROUTING_ROLES)
+            or (collector in {"bgp", "bfd"} and _role(device) in _ROUTING_ROLES)
         )
         for collector in COLLECTORS
     }
@@ -511,7 +511,7 @@ def collection_catalog() -> list[dict[str, Any]]:
         {"key": "eigrp", "name_zh": "EIGRP", "transport": "Cisco CISCO-EIGRP-MIB 优先；不支持时 CLI 回退", "default_interval": "5m when enabled"},
         {"key": "isis", "name_zh": "IS-IS", "transport": "SNMP 优先（CLI 回退）", "default_interval": "5m when enabled"},
         {"key": "rip", "name_zh": "RIP", "transport": "RIPv2-MIB 优先；不支持时 CLI 回退", "default_interval": "5m when enabled"},
-        {"key": "bfd", "name_zh": "BFD", "transport": "ssh", "default_interval": "5m"},
+        {"key": "bfd", "name_zh": "BFD", "transport": "SNMP 告警 / CLI 即时查询", "default_interval": "按设备角色"},
         {"key": "endpoint_location", "name_zh": "终端定位", "transport": "database", "default_interval": "5m"},
         {"key": "prefix_projection", "name_zh": "Prefix 投影", "transport": "database", "default_interval": "event"},
     ]

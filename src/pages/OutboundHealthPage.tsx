@@ -477,7 +477,12 @@ const OutboundHealthPage: React.FC = () => {
     deleteOutboundTarget,
   } = useCoreApp();
   const zh = language === 'zh';
-  const [view, setView] = useState<'overview' | 'availability' | 'links' | 'alerts' | 'analysis' | 'operations'>('overview');
+  const [view, setView] = useState<'overview' | 'availability' | 'links' | 'alerts' | 'analysis' | 'operations'>(() => {
+    const requestedView = new URLSearchParams(window.location.search).get('view');
+    return ['overview', 'availability', 'links', 'alerts', 'analysis', 'operations'].includes(requestedView || '')
+      ? requestedView as 'overview' | 'availability' | 'links' | 'alerts' | 'analysis' | 'operations'
+      : 'overview';
+  });
   const [selectedTargetId, setSelectedTargetId] = useState<string>('');
   const [addTargetRequest, setAddTargetRequest] = useState(0);
 

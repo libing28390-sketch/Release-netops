@@ -1403,6 +1403,101 @@ def _persist_slot(conn, slot: dict[str, Any]) -> None:
     )
 
 
+def _live_probe_status(
+    contexts: list[dict[str, Any]],
+    samples: list[dict[str, Any]],
+    *,
+    purpose: str,
+) -> tuple[str, str, bool]:
+    """Return a fail-closed live signal from fresh, version-matched probe rows."""
+    selected = [item for item in contexts if _probe_purpose(item.get("purpose")) == purpose]
+    if not selected:
+        return "unknown", "probe_not_configured", False
+    by_context = {str(item.get("context_id") or ""): item for item in samples}
+    results: list[bool] = []
+    for context in selected:
+        sample = by_context.get(str(context.get("context_id") or ""))
+        if not sample:
+            return "unknown", "probe_sample_missing", False
+        if sample.get("path_status") != "verified":
+            path_status = _text(sample.get("path_status") or "unverified")
+            return "unknown", f"path_evidence_{path_status}", False
+        if purpose == "availability" and sample.get("sla_eligible") is not True:
+            return "unknown", "path_evidence_not_sla_eligible", False
+        if sample.get("execution_status") != "completed" or not isinstance(sample.get("success"), bool):
+            return "unknown", "probe_execution_incomplete", False
+        results.append(bool(sample["success"]))
+
+    if not results:
+        return "unknown", "probe_sample_missing", False
+    if purpose == "application":
+        return ("up", "application_probe_success", False) if all(results) else ("down", "application_probe_failure", False)
+
+    policy = _json_object(selected[0].get("policy"))
+    rule = _text(policy.get("availability_rule") or "any_success").lower()
+    if rule not in {"any_success", "all_success"}:
+        rule = "any_success"
+    mixed = any(results) and not all(results)
+    if rule == "all_success":
+        if all(results):
+            return "up", "availability_probe_success", False
+        if not any(results):
+            return "down", "availability_probe_failure", False
+        return "unknown", "availability_rule_not_satisfied", False
+    if any(results):
+        return "up", "availability_probe_success", mixed
+    return "down", "availability_probe_failure", False
+
+
+def _persist_application_probe_status(
+    conn,
+    *,
+    link_id: str,
+    application_status: str,
+    evaluated_at: str,
+) -> None:
+    """Persist application reachability without overriding IF-MIB link health."""
+    conn.execute(
+        """INSERT INTO wan_link_current_status
+               (link_id, application_status, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(link_id) DO UPDATE SET
+               application_status = excluded.application_status,
+               updated_at = excluded.updated_at""",
+        (link_id, application_status, evaluated_at),
+    )
+
+
+def _reset_application_status_without_probe_contexts(
+    conn,
+    *,
+    evaluated_at: str,
+    link_id: str = "",
+    tenant_id: str = "",
+) -> None:
+    conn.execute(
+        """UPDATE wan_link_current_status AS cs
+              SET application_status = 'unknown', updated_at = ?
+            WHERE (? = '' OR cs.link_id = ?)
+              AND EXISTS (
+                  SELECT 1 FROM wan_links l
+                   WHERE l.id = cs.link_id
+                     AND (? = '' OR l.tenant_id = ?)
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                    FROM wan_probe_bindings b
+                    JOIN wan_links l ON l.id = b.link_id
+                    JOIN outbound_probe_targets t ON t.id = b.target_id
+                   WHERE b.link_id = cs.link_id
+                     AND b.enabled IS TRUE AND b.purpose = 'application'
+                     AND l.enabled IS TRUE AND (t.enabled IS TRUE OR t.is_active IS TRUE)
+                     AND (? = '' OR l.tenant_id = ?)
+              )""",
+        (evaluated_at, link_id, link_id, tenant_id, tenant_id, tenant_id, tenant_id),
+    )
+
+
 def _window_bounds(window: str, now: datetime | None = None) -> tuple[str, datetime, datetime]:
     # A slot is eligible only after its 60-second interval has completed.  A
     # rounded end also keeps repeated snapshot reads idempotent within a slot.
@@ -1854,7 +1949,15 @@ def run_wan_line_probe_once(
         slot_start = _slot_start(scheduled_at)
         conn = get_db_connection()
         contexts = _load_contexts(conn, link_id=link_id, tenant_id=tenant_id)
+        evaluated_at = _now_iso(slot_start)
+        _reset_application_status_without_probe_contexts(
+            conn,
+            evaluated_at=evaluated_at,
+            link_id=link_id,
+            tenant_id=tenant_id,
+        )
         if not contexts:
+            conn.commit()
             return {
                 "status": "completed",
                 "reason_code": "no_enabled_probe_contexts",
@@ -1904,19 +2007,31 @@ def run_wan_line_probe_once(
             for current_link, current_samples in by_link.items()
         }
         results_by_link: dict[str, dict[str, Any]] = {}
-        for current_link, current_contexts in availability_contexts_by_link.items():
-            if not current_contexts:
-                continue
-            slot = _slot_for_contexts(
+        for current_link, current_contexts in contexts_by_link.items():
+            availability_contexts = availability_contexts_by_link.get(current_link, [])
+            current_samples = by_link.get(current_link, [])
+            application_status, _, _ = _live_probe_status(
                 current_contexts,
-                availability_samples_by_link.get(current_link, []),
-                slot_start=slot_start,
+                current_samples,
+                purpose="application",
             )
-            _persist_slot(conn, slot)
-            sla = _calculate_sla(conn, current_link, tenant_id=current_contexts[0]["tenant_id"], window="24h")
-            if sla:
-                _persist_sla_snapshot(conn, sla)
-                results_by_link[current_link] = sla
+            if availability_contexts:
+                slot = _slot_for_contexts(
+                    availability_contexts,
+                    availability_samples_by_link.get(current_link, []),
+                    slot_start=slot_start,
+                )
+                _persist_slot(conn, slot)
+                sla = _calculate_sla(conn, current_link, tenant_id=availability_contexts[0]["tenant_id"], window="24h")
+                if sla:
+                    _persist_sla_snapshot(conn, sla)
+                    results_by_link[current_link] = sla
+            _persist_application_probe_status(
+                conn,
+                link_id=current_link,
+                application_status=application_status,
+                evaluated_at=evaluated_at,
+            )
         conn.commit()
         return {
             "status": "completed",

@@ -15,6 +15,7 @@ import { useCredentialSecretReveal } from '../hooks/useCredentialSecretReveal';
 import { apiRequest } from '../api/http';
 import { formatMacAddress } from '../utils/resourceFormatters';
 import { fetchAllPaginatedItems } from '../utils/pagination';
+import { isReservedSystemSite } from '../utils/siteIdentity';
 import { buildCmdbExportData, buildCmdbVlanExportData } from './cmdbExport';
 import { deviceRoleLabel } from '../domain/deviceLabels';
 import { isCliCredentialType, shouldShowEnablePasswordField } from './credentialFormPolicy';
@@ -4848,6 +4849,8 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                   || (fd.key === 'city' && (!selectedGeoCountry || (geoStates.length > 0 && !selectedGeoState)))
                   || (fd.key === 'district' && (!selectedGeoCountry || !selectedGeoState || !selectedGeoCity));
                 const isSiteContact = tab === 'sites' && ['contact_name', 'contact_phone', 'contact_email'].includes(fd.key);
+                const isSystemSiteName = tab === 'sites' && fd.key === 'site_name'
+                  && Boolean(editing && isReservedSystemSite(editing));
                 const contactKey = isSiteContact ? fd.key as SiteContactField : null;
                 const fieldError = contactKey
                   ? fieldErrors[contactKey]
@@ -5034,6 +5037,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                       <input
                         type={fd.type === 'number' ? 'number' : fd.type === 'email' ? 'email' : fd.type === 'tel' ? 'tel' : 'text'}
                         value={form[fd.key] ?? ''}
+                        readOnly={isSystemSiteName}
                         placeholder={fd.placeholder}
                         maxLength={fd.maxLength}
                         inputMode={fd.inputMode}
@@ -5046,6 +5050,11 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                         onBlur={() => updateContactError(String(form[fd.key] ?? ''))}
                         className={`w-full px-3 py-2 rounded-xl text-sm border bg-white text-[#164e63] outline-none focus:ring-2 transition-all ${fieldError ? 'border-rose-400 focus:border-rose-400 focus:ring-rose-500/10' : 'border-black/10 focus:border-[#06b6d4]/45 focus:ring-[#06b6d4]/10'}`}
                       />
+                    )}
+                    {isSystemSiteName && (
+                      <p className="mt-1 text-xs text-slate-500">
+                        {zh ? '系统默认站点名称固定。请新建站点用于分配设备。' : 'The system default site has a fixed name. Create a site to assign devices to it.'}
+                      </p>
                     )}
                     {fieldError ? (
                       <div className="mt-1 text-[11px] leading-4 text-rose-500 flex items-start gap-1" role="alert">

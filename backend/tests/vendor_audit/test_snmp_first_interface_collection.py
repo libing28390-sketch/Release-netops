@@ -183,7 +183,14 @@ def test_on_demand_wan_interface_refresh_collects_and_persists_one_device(monkey
 
     result = interface_collection_service.refresh_snmp_interface_inventory("wan-refresh-device")
 
-    assert result == {"device_id": "wan-refresh-device", "interface_count": 1, "updated_count": 1}
+    assert result == {
+        "device_id": "wan-refresh-device",
+        "interface_count": 1,
+        "updated_count": 1,
+        "coverage_status": "unknown",
+        "expected_interface_count": None,
+        "observed_interface_count": 1,
+    }
     assert calls["collector"] == ("192.0.2.11", "test-only-community", 1161, "2c")
     assert calls["upsert"][0] is device
     assert calls["upsert"][1][0]["if_index"] == 42

@@ -32,7 +32,7 @@ export const EMPTY_FORM = {
   enable_password: '',   
   auth_model: 'dual',
   snmp_community: '', snmp_community_set: false, snmp_port: '161', snmp_collection_enabled: true,
-  snmp_optical_power_mode: 'auto' as 'auto' | 'on' | 'off',
+  snmp_optical_power_mode: 'on' as 'auto' | 'on' | 'off',
   management_port: '22',
   winrm_enabled: false,
   winrm_port: '5986',
