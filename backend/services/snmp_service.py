@@ -3598,34 +3598,11 @@ async def collect_ip_forward_table(
         **metric_oids,
         'status': INET_CIDR_ROUTE_STATUS,
     }
-    walked_columns = await asyncio.gather(*(
-        _snmp_bulk_walk_complete(
-            ip, community_or_profile, oid, port,
-            timeout=timeout, version=version,
-        )
-        for oid in column_oids.values()
-    ))
-
-    values_by_column: dict[str, dict[str, Any]] = {}
-    route_suffixes: set[str] | None = None
-    for (column, _oid), rows in zip(column_oids.items(), walked_columns):
-        if not rows:
-            raise RuntimeError(f'IP-FORWARD-MIB {column} column returned no rows')
-        value_by_suffix: dict[str, Any] = {}
-        for suffix, value in rows:
-            normalized_suffix = str(suffix).strip('.')
-            if not normalized_suffix or normalized_suffix in value_by_suffix:
-                raise RuntimeError(f'IP-FORWARD-MIB {column} column has an invalid or duplicate route index')
-            value_by_suffix[normalized_suffix] = value
-        suffixes = set(value_by_suffix)
-        if route_suffixes is None:
-            route_suffixes = suffixes
-        elif suffixes != route_suffixes:
-            raise RuntimeError('IP-FORWARD-MIB columns do not cover the same complete route set')
-        values_by_column[column] = value_by_suffix
-
-    if not route_suffixes:
-        raise RuntimeError('IP-FORWARD-MIB route table returned no rows')
+    values_by_column = await _snmp_walk_columns_complete(
+        ip, community_or_profile, column_oids, port,
+        timeout=timeout, version=version, route_table=True,
+    )
+    route_suffixes = set(values_by_column['if_index'])
 
     address_type_names = {0: 'unknown', 1: 'ipv4', 2: 'ipv6', 3: 'ipv4z', 4: 'ipv6z'}
 
@@ -3858,6 +3835,7 @@ async def _snmp_walk_columns_complete(
     *,
     version: str,
     timeout: float,
+    route_table: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Walk related table columns and require exact, non-empty row coverage."""
     names = list(columns)
@@ -3868,23 +3846,29 @@ async def _snmp_walk_columns_complete(
         )
         for name in names
     ))
-    expected_suffixes: set[str] | None = None
+    expected_suffixes = None
     values_by_column: dict[str, dict[str, Any]] = {}
     for name, rows in zip(names, walked):
+        if route_table and not rows:
+            raise RuntimeError(f'IP-FORWARD-MIB {name} column returned no rows')
         values: dict[str, Any] = {}
         for suffix, value in rows:
             normalized_suffix = str(suffix).strip('.')
             if not normalized_suffix or normalized_suffix in values:
-                raise RuntimeError(f'SNMP {name} table column has an invalid or duplicate row index')
+                error = (f'IP-FORWARD-MIB {name} column has an invalid or duplicate route index'
+                         if route_table else f'SNMP {name} table column has an invalid or duplicate row index')
+                raise RuntimeError(error)
             values[normalized_suffix] = value
-        suffixes = set(values)
         if expected_suffixes is None:
-            expected_suffixes = suffixes
-        elif suffixes != expected_suffixes:
-            raise RuntimeError(f'SNMP {name} table column does not cover the same complete row set')
+            expected_suffixes = values.keys()
+        elif values.keys() != expected_suffixes:
+            error = ('IP-FORWARD-MIB columns do not cover the same complete route set'
+                     if route_table else f'SNMP {name} table column does not cover the same complete row set')
+            raise RuntimeError(error)
         values_by_column[name] = values
     if not expected_suffixes:
-        raise RuntimeError('SNMP protocol neighbor table returned no rows')
+        raise RuntimeError('IP-FORWARD-MIB route table returned no rows' if route_table
+                           else 'SNMP protocol neighbor table returned no rows')
     return values_by_column
 
 

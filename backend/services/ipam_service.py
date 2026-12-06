@@ -740,6 +740,33 @@ def _build_prefix_gateway_item(prefix: dict, gateway: str) -> dict:
     return _mark_prefix_gateway_item(item, prefix, virtual=True)
 
 
+def _synthesize_prefix_gateways(all_items: list[dict], prefix_catalog: list[dict]) -> None:
+    """Annotate inventory rows or append configured gateways without a full scan per prefix."""
+    items_by_subnet: dict[str, list[dict]] = {}
+    for item in all_items:
+        items_by_subnet.setdefault(str(item.get('subnet_id') or ''), []).append(item)
+    for prefix in prefix_catalog:
+        gateway = _configured_prefix_gateway(prefix)
+        if not gateway:
+            continue
+        subnet_items = items_by_subnet.setdefault(str(prefix['id']), [])
+        matching_items = []
+        for item in subnet_items:
+            try:
+                item_address = _normalize_address(str(item.get('address') or ''))
+            except ValueError:
+                continue
+            if item_address == gateway:
+                matching_items.append(item)
+        if matching_items:
+            for item in matching_items:
+                _mark_prefix_gateway_item(item, prefix)
+        else:
+            item = _build_prefix_gateway_item(prefix, gateway)
+            all_items.append(item)
+            subnet_items.append(item)
+
+
 def _current_cmdb_interface_ip_observations(conn, *, device_ids: list[str] | None = None) -> list[dict]:
     """Return current successful interface rows and uniquely mapped contexts.
 
@@ -1493,31 +1520,30 @@ def rebuild_prefixes_hierarchy(conn=None, *, scope_keys: set[tuple] | None = Non
                 net = ipaddress.ip_network(r['prefix'], strict=False)
                 items_by_scope.setdefault(scope_key, []).append({
                     'id': r['id'],
-                    'prefix': r['prefix'],
                     'current_parent_id': r['parent_prefix_id'],
                     'net': net,
-                    'prefixlen': net.prefixlen,
                 })
             except ValueError:
                 continue
 
         updated_count = 0
         for scope_items in items_by_scope.values():
-            scope_items.sort(key=lambda x: x['prefixlen'])
-            for i, item in enumerate(scope_items):
-                best_parent = None
-                best_len = -1
-                for j, candidate in enumerate(scope_items):
-                    if i == j:
-                        continue
-                    if item['net'].version != candidate['net'].version:
-                        continue
-                    if candidate['prefixlen'] >= item['prefixlen']:
-                        continue
-                    if item['net'].subnet_of(candidate['net']):
-                        if candidate['prefixlen'] > best_len:
-                            best_len = candidate['prefixlen']
-                            best_parent = candidate['id']
+            # CIDR intervals are disjoint or nested. Visit enclosing networks
+            # first and retain only the active ancestors (stable ties preserve
+            # the first duplicate as the parent of more-specific prefixes).
+            scope_items.sort(key=lambda item: (
+                item['net'].version, int(item['net'].network_address), item['net'].prefixlen,
+            ))
+            stack = []
+            for item in scope_items:
+                net = item['net']
+                while stack and (net.version != stack[-1]['net'].version or not net.subnet_of(stack[-1]['net'])):
+                    stack.pop()
+                if stack and net == stack[-1]['net']:
+                    best_parent = stack[-2]['id'] if len(stack) > 1 else None
+                else:
+                    best_parent = stack[-1]['id'] if stack else None
+                    stack.append(item)
                 if item['current_parent_id'] != best_parent:
                     conn.execute(
                         f'UPDATE prefixes SET parent_prefix_id = {_PH} WHERE id = {_PH}',
@@ -3259,7 +3285,8 @@ def preview_interface_prefix_import(
             for group in groups_by_key.values()
             if group['_address_space_id']
         })
-        prefixes_by_space: dict[str, list[dict]] = {space_id: [] for space_id in explicit_space_ids}
+        exact_prefix_ids: dict[tuple[str, str], str] = {}
+        existing_networks_by_space: dict[str, set] = {}
         if explicit_space_ids:
             placeholders = ', '.join(_PH for _ in explicit_space_ids)
             prefix_rows = conn.execute(
@@ -3269,18 +3296,18 @@ def preview_interface_prefix_import(
                 tuple(explicit_space_ids),
             ).fetchall()
             for row in prefix_rows:
-                prefixes_by_space.setdefault(str(row['address_space_id'] or ''), []).append(dict(row))
+                space_id = str(row['address_space_id'] or '')
+                exact_prefix_ids.setdefault((space_id, str(row.get('prefix_cidr') or '')), str(row.get('id') or ''))
+                try:
+                    network = ipaddress.ip_network(str(row.get('prefix') or ''), strict=False)
+                except ValueError:
+                    continue
+                existing_networks_by_space.setdefault(space_id, set()).add(network)
 
-        exact_prefix_ids: dict[tuple[str, str], str] = {}
         desired_prefixes = {
             (str(group['_address_space_id']), str(group['_prefix']))
             for group in groups_by_key.values() if group['_address_space_id']
         }
-        for space_id, prefix in desired_prefixes:
-            for row in prefixes_by_space.get(space_id, []):
-                if str(row.get('prefix_cidr') or '') == prefix:
-                    exact_prefix_ids[(space_id, prefix)] = str(row.get('id') or '')
-                    break
 
         legacy_by_prefix: dict[str, list[dict]] = {}
         desired_cidrs = sorted({prefix for _, prefix in desired_prefixes})
@@ -3299,6 +3326,10 @@ def preview_interface_prefix_import(
             for row in legacy_rows:
                 legacy_by_prefix.setdefault(str(row['prefix_cidr'] or ''), []).append(dict(row))
 
+        preview_spaces = {}
+        for candidate in resolved_candidates:
+            preview_spaces.setdefault((str(candidate.get('address_space_id') or ''),
+                                       str(candidate.get('tenant_id') or 'tenant-default')), candidate.get('_preview_space'))
         for group in groups_by_key.values():
             space_id = str(group['_address_space_id'] or '')
             if not space_id:
@@ -3310,12 +3341,7 @@ def preview_interface_prefix_import(
                 group['_existing_prefix_id'] = exact_prefix_id
                 continue
 
-            address_space = next(
-                candidate.get('_preview_space')
-                for candidate in resolved_candidates
-                if str(candidate.get('address_space_id') or '') == space_id
-                and str(candidate.get('tenant_id') or 'tenant-default') == str(group['_tenant_id'])
-            )
+            address_space = preview_spaces[(space_id, str(group['_tenant_id']))]
             target_vrf_id = str((address_space or {}).get('vrf_id') or '')
             if any(
                 str(legacy.get('tenant_id') or 'tenant-default') == str(group['_tenant_id'])
@@ -3331,21 +3357,11 @@ def preview_interface_prefix_import(
             except ValueError:
                 group['_blockers'].add(f'{prefix} 不是有效网段')
                 continue
-            for existing_prefix in prefixes_by_space.get(space_id, []):
-                existing_text = str(existing_prefix.get('prefix') or '')
-                try:
-                    existing_network = ipaddress.ip_network(existing_text, strict=False)
-                except ValueError:
-                    continue
-                if existing_network.version != target_network.version or not existing_network.overlaps(target_network):
-                    continue
-                if existing_network == target_network:
-                    # The generator's fast exact lookup is keyed on prefix_cidr.
-                    # A legacy-shaped row missing that canonical field would
-                    # otherwise fail later in _validate_prefix_overlap.
-                    group['_blockers'].add(f'{prefix} 与目标地址空间中的网段冲突')
-                elif not (target_network.subnet_of(existing_network) or existing_network.subnet_of(target_network)):
-                    group['_blockers'].add(f'{prefix} 与目标地址空间中的网段存在重叠')
+            # Canonical CIDR networks of the same family are disjoint or nested;
+            # only an equal network can conflict here. Include legacy-shaped
+            # rows whose prefix_cidr was not populated by the canonical lookup.
+            if target_network in existing_networks_by_space.get(space_id, ()):
+                group['_blockers'].add(f'{prefix} 与目标地址空间中的网段冲突')
 
         addresses_by_space: dict[str, set[str]] = {}
         for group in groups_by_key.values():
@@ -3395,19 +3411,16 @@ def preview_interface_prefix_import(
                             except ValueError:
                                 continue
 
-        selected_prefixes_for_address: dict[tuple[str, str], set[str]] = {}
+        selected_groups_for_address: dict[tuple[str, str], list[dict]] = {}
         for group in groups_by_key.values():
             space_id = str(group['_address_space_id'] or '')
-            if not space_id:
-                continue
-            for address in group['_ip_keys']:
-                selected_prefixes_for_address.setdefault((space_id, address), set()).add(str(group['_prefix']))
-        for (space_id, address), selected_prefixes in selected_prefixes_for_address.items():
-            if len(selected_prefixes) > 1:
-                blockers_text = f'{address} 在同一地址空间的多个目标网段中重复出现'
-                for group in groups_by_key.values():
-                    if str(group['_address_space_id'] or '') == space_id and address in group['_ip_keys']:
-                        group['_blockers'].add(blockers_text)
+            if space_id:
+                for address in group['_ip_keys']:
+                    selected_groups_for_address.setdefault((space_id, address), []).append(group)
+        for (_, address), groups in selected_groups_for_address.items():
+            if len({str(group['_prefix']) for group in groups}) > 1:
+                for group in groups:
+                    group['_blockers'].add(f'{address} 在同一地址空间的多个目标网段中重复出现')
 
         for group in groups_by_key.values():
             space_id = str(group['_address_space_id'] or '')
@@ -5252,28 +5265,7 @@ def list_ip_inventory(*, site_id: str = 'all', prefix_id: str = '', q: str = '',
                 ) in visible_scopes
             ]
 
-        # Prefix gateway configuration is authoritative even when no IPAM row
-        # or discovery fact exists for the address. Reuse an existing inventory
-        # row when present; otherwise expose one explicit read-only view row.
-        for prefix in prefix_catalog:
-            gateway = _configured_prefix_gateway(prefix)
-            if not gateway:
-                continue
-            matching_items = []
-            for item in all_items:
-                if str(item.get('subnet_id') or '') != str(prefix['id']):
-                    continue
-                try:
-                    item_address = _normalize_address(str(item.get('address') or ''))
-                except ValueError:
-                    continue
-                if item_address == gateway:
-                    matching_items.append(item)
-            if matching_items:
-                for item in matching_items:
-                    _mark_prefix_gateway_item(item, prefix)
-            else:
-                all_items.append(_build_prefix_gateway_item(prefix, gateway))
+        _synthesize_prefix_gateways(all_items, prefix_catalog)
 
         for item in all_items:
             if item.get('_registered_ipam_record') and (

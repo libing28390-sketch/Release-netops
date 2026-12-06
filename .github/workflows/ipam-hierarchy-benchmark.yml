@@ -1,0 +1,32 @@
+name: IPAM hierarchy differential benchmark
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'backend/services/ipam_service.py'
+      - 'backend/services/collection_plan_service.py'
+      - 'scripts/benchmark_collection_policy.py'
+      - 'scripts/benchmark_ipam_hierarchy.py'
+      - 'scripts/benchmark_ipam_projection.py'
+      - '.github/workflows/ipam-hierarchy-benchmark.yml'
+permissions:
+  contents: read
+
+# Keep only the newest validation for this PR/branch; stale queued commits are superseded.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python scripts/benchmark_collection_policy.py --benchmark
+      - run: python scripts/benchmark_ipam_projection.py --benchmark
+      - run: python scripts/benchmark_ipam_hierarchy.py --benchmark
