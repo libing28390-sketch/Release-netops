@@ -2661,61 +2661,43 @@ def get_field_authority_quality(conn) -> dict:
 
 def backfill_field_authority(conn) -> dict:
     """Perform deterministic, non-destructive authority-field backfills."""
-    counters = {
-        'devices_site_id': 0,
-        'ip_addresses_interface_id': 0,
-        'topology_source_interface_id': 0,
-        'topology_target_interface_id': 0,
-    }
-    devices = conn.execute(
-        "SELECT id, site FROM devices WHERE COALESCE(site_id, '') = '' AND COALESCE(site, '') <> ''"
-    ).fetchall()
-    for device in devices:
-        matches = conn.execute(
-            "SELECT id FROM sites WHERE site_code = ? OR site_name = ?",
-            (device['site'], device['site']),
-        ).fetchall()
-        unique_ids = {row['id'] for row in matches}
-        if len(unique_ids) == 1:
-            conn.execute("UPDATE devices SET site_id = ? WHERE id = ?", (next(iter(unique_ids)), device['id']))
-            counters['devices_site_id'] += 1
+    counters = {}
+    # Update only unambiguous matches; each statement replaces a per-row
+    # lookup and update, and leaves already assigned references untouched.
+    counters['devices_site_id'] = conn.execute("""
+        WITH matches AS (
+            SELECT d.id AS target_id, MIN(s.id) AS site_id
+            FROM devices d JOIN sites s ON s.site_code = d.site OR s.site_name = d.site
+            WHERE COALESCE(d.site_id, '') = '' AND COALESCE(d.site, '') <> ''
+            GROUP BY d.id HAVING COUNT(DISTINCT s.id) = 1
+        )
+        UPDATE devices d SET site_id = m.site_id FROM matches m
+        WHERE d.id = m.target_id AND COALESCE(d.site_id, '') = ''
+    """).rowcount
 
-    addresses = conn.execute(
-        """SELECT id, device_id, interface_name FROM ip_addresses
-           WHERE COALESCE(interface_id, '') = '' AND COALESCE(device_id, '') <> ''
-             AND COALESCE(interface_name, '') <> ''"""
-    ).fetchall()
-    for address in addresses:
-        matches = conn.execute(
-            "SELECT id FROM interfaces WHERE device_id = ? AND interface_name = ?",
-            (address['device_id'], address['interface_name']),
-        ).fetchall()
-        if len(matches) == 1:
-            conn.execute(
-                "UPDATE ip_addresses SET interface_id = ?, revision = revision + 1 WHERE id = ?",
-                (matches[0]['id'], address['id']),
-            )
-            counters['ip_addresses_interface_id'] += 1
+    unique_interfaces = """
+        SELECT device_id, interface_name, MIN(id) AS interface_id
+        FROM interfaces GROUP BY device_id, interface_name HAVING COUNT(*) = 1
+    """
+    counters['ip_addresses_interface_id'] = conn.execute(f"""
+        WITH matches AS ({unique_interfaces})
+        UPDATE ip_addresses ip SET interface_id = m.interface_id, revision = ip.revision + 1
+        FROM matches m
+        WHERE COALESCE(ip.interface_id, '') = '' AND COALESCE(ip.device_id, '') <> ''
+          AND COALESCE(ip.interface_name, '') <> ''
+          AND ip.device_id = m.device_id AND ip.interface_name = m.interface_name
+    """).rowcount
 
-    links = conn.execute(
-        """SELECT id, source_device_id, source_port, source_interface_id,
-                  target_device_id, target_port, target_interface_id
-           FROM topology_links"""
-    ).fetchall()
-    for link in links:
-        for side in ('source', 'target'):
-            if link[f'{side}_interface_id'] or not link[f'{side}_device_id'] or not link[f'{side}_port']:
-                continue
-            matches = conn.execute(
-                "SELECT id FROM interfaces WHERE device_id = ? AND interface_name = ?",
-                (link[f'{side}_device_id'], link[f'{side}_port']),
-            ).fetchall()
-            if len(matches) == 1:
-                conn.execute(
-                    f"UPDATE topology_links SET {side}_interface_id = ? WHERE id = ?",
-                    (matches[0]['id'], link['id']),
-                )
-                counters[f'topology_{side}_interface_id'] += 1
+    for side in ('source', 'target'):
+        counters[f'topology_{side}_interface_id'] = conn.execute(f"""
+            WITH matches AS ({unique_interfaces})
+            UPDATE topology_links l SET {side}_interface_id = m.interface_id
+            FROM matches m
+            WHERE COALESCE(l.{side}_interface_id, '') = ''
+              AND COALESCE(l.{side}_device_id, '') <> ''
+              AND COALESCE(l.{side}_port, '') <> ''
+              AND l.{side}_device_id = m.device_id AND l.{side}_port = m.interface_name
+        """).rowcount
     conn.commit()
     return {'updated': counters, 'quality': get_field_authority_quality(conn)}
 
