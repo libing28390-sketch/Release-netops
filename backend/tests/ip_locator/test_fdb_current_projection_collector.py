@@ -402,3 +402,60 @@ def test_snmp_fdb_empty_primary_walks_fail_if_an_ancillary_walk_errors(monkeypat
     monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", failing_walk)
     with pytest.raises(RuntimeError, match="fixture walk failure"):
         asyncio.run(snmp_service.collect_bridge_mac_table("192.0.2.1", "fixture"))
+
+
+def test_bulk_legacy_fdb_snapshot_preserves_order_and_failed_devices(isolated_db, monkeypatch):
+    device_id = "fdb-bulk-a"
+    other = "fdb-bulk-b"
+    _insert_device(device_id)
+    _insert_device(other)
+    with get_db_connection() as conn:
+        for did in (device_id, other):
+            conn.execute(
+                """INSERT INTO mac_table (id, device_id, mac_address, interface_name, vlan_id, entry_type, last_updated)
+                   VALUES (?, ?, '001122334455', 'Gi1/0/2', 10, 'dynamic', ?)""",
+                ("old-" + did, did, _now()),
+            )
+        conn.commit()
+    records = [_fdb_row(f"02{i:010x}") for i in range(1201)]
+    records.append(dict(records[0], type="static"))
+    executed = []
+
+    class CountingConnection:
+        def __init__(self):
+            self.conn = get_db_connection()
+
+        def execute(self, sql, params=()):
+            executed.append(sql)
+            return self.conn.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    monkeypatch.setattr(ip_locator_service, "get_db_connection", CountingConnection)
+    count = ip_locator_service._persist_mac_table_records([
+        {"device_id": device_id, "success": True, "records": records},
+        {"device_id": other, "success": False, "records": []},
+    ])
+    assert count == 1202
+    assert len([sql for sql in executed if "INSERT INTO mac_table" in sql]) == 3
+    assert len([sql for sql in executed if "DELETE FROM mac_table" in sql]) == 1
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT mac_address, entry_type FROM mac_table WHERE device_id = ?", (device_id,)).fetchall()
+        assert len(rows) == 1201
+        assert {r["mac_address"]: r["entry_type"] for r in rows}[records[0]["mac"]] == "static"
+        assert conn.execute("SELECT id FROM mac_table WHERE device_id = ?", (other,)).fetchone()["id"] == "old-" + other
+    # Invalid record in an otherwise successful snapshot must retain old data.
+    assert ip_locator_service._persist_mac_table_records([
+        {"device_id": device_id, "success": True, "records": [records[0], {"mac": "bad"}]},
+    ]) == 0
+    with get_db_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM mac_table WHERE device_id = ?", (device_id,)).fetchone()["n"] == 1201
+
+
+def test_bulk_mac_batches_split_conflicts_and_bound_statement_size():
+    records = [(str(i),) for i in range(501)] + [("500",), ("499",)]
+    batches = list(ip_locator_service._mac_snapshot_insert_batches(records))
+    assert list(record for batch in batches for record in batch) == records
+    assert [len(batch) for batch in batches] == [500, 1, 2]
+    assert all(len({r[0] for r in batch}) == len(batch) for batch in batches)
