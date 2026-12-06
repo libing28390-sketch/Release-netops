@@ -170,3 +170,33 @@ def test_walk_result_classifies_only_explicit_auth_and_access_failures() -> None
         result = snmp_service.SnmpWalkResult()
         result.mark_failed(reason_code, timed_out=timed_out)
         assert result.status == expected_status
+
+
+def test_shared_route_and_neighbor_column_validation(monkeypatch):
+    import pytest
+
+    cases = [
+        ([("1", 7), (".2", 8)], [("2", 10), ("1", 11)], None, None),
+        ([("1", 7), (".1", 8)], [("1", 10)], "duplicate route index", "duplicate row index"),
+        ([("1", 7)], [("2", 10)], "same complete route set", "same complete row set"),
+        ([], [], "column returned no rows", "table returned no rows"),
+        ([("1", 7)], [], "column returned no rows", "same complete row set"),
+        ([(".", 7)], [("1", 10)], "invalid or duplicate route index", "invalid or duplicate row index"),
+    ]
+    for first, second, route_error, neighbor_error in cases:
+        async def walk(_ip, _credentials, oid, _port, **kwargs):
+            assert kwargs == {"timeout": 2, "version": "3"}
+            return first if oid == "oid-a" else second
+
+        monkeypatch.setattr(snmp_service, "_snmp_bulk_walk_complete", walk)
+        for route_table, error in ((True, route_error), (False, neighbor_error)):
+            def collect():
+                return asyncio.run(snmp_service._snmp_walk_columns_complete(
+                    "192.0.2.1", {"version": "3"}, {"a": "oid-a", "b": "oid-b"},
+                    1161, version="3", timeout=2, route_table=route_table,
+                ))
+            if error:
+                with pytest.raises(RuntimeError, match=error):
+                    collect()
+            else:
+                assert collect() == {"a": {"1": 7, "2": 8}, "b": {"2": 10, "1": 11}}
