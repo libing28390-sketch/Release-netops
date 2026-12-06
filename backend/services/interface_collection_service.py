@@ -715,10 +715,13 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
             "SNMP 接口表读取不完整，已保留现有设备接口清单；请稍后重试。",
         )
 
-    coverage_status = str(getattr(collected, "coverage_status", "") or "").strip().lower()
+    # Missing coverage metadata is not evidence of a complete inventory.
+    # The collector returns SnmpInterfaceResult; legacy/list-like adapters must
+    # fail closed rather than silently bypass the coverage guard.
+    coverage_status = str(getattr(collected, "coverage_status", "") or "unverified").strip().lower()
     expected_interface_count = getattr(collected, "expected_interface_count", None)
     observed_interface_count = getattr(collected, "observed_interface_count", None)
-    if coverage_status and coverage_status != "verified":
+    if coverage_status != "verified":
         expected_text = str(expected_interface_count) if expected_interface_count is not None else "unknown"
         observed_text = str(observed_interface_count) if observed_interface_count is not None else "unknown"
         raise InterfaceInventorySyncError(
