@@ -119,7 +119,11 @@ def test_refresh_snmp_interface_inventory_rejects_empty_or_invalid_interface_dat
         assert community == "read-only-test"
         assert port == 1161
         assert version == "2c"
-        return [{"name": "GigabitEthernet0/0", "if_index": 0}]
+        return snmp_service.SnmpInterfaceResult(
+            [{"name": "GigabitEthernet0/0", "if_index": 0}],
+            expected_interface_count=1,
+            observed_interface_count=1,
+        )
 
     monkeypatch.setattr(snmp_service, "collect_interface_inventory", no_valid_interfaces)
 
