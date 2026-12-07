@@ -418,6 +418,15 @@ def _register_periodic_scheduler_jobs(schedule_cfg: dict) -> None:
         replace_existing=True, max_instances=1, coalesce=True,
     )
 
+    from services.interface_carrier_capacity import REFRESH_INTERVAL_MINUTES, run_svi_carrier_capacity_sampler
+    scheduler.add_job(
+        synchronized_scheduler_job(
+            'svi_carrier_capacity_sampler', expire_seconds=REFRESH_INTERVAL_MINUTES * 60,
+        )(run_svi_carrier_capacity_sampler),
+        'interval', minutes=REFRESH_INTERVAL_MINUTES, id='svi_carrier_capacity_sampler',
+        replace_existing=True, max_instances=1, coalesce=True,
+    )
+
     from services.playbook_output_service import cleanup_expired_playbook_outputs
     scheduler.add_job(
         synchronized_scheduler_job('playbook_output_retention', expire_seconds=23 * 3600)(cleanup_expired_playbook_outputs),

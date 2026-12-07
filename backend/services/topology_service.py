@@ -2017,170 +2017,6 @@ def _load_interface_aggregation_map(conn) -> dict[tuple[str, str], dict[str, Any
     return result
 
 
-def _sync_aggregation_inventory(device: dict[str, Any], platform_action_session=None) -> dict[str, int]:
-    """Persist vendor-specific LAG membership for the next topology rebuild.
-
-    LLDP exposes physical member ports, while the aggregation command
-    exposes the parent/member relationship.  We collect the latter once per
-    topology discovery run and keep the raw vendor names in ``interfaces``.
-    A failure is intentionally isolated from neighbor discovery.
-    """
-    if str(os.environ.get('TOPOLOGY_AGGREGATION_DISCOVERY_ENABLED', '1')).strip().lower() in {'0', 'false', 'no'}:
-        return {'parents': 0, 'members': 0}
-    device_id = str(device.get('id') or '')
-    try:
-        from services.operational_data_service import collect_operational_data
-
-        # The CMDB interface collector owns interface status.  Topology only
-        # refreshes the vendor-specific parent/member relationship needed to
-        # collapse LLDP member links into one logical aggregation edge.
-        payload = collect_operational_data(
-            device,
-            categories=['eth_trunk'],
-            auth_role='admin',
-            _platform_action_session=platform_action_session,
-        )
-        category = next((item for item in payload.get('categories', []) if item.get('key') == 'eth_trunk'), None)
-        records = (
-            list(category.get('records') or [])
-            if category and str(category.get('parse_status') or '').lower() == 'matched'
-            else []
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.info('Aggregation inventory skipped for %s: %s', device.get('hostname'), exc)
-        return {'parents': 0, 'members': 0}
-    if not records:
-        return {'parents': 0, 'members': 0}
-
-    def value(record: dict[str, Any], *keys: str) -> str:
-        normalized = {
-            str(record_key).strip().replace('-', '_').upper(): raw_value
-            for record_key, raw_value in record.items()
-        }
-        for key in keys:
-            raw = normalized.get(str(key).strip().replace('-', '_').upper())
-            if raw is not None and str(raw).strip():
-                return str(raw).strip()
-        return ''
-
-    def clean_member(value_raw: str) -> str:
-        cleaned = re.sub(r'\([^)]*\)', '', value_raw or '')
-        cleaned = re.sub(r'\s+', '', cleaned).strip()
-        return cleaned
-
-    conn = get_db_connection()
-    parents = 0
-    members = 0
-    interfaces = 0
-    try:
-        device_id = str(device.get('id') or '')
-        interface_rows = conn.execute(
-            'SELECT id, interface_name FROM interfaces WHERE device_id = ?', (device_id,)
-        ).fetchall()
-        interface_map = {
-            normalize_interface_name(row['interface_name']).lower(): str(row['id'])
-            for row in interface_rows
-        }
-        # The aggregation command is an authoritative snapshot.  Do not
-        # leave members from a previous collection attached to the same
-        # parent (for example old GE1/0/3-4 after a migration to XGE1/0/49-52).
-        # Only clear bindings after a non-empty command result; a transport or
-        # parser failure returns above and therefore cannot erase good data.
-        if records:
-            conn.execute(
-                '''
-                UPDATE interfaces
-                SET parent_interface_id = NULL,
-                    channel_group = NULL,
-                    aggregation_protocol = ''
-                WHERE device_id = ?
-                  AND parent_interface_id IN (
-                      SELECT id
-                      FROM interfaces
-                      WHERE device_id = ?
-                        AND interface_type = 'port_channel'
-                  )
-                ''',
-                (device_id, device_id),
-            )
-
-        grouped: dict[str, list[dict[str, Any]]] = {}
-        for record in records:
-            parent_name = clean_member(value(record, 'AGGREGATE_INTERFACE', 'ETH_TRUNK', 'PORT_CHANNEL', 'PORTCHANNEL', 'BUNDLE'))
-            member_name = clean_member(value(record, 'INTERFACE', 'MEMBER_INTERFACE', 'MEMBER', 'PORT'))
-            if parent_name and member_name:
-                grouped.setdefault(parent_name, []).append(record)
-
-        for parent_name, parent_records in grouped.items():
-            parent_norm = normalize_interface_name(parent_name).lower()
-            parent_row = conn.execute(
-                'SELECT id FROM interfaces WHERE device_id = ? AND interface_name = ?',
-                (device_id, parent_name),
-            ).fetchone()
-            parent_id = str(parent_row['id']) if parent_row else str(uuid.uuid4())
-            first = parent_records[0]
-            mode = value(first, 'AGGREGATION_MODE', 'MODE', 'PROTOCOL').lower()
-            protocol = 'LACP' if any(token in mode for token in ('dynamic', 'lacp')) else ('static' if mode else '')
-            parent_status = value(first, 'OPERATE_STATUS', 'STATUS').lower()
-            parent_oper = 'up' if parent_status in {'up', 'active', 'selected'} else 'down'
-            conn.execute(
-                '''
-                INSERT INTO interfaces (
-                    id, device_id, interface_name, interface_type, admin_status, oper_status,
-                    aggregation_protocol
-                ) VALUES (?, ?, ?, 'port_channel', 'up', ?, ?)
-                ON CONFLICT(device_id, interface_name) DO UPDATE SET
-                    interface_type = 'port_channel', oper_status = excluded.oper_status,
-                    aggregation_protocol = excluded.aggregation_protocol
-                ''',
-                (parent_id, device_id, parent_name, parent_oper, protocol),
-            )
-            interface_map[parent_norm] = parent_id
-            parents += 1
-
-            channel_match = re.search(r'(\d+)(?:\.\d+)?$', parent_name)
-            channel_group = int(channel_match.group(1)) if channel_match else None
-            for record in parent_records:
-                member_name = clean_member(value(record, 'INTERFACE', 'MEMBER_INTERFACE', 'MEMBER', 'PORT'))
-                if not member_name:
-                    continue
-                member_norm = normalize_interface_name(member_name).lower()
-                member_id = interface_map.get(member_norm)
-                if not member_id:
-                    member_id = str(uuid.uuid4())
-                    conn.execute(
-                        '''
-                        INSERT INTO interfaces (
-                            id, device_id, interface_name, interface_type, admin_status, oper_status,
-                            parent_interface_id, channel_group
-                        ) VALUES (?, ?, ?, 'physical', 'up', 'down', ?, ?)
-                        ON CONFLICT(device_id, interface_name) DO UPDATE SET
-                            parent_interface_id = excluded.parent_interface_id,
-                            channel_group = excluded.channel_group
-                        ''',
-                        (member_id, device_id, member_name, parent_id, channel_group),
-                    )
-                    interface_map[member_norm] = member_id
-                member_status = value(record, 'STATUS', 'PORT_STATUS').lower()
-                member_oper = 'up' if member_status in {'s', 'selected', 'up', 'active', 'collecting', 'distributing'} else 'down'
-                conn.execute(
-                    '''
-                    UPDATE interfaces SET parent_interface_id = ?, channel_group = ?,
-                        admin_status = 'up', oper_status = ?, aggregation_protocol = ?
-                    WHERE id = ?
-                    ''',
-                    (parent_id, channel_group, member_oper, protocol, member_id),
-                )
-                members += 1
-        conn.commit()
-        return {'parents': parents, 'members': members, 'interfaces': interfaces}
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
 def _collapse_aggregation_groups(
     grouped: dict[str, list[dict[str, Any]]],
     aggregation_map: dict[tuple[str, str], dict[str, Any]],
@@ -3755,7 +3591,7 @@ async def discover_device_neighbors(
                 device,
                 attempted_methods=attempted_methods,
             )
-        aggregation_summary = {'parents': 0, 'members': 0, 'status': 'not_attempted'}
+        aggregation_summary = {'parents': 0, 'members': 0, 'status': 'not_attempted', 'source': 'snmp'}
         with measure_phase('aggregation'):
             if str(os.environ.get('TOPOLOGY_AGGREGATION_DISCOVERY_ENABLED', '1')).strip().lower() not in {'0', 'false', 'no'}:
                 try:
@@ -3764,25 +3600,6 @@ async def discover_device_neighbors(
                     aggregation_summary = await sync_snmp_aggregation_inventory(
                         device, collector_credentials, snapshot_generation=snapshot_generation,
                     )
-                    aggregation_status = str(aggregation_summary.get('status') or '').lower()
-                    if aggregation_status in {'unavailable', 'failed', 'partial', 'disabled'} and has_ssh:
-                        snmp_detail = str(aggregation_summary.get('detail') or aggregation_status)
-                        cli_summary = await asyncio.to_thread(_sync_aggregation_inventory, device)
-                        if int(cli_summary.get('parents') or 0) > 0 and int(cli_summary.get('members') or 0) > 0:
-                            aggregation_summary = {
-                                **cli_summary,
-                                'status': 'success',
-                                'source': 'cli',
-                                'detail': f'SNMP fallback: {snmp_detail}',
-                            }
-                        else:
-                            aggregation_summary = {
-                                'status': 'unavailable',
-                                'source': 'cli',
-                                'parents': 0,
-                                'members': 0,
-                                'detail': f'SNMP fallback: {snmp_detail}; CLI returned no complete membership records',
-                            }
                     logger.info(
                         'Aggregation inventory for %s: source=%s status=%s parents=%s members=%s',
                         device.get('hostname') or device_id, aggregation_summary.get('source'),
@@ -3790,8 +3607,11 @@ async def discover_device_neighbors(
                         aggregation_summary.get('members', 0),
                     )
                 except Exception as aggregation_exc:
-                    aggregation_summary = {'parents': 0, 'members': 0, 'status': 'unavailable'}
-                    logger.debug('Topology aggregation unavailable for %s (%s)', device_id, type(aggregation_exc).__name__)
+                    aggregation_summary = {
+                        'parents': 0, 'members': 0, 'status': 'unavailable', 'source': 'snmp',
+                        'detail': 'SNMP_AGGREGATION_SYNC_FAILED',
+                    }
+                    logger.warning('SNMP topology aggregation unavailable for %s (%s)', device_id, type(aggregation_exc).__name__)
         protocol_summary = {
             'success': True,
             'observations_count': 0,

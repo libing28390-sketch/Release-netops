@@ -1,13 +1,14 @@
 """Internal aggregate and per-device hardware Prometheus metrics for Grafana.
 
-The aggregate endpoint avoids device-level series. Hardware inventory is
-exported from a separate route keyed by stable asset/device IDs. Neither route
+Shared interface capacity uses stable asset and interface identifiers.
+Hardware inventory is exported from a separate route. Neither route
 exports device addresses, raw sysDescr, alert text, recipient data, credentials,
 or raw errors; both are intended for the internal monitoring network only.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -28,7 +29,7 @@ router = APIRouter(tags=["internal metrics"])
 _METRICS_CACHE_LOCK = threading.Lock()
 _METRICS_CACHE: dict[tuple[str, str, str], tuple[float, bytes, str]] = {}
 _METRICS_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
-_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "alerts", "delivery")
+_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "wan_endpoints", "alerts", "delivery", "interface_capacity")
 _METRICS_SOURCE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "grafana_metrics_source_context",
     default=None,
@@ -1194,8 +1195,107 @@ def _collect_hardware(lines: list[str], conn: Any, now: datetime) -> dict[str, A
 
 @router.get("/metrics", include_in_schema=False)
 def grafana_metrics() -> Response:
-    """Return aggregate-only Prometheus text for the internal Grafana scraper."""
+    """Return monitoring aggregates and asset-scoped metrics for the internal scraper."""
     return _cached_scrape_response("metrics", _build_grafana_metrics)
+
+
+def _collect_wan_endpoint_metrics(lines: list[str], conn) -> None:
+    """Publish port evidence through the existing global asset datasource scope."""
+    rows = _safe_query(conn, """
+        SELECT DISTINCT ON (e.tenant_id, COALESCE(NULLIF(d.asset_id, ''), d.id), e.if_index)
+               e.tenant_id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id, e.if_index,
+               s.admin_status, s.oper_status, s.collection_status, s.counter_orientation,
+               s.download_bps, s.upload_bps
+          FROM wan_link_endpoints e
+          JOIN wan_links l ON l.id = e.link_id AND l.tenant_id = e.tenant_id AND l.enabled
+          JOIN devices d ON d.id = e.device_id AND d.tenant_id = e.tenant_id AND d.snmp_collection_enabled
+          JOIN interfaces i ON i.id = e.interface_id AND i.device_id = e.device_id AND i.if_index = e.if_index
+          JOIN LATERAL (
+              SELECT s.sampled_at, s.admin_status, s.oper_status, s.collection_status,
+                     s.counter_orientation, s.download_bps, s.upload_bps
+                FROM wan_endpoint_samples s
+               WHERE s.link_id = e.link_id AND s.tenant_id = e.tenant_id AND s.side = e.side
+                 AND s.endpoint_id = e.id AND s.measurement_binding_version = e.measurement_binding_version
+               ORDER BY s.sampled_at DESC LIMIT 1
+          ) s ON TRUE
+         WHERE e.endpoint_type = 'managed' AND s.sampled_at BETWEEN CURRENT_TIMESTAMP
+                   - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                   AND CURRENT_TIMESTAMP
+         ORDER BY e.tenant_id, COALESCE(NULLIF(d.asset_id, ''), d.id), e.if_index, s.sampled_at DESC, e.id
+    """)
+    if rows is None:
+        return
+    traffic_name = "nexora_wan_endpoint_port_bps"
+    status_name = "nexora_wan_endpoint_port_up"
+    _append_header(lines, traffic_name, "WAN endpoint interface ingress or egress rate in bits per second.")
+    _append_header(lines, status_name, "WAN endpoint interface state, 1 up and 0 explicitly down.")
+    for sample in rows:
+        if sample["collection_status"] != "success":
+            continue
+        labels = {"tenant_id": sample["tenant_id"], "asset_id": sample["asset_id"], "ifIndex": str(sample["if_index"])}
+        admin = str(sample["admin_status"]).lower().replace(" ", "_").replace("-", "_")
+        oper = sample["oper_status"]
+        if admin in {"down", "administratively_down"} or oper == "down":
+            lines.append(_metric_line(status_name, 0, labels))
+        elif admin in {"up", "1"} and oper in {"up", "1"}:
+            lines.append(_metric_line(status_name, 1, labels))
+        ingress, egress = sample["download_bps"], sample["upload_bps"]
+        if sample["counter_orientation"] == "reversed":
+            ingress, egress = egress, ingress
+        for direction, rate in (("in", ingress), ("out", egress)):
+            if rate is not None:
+                lines.append(_metric_line(traffic_name, rate, {**labels, "direction": direction}))
+
+
+def _collect_interface_capacity(lines: list[str], conn, now: datetime) -> None:
+    from services.interface_carrier_capacity import (
+        MEMBER_SPEED_METRIC_NAME, MEMBER_SPEED_UNKNOWN_METRIC_NAME, METRIC_NAME, REASON_METRIC_NAME,
+        REFRESH_INTERVAL_MINUTES, SNAPSHOT_DOMAIN,
+    )
+
+    cutoff = (now - timedelta(minutes=REFRESH_INTERVAL_MINUTES * 2)).replace(microsecond=0).isoformat()
+    rows = _safe_query(conn, """
+        SELECT COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') AS tenant_id,
+               COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id, d.ip_address, s.metadata_json
+          FROM cmdb_collection_snapshots s JOIN devices d ON d.id = s.device_id
+         WHERE s.domain = ? AND s.attempt_status = 'success' AND s.transport = 'snmp'
+           AND s.observed_at >= ? AND s.record_count > 0
+           AND d.snmp_collection_enabled AND LOWER(d.status) = 'online'
+    """, (SNAPSHOT_DOMAIN, cutoff))
+    if rows is None:
+        return
+    _append_header(lines, METRIC_NAME, "Observed shared aggregate capacity for a VLAN interface in bits per second.")
+    _append_header(lines, REASON_METRIC_NAME, "Reason why a VLAN interface has no verified carrier capacity.")
+    _append_header(lines, MEMBER_SPEED_METRIC_NAME, "SNMP interface speed in bits per second for an observed carrier member.")
+    _append_header(lines, MEMBER_SPEED_UNKNOWN_METRIC_NAME, "Observed carrier member without a reported speed.")
+    for snapshot in rows:
+        metadata = json.loads(snapshot["metadata_json"])
+        if metadata["device_ip"] != str(snapshot["ip_address"] or ""):
+            continue
+        for capacity in metadata["capacities"]:
+            identity = {
+                "tenant_id": snapshot["tenant_id"],
+                "asset_id": snapshot["asset_id"],
+                "ifIndex": str(capacity["if_index"]),
+                "ifName": capacity["interface_name"],
+            }
+            if "reason" in capacity:
+                lines.append(_metric_line(REASON_METRIC_NAME, 1, {
+                    **identity, "capacity_status": capacity["reason"],
+                }))
+            else:
+                lines.append(_metric_line(METRIC_NAME, capacity["capacity_bps"], {
+                    **identity, "carrier_ifName": capacity["carrier_ifName"],
+                }))
+            for member in capacity.get("members", []):
+                speed_bps = member["speed_bps"]
+                name = MEMBER_SPEED_METRIC_NAME if speed_bps is not None else MEMBER_SPEED_UNKNOWN_METRIC_NAME
+                lines.append(_metric_line(name, speed_bps if speed_bps is not None else 1, {
+                    **identity,
+                    "carrier_ifName": capacity["carrier_ifName"],
+                    "member_ifName": member["member_ifName"],
+                    "member_state": member["state"],
+                }))
 
 
 def _build_grafana_metrics() -> tuple[bytes, int, str]:
@@ -1225,8 +1325,10 @@ def _build_grafana_metrics() -> tuple[bytes, int, str]:
             ("outbound", lambda: _collect_outbound(lines, conn, cutoffs)),
             ("outbound_protocols", lambda: _collect_outbound_protocols(lines, conn, cutoffs)),
             ("wan", lambda: _collect_wan(lines, conn, cutoffs)),
+            ("wan_endpoints", lambda: _collect_wan_endpoint_metrics(lines, conn)),
             ("alerts", lambda: _collect_alerts(lines, conn, cutoffs["24h"], now=now)),
             ("delivery", lambda: _collect_delivery(lines, conn, cutoffs["24h"])),
+            ("interface_capacity", lambda: _collect_interface_capacity(lines, conn, now)),
         )
         for source, collect in collectors:
             source_states[source] = _collect_metric_source(source, collect)

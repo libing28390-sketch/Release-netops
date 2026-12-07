@@ -61,7 +61,27 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 297
+    assert panel_count == 302
+
+
+def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
+    dashboard = catalog["nexora-outbound-probe-quality"][1]
+    panels = _panels_by_id(dashboard)
+    targets = {target["refId"]: target["expr"] for target in panels[37]["targets"]}
+    for side, status_id in (("A", 38), ("Z", 39)):
+        selectors = (
+            "tenant_id=${circuit_tenant:doublequote}",
+            "asset_id=${" + side.lower() + "_asset:doublequote}",
+            "ifIndex=${" + side.lower() + "_ifindex:doublequote}",
+        )
+        for direction in ("in", "out"):
+            expression = targets[side + direction.upper()]
+            assert expression.startswith("nexora_wan_endpoint_port_bps{")
+            assert all(selector in expression for selector in selectors)
+            assert f'direction="{direction}"' in expression
+        status = panels[status_id]["targets"][0]["expr"]
+        assert status.startswith("nexora_wan_endpoint_port_up{")
+        assert all(selector in status for selector in selectors)
 
 
 def test_interface_utilization_prefers_high_speed_and_rejects_saturated_legacy_speed():
@@ -84,6 +104,37 @@ def test_interface_24h_p95_uses_pointwise_maximum_of_in_and_out(catalog):
         assert "quantile_over_time(0.95, (max by (" in expression
         assert '"direction", "in"' in expression
         assert '"direction", "out"' in expression
+
+
+def test_capacity_tables_explain_missing_values_and_show_24h_coverage(catalog):
+    for uid, stats_id, capacity_id in (
+        ("nexora-network-interface", 6, 16),
+        ("nexora-interface-detail", 8, 17),
+    ):
+        panels = _panels_by_id(catalog[uid][1])
+        stats = panels[stats_id]["targets"][0]["expr"]
+        assert "24h 有效样本覆盖率" in stats
+        assert "count_over_time((vector(1))[24h:1m])" in stats
+        assert "缺少流量样本" in stats
+        capacity = panels[capacity_id]
+        assert "nexora_svi_carrier_capacity_unavailable" in capacity["targets"][0]["expr"]
+        assert "nexora_svi_carrier_member_speed_bps" in capacity["targets"][0]["expr"]
+        assert "nexora_svi_carrier_member_speed_unknown" in capacity["targets"][0]["expr"]
+        assert "nexora_svi_carrier_member_speed_bps" not in stats
+        columns = capacity["transformations"][0]["options"]["renameByName"]
+        assert columns["capacity_status"] == "缺失原因"
+        assert columns["member_ifName"] == "成员口"
+        assert columns["member_state"] == "成员状态"
+        assert any(
+            prop["id"] == "mappings"
+            and {"type": "value", "options": {"-1": {"text": "容量未知"}}} in prop["value"]
+            for override in capacity["fieldConfig"]["overrides"]
+            for prop in override["properties"]
+        )
+    for panel_id in (7, 8):
+        assert "nexora_svi_carrier_capacity_unavailable" not in _panels_by_id(
+            catalog["nexora-network-interface"][1]
+        )[panel_id]["targets"][0]["expr"]
 
 
 def test_dashboard_device_role_tables_map_english_roles_to_chinese(catalog):

@@ -144,6 +144,39 @@ def test_huawei_model_uses_scalars_or_matches_private_table_to_chassis(
     )
 
 
+def test_huawei_system_model_uses_verified_numeric_oid_when_mib_symbol_is_unindexed(monkeypatch):
+    from services import snmp_service
+
+    model_oid = "1.3.6.1.4.1.2011.5.25.31.6.5.0"
+
+    async def unsupported_entity_walk(_ip, _credential, _oid, **_kwargs):
+        return []
+
+    async def fake_get_many(_ip, _credential, oids, _port, _version):
+        assert oids == [model_oid]
+        return {model_oid: "S5735-L8T4S-A1"}
+
+    monkeypatch.setattr(snmp_service, "_snmp_walk", unsupported_entity_walk)
+    monkeypatch.setattr(snmp_service, "_snmp_get_many_versioned", fake_get_many)
+    monkeypatch.setattr(
+        service,
+        "_resolve_model_symbols",
+        lambda symbols: (
+            {
+                "entPhysicalModelName": (ENTITY_MODEL_OID, "column"),
+                "entPhysicalClass": (ENTITY_CLASS_OID, "column"),
+                "entPhysicalContainedIn": (ENTITY_CONTAINED_IN_OID, "column"),
+            }
+            if symbols == service._ENTITY_MODEL_SYMBOLS
+            else {}
+        ),
+    )
+
+    assert run(service.read_device_model(
+        "192.0.2.10", {"version": "2c", "community": "fixture"}, "Huawei", os_key="vrp"
+    )) == ("S5735-L8T4S-A1", "vendor_mib")
+
+
 @pytest.mark.parametrize(
     "vendor,resolved,expected",
     [

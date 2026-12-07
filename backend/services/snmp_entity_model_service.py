@@ -26,6 +26,10 @@ _VENDOR_MODEL_SYMBOLS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("mibs/ruijie/RUIJIE-ENTITY-MIB", "ruijieDeviceHWVersion", "fixed_index_1"),
     ),
 }
+# Verified from the pinned HUAWEI-ENTITY-EXTENT-MIB. Keep this numeric fallback
+# because the device returns this scalar even when a deployment has not indexed
+# the local MIB symbol into its database.
+_HUAWEI_SYSTEM_MODEL_OID = "1.3.6.1.4.1.2011.5.25.31.6.5"
 # These rules are keyed by the pinned LibreNMS OS definition, so a MIB that is
 # only valid for one product family is never probed against every device from
 # the same vendor.
@@ -363,6 +367,11 @@ async def _read_vendor_model(
 ) -> str:
     selected_symbols = symbols if symbols is not None else _VENDOR_MODEL_SYMBOLS.get(vendor.casefold(), ())
     resolved = _resolve_model_symbols(selected_symbols)
+    if (
+        vendor.casefold() == "huawei"
+        and any(symbol == "hwEntitySystemModel" and kind == "scalar" for _path, symbol, kind in selected_symbols)
+    ):
+        resolved.setdefault("hwEntitySystemModel", (_HUAWEI_SYSTEM_MODEL_OID, "scalar"))
     candidates = _model_candidates(selected_symbols, resolved, chassis_indexes)
     if not candidates:
         return ""

@@ -341,7 +341,9 @@ def test_ssh_lldp_survives_snmp_failure_and_persists_this_run_local_identity(ide
             'snmp': {'configured': True}, 'ssh': {'username': 'test-operator', 'password': 'synthetic-only'},
         }),
         patch('services.topology_service._collect_device_observations', new=AsyncMock(return_value=(batch, 'ssh'))),
-        patch('services.topology_service._sync_aggregation_inventory', return_value={'parents': 0, 'members': 0}),
+        patch('services.topology_aggregation_inventory_service.sync_snmp_aggregation_inventory', new=AsyncMock(
+            return_value={'status': 'failed', 'source': 'snmp', 'detail': 'SNMP_REQUIRED_WALK_TIMEOUT'},
+        )),
         patch('services.topology_lldp_snapshot_service.lldp_snapshot_versions', return_value={}),
         patch('services.topology_lldp_snapshot_service.begin_lldp_snapshot_attempt', return_value={'generation': 7}),
         patch('services.topology_lldp_snapshot_service.publish_completed_lldp_snapshot', return_value=True),
@@ -365,8 +367,9 @@ def test_ssh_lldp_survives_snmp_failure_and_persists_this_run_local_identity(ide
 
 
 @pytest.mark.parametrize('hostname_failed', [False, True])
-@pytest.mark.parametrize('aggregation_failed', [False, True])
-def test_snmp_hostname_refresh_precedes_observations_without_cli(hostname_failed, aggregation_failed):
+@pytest.mark.parametrize('aggregation_status', ['success', 'unavailable', 'failed', 'partial', 'disabled', 'exception'])
+def test_snmp_hostname_refresh_precedes_observations_without_cli(hostname_failed, aggregation_status, monkeypatch):
+    monkeypatch.setenv('TOPOLOGY_AGGREGATION_DISCOVERY_ENABLED', '1')
     device = {'id': 'SOURCE', 'hostname': '10.0.0.1', 'ip_address': '10.0.0.1', 'tenant_id': 'tenant-test'}
     batch = _NeighborCollectionBatch([_observation('TARGET', '10.0.0.2', 'GE1/0/1')], collection_status='success')
     batch.protocol_results = {'snmp': {'status': 'success'}, 'ssh': {'status': 'not_attempted'}}
@@ -376,8 +379,13 @@ def test_snmp_hostname_refresh_precedes_observations_without_cli(hostname_failed
         return_value=verified_name,
     )
     aggregation_collector = AsyncMock(
-        side_effect=RuntimeError('unavailable') if aggregation_failed else None,
-        return_value={'status': 'success', 'source': 'snmp', 'parents': 1, 'members': 4},
+        side_effect=RuntimeError('unavailable') if aggregation_status == 'exception' else None,
+        return_value={
+            'status': aggregation_status, 'source': 'snmp',
+            'parents': 1 if aggregation_status == 'success' else 0,
+            'members': 4 if aggregation_status == 'success' else 0,
+            'detail': '' if aggregation_status == 'success' else 'SNMP_TEST_STATUS',
+        },
     )
     with (
         patch('services.topology_service._get_device', return_value=device),
@@ -385,7 +393,7 @@ def test_snmp_hostname_refresh_precedes_observations_without_cli(hostname_failed
             'snmp': {'configured': True}, 'ssh': {'username': 'test-operator', 'password': 'synthetic-only'},
         }),
         patch('services.topology_service._collect_device_observations', new=AsyncMock(return_value=(batch, 'snmp'))),
-        patch('services.topology_service._sync_aggregation_inventory') as aggregation_cli,
+        patch('services.operational_data_service.collect_operational_data') as aggregation_cli,
         patch('services.topology_aggregation_inventory_service.sync_snmp_aggregation_inventory', new=aggregation_collector),
         patch('services.topology_lldp_snapshot_service.lldp_snapshot_versions', return_value={}),
         patch('services.topology_lldp_snapshot_service.begin_lldp_snapshot_attempt', return_value={'generation': 7}),
@@ -413,5 +421,11 @@ def test_snmp_hostname_refresh_precedes_observations_without_cli(hostname_failed
     aggregation_collector.assert_awaited_once()
     assert aggregation_collector.call_args.kwargs['snapshot_generation'] == 7
     aggregation = record.call_args.kwargs['metadata']['aggregation']
-    assert aggregation['status'] == ('unavailable' if aggregation_failed else 'success')
-    assert aggregation['members'] == (0 if aggregation_failed else 4)
+    assert result['aggregation'] == aggregation
+    assert aggregation['source'] == 'snmp'
+    assert aggregation['status'] == ('unavailable' if aggregation_status == 'exception' else aggregation_status)
+    assert aggregation['members'] == (4 if aggregation_status == 'success' else 0)
+    if aggregation_status == 'exception':
+        assert aggregation['detail'] == 'SNMP_AGGREGATION_SYNC_FAILED'
+    elif aggregation_status != 'success':
+        assert aggregation['detail'] == 'SNMP_TEST_STATUS'

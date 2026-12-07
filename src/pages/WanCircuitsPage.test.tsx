@@ -67,7 +67,67 @@ describe('WanCircuitsPage deep links', () => {
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes('/sla-policy') && init?.method === 'PUT' && JSON.parse(String(init.body)).expected_version === 0)).toBe(true));
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/wan-links/deep-circuit'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '关闭详情' }));
-    expect(screen.queryByRole('complementary', { name: '线路详情' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '线路详情' })).toBeNull();
+  });
+
+  it('keeps the current circuit visible while a manual refresh is in flight', async () => {
+    render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+    await screen.findByText('Deep circuit');
+    const refresh = screen.getByRole<HTMLButtonElement>('button', { name: '刷新详情' });
+    const fetchMock = vi.mocked(fetch);
+    const detailPath = '/api/monitoring/wan-links/deep-circuit';
+    const listRequests = () => fetchMock.mock.calls.filter(([input]) => String(input).includes('/wan-links?')).length;
+    const refreshList = screen.getByRole<HTMLButtonElement>('button', { name: /^刷新$/ });
+    await waitFor(() => expect(refreshList.disabled).toBe(false));
+    const initialListRequests = listRequests();
+    fireEvent.click(refreshList);
+    await waitFor(() => expect(listRequests()).toBe(initialListRequests + 1));
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === detailPath)).toHaveLength(1);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    let release: (() => void) | undefined;
+    fetchMock.mockImplementation((input, init) => String(input) === detailPath
+      ? new Promise((resolve, reject) => {
+        release = () => { Promise.resolve(originalFetch(input, init)).then(resolve, reject); };
+      })
+      : originalFetch(input, init));
+
+    fireEvent.click(refresh);
+    expect(refresh.disabled).toBe(true);
+    expect(screen.getByText('Deep circuit')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '线路详情' })).toBeTruthy();
+    release?.();
+    await waitFor(() => expect(refresh.disabled).toBe(false));
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === detailPath)).toHaveLength(2);
+  });
+
+  it('shows independent A and Z history and opens Grafana with the endpoint filters', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    const grafanaUrl = '/grafana/d/nexora-outbound-probe-quality/nexora-outbound-probe-quality?var-a_ifindex=7&var-z_ifindex=8&viewPanel=37';
+    const sampledAt = '2026-12-07T05:00:00Z';
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/wan-links/deep-circuit/history')) {
+        return response({
+          history: [],
+          endpoint_history: {
+            A: [{ sampled_at: sampledAt, download_bps: 12_000_000, upload_bps: 0 }],
+            Z: [{ sampled_at: sampledAt, download_bps: 34_000_000, upload_bps: 0 }],
+          },
+        });
+      }
+      const result = await originalFetch(input, init);
+      if (url !== '/api/monitoring/wan-links/deep-circuit') return result;
+      const { item } = await result.json();
+      return response({ item: { ...item, grafana_url: grafanaUrl } });
+    });
+    render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+
+    expect((await screen.findByRole('link', { name: 'Grafana' })).getAttribute('href')).toContain(grafanaUrl);
+    expect(await screen.findByText('A 端下行')).toBeTruthy();
+    expect(await screen.findByText('Z 端下行')).toBeTruthy();
+    expect(screen.getAllByText('12.0 Mbps').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('34.0 Mbps').length).toBeGreaterThan(0);
   });
 });
 

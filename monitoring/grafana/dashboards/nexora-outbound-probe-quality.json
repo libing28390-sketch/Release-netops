@@ -2134,6 +2134,281 @@
           ]
         }
       ]
+    },
+    {
+      "id": 904,
+      "title": "专线 A/Z 端监控",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "panels": []
+    },
+    {
+      "id": 38,
+      "title": "A 端接口状态",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3B82F6",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "#F43F5E"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "#22C55E"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_port_up{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote}}",
+          "refId": "A",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "title": "Z 端接口状态",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3B82F6",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "#F43F5E"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "#22C55E"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_port_up{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote}}",
+          "refId": "A",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "title": "专线 A/Z 端流量",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 37
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},direction=\"in\"}",
+          "legendFormat": "A 端入向",
+          "refId": "AIN"
+        },
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},direction=\"out\"}",
+          "legendFormat": "A 端出向",
+          "refId": "AOUT"
+        },
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},direction=\"in\"}",
+          "legendFormat": "Z 端入向",
+          "refId": "ZIN"
+        },
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},direction=\"out\"}",
+          "legendFormat": "Z 端出向",
+          "refId": "ZOUT"
+        }
+      ],
+      "description": "从 Nexora 专线详情打开以选择 A/Z 接口。曲线按接口实际入出方向展示。"
     }
   ],
   "refresh": "1m",
@@ -2145,7 +2420,63 @@
     "probe"
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "circuit_tenant",
+        "label": "circuit_tenant",
+        "type": "textbox",
+        "query": "__unset__",
+        "hide": 2,
+        "current": {
+          "text": "__unset__",
+          "value": "__unset__"
+        }
+      },
+      {
+        "name": "a_asset",
+        "label": "a_asset",
+        "type": "textbox",
+        "query": "__unset__",
+        "hide": 2,
+        "current": {
+          "text": "__unset__",
+          "value": "__unset__"
+        }
+      },
+      {
+        "name": "z_asset",
+        "label": "z_asset",
+        "type": "textbox",
+        "query": "__unset__",
+        "hide": 2,
+        "current": {
+          "text": "__unset__",
+          "value": "__unset__"
+        }
+      },
+      {
+        "name": "a_ifindex",
+        "label": "a_ifindex",
+        "type": "textbox",
+        "query": "__unset__",
+        "hide": 2,
+        "current": {
+          "text": "__unset__",
+          "value": "__unset__"
+        }
+      },
+      {
+        "name": "z_ifindex",
+        "label": "z_ifindex",
+        "type": "textbox",
+        "query": "__unset__",
+        "hide": 2,
+        "current": {
+          "text": "__unset__",
+          "value": "__unset__"
+        }
+      }
+    ]
   },
   "time": {
     "from": "now-24h",

@@ -57,6 +57,79 @@ def test_standalone_is_a_valid_default_circuit_role(isolated_db):
     assert list_wan_circuits(tenant_id="tenant-circuit", page=1, page_size=20, link_role="standalone")["total"] == 1
 
 
+def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db):
+    from datetime import datetime, timedelta, timezone
+    from urllib.parse import parse_qs, urlsplit
+
+    from api.grafana_metrics import _collect_wan_endpoint_metrics
+    from database import get_db_connection
+    from services.wan_circuit_service import get_wan_circuit, list_wan_circuits, save_wan_circuit
+    from services.wan_link_service import get_wan_link_history
+
+    _seed_inventory()
+    tenant_id = "tenant-circuit"
+    conn = get_db_connection()
+    try:
+        conn.execute("UPDATE devices SET snmp_collection_enabled = TRUE WHERE id = ?", ("device-circuit",))
+        conn.execute(
+            "INSERT INTO interfaces (id, device_id, interface_name, if_index, speed) VALUES (?, ?, ?, ?, ?)",
+            ("interface-z", "device-circuit", "GigabitEthernet0/1", 8, 1_000_000_000),
+        )
+        conn.commit()
+        payload = _payload()
+        payload["endpoints"][1] = {
+            **payload["endpoints"][0], "side": "Z", "interface_id": "interface-z", "counter_orientation": "reversed",
+        }
+        item = save_wan_circuit(payload, tenant_id=tenant_id, actor_id="operator-1")
+        link_id = item["id"]
+        now = datetime.now(timezone.utc) - timedelta(seconds=10)
+        for endpoint in item["endpoints"]:
+            side = endpoint["side"]
+            for count in (0, 1):
+                conn.execute(
+                    """INSERT INTO wan_endpoint_samples
+                           (id, tenant_id, link_id, side, endpoint_id, binding_version, measurement_binding_version,
+                            sampled_at, counter_orientation, download_bps, upload_bps, collection_status, in_errors)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', ?)""",
+                    (f"{side}-{count}", tenant_id, link_id, side, endpoint["id"], endpoint["binding_version"],
+                     endpoint["measurement_binding_version"], now - timedelta(minutes=1 - count),
+                     endpoint["counter_orientation"], 20 if side == "A" else 300, 10, 60 * count),
+                )
+        conn.commit()
+        detail = get_wan_circuit(link_id, tenant_id=tenant_id)
+        assert detail["health_status"] == "healthy"
+        assert detail["health_status_reason"] == "dedicated_traffic_observed"
+        assert [row["current"]["download_bps"] for row in detail["endpoints"]] == [20, 300]
+        selectors = parse_qs(urlsplit(detail["grafana_url"]).query)
+        assert selectors["var-a_ifindex"] == ["7"]
+        assert selectors["var-z_ifindex"] == ["8"]
+
+        list_options = {"tenant_id": tenant_id, "page": 1, "page_size": 20}
+        listed = list_wan_circuits(**list_options, health_status="healthy")
+        assert listed["total"] == listed["summary"]["healthy"] == 1
+        assert listed["items"][0]["health_status"] == detail["health_status"]
+        series = get_wan_link_history(link_id, history_minutes=5, tenant_id=tenant_id)["endpoint_history"]
+        assert [series[side][-1]["download_bps"] for side in ("A", "Z")] == [20, 300]
+        assert [series[side][-1]["in_error_rate"] for side in ("A", "Z")] == [1, 1]
+
+        metrics = []
+        _collect_wan_endpoint_metrics(metrics, conn)
+        assert any('direction="in"' in row and 'ifIndex="7"' in row and row.endswith(" 20") for row in metrics)
+        assert any('direction="out"' in row and 'ifIndex="8"' in row and row.endswith(" 300") for row in metrics)
+        assert all(link_id not in row for row in metrics)
+
+        conn.execute("UPDATE wan_endpoint_samples SET oper_status = 'down' WHERE id = ?", ("Z-1",))
+        conn.commit()
+        assert get_wan_circuit(link_id, tenant_id=tenant_id)["health_status"] == "unavailable"
+        assert list_wan_circuits(**list_options, health_status="unavailable")["total"] == 1
+        conn.execute("UPDATE wan_endpoint_samples SET sampled_at = sampled_at - INTERVAL '1 hour'")
+        conn.commit()
+        assert get_wan_circuit(link_id, tenant_id=tenant_id)["health_status_reason"] == "interface_status_stale"
+        assert list_wan_circuits(**list_options, health_status="unknown")["total"] == 1
+    finally:
+        conn.close()
+
+
 def test_endpoint_history_is_append_only_and_only_versions_changed_sides(isolated_db):
     from database import get_db_connection
     from services.wan_circuit_service import (

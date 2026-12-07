@@ -214,54 +214,55 @@ INTERFACE_ROLE_VALUE_MAPPINGS = [
 DEVICE_ROLE_VALUE_LABELS = {
     role: label
     for label, roles in (
-        ("核心层", ("core", "Core", "core_switch", "core switch", "Core Switch")),
+        ("核心层", ("core", "Core", "core_switch", "core switch", "Core Switch", "核心", "核心层", "核心交换机")),
         ("汇聚层", (
             "distribution", "Distribution", "dist", "Dist", "aggregation", "Aggregation", "aggregation_switch",
             "aggregation switch", "distribution_switch", "distribution switch",
-            "Aggregation Switch", "Distribution Switch",
+            "Aggregation Switch", "Distribution Switch", "汇聚", "汇聚层", "汇聚交换机",
         )),
-        ("接入层", ("access", "Access", "access_switch", "access switch", "Access Switch")),
-        ("边缘设备", ("edge", "edge_device", "edge device", "Edge Device")),
-        ("交换机", ("switch", "Switch")),
-        ("路由器", ("router", "Router")),
-        ("网关", ("gateway", "Gateway")),
-        ("防火墙", ("firewall", "Firewall")),
+        ("接入层", ("access", "Access", "access_switch", "access switch", "Access Switch", "接入", "接入层", "接入交换机")),
+        ("边缘设备", ("edge", "edge_device", "edge device", "Edge Device", "边缘", "边缘设备")),
+        ("交换机", ("switch", "Switch", "交换机")),
+        ("路由器", ("router", "Router", "路由器")),
+        ("网关", ("gateway", "Gateway", "网关")),
+        ("防火墙", ("firewall", "Firewall", "防火墙")),
         ("无线控制器", (
             "wireless_controller", "wireless controller", "wireless_ac",
             "Wireless Controller", "wireless ac", "Wireless AC", "wlc", "WLC",
+            "无线控制器", "无线AC", "无线接入控制器",
         )),
         ("无线接入点", (
             "wireless_ap", "wireless ap", "Wireless AP", "access point",
-            "Access Point", "ap", "AP",
+            "Access Point", "ap", "AP", "无线AP", "无线接入点",
         )),
         ("负载均衡", (
-            "load_balancer", "load-balancer", "load balancer", "Load Balancer",
+            "load_balancer", "load-balancer", "load balancer", "Load Balancer", "负载均衡",
         )),
-        ("WAF", ("waf", "WAF")),
-        ("VPN 网关", ("vpn", "vpn_gateway", "VPN Gateway")),
+        ("WAF", ("waf", "WAF", "Web应用防火墙")),
+        ("VPN 网关", ("vpn", "vpn_gateway", "VPN Gateway", "VPN 网关", "VPN网关")),
         ("SD-WAN 边缘", (
-            "sdwan_edge", "sd_wan_edge", "sd-wan_edge", "sdwan edge", "SD-WAN Edge",
+            "sdwan_edge", "sd_wan_edge", "sd-wan_edge", "sdwan edge", "SD-WAN Edge", "SD-WAN 边缘", "SD-WAN边缘",
         )),
-        ("带外管理交换机", ("oob_switch", "oob switch", "OOB Switch")),
-        ("服务器交换机", ("server_switch", "server switch", "Server Switch")),
-        ("服务器", ("server", "Server", "host")),
-        ("应用服务器", ("application_server", "Application Server", "app")),
-        ("数据库服务器", ("database_server", "Database Server", "database", "db")),
-        ("Web 服务器", ("web_server", "Web Server", "web")),
-        ("文件服务器", ("file_server", "File Server", "file")),
-        ("中间件服务器", ("middleware_server", "Middleware Server")),
-        ("备份服务器", ("backup_server", "Backup Server", "backup")),
-        ("虚拟机", ("vm", "virtual-machine", "virtual machine")),
-        ("虚拟化宿主机", ("hypervisor",)),
-        ("存储设备", ("storage",)),
-        ("配线架", ("patch_panel",)),
-        ("PDU", ("pdu", "PDU")),
-        ("UPS", ("ups", "UPS")),
-        ("其他网络设备", ("other_network",)),
-        ("其他", ("other", "Other")),
-        ("未分配", ("unassigned",)),
-        ("未分类", ("unclassified",)),
-        ("未知", ("unknown", "Unknown")),
+        ("带外管理交换机", ("oob_switch", "oob switch", "OOB Switch", "带外管理交换机", "OOB管理交换机")),
+        ("服务器交换机", ("server_switch", "server switch", "Server Switch", "服务器交换机")),
+        ("服务器", ("server", "Server", "host", "服务器", "主机")),
+        ("应用服务器", ("application_server", "Application Server", "app", "应用服务器")),
+        ("数据库服务器", ("database_server", "Database Server", "database", "db", "数据库服务器")),
+        ("Web 服务器", ("web_server", "Web Server", "web", "Web服务器")),
+        ("文件服务器", ("file_server", "File Server", "file", "文件服务器")),
+        ("中间件服务器", ("middleware_server", "Middleware Server", "中间件服务器")),
+        ("备份服务器", ("backup_server", "Backup Server", "backup", "备份服务器")),
+        ("虚拟机", ("vm", "virtual-machine", "virtual machine", "虚拟机")),
+        ("虚拟化宿主机", ("hypervisor", "虚拟化宿主机")),
+        ("存储设备", ("storage", "存储设备")),
+        ("配线架", ("patch_panel", "配线架")),
+        ("PDU", ("pdu", "PDU", "电源分配单元")),
+        ("UPS", ("ups", "UPS", "不间断电源")),
+        ("其他网络设备", ("other_network", "其他网络设备")),
+        ("其他", ("other", "Other", "其他")),
+        ("未分配", ("unassigned", "未分配")),
+        ("未分类", ("unclassified", "未分类")),
+        ("未知", ("unknown", "Unknown", "未知")),
     )
     for role in roles
 }
@@ -274,6 +275,31 @@ DEVICE_ROLE_VALUE_MAPPINGS = [
         },
     },
 ]
+
+
+def localized_role_variable_query(targets):
+    """Return role options with Chinese display text and raw query values."""
+    expression = f"count by (role) ({targets})"
+    expression = f'label_replace({expression}, "role_label", "其他角色：$1", "role", "(.+)")'
+    roles_by_label = {}
+    for role, label in DEVICE_ROLE_VALUE_LABELS.items():
+        roles_by_label.setdefault(label, []).append(role)
+
+    regex_meta = set(r"\\.^$|?*+()[]{}")
+    for label, roles in sorted(roles_by_label.items()):
+        alternates = "|".join(
+            "".join(f"\\{char}" if char in regex_meta else char for char in role)
+            for role in sorted(roles, key=str.casefold)
+        )
+        role_regex = f"^({alternates})$".replace("\\", "\\\\")
+        expression = (
+            f'label_replace({expression}, "role_label", "{label}", "role", "{role_regex}")'
+        )
+
+    return (
+        f"query_result({expression})",
+        '/.*role="(?<value>[^\"]+)",role_label="(?<text>[^\"]+)".*/',
+    )
 INTERFACE_PROFILE_LABELS = "interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
 
 DEV_JOIN = ""
@@ -370,6 +396,106 @@ def interface_speed_bps_expr(selector):
     return f"({high_capacity} or on({INTERFACE_JOIN_LABELS}) {legacy})"
 
 
+INTERFACE_UTILIZATION_CAPACITY_DESCRIPTION = (
+    "VLAN 三层接口的利用率表示它占共享承载聚合口有效容量的比例。"
+    "分母取 SNMP 确认同时收发的成员速率之和。"
+    "24h 峰值、P95 和覆盖率使用相同的一分钟采样网格。覆盖率是有效利用率点占该窗口全部采样点的比例。"
+)
+INTERFACE_CAPACITY_TABLE_DESCRIPTION = (
+    "分母行显示用于计算利用率的带宽。成员行逐口显示 SNMP 采到的速率和转发状态，"
+    "只有确认双向转发的成员才计入分母。"
+)
+INTERFACE_CAPACITY_COLUMN_ORDER = {
+    "site_name": 0, "hostname": 1, "ifName": 2, "capacity_row": 3, "carrier_ifName": 4,
+    "member_ifName": 5, "Value": 6, "member_state": 7, "capacity_status": 8,
+    "ifAlias": 9, "instance": 10, "vendor": 11, "role": 12,
+    "interface_role": 13, "utilization_warn_pct": 14, "utilization_high_pct": 15, "utilization_critical_pct": 16,
+}
+INTERFACE_CAPACITY_COLUMN_NAMES = {
+    "capacity_row": "项目", "carrier_ifName": "承载聚合口",
+    "member_ifName": "成员口", "member_state": "成员状态", "capacity_status": "缺失原因",
+}
+
+
+def interface_utilization_capacity_bps_expr(selector):
+    """Use measured carrier capacity for VLAN interfaces across vendors."""
+    vlan_names = r"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?"
+    name_series = f"ifName{{{selector}}}"
+    # Only keep names matching the pattern. Apply IF-MIB type evidence as well
+    # so a VLAN interface with an unfamiliar name cannot use its own rate.
+    vlan_interfaces = (
+        f'ifName{{{selector},ifName=~"{vlan_names}"}}'
+        f' or on({INTERFACE_JOIN_LABELS}) (ifType{{{selector}}} == 135 or ifType{{{selector}}} == 136)'
+    )
+    identity = "tenant_id, asset_id, ifIndex, ifName"
+    named_interfaces = f"max by ({identity}, instance, hostname, site_name, vendor, role) ({name_series} * 0 + 1)"
+    unique_interfaces = f"(({named_interfaces}) and on({identity}) (count by ({identity}) ({named_interfaces}) == 1))"
+    carrier = f"max by ({identity}, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)"
+    unique_carrier = f"(({carrier}) and on({identity}) (count by ({identity}) ({carrier}) == 1))"
+    return (
+        f"(({unique_interfaces} * on({identity}) group_left(carrier_ifName) {unique_carrier})"
+        f" or on({INTERFACE_JOIN_LABELS}) ({interface_speed_bps_expr(selector)}"
+        f" unless on({INTERFACE_JOIN_LABELS}) ({vlan_interfaces})))"
+    )
+
+
+def interface_utilization_expr(rate, capacity):
+    denominator = f"max by ({INTERFACE_JOIN_LABELS}) ({capacity})"
+    return f"(({rate} * 8) / on({INTERFACE_JOIN_LABELS}) group_left {denominator} * 100)"
+
+
+def interface_capacity_table_queries(selector, join, labels, speed, current):
+    """Keep unavailable rows in tables, outside utilization stats and rankings."""
+    interface = INTERFACE_JOIN_LABELS
+    reason_identity = "tenant_id, asset_id, ifIndex, ifName"
+    inventory = f"max by ({labels}) ((ifOperStatus{{{selector}}} * 0 + 1) {join})"
+    capacity = f"max by ({labels}, carrier_ifName) ({speed} {join})"
+    unavailable = f"(({inventory}) unless on({interface}) ({capacity}))"
+    reasons = f"max by ({reason_identity}, capacity_status) (nexora_svi_carrier_capacity_unavailable == 1)"
+    unique_reasons = f"(({reasons}) and on({reason_identity}) (count by ({reason_identity}) ({reasons}) == 1))"
+    classified = f"({unavailable} * on({reason_identity}) group_left(capacity_status) {unique_reasons})"
+    unclassified = f'label_replace({unavailable}, "capacity_status", "未取得有效容量样本", "", "")'
+    # -1 is only a rendering value. Grafana maps it to "无数据".
+    missing_capacity = f"(({classified} or on({interface}) {unclassified}) * -1)"
+    display_capacity = (
+        f'label_replace(({capacity} or on({interface}) {missing_capacity}), "capacity_row", "利用率分母", "", "")'
+    )
+    member_labels = f"{reason_identity}, carrier_ifName, member_ifName, member_state"
+    member_speeds = f"max by ({member_labels}) (nexora_svi_carrier_member_speed_bps > 0)"
+    missing_member_speeds = f"max by ({member_labels}) (nexora_svi_carrier_member_speed_unknown == 1)"
+    members = (
+        f"({member_speeds} or on({reason_identity}, carrier_ifName, member_ifName) ({missing_member_speeds} * -2))"
+    )
+    unique_inventory = f"(({inventory}) and on({reason_identity}) (count by ({reason_identity}) ({inventory}) == 1))"
+    inventory_labels = ", ".join(label for label in labels.split(", ") if label not in reason_identity.split(", "))
+    member_rows = (
+        f'label_replace(({unique_inventory} * on({reason_identity}) group_right({inventory_labels}) {members}), '
+        '"capacity_row", "聚合成员", "", "")'
+    )
+    no_traffic = (
+        f"((({inventory}) and on({interface}) ({capacity})) unless on({interface}) ({current}))"
+    )
+    missing_traffic = f'(label_replace({no_traffic}, "capacity_status", "缺少流量样本", "", "") * -1)'
+    display_current = (
+        f"(({current}) or on({interface}) {missing_capacity} or on({interface}) {missing_traffic})"
+    )
+    samples = f"({current})[24h:1m]"
+    coverage = (
+        f"((100 * count_over_time({samples}) / scalar(count_over_time((vector(1))[24h:1m])))"
+        f" or on({interface}) (({inventory}) * 0))"
+    )
+    stats = (
+        (display_current, "当前利用率"),
+        (f"max_over_time({samples})", "24h峰值利用率"),
+        (f"quantile_over_time(0.95, {samples})", "24h P95利用率"),
+        (coverage, "24h 有效样本覆盖率"),
+    )
+    rows = " or ".join(
+        f'label_replace(({expr}), "capacity_stat", "{name}", "", "")' for expr, name in stats
+    )
+    return f"({display_capacity} or {member_rows})", rows
+
+
 def filtered_interface_join(selector, *, alias_selector=None, fallback_status=True):
     """Attach the interface name and configured description after filtering.
 
@@ -445,6 +571,7 @@ def stat_panel(
     graph_mode="none",
     value_mappings=None,
     no_value=None,
+    text_mode="auto",
 ):
     steps = [{"color": color, "value": None}]
     if thresholds:
@@ -487,7 +614,7 @@ def stat_panel(
             "justifyMode": "center",
             "orientation": "auto",
             "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
-            "textMode": "auto",
+            "textMode": text_mode,
             "text": {"titleSize": 13, "valueSize": 28},
         },
         # Stat cards represent current state or a rolling aggregate's current
@@ -1000,6 +1127,10 @@ def make_network_variables(
         hardware = f'nexora_hw_sensor_info{{{HARDWARE_INVENTORY_JOB},asset_id!=""{suffix}}}'
         return f'({network} or {hardware})'
 
+    role_query, role_regex = localized_role_variable_query(
+        target_expr(site_filter, vendor_filter)
+    )
+
     return [
         make_query_variable(
             "site", "站点",
@@ -1013,8 +1144,8 @@ def make_network_variables(
         ),
         make_query_variable(
             "role", "角色",
-            f'query_result(count by (role) ({target_expr(site_filter, vendor_filter)}))',
-            regex='/.*role="([^"]+)".*/',
+            role_query,
+            regex=role_regex,
         ),
         make_query_variable(
             "device", device_label,
@@ -1051,6 +1182,10 @@ def make_wireless_variables():
             f'nexora_hw_sensor_info{{{HARDWARE_INVENTORY_JOB},component_class=~"wireless_.*"{suffix}}})'
         )
 
+    role_query, role_regex = localized_role_variable_query(
+        wireless_targets(site="$site", vendor="$vendor")
+    )
+
     return [
         make_query_variable(
             "site", "站点",
@@ -1064,8 +1199,8 @@ def make_wireless_variables():
         ),
         make_query_variable(
             "role", "角色",
-            f'query_result(count by (role) {wireless_targets(site="$site", vendor="$vendor")})',
-            regex='/.*role="([^\"]+)".*/',
+            role_query,
+            regex=role_regex,
         ),
         make_query_variable(
             "device", "AC 控制器",
@@ -1376,7 +1511,7 @@ def build_overview_dashboard():
     }
 
 # 2. Network Device Detail Dashboard
-def _current_sys_uptime_ticks(selector: str) -> str:
+def _current_sys_uptime_ticks(selector: str, *, collapse_asset_series: bool = False) -> str:
     """Return fresh, non-wrapped sysUpTime advanced to query evaluation time.
 
     TimeTicks wraps at 2^32. If the sample age would cross that boundary, the
@@ -1384,7 +1519,12 @@ def _current_sys_uptime_ticks(selector: str) -> str:
     """
     sample = f"last_over_time(sysUpTime{{{selector}}}[20m])"
     estimated_ticks = f"({sample} + (time() - timestamp({sample})) * 100)"
-    return f"({estimated_ticks} < 4294967296)"
+    guarded = f"({estimated_ticks} < 4294967296)"
+    if collapse_asset_series:
+        # A single asset can be scraped through multiple target labels. The
+        # device detail Stat must reduce those samples to one field.
+        return f"max by (tenant_id, asset_id) ({guarded})"
+    return guarded
 
 
 def build_device_dashboard():
@@ -1794,8 +1934,8 @@ def build_device_dashboard():
     panels = [
         identity_panel,
         stat_panel(
-            2, "系统运行时长", f"{_current_sys_uptime_ticks(dev_sel)} / 100", 0, 3, 4, 3,
-            unit="dtdhms", color=NEUTRAL_COLOR, graph_mode="none",
+            2, "系统运行时长", f"{_current_sys_uptime_ticks(dev_sel, collapse_asset_series=True)} / 100", 0, 3, 4, 3,
+            unit="dtdhms", color=NEUTRAL_COLOR, graph_mode="none", text_mode="value",
         ),
         cpu_gauge,
         memory_gauge,
@@ -2286,9 +2426,9 @@ def build_interface_dashboard():
     packet_denominator = f"(({total_packets}) > 0)"
     error_pct = f"(100 * ({error_rate}) / {packet_denominator})"
     discard_pct = f"(100 * ({discard_rate}) / {packet_denominator})"
-    speed_bps = interface_speed_bps_expr(if_metric_filter)
-    util_in = f'(({in_rate} * 8) / {speed_bps} * 100)'
-    util_out = f'(({out_rate} * 8) / {speed_bps} * 100)'
+    speed_bps = interface_utilization_capacity_bps_expr(if_metric_filter)
+    util_in = interface_utilization_expr(in_rate, speed_bps)
+    util_out = interface_utilization_expr(out_rate, speed_bps)
     profile_labels = "tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
     def max_across_directions(in_expr, out_expr):
         tagged = (
@@ -2298,19 +2438,8 @@ def build_interface_dashboard():
         return f"max by ({profile_labels}) ({tagged})"
 
     current_util = max_across_directions(f"{util_in} {if_join}", f"{util_out} {if_join}")
-    peak_util = f"max_over_time(({current_util})[24h:])"
-    # Select the busier direction at each instant before the percentile. Taking
-    # max(P95(in), P95(out)) can understate the tail when each direction peaks
-    # at different times.
-    p95_util = f"quantile_over_time(0.95, ({current_util})[24h:])"
-    capacity_bps = f"max by ({profile_labels}) ({speed_bps} {if_join})"
-    capacity_rows = " or ".join(
-        f'label_replace(({expr}), "capacity_stat", "{label}", "", "")'
-        for expr, label in (
-            (current_util, "当前利用率"),
-            (peak_util, "24h峰值利用率"),
-            (p95_util, "24h P95利用率"),
-        )
+    capacity_bps, capacity_rows = interface_capacity_table_queries(
+        if_metric_filter, if_join, profile_labels, speed_bps, current_util,
     )
     quality_rows = (
         f'label_replace(({error_pct}), "quality_type", "错误包百分比", "", "") or '
@@ -2377,18 +2506,23 @@ def build_interface_dashboard():
                         "hostname": "设备名称", "site_name": "站点", "vendor": "厂商", "role": "设备角色",
                         "interface_role": INTERFACE_ROLE_LABEL, "utilization_warn_pct": "预警阈值 (%)",
                         "utilization_high_pct": "高位阈值 (%)", "utilization_critical_pct": "严重阈值 (%)",
-                        "Value": "利用率 (%)",
+                        "Value": "利用率 (%)", "capacity_status": "缺失原因",
                     },
-                    "indexByName": {"hostname": 0, "site_name": 1, "ifName": 2, "capacity_stat": 3, "Value": 4, "interface_role": 5, "utilization_warn_pct": 6, "utilization_high_pct": 7, "utilization_critical_pct": 8},
+                    "indexByName": {"hostname": 0, "site_name": 1, "ifName": 2, "capacity_stat": 3, "Value": 4, "capacity_status": 5, "interface_role": 6, "utilization_warn_pct": 7, "utilization_high_pct": 8, "utilization_critical_pct": 9},
                 },
             }],
             value_col_name="利用率 (%)", gauge=True, thresholds=UTILIZATION_THRESHOLDS,
-            detail_link=True,
+            detail_link=True, description=INTERFACE_UTILIZATION_CAPACITY_DESCRIPTION,
         ),
         table_panel(
-            16, "接口配置带宽", capacity_bps, 12, 12, 12, 7, unit="bps",
-            transformations=clean_organize_transformation("带宽 (bps)", interface_description_label="ifAlias"),
+            16, "利用率计算带宽", capacity_bps, 12, 12, 12, 7, unit="bps",
+            transformations=clean_organize_transformation(
+                "带宽 (bps)", interface_description_label="ifAlias",
+                extra_renames=INTERFACE_CAPACITY_COLUMN_NAMES,
+                extra_indices=INTERFACE_CAPACITY_COLUMN_ORDER,
+            ),
             value_col_name="带宽 (bps)", detail_link=True,
+            description=INTERFACE_CAPACITY_TABLE_DESCRIPTION,
         ),
         table_panel(
             7, "入向利用率 Top20",
@@ -2542,15 +2676,14 @@ def build_interface_detail_dashboard():
     packet_denominator = f"(({total_packets}) > 0)"
     error_pct = f"(100 * ({error_rate}) / {packet_denominator})"
     discard_pct = f"(100 * ({discard_rate}) / {packet_denominator})"
-    speed = interface_speed_bps_expr(sel)
-    util_in = f'(({in_rate} * 8) / {speed} * 100)'
-    util_out = f'(({out_rate} * 8) / {speed} * 100)'
+    speed = interface_utilization_capacity_bps_expr(sel)
+    util_in = interface_utilization_expr(in_rate, speed)
+    util_out = interface_utilization_expr(out_rate, speed)
     labels = "tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct"
     interface_detail_labels = labels
     deduplicate_interface_series = lambda expression: f"max by ({interface_detail_labels}) ({expression})"
     current = f"max by ({labels}) (label_replace({util_in} {join}, \"direction\", \"in\", \"\", \"\") or label_replace({util_out} {join}, \"direction\", \"out\", \"\", \"\"))"
-    peak = f"max_over_time(({current})[24h:])"
-    p95 = f"quantile_over_time(0.95, ({current})[24h:])"
+    capacity_bps, capacity_rows = interface_capacity_table_queries(sel, join, labels, speed, current)
     packets_by_type = " or ".join(
         f'label_replace(({expr}), "packet_type", "{name}", "", "")'
         for expr, name in (
@@ -2665,22 +2798,26 @@ def build_interface_detail_dashboard():
         ]),
         row_panel(902, "容量画像", 18),
         table_panel(
-            8, "当前 / 24h 峰值 / 24h P95 利用率", " or ".join(
-                f'label_replace(({expr}), "capacity_stat", "{name}", "", "")'
-                for expr, name in ((current, "当前利用率"), (peak, "24h峰值利用率"), (p95, "24h P95利用率"))
-            ), 0, 19, 12, 7, unit="percent",
+            8, "当前 / 24h 峰值 / 24h P95 利用率", capacity_rows, 0, 19, 12, 7, unit="percent",
             transformations=[{
                 "id": "organize", "options": {
                     "excludeByName": {"Time": True, "__name__": True, "ifIndex": True, "instance": True, "direction": True, "ifDescr": True},
-                    "renameByName": {"capacity_stat": "指标", "ifName": "接口全称", "ifAlias": "接口描述", "hostname": "设备名称", "site_name": "站点", "vendor": "厂商", "role": "设备角色", "interface_role": INTERFACE_ROLE_LABEL, "utilization_warn_pct": "预警阈值 (%)", "utilization_high_pct": "高位阈值 (%)", "utilization_critical_pct": "严重阈值 (%)", "Value": "利用率 (%)"},
+                    "renameByName": {"capacity_stat": "指标", "ifName": "接口全称", "ifAlias": "接口描述", "hostname": "设备名称", "site_name": "站点", "vendor": "厂商", "role": "设备角色", "interface_role": INTERFACE_ROLE_LABEL, "utilization_warn_pct": "预警阈值 (%)", "utilization_high_pct": "高位阈值 (%)", "utilization_critical_pct": "严重阈值 (%)", "Value": "利用率 (%)", "capacity_status": "缺失原因"},
+                    "indexByName": {"ifName": 0, "capacity_stat": 1, "Value": 2, "capacity_status": 3},
                 },
             }],
             value_col_name="利用率 (%)", gauge=True, thresholds=UTILIZATION_THRESHOLDS,
+            description=INTERFACE_UTILIZATION_CAPACITY_DESCRIPTION,
         ),
         table_panel(
-            17, "接口配置带宽", f"max by ({labels}) ({speed} {join})", 12, 19, 12, 7, unit="bps",
-            transformations=clean_organize_transformation("带宽 (bps)", interface_description_label="ifAlias"),
+            17, "利用率计算带宽", capacity_bps, 12, 19, 12, 7, unit="bps",
+            transformations=clean_organize_transformation(
+                "带宽 (bps)", interface_description_label="ifAlias",
+                extra_renames=INTERFACE_CAPACITY_COLUMN_NAMES,
+                extra_indices=INTERFACE_CAPACITY_COLUMN_ORDER,
+            ),
             value_col_name="带宽 (bps)",
+            description=INTERFACE_CAPACITY_TABLE_DESCRIPTION,
         ),
         timeseries_panel(9, "入向 / 出向 / 单播 / 组播 / 广播 PPS", [
             {"expr": f"sum by (packet_type) ({packets_by_type})", "legendFormat": "{{packet_type}} PPS", "refId": "A"},
@@ -2760,10 +2897,10 @@ def build_interface_detail_dashboard():
         "templating": {"list": make_interface_variables(
             multi_device=False,
             include_all_device=False,
-            include_all_interface=False,
+            include_all_interface=True,
             multi_interface=False,
             include_threshold_values=True,
-            only_devices_with_interface_counters=True,
+            only_devices_with_interface_counters=False,
         )},
         "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
         "title": "09 接口详情（Interface Detail）",
@@ -4360,6 +4497,38 @@ def build_outbound_probe_quality_dashboard():
         ("WAN 接口健康与流量", 28),
     ])
     panels = normalize_summary_cards(panels)
+    circuit_selectors = {
+        side: f"tenant_id=${{circuit_tenant:doublequote}},asset_id=${{{side}_asset:doublequote}},"
+              f"ifIndex=${{{side}_ifindex:doublequote}}"
+        for side in ("a", "z")
+    }
+    port_states = [{"type": "value", "options": {
+        "0": {"text": "DOWN", "color": CRITICAL_COLOR},
+        "1": {"text": "UP", "color": HEALTHY_COLOR},
+    }}]
+    panels.extend([
+        row_panel(904, "专线 A/Z 端监控", 52),
+        stat_panel(38, "A 端接口状态", f'nexora_wan_endpoint_port_up{{{circuit_selectors["a"]}}}',
+                   0, 53, 12, 4, value_mappings=port_states),
+        stat_panel(39, "Z 端接口状态", f'nexora_wan_endpoint_port_up{{{circuit_selectors["z"]}}}',
+                   12, 53, 12, 4, value_mappings=port_states),
+        timeseries_panel(
+            37, "专线 A/Z 端流量",
+            [
+                {"expr": f'nexora_wan_endpoint_port_bps{{{selector},direction="{direction}"}}',
+                 "legendFormat": f"{side.upper()} 端{label}", "refId": f"{side.upper()}{direction.upper()}"}
+                for side, selector in circuit_selectors.items()
+                for direction, label in (("in", "入向"), ("out", "出向"))
+            ],
+            0, 57, 24, 8, unit="bps",
+            description="从 Nexora 专线详情打开以选择 A/Z 接口。曲线按接口实际入出方向展示。",
+        ),
+    ])
+    circuit_variables = [
+        {"name": key, "label": key, "type": "textbox", "query": "__unset__", "hide": 2,
+         "current": {"text": "__unset__", "value": "__unset__"}}
+        for key in ("circuit_tenant", "a_asset", "z_asset", "a_ifindex", "z_ifindex")
+    ]
     return {
         "annotations": {"list": []},
         "editable": false,
@@ -4371,11 +4540,11 @@ def build_outbound_probe_quality_dashboard():
         "refresh": "1m",
         "schemaVersion": 39,
         "tags": ["nexora", "monitoring", "outbound", "probe"],
-        "templating": {"list": []},
+        "templating": {"list": circuit_variables},
         "time": {"from": "now-24h", "to": "now"},
         "timezone": "browser",
         "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
-        "description": "分开展示 WAN 设备接口采样健康与全局出向 DNS/TCP/HTTP/ICMP 拨测质量。ICMP 使用多回显计算丢包和包间时延变化。探测执行仍未应用 wan_probe_bindings 的逐线路 source-IP 选路，因此接口侧可用率和全局探测结果不能合并解释为单线路端到端 SLA。指标只输出系统聚合值，不带租户、线路、目标或地址标识。",
+        "description": "展示 WAN 接口采样健康、专线两端接口流量和全局出向拨测质量。专线详情可以带入 A/Z 接口筛选。端口状态和全局拨测独立于线路 SLA。",
         "uid": "nexora-outbound-probe-quality",
         "version": DASHBOARD_VERSION,
     }
@@ -5179,7 +5348,7 @@ def _apply_noc_v3_panel_options(uid, panels):
             opts["colorMode"] = "background"
             opts["graphMode"] = "none" if (uid, pid) in NOC_V3_NO_SPARKLINE_STATS else "area"
             opts["justifyMode"] = "center"
-            opts["textMode"] = "auto"
+            opts.setdefault("textMode", "auto")
             opts["wideLayout"] = True
             opts.setdefault("text", {"titleSize": 13, "valueSize": 28})
             opts.setdefault("orientation", "auto")

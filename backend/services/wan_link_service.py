@@ -325,13 +325,7 @@ def _derive_interface_link_state(
     endpoints: list[dict[str, Any]],
     samples: list[dict[str, Any]],
 ) -> tuple[str, str, str]:
-    """Derive circuit transport state from fresh A/Z interface observations.
-
-    Traffic rates are deliberately not used as a liveness signal: an idle
-    circuit is still healthy when both endpoint interfaces are administratively
-    and operationally up.  A positive interface counter is activity evidence,
-    not proof of end-to-end SLA quality.
-    """
+    """Derive transport health from fresh interface state and dedicated traffic."""
     by_side = {
         str(sample.get("side") or "").upper(): sample
         for sample in samples
@@ -353,6 +347,16 @@ def _derive_interface_link_state(
 
     if endpoint_sides != {"A", "Z"}:
         return "unknown", "unknown", "endpoint_pair_incomplete"
+    dedicated_sides = {
+        str(endpoint.get("side") or "").upper()
+        for endpoint in endpoints if endpoint.get("measurement_scope") == "dedicated"
+    }
+    if any(
+        side in dedicated_sides and str(sample.get("collection_status") or "").lower() == "success"
+        and any((_num(sample.get(key)) or 0) > 0 for key in ("download_bps", "upload_bps"))
+        for side, sample in by_side.items()
+    ):
+        return "healthy", "up", "dedicated_traffic_observed"
     if any(
         side not in by_side or str(by_side[side].get("collection_status") or "").lower() != "success"
         for side in ("A", "Z")
@@ -367,7 +371,7 @@ def _derive_interface_link_state(
         states.append(admin in {"up", "1"} and oper in {"up", "1"})
     if all(states):
         return "healthy", "up", ""
-    return "unknown", "unknown", "endpoint_state_unknown"
+    return "unknown", "unknown", "interface_state_unknown"
 
 
 def _ensure_alert_rules(conn, link: dict[str, Any], now: str) -> None:
@@ -1484,6 +1488,54 @@ def _aggregate_history(rows: list[dict[str, Any]], step_seconds: int) -> list[di
     return result
 
 
+def _endpoint_history(conn, link: dict[str, Any], cutoff: str, step_seconds: int) -> dict[str, list[dict[str, Any]]]:
+    rows = conn.execute(
+        """SELECT e.side, s.sampled_at, s.download_bps, s.upload_bps, s.collection_status,
+                  s.device_uptime_cs, s.counter_discontinuity_time,
+                  s.in_errors, s.out_errors, s.in_discards, s.out_discards
+             FROM wan_link_endpoints e
+             JOIN wan_endpoint_samples s ON s.link_id = e.link_id AND s.endpoint_id = e.id
+                   AND s.tenant_id = e.tenant_id AND s.side = e.side
+                   AND s.measurement_binding_version = e.measurement_binding_version
+            WHERE e.link_id = ? AND e.tenant_id = ? AND e.endpoint_type = 'managed'
+              AND s.sampled_at >= ?
+            ORDER BY e.side, s.sampled_at""",
+        (link["id"], link.get("tenant_id") or "tenant-default", cutoff),
+    ).fetchall()
+    history: dict[str, list[dict[str, Any]]] = {"A": [], "Z": []}
+    previous: dict[str, dict[str, Any]] = {}
+    max_gap = max(180, int(link.get("collection_interval_sec") or 60) * 3)
+    rate_fields = {
+        "in_errors": "in_error_rate", "out_errors": "out_error_rate",
+        "in_discards": "in_discard_rate", "out_discards": "out_discard_rate",
+    }
+    for row in rows:
+        sample = dict(row)
+        side = sample["side"]
+        baseline = previous.get(side)
+        previous[side] = sample
+        point = {key: sample[key] for key in ("sampled_at", "download_bps", "upload_bps", "collection_status")}
+        elapsed = 0.0
+        if baseline and baseline["collection_status"] == sample["collection_status"] == "success":
+            elapsed = (sample["sampled_at"] - baseline["sampled_at"]).total_seconds()
+            uptime, old_uptime = sample["device_uptime_cs"], baseline["device_uptime_cs"]
+            discontinuity, old_discontinuity = sample["counter_discontinuity_time"], baseline["counter_discontinuity_time"]
+            if (uptime is not None and old_uptime is not None and uptime < old_uptime) or (
+                discontinuity is not None and old_discontinuity is not None and discontinuity != old_discontinuity
+            ):
+                elapsed = 0.0
+        for counter, rate in rate_fields.items():
+            value = sample[counter]
+            old = baseline[counter] if baseline else None
+            point[rate] = (
+                float(value - old) / elapsed
+                if 0 < elapsed <= max_gap and value is not None and old is not None and value >= old
+                else None
+            )
+        history[side].append(point)
+    return {side: _aggregate_history(points, step_seconds) for side, points in history.items()}
+
+
 def get_wan_link_history(link_id: str, history_hours: int = 1, *, history_minutes: int | None = None, tenant_id: str = "", site_ids: tuple[str, ...] | None = None) -> dict[str, Any] | None:
     conn = get_db_connection()
     try:
@@ -1566,10 +1618,12 @@ def get_wan_link_history(link_id: str, history_hours: int = 1, *, history_minute
                               and (version.get("valid_to") is None or sample_time < datetime.fromisoformat(str(version["valid_to"]).replace("Z", "+00:00")))), None)
             sample["measurement_scope"] = str((effective or {}).get("measurement_scope") or "shared_interface")
             history_rows.append(_apply_contract_utilization(sample, preserve_observed_utilization=True))
+        resolution = _history_resolution(duration_minutes)
         return {
-            "link": link_dict, "history_hours": round(duration_minutes / 60, 4), "history_minutes": duration_minutes, "resolution": _history_resolution(duration_minutes),
+            "link": link_dict, "history_hours": round(duration_minutes / 60, 4), "history_minutes": duration_minutes, "resolution": resolution,
             "start_time": cutoff_dt.isoformat(), "end_time": _iso(),
-            "history": _aggregate_history(history_rows, _history_resolution(duration_minutes)),
+            "history": _aggregate_history(history_rows, resolution),
+            "endpoint_history": _endpoint_history(conn, link_dict, cutoff, resolution),
             "events": [dict(row) for row in events],
         }
     finally:

@@ -13,6 +13,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlencode
 
 from database import get_db_connection
 from services.audit_service import log_audit_event
@@ -534,6 +535,67 @@ def list_wan_circuit_endpoint_history(link_id: str, *, tenant_id: str | None) ->
         conn.close()
 
 
+_LATEST_ENDPOINT_SAMPLE = """
+    SELECT s.side, s.endpoint_id, s.sampled_at, s.admin_status, s.oper_status,
+           s.collection_status, s.download_bps, s.upload_bps,
+           s.download_util_pct, s.upload_util_pct, s.quality_flags
+      FROM wan_endpoint_samples s
+     WHERE s.link_id = e.link_id AND s.endpoint_id = e.id AND s.side = e.side
+       AND s.tenant_id = e.tenant_id AND s.measurement_binding_version = e.measurement_binding_version
+     ORDER BY s.sampled_at DESC LIMIT 1
+"""
+
+# Evaluate the same fresh, current-binding evidence used by the detail response.
+_CIRCUIT_HEALTH_JOIN = f"""
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN BOOL_OR(fresh AND (
+                admin IN ('down', 'administratively_down') OR oper = 'down'
+            )) THEN 'unavailable'
+            WHEN COUNT(*) = 2 AND (
+                COUNT(*) FILTER (WHERE fresh AND admin IN ('up', '1') AND oper IN ('up', '1')) = 2
+                OR BOOL_OR(fresh AND measurement_scope = 'dedicated' AND (download_bps > 0 OR upload_bps > 0))
+            ) THEN 'healthy'
+            ELSE 'unknown'
+        END AS effective_health
+        FROM (
+            SELECT e.measurement_scope, s.download_bps, s.upload_bps,
+                   REPLACE(REPLACE(LOWER(TRIM(s.admin_status)), ' ', '_'), '-', '_') AS admin,
+                   LOWER(TRIM(s.oper_status)) AS oper,
+                   s.collection_status = 'success'
+                       AND s.sampled_at BETWEEN CURRENT_TIMESTAMP
+                           - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                           AND CURRENT_TIMESTAMP AS fresh
+              FROM wan_link_endpoints e
+              LEFT JOIN LATERAL ({_LATEST_ENDPOINT_SAMPLE}) s ON TRUE
+             WHERE e.link_id = l.id AND e.tenant_id = l.tenant_id
+        ) endpoint_evidence
+    ) health
+"""
+
+
+def _current_endpoint_samples(conn, link_ids: list[str]) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        f"""SELECT s.* FROM wan_link_endpoints e
+             JOIN LATERAL ({_LATEST_ENDPOINT_SAMPLE}) s ON TRUE
+            WHERE e.link_id IN ({','.join('?' for _ in link_ids)})""",
+        tuple(link_ids),
+    ).fetchall()
+    return {str(row["endpoint_id"]): dict(row) for row in rows}
+
+
+def _circuit_grafana_url(item: dict[str, Any]) -> str | None:
+    params: dict[str, str | int] = {"var-circuit_tenant": item.get("tenant_id") or "tenant-default", "viewPanel": 37}
+    for endpoint in item["endpoints"]:
+        side = endpoint["side"].lower()
+        if endpoint["endpoint_type"] == "managed" and endpoint.get("asset_id") and endpoint.get("if_index"):
+            params[f"var-{side}_asset"] = endpoint["asset_id"]
+            params[f"var-{side}_ifindex"] = endpoint["if_index"]
+    if "var-a_asset" not in params and "var-z_asset" not in params:
+        return None
+    return "/grafana/d/nexora-outbound-probe-quality/nexora-outbound-probe-quality?" + urlencode(params)
+
+
 def _detail(conn, link_id: str) -> dict[str, Any] | None:
     row = conn.execute(
         """SELECT l.*, c.sampled_at AS current_sampled_at, c.download_bps AS current_download_bps,
@@ -566,28 +628,19 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
     item["endpoints"] = [
         dict(row)
         for row in conn.execute(
-            "SELECT id, side, endpoint_type, tenant_id, site_id, device_id, interface_id, if_index, site_name, endpoint_name, counter_orientation, measurement_scope, endpoint_role, management_domain, vrf_name, peer_ip, vlan_id, binding_version, measurement_binding_version, created_at, updated_at FROM wan_link_endpoints WHERE link_id = ? ORDER BY side",
+            """SELECT e.*, CASE WHEN i.id IS NOT NULL THEN COALESCE(NULLIF(d.asset_id, ''), d.id) END AS asset_id,
+                      i.interface_name
+                 FROM wan_link_endpoints e
+                 LEFT JOIN devices d ON d.id = e.device_id AND d.tenant_id = e.tenant_id
+                 LEFT JOIN interfaces i ON i.id = e.interface_id AND i.device_id = d.id AND i.if_index = e.if_index
+                WHERE e.link_id = ? ORDER BY e.side""",
             (link_id,),
         ).fetchall()
     ]
-    endpoint_samples = conn.execute(
-        """SELECT DISTINCT ON (e.side)
-                  s.side, s.endpoint_id, s.sampled_at, s.admin_status, s.oper_status,
-                  s.collection_status, s.download_bps, s.upload_bps,
-                  s.download_util_pct, s.upload_util_pct, s.quality_flags
-             FROM wan_link_endpoints e
-             JOIN wan_endpoint_samples s
-               ON s.link_id = e.link_id
-              AND s.endpoint_id = e.id
-              AND s.tenant_id = e.tenant_id
-              AND s.measurement_binding_version = e.measurement_binding_version
-            WHERE e.link_id = ?
-            ORDER BY e.side, s.sampled_at DESC""",
-        (link_id,),
-    ).fetchall()
-    samples_by_side = {str(row["side"]): dict(row) for row in endpoint_samples}
+    endpoint_samples = _current_endpoint_samples(conn, [link_id])
     for endpoint in item["endpoints"]:
-        endpoint["current"] = samples_by_side.get(str(endpoint.get("side") or "").upper())
+        endpoint["current"] = endpoint_samples.get(str(endpoint["id"]))
+    item["grafana_url"] = _circuit_grafana_url(item)
     if current:
         current["endpoints"] = item["endpoints"]
         item["current"] = _apply_contract_utilization(current)
@@ -606,79 +659,40 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
 
 
 def _apply_health_status_reason(item: dict[str, Any]) -> dict[str, Any]:
-    """Derive the circuit status explanation from the latest A/Z IF-MIB samples."""
-    status = _text(item.get("health_status") or "unknown").lower()
-    collection_status = _text(item.get("collection_status") or "unknown").lower()
-    sampled_at = item.get("sampled_at") or (item.get("current") or {}).get("sampled_at")
-    endpoints = item.get("endpoints") if isinstance(item.get("endpoints"), list) else []
-    endpoint_by_side = {
-        _text(endpoint.get("side")).upper(): endpoint
+    from services.wan_link_service import _derive_interface_link_state
+
+    now = datetime.now(timezone.utc)
+    freshness_seconds = _freshness_seconds(item)
+    endpoints = item.get("endpoints") or []
+    samples = [endpoint["current"] for endpoint in endpoints if isinstance(endpoint.get("current"), dict)]
+    fresh_samples = [
+        {**sample, "side": endpoint["side"]}
         for endpoint in endpoints
-        if isinstance(endpoint, dict)
-    }
-
-    def _endpoint_signal(side: str, field: str) -> str:
-        endpoint = endpoint_by_side.get(side, {})
-        sample = endpoint.get("current") if isinstance(endpoint.get("current"), dict) else {}
-        current_field = ("current_" if side == "A" else "current_z_") + field
-        value = _text(sample.get(field) or item.get(current_field) or item.get(field if side == "A" else f"z_{field}") or "unknown").lower()
-        return value.replace(" ", "_").replace("-", "_")
-
-    try:
-        observed_at = datetime.fromisoformat(str(sampled_at).replace("Z", "+00:00"))
-        if observed_at.tzinfo is None:
-            observed_at = observed_at.replace(tzinfo=timezone.utc)
-        freshness_seconds = max(180, int(_num(item.get("collection_interval_sec")) or 60) * 3)
-        sample_age = (_now() - observed_at).total_seconds()
-        sample_is_fresh = 0 <= sample_age <= freshness_seconds
-    except (TypeError, ValueError):
-        sample_is_fresh = False
-
-    if not sample_is_fresh:
-        status = "unknown"
-        item["health_status"] = status
-        item["transport_status"] = "unknown"
-        item["health_status_reason"] = "interface_status_stale"
-    else:
-        down_reason = ""
-        for side in ("A", "Z"):
-            if _endpoint_signal(side, "admin_status") in {"down", "administratively_down"}:
-                down_reason = "interface_admin_down"
-                break
-            if _endpoint_signal(side, "oper_status") == "down":
-                down_reason = "interface_oper_down"
-                break
-        if down_reason:
-            item["health_status"] = "unavailable"
-            item["transport_status"] = "down"
-            item["health_status_reason"] = down_reason
-        elif collection_status != "success":
-            item["health_status"] = "unknown"
-            item["transport_status"] = "unknown"
-            item["health_status_reason"] = "endpoint_collection_incomplete"
-        elif set(endpoint_by_side) != {"A", "Z"}:
-            item["health_status"] = "unknown"
-            item["transport_status"] = "unknown"
-            item["health_status_reason"] = "endpoint_pair_incomplete"
-        elif all(
-            _endpoint_signal(side, "admin_status") in {"up", "1"}
-            and _endpoint_signal(side, "oper_status") in {"up", "1"}
-            for side in ("A", "Z")
-        ):
-            item["health_status"] = "healthy"
-            item["transport_status"] = "up"
-            item["health_status_reason"] = None
-        else:
-            item["health_status"] = "unknown"
-            item["transport_status"] = "unknown"
-            item["health_status_reason"] = "interface_state_unknown"
-    status = _text(item.get("health_status") or "unknown").lower()
+        if isinstance(sample := endpoint.get("current"), dict)
+        and _sample_is_fresh(sample.get("sampled_at"), now, freshness_seconds)
+    ]
+    health, transport, reason = _derive_interface_link_state(endpoints, fresh_samples)
+    if samples and not fresh_samples:
+        reason = "interface_status_stale"
+    item.update(health_status=health, transport_status=transport, health_status_reason=reason or None)
     current = item.get("current")
     if isinstance(current, dict):
-        for field in ("health_status", "transport_status", "application_status"):
-            if field in item:
-                current[field] = item[field]
+        current.update(health_status=health, transport_status=transport, health_status_reason=reason or None)
     return item
+
+
+def _freshness_seconds(item: dict[str, Any]) -> int:
+    return max(180, int(_num(item.get("collection_interval_sec")) or 60) * 3)
+
+
+def _sample_is_fresh(value: Any, now: datetime, freshness_seconds: int) -> bool:
+    try:
+        sampled_at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    if sampled_at.tzinfo is None:
+        sampled_at = sampled_at.replace(tzinfo=timezone.utc)
+    return 0 <= (now - sampled_at).total_seconds() <= freshness_seconds
 
 
 def save_wan_circuit(
@@ -1061,22 +1075,7 @@ def list_wan_circuits(
             clauses.append("l.provider = ?")
             params.append(provider)
         if health_status:
-            clauses.append(
-                """CASE WHEN c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
-                           AND c.sampled_at <= CURRENT_TIMESTAMP
-                           AND c.collection_status = 'success'
-                           AND c.admin_status IN ('up', '1') AND c.oper_status IN ('up', '1')
-                           AND c.z_admin_status IN ('up', '1') AND c.z_oper_status IN ('up', '1')
-                           THEN 'healthy'
-                       WHEN c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
-                           AND c.sampled_at <= CURRENT_TIMESTAMP
-                           AND (c.admin_status IN ('down', 'administratively_down')
-                                OR c.oper_status = 'down'
-                                OR c.z_admin_status IN ('down', 'administratively_down')
-                                OR c.z_oper_status = 'down')
-                           THEN 'unavailable'
-                       ELSE 'unknown' END = ?"""
-            )
+            clauses.append("health.effective_health = ?")
             params.append(health_status)
         if link_role:
             if link_role not in {"standalone", "primary", "backup", "load_balanced"}:
@@ -1103,14 +1102,15 @@ def list_wan_circuits(
             clauses.append(endpoint_scope_sql)
             params.extend(endpoint_scope_params)
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
-        total = int(conn.execute(f"SELECT COUNT(*) FROM wan_links l {where}", tuple(params)).fetchone()[0])
+        health_join = _CIRCUIT_HEALTH_JOIN if health_status else ""
+        total = int(conn.execute(f"SELECT COUNT(*) FROM wan_links l {health_join} {where}", tuple(params)).fetchone()[0])
         rows = conn.execute(
             f"""SELECT l.*, c.health_status, c.oper_status, c.collection_status, c.active_alert_count, c.sampled_at,
                       c.download_bps, c.upload_bps,
                       c.admin_status, c.z_admin_status, c.z_oper_status,
                       c.transport_status, c.application_status
                    FROM wan_links l LEFT JOIN wan_link_current_status c ON c.link_id = l.id
-                  {where} ORDER BY l.site_name, l.link_name LIMIT ? OFFSET ?""",
+                  {health_join} {where} ORDER BY l.site_name, l.link_name LIMIT ? OFFSET ?""",
             tuple(params + [page_size, (page - 1) * page_size]),
         ).fetchall()
         items = [dict(row) for row in rows]
@@ -1126,53 +1126,25 @@ def list_wan_circuits(
                     WHERE link_id IN (""" + ",".join("?" for _ in ids) + ") ORDER BY link_id, side",
                 tuple(ids),
             ).fetchall()
+            samples_by_endpoint = _current_endpoint_samples(conn, ids)
             endpoints_by_link: dict[str, list[dict[str, Any]]] = {}
             for endpoint_row in endpoints:
                 endpoint = dict(endpoint_row)
+                endpoint["current"] = samples_by_endpoint.get(str(endpoint["id"]))
                 endpoints_by_link.setdefault(str(endpoint["link_id"]), []).append(endpoint)
             for item in items:
                 item["endpoints"] = endpoints_by_link.get(str(item["id"]), [])
-                if item.get("transport_status") in (None, "unknown"):
-                    item["health_status"] = "unknown"
-                item.update(_apply_contract_utilization(item))
-                _apply_health_status_reason(item)
-        summary_row = conn.execute(f"""SELECT COUNT(*) AS total,
-                       COALESCE(SUM(CASE WHEN c.collection_status = 'success'
-                                              AND c.admin_status IN ('up', '1') AND c.oper_status IN ('up', '1')
-                                              AND c.z_admin_status IN ('up', '1') AND c.z_oper_status IN ('up', '1')
-                                              AND c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
-                                              AND c.sampled_at <= CURRENT_TIMESTAMP
-                                         THEN 1 ELSE 0 END), 0) AS healthy,
-                       COALESCE(SUM(CASE WHEN c.sampled_at >= CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
-                                              AND c.sampled_at <= CURRENT_TIMESTAMP
-                                              AND (c.admin_status IN ('down', 'administratively_down')
-                                                   OR c.oper_status = 'down'
-                                                   OR c.z_admin_status IN ('down', 'administratively_down')
-                                                   OR c.z_oper_status = 'down')
-                                         THEN 1 ELSE 0 END), 0) AS risky,
-                       COALESCE(SUM(CASE WHEN c.sampled_at IS NULL
-                                              OR c.sampled_at < CURRENT_TIMESTAMP - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
-                                              OR c.sampled_at > CURRENT_TIMESTAMP
-                                              OR (
-                                                  NOT (
-                                                      c.admin_status IN ('down', 'administratively_down')
-                                                      OR c.oper_status = 'down'
-                                                      OR c.z_admin_status IN ('down', 'administratively_down')
-                                                      OR c.z_oper_status = 'down'
-                                                  )
-                                                  AND (
-                                                      COALESCE(c.collection_status, '') <> 'success'
-                                                      OR COALESCE(c.admin_status, 'unknown') NOT IN ('up', '1')
-                                                      OR COALESCE(c.oper_status, 'unknown') NOT IN ('up', '1')
-                                                      OR COALESCE(c.z_admin_status, 'unknown') NOT IN ('up', '1')
-                                                      OR COALESCE(c.z_oper_status, 'unknown') NOT IN ('up', '1')
-                                                  )
-                                              )
-                                         THEN 1 ELSE 0 END), 0) AS unknown,
+                _apply_health_status_reason(_apply_contract_utilization(item))
+        summary_row = conn.execute(
+            f"""SELECT COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE health.effective_health = 'healthy') AS healthy,
+                       COUNT(*) FILTER (WHERE health.effective_health = 'unavailable') AS risky,
+                       COUNT(*) FILTER (WHERE health.effective_health = 'unknown') AS unknown,
                        COALESCE(SUM(c.active_alert_count), 0) AS active_alerts
-                  FROM wan_links l
-                  LEFT JOIN wan_link_current_status c ON c.link_id = l.id
-                  {where}""", tuple(params)).fetchone()
+                  FROM wan_links l LEFT JOIN wan_link_current_status c ON c.link_id = l.id
+                  {_CIRCUIT_HEALTH_JOIN} {where}""",
+            tuple(params),
+        ).fetchone()
         return {"items": items, "total": total, "page": page, "page_size": page_size, "summary": dict(summary_row or {})}
     finally:
         conn.close()

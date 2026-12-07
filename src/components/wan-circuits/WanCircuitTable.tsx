@@ -32,6 +32,7 @@ export const circuitHealthReasonLabel = (reason: string | null | undefined, zh: 
     interface_admin_down: zh ? 'A/Z 端接口被管理性关闭' : 'An A/Z endpoint interface is administratively down',
     interface_oper_down: zh ? 'A/Z 端接口当前为 DOWN' : 'An A/Z endpoint interface is DOWN',
     interface_status_stale: zh ? '两端接口状态采样已超过线路采集周期允许的有效期' : 'Endpoint interface samples are older than the allowed collection freshness window',
+    dedicated_traffic_observed: zh ? '近期专用端点有非零流量' : 'Fresh positive traffic on a dedicated endpoint',
     endpoint_collection_incomplete: zh ? 'A/Z 两端未能同时完成接口采集' : 'Interface collection did not complete at both endpoints',
     endpoint_pair_incomplete: zh ? '线路未配置完整的 A/Z 两端设备接口' : 'The circuit does not have a complete managed A/Z endpoint pair',
     interface_state_unknown: zh ? '接口采集成功，但设备未返回明确的管理/运行状态' : 'Collection succeeded, but an endpoint did not report explicit admin/oper status',

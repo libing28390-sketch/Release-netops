@@ -631,6 +631,19 @@
                     }
                   ]
                 }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "-1": {
+                        "text": "无数据"
+                      }
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -689,6 +702,9 @@
                       "core": {
                         "text": "核心层"
                       },
+                      "Core": {
+                        "text": "核心层"
+                      },
                       "core_switch": {
                         "text": "核心层"
                       },
@@ -701,10 +717,19 @@
                       "distribution": {
                         "text": "汇聚层"
                       },
+                      "Distribution": {
+                        "text": "汇聚层"
+                      },
                       "dist": {
                         "text": "汇聚层"
                       },
+                      "Dist": {
+                        "text": "汇聚层"
+                      },
                       "aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation": {
                         "text": "汇聚层"
                       },
                       "aggregation_switch": {
@@ -726,6 +751,9 @@
                         "text": "汇聚层"
                       },
                       "access": {
+                        "text": "接入层"
+                      },
+                      "Access": {
                         "text": "接入层"
                       },
                       "access_switch": {
@@ -782,6 +810,9 @@
                       "wireless_ac": {
                         "text": "无线控制器"
                       },
+                      "Wireless Controller": {
+                        "text": "无线控制器"
+                      },
                       "wireless ac": {
                         "text": "无线控制器"
                       },
@@ -789,6 +820,9 @@
                         "text": "无线控制器"
                       },
                       "wlc": {
+                        "text": "无线控制器"
+                      },
+                      "WLC": {
                         "text": "无线控制器"
                       },
                       "wireless_ap": {
@@ -803,7 +837,13 @@
                       "access point": {
                         "text": "无线接入点"
                       },
+                      "Access Point": {
+                        "text": "无线接入点"
+                      },
                       "ap": {
+                        "text": "无线接入点"
+                      },
+                      "AP": {
                         "text": "无线接入点"
                       },
                       "load_balancer": {
@@ -834,6 +874,9 @@
                         "text": "VPN 网关"
                       },
                       "sdwan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd_wan_edge": {
                         "text": "SD-WAN 边缘"
                       },
                       "sd-wan_edge": {
@@ -976,36 +1019,6 @@
                       },
                       "Unknown": {
                         "text": "未知"
-                      },
-                      "Core": {
-                        "text": "核心层"
-                      },
-                      "Distribution": {
-                        "text": "汇聚层"
-                      },
-                      "Dist": {
-                        "text": "汇聚层"
-                      },
-                      "Aggregation": {
-                        "text": "汇聚层"
-                      },
-                      "Access": {
-                        "text": "接入层"
-                      },
-                      "Wireless Controller": {
-                        "text": "无线控制器"
-                      },
-                      "WLC": {
-                        "text": "无线控制器"
-                      },
-                      "Access Point": {
-                        "text": "无线接入点"
-                      },
-                      "AP": {
-                        "text": "无线接入点"
-                      },
-                      "sd_wan_edge": {
-                        "text": "SD-WAN 边缘"
                       }
                     }
                   }
@@ -1025,7 +1038,7 @@
       },
       "targets": [
         {
-          "expr": "label_replace((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\"))), \"capacity_stat\", \"当前利用率\", \"\", \"\") or label_replace((max_over_time((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\")))[24h:])), \"capacity_stat\", \"24h峰值利用率\", \"\", \"\") or label_replace((quantile_over_time(0.95, (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\")))[24h:])), \"capacity_stat\", \"24h P95利用率\", \"\", \"\")",
+          "expr": "label_replace((((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\"))) or on(tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) unless on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct, carrier_ifName) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136)))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1)))) * on(tenant_id, asset_id, ifIndex, ifName) group_left(capacity_status) ((max by (tenant_id, asset_id, ifIndex, ifName, capacity_status) (nexora_svi_carrier_capacity_unavailable == 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, capacity_status) (nexora_svi_carrier_capacity_unavailable == 1)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) label_replace(((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) unless on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct, carrier_ifName) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136)))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1)))), \"capacity_status\", \"未取得有效容量样本\", \"\", \"\")) * -1) or on(tenant_id, asset_id, instance, ifIndex) (label_replace((((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) and on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct, carrier_ifName) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136)))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1)))) unless on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\")))), \"capacity_status\", \"缺少流量样本\", \"\", \"\") * -1))), \"capacity_stat\", \"当前利用率\", \"\", \"\") or label_replace((max_over_time((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\")))[24h:1m])), \"capacity_stat\", \"24h峰值利用率\", \"\", \"\") or label_replace((quantile_over_time(0.95, (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\")))[24h:1m])), \"capacity_stat\", \"24h P95利用率\", \"\", \"\") or label_replace((((100 * count_over_time((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (label_replace((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"in\", \"\", \"\") or label_replace((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1), \"direction\", \"out\", \"\", \"\")))[24h:1m]) / scalar(count_over_time((vector(1))[24h:1m]))) or on(tenant_id, asset_id, instance, ifIndex) ((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) * 0))), \"capacity_stat\", \"24h 有效样本覆盖率\", \"\", \"\")",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -1055,7 +1068,8 @@
               "utilization_warn_pct": "预警阈值 (%)",
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
-              "Value": "利用率 (%)"
+              "Value": "利用率 (%)",
+              "capacity_status": "缺失原因"
             },
             "indexByName": {
               "hostname": 0,
@@ -1063,18 +1077,20 @@
               "ifName": 2,
               "capacity_stat": 3,
               "Value": 4,
-              "interface_role": 5,
-              "utilization_warn_pct": 6,
-              "utilization_high_pct": 7,
-              "utilization_critical_pct": 8
+              "capacity_status": 5,
+              "interface_role": 6,
+              "utilization_warn_pct": 7,
+              "utilization_high_pct": 8,
+              "utilization_critical_pct": 9
             }
           }
         }
-      ]
+      ],
+      "description": "VLAN 三层接口的利用率表示它占共享承载聚合口有效容量的比例。分母取 SNMP 确认同时收发的成员速率之和。24h 峰值、P95 和覆盖率使用相同的一分钟采样网格。覆盖率是有效利用率点占该窗口全部采样点的比例。"
     },
     {
       "id": 16,
-      "title": "接口配置带宽",
+      "title": "利用率计算带宽",
       "type": "table",
       "datasource": {
         "type": "prometheus",
@@ -1107,6 +1123,27 @@
               {
                 "id": "unit",
                 "value": "bps"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "-1": {
+                        "text": "容量未知"
+                      }
+                    }
+                  },
+                  {
+                    "type": "value",
+                    "options": {
+                      "-2": {
+                        "text": "速率未知"
+                      }
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -1165,6 +1202,9 @@
                       "core": {
                         "text": "核心层"
                       },
+                      "Core": {
+                        "text": "核心层"
+                      },
                       "core_switch": {
                         "text": "核心层"
                       },
@@ -1177,10 +1217,19 @@
                       "distribution": {
                         "text": "汇聚层"
                       },
+                      "Distribution": {
+                        "text": "汇聚层"
+                      },
                       "dist": {
                         "text": "汇聚层"
                       },
+                      "Dist": {
+                        "text": "汇聚层"
+                      },
                       "aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation": {
                         "text": "汇聚层"
                       },
                       "aggregation_switch": {
@@ -1202,6 +1251,9 @@
                         "text": "汇聚层"
                       },
                       "access": {
+                        "text": "接入层"
+                      },
+                      "Access": {
                         "text": "接入层"
                       },
                       "access_switch": {
@@ -1258,6 +1310,9 @@
                       "wireless_ac": {
                         "text": "无线控制器"
                       },
+                      "Wireless Controller": {
+                        "text": "无线控制器"
+                      },
                       "wireless ac": {
                         "text": "无线控制器"
                       },
@@ -1265,6 +1320,9 @@
                         "text": "无线控制器"
                       },
                       "wlc": {
+                        "text": "无线控制器"
+                      },
+                      "WLC": {
                         "text": "无线控制器"
                       },
                       "wireless_ap": {
@@ -1279,7 +1337,13 @@
                       "access point": {
                         "text": "无线接入点"
                       },
+                      "Access Point": {
+                        "text": "无线接入点"
+                      },
                       "ap": {
+                        "text": "无线接入点"
+                      },
+                      "AP": {
                         "text": "无线接入点"
                       },
                       "load_balancer": {
@@ -1310,6 +1374,9 @@
                         "text": "VPN 网关"
                       },
                       "sdwan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd_wan_edge": {
                         "text": "SD-WAN 边缘"
                       },
                       "sd-wan_edge": {
@@ -1452,36 +1519,6 @@
                       },
                       "Unknown": {
                         "text": "未知"
-                      },
-                      "Core": {
-                        "text": "核心层"
-                      },
-                      "Distribution": {
-                        "text": "汇聚层"
-                      },
-                      "Dist": {
-                        "text": "汇聚层"
-                      },
-                      "Aggregation": {
-                        "text": "汇聚层"
-                      },
-                      "Access": {
-                        "text": "接入层"
-                      },
-                      "Wireless Controller": {
-                        "text": "无线控制器"
-                      },
-                      "WLC": {
-                        "text": "无线控制器"
-                      },
-                      "Access Point": {
-                        "text": "无线接入点"
-                      },
-                      "AP": {
-                        "text": "无线接入点"
-                      },
-                      "sd_wan_edge": {
-                        "text": "SD-WAN 边缘"
                       }
                     }
                   }
@@ -1501,7 +1538,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))",
+          "expr": "(label_replace((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct, carrier_ifName) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136)))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1)) or on(tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) unless on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct, carrier_ifName) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136)))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1)))) * on(tenant_id, asset_id, ifIndex, ifName) group_left(capacity_status) ((max by (tenant_id, asset_id, ifIndex, ifName, capacity_status) (nexora_svi_carrier_capacity_unavailable == 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, capacity_status) (nexora_svi_carrier_capacity_unavailable == 1)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) label_replace(((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) unless on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct, carrier_ifName) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136)))) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1)))), \"capacity_status\", \"未取得有效容量样本\", \"\", \"\")) * -1)), \"capacity_row\", \"利用率分母\", \"\", \"\") or label_replace((((max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_right(instance, hostname, site_name, vendor, role, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName, member_ifName, member_state) (nexora_svi_carrier_member_speed_bps > 0) or on(tenant_id, asset_id, ifIndex, ifName, carrier_ifName, member_ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName, member_ifName, member_state) (nexora_svi_carrier_member_speed_unknown == 1) * -2))), \"capacity_row\", \"聚合成员\", \"\", \"\"))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -1536,16 +1573,21 @@
             "indexByName": {
               "site_name": 0,
               "hostname": 1,
-              "instance": 2,
-              "ifName": 3,
-              "ifAlias": 4,
-              "vendor": 5,
-              "role": 6,
-              "interface_role": 7,
-              "utilization_warn_pct": 8,
-              "utilization_high_pct": 9,
-              "utilization_critical_pct": 10,
-              "Value": 11
+              "instance": 10,
+              "ifName": 2,
+              "ifAlias": 9,
+              "vendor": 11,
+              "role": 12,
+              "interface_role": 13,
+              "utilization_warn_pct": 14,
+              "utilization_high_pct": 15,
+              "utilization_critical_pct": 16,
+              "Value": 6,
+              "capacity_row": 3,
+              "carrier_ifName": 4,
+              "member_ifName": 5,
+              "member_state": 7,
+              "capacity_status": 8
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1560,11 +1602,17 @@
               "utilization_warn_pct": "预警阈值 (%)",
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
-              "Value": "带宽 (bps)"
+              "Value": "带宽 (bps)",
+              "capacity_row": "项目",
+              "carrier_ifName": "承载聚合口",
+              "member_ifName": "成员口",
+              "member_state": "成员状态",
+              "capacity_status": "缺失原因"
             }
           }
         }
-      ]
+      ],
+      "description": "分母行显示用于计算利用率的带宽。成员行逐口显示 SNMP 采到的速率和转发状态，只有确认双向转发的成员才计入分母。"
     },
     {
       "id": 7,
@@ -1693,6 +1741,9 @@
                       "core": {
                         "text": "核心层"
                       },
+                      "Core": {
+                        "text": "核心层"
+                      },
                       "core_switch": {
                         "text": "核心层"
                       },
@@ -1705,10 +1756,19 @@
                       "distribution": {
                         "text": "汇聚层"
                       },
+                      "Distribution": {
+                        "text": "汇聚层"
+                      },
                       "dist": {
                         "text": "汇聚层"
                       },
+                      "Dist": {
+                        "text": "汇聚层"
+                      },
                       "aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation": {
                         "text": "汇聚层"
                       },
                       "aggregation_switch": {
@@ -1730,6 +1790,9 @@
                         "text": "汇聚层"
                       },
                       "access": {
+                        "text": "接入层"
+                      },
+                      "Access": {
                         "text": "接入层"
                       },
                       "access_switch": {
@@ -1786,6 +1849,9 @@
                       "wireless_ac": {
                         "text": "无线控制器"
                       },
+                      "Wireless Controller": {
+                        "text": "无线控制器"
+                      },
                       "wireless ac": {
                         "text": "无线控制器"
                       },
@@ -1793,6 +1859,9 @@
                         "text": "无线控制器"
                       },
                       "wlc": {
+                        "text": "无线控制器"
+                      },
+                      "WLC": {
                         "text": "无线控制器"
                       },
                       "wireless_ap": {
@@ -1807,7 +1876,13 @@
                       "access point": {
                         "text": "无线接入点"
                       },
+                      "Access Point": {
+                        "text": "无线接入点"
+                      },
                       "ap": {
+                        "text": "无线接入点"
+                      },
+                      "AP": {
                         "text": "无线接入点"
                       },
                       "load_balancer": {
@@ -1838,6 +1913,9 @@
                         "text": "VPN 网关"
                       },
                       "sdwan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd_wan_edge": {
                         "text": "SD-WAN 边缘"
                       },
                       "sd-wan_edge": {
@@ -1980,36 +2058,6 @@
                       },
                       "Unknown": {
                         "text": "未知"
-                      },
-                      "Core": {
-                        "text": "核心层"
-                      },
-                      "Distribution": {
-                        "text": "汇聚层"
-                      },
-                      "Dist": {
-                        "text": "汇聚层"
-                      },
-                      "Aggregation": {
-                        "text": "汇聚层"
-                      },
-                      "Access": {
-                        "text": "接入层"
-                      },
-                      "Wireless Controller": {
-                        "text": "无线控制器"
-                      },
-                      "WLC": {
-                        "text": "无线控制器"
-                      },
-                      "Access Point": {
-                        "text": "无线接入点"
-                      },
-                      "AP": {
-                        "text": "无线接入点"
-                      },
-                      "sd_wan_edge": {
-                        "text": "SD-WAN 边缘"
                       }
                     }
                   }
@@ -2029,7 +2077,7 @@
       },
       "targets": [
         {
-          "expr": "topk(20, (((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))",
+          "expr": "topk(20, (((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -2221,6 +2269,9 @@
                       "core": {
                         "text": "核心层"
                       },
+                      "Core": {
+                        "text": "核心层"
+                      },
                       "core_switch": {
                         "text": "核心层"
                       },
@@ -2233,10 +2284,19 @@
                       "distribution": {
                         "text": "汇聚层"
                       },
+                      "Distribution": {
+                        "text": "汇聚层"
+                      },
                       "dist": {
                         "text": "汇聚层"
                       },
+                      "Dist": {
+                        "text": "汇聚层"
+                      },
                       "aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation": {
                         "text": "汇聚层"
                       },
                       "aggregation_switch": {
@@ -2258,6 +2318,9 @@
                         "text": "汇聚层"
                       },
                       "access": {
+                        "text": "接入层"
+                      },
+                      "Access": {
                         "text": "接入层"
                       },
                       "access_switch": {
@@ -2314,6 +2377,9 @@
                       "wireless_ac": {
                         "text": "无线控制器"
                       },
+                      "Wireless Controller": {
+                        "text": "无线控制器"
+                      },
                       "wireless ac": {
                         "text": "无线控制器"
                       },
@@ -2321,6 +2387,9 @@
                         "text": "无线控制器"
                       },
                       "wlc": {
+                        "text": "无线控制器"
+                      },
+                      "WLC": {
                         "text": "无线控制器"
                       },
                       "wireless_ap": {
@@ -2335,7 +2404,13 @@
                       "access point": {
                         "text": "无线接入点"
                       },
+                      "Access Point": {
+                        "text": "无线接入点"
+                      },
                       "ap": {
+                        "text": "无线接入点"
+                      },
+                      "AP": {
                         "text": "无线接入点"
                       },
                       "load_balancer": {
@@ -2366,6 +2441,9 @@
                         "text": "VPN 网关"
                       },
                       "sdwan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd_wan_edge": {
                         "text": "SD-WAN 边缘"
                       },
                       "sd-wan_edge": {
@@ -2508,36 +2586,6 @@
                       },
                       "Unknown": {
                         "text": "未知"
-                      },
-                      "Core": {
-                        "text": "核心层"
-                      },
-                      "Distribution": {
-                        "text": "汇聚层"
-                      },
-                      "Dist": {
-                        "text": "汇聚层"
-                      },
-                      "Aggregation": {
-                        "text": "汇聚层"
-                      },
-                      "Access": {
-                        "text": "接入层"
-                      },
-                      "Wireless Controller": {
-                        "text": "无线控制器"
-                      },
-                      "WLC": {
-                        "text": "无线控制器"
-                      },
-                      "Access Point": {
-                        "text": "无线接入点"
-                      },
-                      "AP": {
-                        "text": "无线接入点"
-                      },
-                      "sd_wan_edge": {
-                        "text": "SD-WAN 边缘"
                       }
                     }
                   }
@@ -2557,7 +2605,7 @@
       },
       "targets": [
         {
-          "expr": "topk(20, (((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / (((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))",
+          "expr": "topk(20, (((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\",interface_role=~\"$interface_role\"} * 0 + 1))) and on(tenant_id, asset_id, instance, ifIndex) (ifAdminStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1) and on(tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",ifName=~\"$interface\"} == 1))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -2943,6 +2991,9 @@
                           "core": {
                             "text": "核心层"
                           },
+                          "Core": {
+                            "text": "核心层"
+                          },
                           "core_switch": {
                             "text": "核心层"
                           },
@@ -2955,10 +3006,19 @@
                           "distribution": {
                             "text": "汇聚层"
                           },
+                          "Distribution": {
+                            "text": "汇聚层"
+                          },
                           "dist": {
                             "text": "汇聚层"
                           },
+                          "Dist": {
+                            "text": "汇聚层"
+                          },
                           "aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation": {
                             "text": "汇聚层"
                           },
                           "aggregation_switch": {
@@ -2980,6 +3040,9 @@
                             "text": "汇聚层"
                           },
                           "access": {
+                            "text": "接入层"
+                          },
+                          "Access": {
                             "text": "接入层"
                           },
                           "access_switch": {
@@ -3036,6 +3099,9 @@
                           "wireless_ac": {
                             "text": "无线控制器"
                           },
+                          "Wireless Controller": {
+                            "text": "无线控制器"
+                          },
                           "wireless ac": {
                             "text": "无线控制器"
                           },
@@ -3043,6 +3109,9 @@
                             "text": "无线控制器"
                           },
                           "wlc": {
+                            "text": "无线控制器"
+                          },
+                          "WLC": {
                             "text": "无线控制器"
                           },
                           "wireless_ap": {
@@ -3057,7 +3126,13 @@
                           "access point": {
                             "text": "无线接入点"
                           },
+                          "Access Point": {
+                            "text": "无线接入点"
+                          },
                           "ap": {
+                            "text": "无线接入点"
+                          },
+                          "AP": {
                             "text": "无线接入点"
                           },
                           "load_balancer": {
@@ -3088,6 +3163,9 @@
                             "text": "VPN 网关"
                           },
                           "sdwan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd_wan_edge": {
                             "text": "SD-WAN 边缘"
                           },
                           "sd-wan_edge": {
@@ -3230,36 +3308,6 @@
                           },
                           "Unknown": {
                             "text": "未知"
-                          },
-                          "Core": {
-                            "text": "核心层"
-                          },
-                          "Distribution": {
-                            "text": "汇聚层"
-                          },
-                          "Dist": {
-                            "text": "汇聚层"
-                          },
-                          "Aggregation": {
-                            "text": "汇聚层"
-                          },
-                          "Access": {
-                            "text": "接入层"
-                          },
-                          "Wireless Controller": {
-                            "text": "无线控制器"
-                          },
-                          "WLC": {
-                            "text": "无线控制器"
-                          },
-                          "Access Point": {
-                            "text": "无线接入点"
-                          },
-                          "AP": {
-                            "text": "无线接入点"
-                          },
-                          "sd_wan_edge": {
-                            "text": "SD-WAN 边缘"
                           }
                         }
                       }
@@ -3786,6 +3834,9 @@
                           "core": {
                             "text": "核心层"
                           },
+                          "Core": {
+                            "text": "核心层"
+                          },
                           "core_switch": {
                             "text": "核心层"
                           },
@@ -3798,10 +3849,19 @@
                           "distribution": {
                             "text": "汇聚层"
                           },
+                          "Distribution": {
+                            "text": "汇聚层"
+                          },
                           "dist": {
                             "text": "汇聚层"
                           },
+                          "Dist": {
+                            "text": "汇聚层"
+                          },
                           "aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation": {
                             "text": "汇聚层"
                           },
                           "aggregation_switch": {
@@ -3823,6 +3883,9 @@
                             "text": "汇聚层"
                           },
                           "access": {
+                            "text": "接入层"
+                          },
+                          "Access": {
                             "text": "接入层"
                           },
                           "access_switch": {
@@ -3879,6 +3942,9 @@
                           "wireless_ac": {
                             "text": "无线控制器"
                           },
+                          "Wireless Controller": {
+                            "text": "无线控制器"
+                          },
                           "wireless ac": {
                             "text": "无线控制器"
                           },
@@ -3886,6 +3952,9 @@
                             "text": "无线控制器"
                           },
                           "wlc": {
+                            "text": "无线控制器"
+                          },
+                          "WLC": {
                             "text": "无线控制器"
                           },
                           "wireless_ap": {
@@ -3900,7 +3969,13 @@
                           "access point": {
                             "text": "无线接入点"
                           },
+                          "Access Point": {
+                            "text": "无线接入点"
+                          },
                           "ap": {
+                            "text": "无线接入点"
+                          },
+                          "AP": {
                             "text": "无线接入点"
                           },
                           "load_balancer": {
@@ -3931,6 +4006,9 @@
                             "text": "VPN 网关"
                           },
                           "sdwan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd_wan_edge": {
                             "text": "SD-WAN 边缘"
                           },
                           "sd-wan_edge": {
@@ -4073,36 +4151,6 @@
                           },
                           "Unknown": {
                             "text": "未知"
-                          },
-                          "Core": {
-                            "text": "核心层"
-                          },
-                          "Distribution": {
-                            "text": "汇聚层"
-                          },
-                          "Dist": {
-                            "text": "汇聚层"
-                          },
-                          "Aggregation": {
-                            "text": "汇聚层"
-                          },
-                          "Access": {
-                            "text": "接入层"
-                          },
-                          "Wireless Controller": {
-                            "text": "无线控制器"
-                          },
-                          "WLC": {
-                            "text": "无线控制器"
-                          },
-                          "Access Point": {
-                            "text": "无线接入点"
-                          },
-                          "AP": {
-                            "text": "无线接入点"
-                          },
-                          "sd_wan_edge": {
-                            "text": "SD-WAN 边缘"
                           }
                         }
                       }
@@ -4396,6 +4444,9 @@
                           "core": {
                             "text": "核心层"
                           },
+                          "Core": {
+                            "text": "核心层"
+                          },
                           "core_switch": {
                             "text": "核心层"
                           },
@@ -4408,10 +4459,19 @@
                           "distribution": {
                             "text": "汇聚层"
                           },
+                          "Distribution": {
+                            "text": "汇聚层"
+                          },
                           "dist": {
                             "text": "汇聚层"
                           },
+                          "Dist": {
+                            "text": "汇聚层"
+                          },
                           "aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation": {
                             "text": "汇聚层"
                           },
                           "aggregation_switch": {
@@ -4433,6 +4493,9 @@
                             "text": "汇聚层"
                           },
                           "access": {
+                            "text": "接入层"
+                          },
+                          "Access": {
                             "text": "接入层"
                           },
                           "access_switch": {
@@ -4489,6 +4552,9 @@
                           "wireless_ac": {
                             "text": "无线控制器"
                           },
+                          "Wireless Controller": {
+                            "text": "无线控制器"
+                          },
                           "wireless ac": {
                             "text": "无线控制器"
                           },
@@ -4496,6 +4562,9 @@
                             "text": "无线控制器"
                           },
                           "wlc": {
+                            "text": "无线控制器"
+                          },
+                          "WLC": {
                             "text": "无线控制器"
                           },
                           "wireless_ap": {
@@ -4510,7 +4579,13 @@
                           "access point": {
                             "text": "无线接入点"
                           },
+                          "Access Point": {
+                            "text": "无线接入点"
+                          },
                           "ap": {
+                            "text": "无线接入点"
+                          },
+                          "AP": {
                             "text": "无线接入点"
                           },
                           "load_balancer": {
@@ -4541,6 +4616,9 @@
                             "text": "VPN 网关"
                           },
                           "sdwan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd_wan_edge": {
                             "text": "SD-WAN 边缘"
                           },
                           "sd-wan_edge": {
@@ -4683,36 +4761,6 @@
                           },
                           "Unknown": {
                             "text": "未知"
-                          },
-                          "Core": {
-                            "text": "核心层"
-                          },
-                          "Distribution": {
-                            "text": "汇聚层"
-                          },
-                          "Dist": {
-                            "text": "汇聚层"
-                          },
-                          "Aggregation": {
-                            "text": "汇聚层"
-                          },
-                          "Access": {
-                            "text": "接入层"
-                          },
-                          "Wireless Controller": {
-                            "text": "无线控制器"
-                          },
-                          "WLC": {
-                            "text": "无线控制器"
-                          },
-                          "Access Point": {
-                            "text": "无线接入点"
-                          },
-                          "AP": {
-                            "text": "无线接入点"
-                          },
-                          "sd_wan_edge": {
-                            "text": "SD-WAN 边缘"
                           }
                         }
                       }
@@ -4900,19 +4948,19 @@
             "$__all"
           ]
         },
-        "definition": "query_result(count by (role) (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"}))",
+        "definition": "query_result(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(count by (role) (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"}), \"role_label\", \"其他角色：$1\", \"role\", \"(.+)\"), \"role_label\", \"PDU\", \"role\", \"^(pdu|PDU|电源分配单元)$\"), \"role_label\", \"SD-WAN 边缘\", \"role\", \"^(SD-WAN Edge|SD-WAN 边缘|sd-wan_edge|SD-WAN边缘|sd_wan_edge|sdwan edge|sdwan_edge)$\"), \"role_label\", \"UPS\", \"role\", \"^(ups|UPS|不间断电源)$\"), \"role_label\", \"VPN 网关\", \"role\", \"^(vpn|VPN Gateway|VPN 网关|vpn_gateway|VPN网关)$\"), \"role_label\", \"WAF\", \"role\", \"^(waf|WAF|Web应用防火墙)$\"), \"role_label\", \"Web 服务器\", \"role\", \"^(web|Web Server|web_server|Web服务器)$\"), \"role_label\", \"中间件服务器\", \"role\", \"^(Middleware Server|middleware_server|中间件服务器)$\"), \"role_label\", \"交换机\", \"role\", \"^(switch|Switch|交换机)$\"), \"role_label\", \"其他\", \"role\", \"^(other|Other|其他)$\"), \"role_label\", \"其他网络设备\", \"role\", \"^(other_network|其他网络设备)$\"), \"role_label\", \"备份服务器\", \"role\", \"^(backup|Backup Server|backup_server|备份服务器)$\"), \"role_label\", \"存储设备\", \"role\", \"^(storage|存储设备)$\"), \"role_label\", \"带外管理交换机\", \"role\", \"^(oob switch|OOB Switch|oob_switch|OOB管理交换机|带外管理交换机)$\"), \"role_label\", \"应用服务器\", \"role\", \"^(app|Application Server|application_server|应用服务器)$\"), \"role_label\", \"接入层\", \"role\", \"^(access|Access|access switch|Access Switch|access_switch|接入|接入交换机|接入层)$\"), \"role_label\", \"数据库服务器\", \"role\", \"^(database|Database Server|database_server|db|数据库服务器)$\"), \"role_label\", \"文件服务器\", \"role\", \"^(file|File Server|file_server|文件服务器)$\"), \"role_label\", \"无线接入点\", \"role\", \"^(access point|Access Point|ap|AP|wireless ap|Wireless AP|wireless_ap|无线AP|无线接入点)$\"), \"role_label\", \"无线控制器\", \"role\", \"^(wireless ac|Wireless AC|wireless controller|Wireless Controller|wireless_ac|wireless_controller|wlc|WLC|无线AC|无线接入控制器|无线控制器)$\"), \"role_label\", \"服务器\", \"role\", \"^(host|server|Server|主机|服务器)$\"), \"role_label\", \"服务器交换机\", \"role\", \"^(server switch|Server Switch|server_switch|服务器交换机)$\"), \"role_label\", \"未分类\", \"role\", \"^(unclassified|未分类)$\"), \"role_label\", \"未分配\", \"role\", \"^(unassigned|未分配)$\"), \"role_label\", \"未知\", \"role\", \"^(unknown|Unknown|未知)$\"), \"role_label\", \"核心层\", \"role\", \"^(core|Core|core switch|Core Switch|core_switch|核心|核心交换机|核心层)$\"), \"role_label\", \"汇聚层\", \"role\", \"^(aggregation|Aggregation|aggregation switch|Aggregation Switch|aggregation_switch|dist|Dist|distribution|Distribution|distribution switch|Distribution Switch|distribution_switch|汇聚|汇聚交换机|汇聚层)$\"), \"role_label\", \"网关\", \"role\", \"^(gateway|Gateway|网关)$\"), \"role_label\", \"虚拟化宿主机\", \"role\", \"^(hypervisor|虚拟化宿主机)$\"), \"role_label\", \"虚拟机\", \"role\", \"^(virtual machine|virtual-machine|vm|虚拟机)$\"), \"role_label\", \"负载均衡\", \"role\", \"^(load balancer|Load Balancer|load-balancer|load_balancer|负载均衡)$\"), \"role_label\", \"路由器\", \"role\", \"^(router|Router|路由器)$\"), \"role_label\", \"边缘设备\", \"role\", \"^(edge|edge device|Edge Device|edge_device|边缘|边缘设备)$\"), \"role_label\", \"配线架\", \"role\", \"^(patch_panel|配线架)$\"), \"role_label\", \"防火墙\", \"role\", \"^(firewall|Firewall|防火墙)$\"))",
         "includeAll": true,
         "label": "角色",
         "multi": true,
         "name": "role",
         "options": [],
         "query": {
-          "query": "query_result(count by (role) (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"}))",
+          "query": "query_result(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(count by (role) (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"}), \"role_label\", \"其他角色：$1\", \"role\", \"(.+)\"), \"role_label\", \"PDU\", \"role\", \"^(pdu|PDU|电源分配单元)$\"), \"role_label\", \"SD-WAN 边缘\", \"role\", \"^(SD-WAN Edge|SD-WAN 边缘|sd-wan_edge|SD-WAN边缘|sd_wan_edge|sdwan edge|sdwan_edge)$\"), \"role_label\", \"UPS\", \"role\", \"^(ups|UPS|不间断电源)$\"), \"role_label\", \"VPN 网关\", \"role\", \"^(vpn|VPN Gateway|VPN 网关|vpn_gateway|VPN网关)$\"), \"role_label\", \"WAF\", \"role\", \"^(waf|WAF|Web应用防火墙)$\"), \"role_label\", \"Web 服务器\", \"role\", \"^(web|Web Server|web_server|Web服务器)$\"), \"role_label\", \"中间件服务器\", \"role\", \"^(Middleware Server|middleware_server|中间件服务器)$\"), \"role_label\", \"交换机\", \"role\", \"^(switch|Switch|交换机)$\"), \"role_label\", \"其他\", \"role\", \"^(other|Other|其他)$\"), \"role_label\", \"其他网络设备\", \"role\", \"^(other_network|其他网络设备)$\"), \"role_label\", \"备份服务器\", \"role\", \"^(backup|Backup Server|backup_server|备份服务器)$\"), \"role_label\", \"存储设备\", \"role\", \"^(storage|存储设备)$\"), \"role_label\", \"带外管理交换机\", \"role\", \"^(oob switch|OOB Switch|oob_switch|OOB管理交换机|带外管理交换机)$\"), \"role_label\", \"应用服务器\", \"role\", \"^(app|Application Server|application_server|应用服务器)$\"), \"role_label\", \"接入层\", \"role\", \"^(access|Access|access switch|Access Switch|access_switch|接入|接入交换机|接入层)$\"), \"role_label\", \"数据库服务器\", \"role\", \"^(database|Database Server|database_server|db|数据库服务器)$\"), \"role_label\", \"文件服务器\", \"role\", \"^(file|File Server|file_server|文件服务器)$\"), \"role_label\", \"无线接入点\", \"role\", \"^(access point|Access Point|ap|AP|wireless ap|Wireless AP|wireless_ap|无线AP|无线接入点)$\"), \"role_label\", \"无线控制器\", \"role\", \"^(wireless ac|Wireless AC|wireless controller|Wireless Controller|wireless_ac|wireless_controller|wlc|WLC|无线AC|无线接入控制器|无线控制器)$\"), \"role_label\", \"服务器\", \"role\", \"^(host|server|Server|主机|服务器)$\"), \"role_label\", \"服务器交换机\", \"role\", \"^(server switch|Server Switch|server_switch|服务器交换机)$\"), \"role_label\", \"未分类\", \"role\", \"^(unclassified|未分类)$\"), \"role_label\", \"未分配\", \"role\", \"^(unassigned|未分配)$\"), \"role_label\", \"未知\", \"role\", \"^(unknown|Unknown|未知)$\"), \"role_label\", \"核心层\", \"role\", \"^(core|Core|core switch|Core Switch|core_switch|核心|核心交换机|核心层)$\"), \"role_label\", \"汇聚层\", \"role\", \"^(aggregation|Aggregation|aggregation switch|Aggregation Switch|aggregation_switch|dist|Dist|distribution|Distribution|distribution switch|Distribution Switch|distribution_switch|汇聚|汇聚交换机|汇聚层)$\"), \"role_label\", \"网关\", \"role\", \"^(gateway|Gateway|网关)$\"), \"role_label\", \"虚拟化宿主机\", \"role\", \"^(hypervisor|虚拟化宿主机)$\"), \"role_label\", \"虚拟机\", \"role\", \"^(virtual machine|virtual-machine|vm|虚拟机)$\"), \"role_label\", \"负载均衡\", \"role\", \"^(load balancer|Load Balancer|load-balancer|load_balancer|负载均衡)$\"), \"role_label\", \"路由器\", \"role\", \"^(router|Router|路由器)$\"), \"role_label\", \"边缘设备\", \"role\", \"^(edge|edge device|Edge Device|edge_device|边缘|边缘设备)$\"), \"role_label\", \"配线架\", \"role\", \"^(patch_panel|配线架)$\"), \"role_label\", \"防火墙\", \"role\", \"^(firewall|Firewall|防火墙)$\"))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
         "type": "query",
-        "regex": "/.*role=\"([^\"]+)\".*/"
+        "regex": "/.*role=\"(?<value>[^\"]+)\",role_label=\"(?<text>[^\"]+)\".*/"
       },
       {
         "allValue": ".*",

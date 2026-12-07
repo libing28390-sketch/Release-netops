@@ -12,7 +12,7 @@ from database import get_db_connection
 from services.cmdb_version_service import bump_read_versions
 
 
-_VALID_DOMAINS = frozenset({"interface_inventory", "vlan_inventory"})
+_VALID_DOMAINS = frozenset({"interface_inventory", "vlan_inventory", "svi_carrier_capacity"})
 _SAFE_CODE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
@@ -115,12 +115,13 @@ def complete_snapshot(
             generation,
         ),
     )
-    bump_read_versions(
-        conn,
-        ("interfaces",)
-        if domain == "interface_inventory"
-        else ("vlans", "bindings", "interfaces"),
-    )
+    if domain != "svi_carrier_capacity":
+        bump_read_versions(
+            conn,
+            ("interfaces",)
+            if domain == "interface_inventory"
+            else ("vlans", "bindings", "interfaces"),
+        )
     return True
 
 

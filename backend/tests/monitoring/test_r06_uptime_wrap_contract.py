@@ -36,3 +36,20 @@ def test_generated_dashboard_uptime_expressions_keep_wrap_guard():
 
     assert expressions
     assert all("< 4294967296" in expression for expression in expressions)
+
+
+def test_device_uptime_stat_collapses_target_labels_and_shows_only_the_value():
+    catalog = {
+        dashboard["uid"]: dashboard
+        for _filename, dashboard in build_dashboard_catalog()
+    }
+    device_dashboard = catalog["nexora-network-device"]
+    uptime_panel = next(
+        panel for panel in iter_panels(device_dashboard.get("panels", []))
+        if panel.get("title") == "系统运行时长"
+    )
+
+    expression = uptime_panel["targets"][0]["expr"]
+    assert 'asset_id="$asset_id"' in expression
+    assert "max by (tenant_id, asset_id)" in expression
+    assert uptime_panel["options"]["textMode"] == "value"

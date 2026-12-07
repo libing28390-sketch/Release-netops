@@ -38,6 +38,8 @@ class _MetricsConnection:
     def execute(self, sql, params=()):
         if sql.strip() == "SELECT 1":
             return _Result([(1,)])
+        if "FROM cmdb_collection_snapshots" in sql:
+            return _Result([])
         if "FROM outbound_probe_samples" in sql:
             if not self.outbound_available:
                 raise RuntimeError("table missing")
@@ -134,6 +136,38 @@ class _MetricsConnection:
 
     def close(self):
         self.closed = True
+
+
+def test_interface_capacity_exports_reasons_without_fabricating_a_bandwidth(monkeypatch):
+    observed = [{
+        "tenant_id": "tenant-test", "asset_id": "asset-test", "ip_address": "192.0.2.1",
+        "metadata_json": json.dumps({
+            "device_ip": "192.0.2.1",
+            "capacities": [
+                {"if_index": 51, "interface_name": "Vlanif2026", "reason": "缺少转发成员速率"},
+                {"if_index": 52, "interface_name": "Vlanif2027",
+                 "carrier_ifName": "Eth-Trunk1", "capacity_bps": 400_000_000_000,
+                 "members": [
+                     {"member_ifName": "100GE1/0/1", "state": "双向转发", "speed_bps": 100_000_000_000},
+                     {"member_ifName": "100GE1/0/2", "state": "未转发", "speed_bps": None},
+                 ]},
+            ],
+        }),
+    }]
+    monkeypatch.setattr(grafana_metrics, "_safe_query", lambda *_args: observed)
+    lines = []
+    grafana_metrics._collect_interface_capacity(lines, object(), datetime.now(timezone.utc))
+    assert len([line for line in lines if line.startswith("nexora_svi_carrier_capacity_bps{")]) == 1
+    assert any(line.startswith("nexora_svi_carrier_capacity_bps{") and 'ifIndex="52"' in line
+               and line.endswith(" 400000000000") for line in lines)
+    assert any(line.startswith("nexora_svi_carrier_capacity_unavailable{") and 'ifIndex="51"' in line
+               and 'capacity_status="缺少转发成员速率"' in line for line in lines)
+    assert any(line.startswith("nexora_svi_carrier_member_speed_bps{")
+               and 'member_ifName="100GE1/0/1"' in line and line.endswith(" 100000000000") for line in lines)
+    assert any(line.startswith("nexora_svi_carrier_member_speed_unknown{")
+               and 'member_ifName="100GE1/0/2"' in line and line.endswith(" 1") for line in lines)
+    assert sum(line.startswith("nexora_svi_carrier_member_speed_bps{") for line in lines) == 1
+    assert all("192.0.2.1" not in line for line in lines)
 
 
 def test_metrics_export_contains_only_aggregate_allowlisted_labels(monkeypatch):

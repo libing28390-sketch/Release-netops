@@ -144,7 +144,7 @@ def test_snmp_aggregation_dependency_failure_does_not_open_cli():
 
     with (
         patch('services.topology_snmp_aggregation_service.collect_snmp_aggregation_inventory', new=AsyncMock(return_value={'status': 'unavailable'})),
-        patch('services.topology_service._sync_aggregation_inventory') as cli,
+        patch('services.operational_data_service.collect_operational_data') as cli,
     ):
         result = asyncio.run(sync_snmp_aggregation_inventory({'id': 'device'}, {}, snapshot_generation=1))
     assert result['status'] == 'unavailable'

@@ -51,6 +51,7 @@ export interface WanCircuitEndpoint {
   site_id: string;
   device_id?: string | null;
   interface_id?: string | null;
+  interface_name?: string | null;
   if_index?: number | null;
   site_name?: string;
   endpoint_name?: string;
@@ -113,6 +114,18 @@ export interface WanCircuitDetailResponse {
 
 export interface WanCircuitHistoryResponse extends Omit<WanLinkHistoryResponse, 'link'> {
   link?: WanCircuitItem;
+  endpoint_history?: Record<WanCircuitSide, WanEndpointHistoryPoint[]>;
+}
+
+export interface WanEndpointHistoryPoint {
+  sampled_at: string;
+  download_bps?: number | null;
+  upload_bps?: number | null;
+  in_error_rate?: number | null;
+  out_error_rate?: number | null;
+  in_discard_rate?: number | null;
+  out_discard_rate?: number | null;
+  collection_status?: string;
 }
 
 export interface WanCircuitSlaResponse {

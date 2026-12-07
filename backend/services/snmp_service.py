@@ -2839,6 +2839,8 @@ async def collect_qbridge_interface_vlan_data(
         vlan_records.append({
             'vlan_id': vlan_id,
             'vlan_name': names_by_vlan.get(vlan_id) or f'VLAN {vlan_id}',
+            'tagged_if_indexes': tagged_if_indexes,
+            'untagged_if_indexes': untagged_if_indexes,
             'tagged_interfaces': [str(names_by_index[index]) for index in tagged_if_indexes],
             'untagged_interfaces': [str(names_by_index[index]) for index in untagged_if_indexes],
         })

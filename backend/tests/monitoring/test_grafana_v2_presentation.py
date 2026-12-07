@@ -159,10 +159,10 @@ def test_catalog_covers_the_complete_v2_dashboard_set(catalog):
     gauge_count = sum(panel.get("type") == "gauge" for panel in panels)
     piechart_count = sum(panel.get("type") == "piechart" for panel in panels)
     bargauge_count = sum(panel.get("type") == "bargauge" for panel in panels)
-    assert len(panels) == 293
-    assert row_count == 64
-    assert len(panels) - row_count == 229
-    assert stat_count == 85
+    assert len(panels) == 302
+    assert row_count == 66
+    assert len(panels) - row_count == 236
+    assert stat_count == 90
     assert gauge_count == 20
     assert piechart_count == 4
     assert bargauge_count == 5
@@ -203,7 +203,7 @@ def test_all_stat_panels_render_null_and_nan_as_gray_no_data(catalog):
         for panel in iter_panels(dashboard.get("panels", []))
         if panel.get("type") == "stat"
     ]
-    assert len(stat_panels) == 85
+    assert len(stat_panels) == 90
 
     for panel in stat_panels:
         defaults = panel.get("fieldConfig", {}).get("defaults", {})

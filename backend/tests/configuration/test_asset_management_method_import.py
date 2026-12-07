@@ -996,7 +996,9 @@ def test_huawei_mib_model_sync_writes_asset_and_network_device(isolated_db, make
                 "entPhysicalClass": ("1.3.6.1.2.1.47.1.1.1.1.5", "column"),
                 "entPhysicalContainedIn": ("1.3.6.1.2.1.47.1.1.1.1.4", "column"),
             }
-        return {"hwEntitySystemModel": (model_oid, "scalar")}
+        # The importing deployment may not have indexed the pinned vendor MIB.
+        # The verified numeric MIB OID must still identify Huawei S-series models.
+        return {}
 
     monkeypatch.setattr(snmp_entity_model_service, "_resolve_model_symbols", resolve_model_symbols)
     monkeypatch.setattr(snmp_import_identification_service, "ensure_rules_available", lambda: {"status": "cached"})

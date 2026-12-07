@@ -92,10 +92,12 @@ export const WanCircuitsPage: React.FC = () => {
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [forbidden, setForbidden] = useState(false);
-  const [selectedId, setSelectedId] = useState('');
   const detailDialogRef = useRef<HTMLDivElement>(null);
   const [detail, setDetail] = useState<WanCircuitItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRefreshing, setDetailRefreshing] = useState(false);
+  const [detailReloadToken, setDetailReloadToken] = useState(0);
+  const detailRequestId = useRef('');
   const [detailError, setDetailError] = useState('');
   const [detailForbidden, setDetailForbidden] = useState(false);
   const [history, setHistory] = useState<WanCircuitHistoryResponse | null>(null);
@@ -111,7 +113,7 @@ export const WanCircuitsPage: React.FC = () => {
       ? 'services'
       : 'circuits'
   ));
-  const routeCircuitId = useMemo(() => {
+  const selectedId = useMemo(() => {
     const match = location.pathname.match(/^\/monitor\/circuits\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : '';
   }, [location.pathname]);
@@ -142,16 +144,12 @@ export const WanCircuitsPage: React.FC = () => {
   }, [zh]);
 
   useEffect(() => {
-    setSelectedId(routeCircuitId);
-  }, [routeCircuitId]);
-
-  useEffect(() => {
-    if (routeCircuitId) {
+    if (selectedId) {
       setViewMode('circuits');
       return;
     }
     setViewMode(new URLSearchParams(location.search).get('view') === 'services' ? 'services' : 'circuits');
-  }, [location.search, routeCircuitId]);
+  }, [location.search, selectedId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -177,7 +175,6 @@ export const WanCircuitsPage: React.FC = () => {
     const body = await response.json() as WanCircuitListResponse;
     if (signal.aborted) return;
     setItems(Array.isArray(body.items) ? body.items : []); setTotal(Number(body.total || 0)); setSummary(body.summary || {});
-    if (!body.items?.length && !routeCircuitId) { setSelectedId(''); setDetail(null); }
     setListLoading(false);
   }, [appliedKeyword, businessPurpose, page, pageSize, serviceType, siteId, zh]);
 
@@ -196,33 +193,73 @@ export const WanCircuitsPage: React.FC = () => {
   }, [loadList, reloadToken, zh]);
 
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId) {
+      detailRequestId.current = '';
+      return;
+    }
     const controller = new AbortController();
-    setDetailLoading(true); setDetailError(''); setDetailForbidden(false); setHistory(null); setSla(null); setHistoryError(''); setSlaError('');
-    const loadDetail = async () => {
-      const detailResponse = await fetch(`/api/monitoring/wan-links/${encodeURIComponent(selectedId)}`, { headers: authHeaders(), signal: controller.signal });
-      if (!detailResponse.ok) throw await responseError(detailResponse, zh ? '线路详情加载失败' : 'Circuit details failed to load');
-      const detailBody = await detailResponse.json() as WanCircuitDetailResponse;
-      setDetail(detailBody.item); setDetailLoading(false);
-      const [historyResult, slaResult] = await Promise.allSettled([
-        fetch(`/api/monitoring/wan-links/${encodeURIComponent(selectedId)}/history?history_minutes=1440`, { headers: authHeaders(), signal: controller.signal }),
-        fetch(`/api/monitoring/wan-links/${encodeURIComponent(selectedId)}/sla?window=24h`, { headers: authHeaders(), signal: controller.signal }),
-      ]);
-      if (controller.signal.aborted) return;
-      if (historyResult.status === 'fulfilled' && historyResult.value.ok) setHistory(await historyResult.value.json() as WanCircuitHistoryResponse);
-      else setHistoryError(historyResult.status === 'fulfilled' && historyResult.value.status === 403 ? (zh ? '无权查看历史证据' : 'You are not allowed to view history evidence') : (zh ? '历史接口未返回有效数据' : 'History endpoint did not return usable data'));
-      if (slaResult.status === 'fulfilled' && slaResult.value.ok) setSla(await slaResult.value.json() as WanCircuitSlaResponse);
-      else setSlaError(slaResult.status === 'fulfilled' && slaResult.value.status === 403 ? (zh ? '无权查看 SLA 覆盖' : 'You are not allowed to view SLA coverage') : (zh ? 'SLA 覆盖数据不可用' : 'SLA coverage is unavailable'));
+    const switching = detailRequestId.current !== selectedId;
+    detailRequestId.current = selectedId;
+    if (switching) {
+      setDetail(null);
+      setHistory(null);
+      setSla(null);
+    }
+    setDetailLoading(switching);
+    setDetailRefreshing(true);
+    setDetailError(''); setDetailForbidden(false); setHistoryError(''); setSlaError('');
+    const endpoint = `/api/monitoring/wan-links/${encodeURIComponent(selectedId)}`;
+    const read = async <T,>(suffix: string, fallback: string): Promise<T> => {
+      const response = await fetch(endpoint + suffix, { headers: authHeaders(), signal: controller.signal });
+      if (!response.ok) throw await responseError(response, fallback);
+      return await response.json() as T;
     };
-    void loadDetail().catch((error: unknown) => { if (controller.signal.aborted) return; setDetailLoading(false); if (isForbidden(error)) setDetailForbidden(true); else setDetailError(error instanceof Error ? error.message : (zh ? '线路详情加载失败' : 'Circuit details failed to load')); });
+    const loadDetail = async () => {
+      const related = Promise.allSettled([
+        read<WanCircuitHistoryResponse>('/history?history_minutes=1440', zh ? '历史数据不可用' : 'History unavailable'),
+        read<WanCircuitSlaResponse>('/sla?window=24h', zh ? 'SLA 覆盖数据不可用' : 'SLA coverage is unavailable'),
+      ]);
+      try {
+        const body = await read<WanCircuitDetailResponse>('', zh ? '线路详情加载失败' : 'Circuit details failed to load');
+        if (controller.signal.aborted) return;
+        setDetail(body.item);
+        setDetailLoading(false);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setDetailLoading(false);
+        setDetailRefreshing(false);
+        controller.abort();
+        if (isForbidden(error) || (error as { status?: number })?.status === 404) {
+          setDetail(null); setHistory(null); setSla(null); setDetailForbidden(true);
+        } else {
+          setDetailError(errorText(error) || (zh ? '线路详情加载失败' : 'Circuit details failed to load'));
+        }
+        return;
+      }
+      const [historyResult, slaResult] = await related;
+      if (controller.signal.aborted) return;
+      setDetailRefreshing(false);
+      if (historyResult.status === 'fulfilled') setHistory(historyResult.value);
+      else {
+        if (isForbidden(historyResult.reason)) setHistory(null);
+        setHistoryError(errorText(historyResult.reason) || (zh ? '历史数据不可用' : 'History unavailable'));
+      }
+      if (slaResult.status === 'fulfilled') setSla(slaResult.value);
+      else {
+        if (isForbidden(slaResult.reason)) setSla(null);
+        setSlaError(errorText(slaResult.reason) || (zh ? 'SLA 覆盖数据不可用' : 'SLA coverage is unavailable'));
+      }
+    };
+    void loadDetail();
     return () => controller.abort();
-  }, [reloadToken, selectedId, zh]);
+  }, [detailReloadToken, selectedId, zh]);
 
   const selectedListItem = useMemo(() => items.find((item) => item.id === selectedId) || null, [items, selectedId]);
   const triggerReload = () => setReloadToken((value) => value + 1);
+  const refreshDetail = () => setDetailReloadToken((value) => value + 1);
   const applySearch = (event: React.FormEvent) => { event.preventDefault(); setPage(1); setAppliedKeyword(keyword); };
-  const selectCircuit = (item: WanCircuitItem) => { setSelectedId(item.id); navigate(`/monitor/circuits/${encodeURIComponent(item.id)}`); };
-  const closeCircuitDetail = useCallback(() => { setSelectedId(''); navigate('/monitor/circuits'); }, [navigate]);
+  const selectCircuit = (item: WanCircuitItem) => navigate(`/monitor/circuits/${encodeURIComponent(item.id)}`);
+  const closeCircuitDetail = useCallback(() => { navigate('/monitor/circuits'); }, [navigate]);
   useEffect(() => {
     if (!selectedId) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -300,7 +337,8 @@ export const WanCircuitsPage: React.FC = () => {
       const body = await response.json() as { item?: WanCircuitItem };
       const savedId = id || body.item?.id || '';
       setFormItem(undefined); showToast(zh ? '线路已保存' : 'Circuit saved', 'success'); triggerReload();
-      if (savedId) { setSelectedId(savedId); navigate(`/monitor/circuits/${encodeURIComponent(savedId)}`); }
+      if (savedId === selectedId) refreshDetail();
+      else if (savedId) navigate(`/monitor/circuits/${encodeURIComponent(savedId)}`);
     } catch (error) { showToast(error instanceof Error ? error.message : (zh ? '线路保存失败' : 'Circuit save failed'), 'error'); } finally { setSaving(false); }
   };
 
@@ -311,7 +349,7 @@ export const WanCircuitsPage: React.FC = () => {
       const response = await fetch(`/api/monitoring/wan-links/${encodeURIComponent(selectedId)}/sla-policy`, { method: 'PUT', headers: authHeaders(true), body: JSON.stringify(payload) });
       if (!response.ok) throw await responseError(response, zh ? 'SLA 策略保存失败' : 'SLA policy save failed');
       showToast(zh ? 'SLA 策略已保存；达标状态仍以采样证据为准' : 'SLA policy saved; pass status still depends on sampling evidence', 'success');
-      triggerReload();
+      refreshDetail();
     } catch (error) {
       showToast(error instanceof Error ? error.message : (zh ? 'SLA 策略保存失败' : 'SLA policy save failed'), 'error');
       throw error;
@@ -361,10 +399,13 @@ export const WanCircuitsPage: React.FC = () => {
             <div ref={detailDialogRef} role="dialog" aria-modal="true" aria-labelledby="wan-circuit-detail-title" tabIndex={-1} className="flex max-h-[90dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl outline-none">
               <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] px-5 py-3">
                 <h2 id="wan-circuit-detail-title" className="text-base font-semibold text-[var(--heading-text)]">{zh ? '线路详情' : 'Circuit details'}</h2>
-                <ActionButton icon={X} size="sm" onClick={closeCircuitDetail}>{zh ? '关闭详情' : 'Close details'}</ActionButton>
+                <div className="flex gap-2">
+                  <ActionButton icon={RefreshCw} size="sm" disabled={detailRefreshing} onClick={refreshDetail}>{zh ? '刷新详情' : 'Refresh details'}</ActionButton>
+                  <ActionButton icon={X} size="sm" onClick={closeCircuitDetail}>{zh ? '关闭详情' : 'Close details'}</ActionButton>
+                </div>
               </div>
               <div key={selectedId} className="min-h-0 space-y-4 overflow-y-auto p-4 sm:p-5">
-                <WanCircuitDetail item={detail?.id === selectedId ? detail : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={triggerReload} historyLoading={detailLoading} slaLoading={detailLoading} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
+                <WanCircuitDetail item={detail?.id === selectedId ? detail : detailError ? null : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={refreshDetail} historyLoading={detailRefreshing && !history} slaLoading={detailRefreshing && !sla} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
                 {detail?.id === selectedId && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan} showToast={showToast} />}
               </div>
             </div>

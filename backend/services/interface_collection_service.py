@@ -472,6 +472,7 @@ def _collect_snmp_interface_domains(
     *,
     collect_interfaces: bool,
     collect_vlans: bool,
+    collect_carrier_capacity: bool = False,
 ) -> dict[str, Any]:
     """Collect independent IF-MIB, IP-MIB, and Q-BRIDGE-MIB fact domains."""
     result: dict[str, Any] = {
@@ -562,6 +563,20 @@ def _collect_snmp_interface_domains(
                 )
             except Exception as exc:
                 result["errors"]["interface_status"] = type(exc).__name__
+
+        if collect_carrier_capacity and interfaces:
+            from services.interface_carrier_capacity import has_vlan_interface, refresh_svi_carrier_capacity
+
+            if has_vlan_interface(interfaces):
+                try:
+                    result["carrier_capacity"] = refresh_svi_carrier_capacity(
+                        device, creds, interfaces, target_ip, community_or_profile, port, version,
+                        run_async=_run_async,
+                    )
+                except Exception as exc:
+                    result["errors"]["carrier_capacity"] = type(exc).__name__
+                    result["carrier_capacity"] = {"status": "failed", "error_code": type(exc).__name__}
+                    logger.warning("SNMP carrier capacity unavailable for %s (%s)", device["id"], type(exc).__name__)
 
         if collect_interfaces:
             try:
@@ -778,17 +793,18 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
 def refresh_snmp_interface_status(device_id: str) -> dict[str, Any]:
     """Read one device's IF-MIB status table (name, status, MAC, MTU) on demand.
 
-    Read-only towards the device (SNMP GET/WALK). Only the shared ``interfaces``
-    rows are refreshed; CLI snapshots, ip_inventory, VLANs and IPAM records are
-    left untouched. Unlike ``refresh_snmp_interface_inventory`` (names/indexes
-    only) this also stores ``ifPhysAddress`` so IPAM can show interface MACs.
+    Read-only towards the device (SNMP GET/WALK). Refreshes the shared
+    ``interfaces`` rows and, where available, SNMP evidence for SVI capacity.
+    Also stores ``ifPhysAddress`` so IPAM can show interface MACs.
     """
     device = _load_device(device_id)
     from services.snmp_collection_policy_service import is_snmp_collection_enabled
 
     if not is_snmp_collection_enabled(device):
         raise InterfaceInventorySyncError("snmp_collection_disabled", "该设备已关闭 SNMP 采集。")
-    domains = _collect_snmp_interface_domains(device, collect_interfaces=True, collect_vlans=False)
+    domains = _collect_snmp_interface_domains(
+        device, collect_interfaces=True, collect_vlans=False, collect_carrier_capacity=True,
+    )
     errors = domains.get("errors") or {}
     if not domains.get("configured"):
         reason = str(errors.get("credentials") or "")
@@ -818,6 +834,7 @@ def refresh_snmp_interface_status(device_id: str) -> dict[str, Any]:
         "mac_count": with_mac,
         "mac_complete": bool(domains["complete"].get("interface_mac")),
         "skipped_interfaces": skipped,
+        "carrier_capacity": domains.get("carrier_capacity"),
     }
 
 
@@ -1397,6 +1414,7 @@ def _collect_interface_status_target(
         # VLAN inventory uses the CMDB CLI snapshot path below, avoiding a
         # duplicate Q-BRIDGE walk during the interface inventory task.
         collect_vlans=False,
+        collect_carrier_capacity=collect_interfaces,
     )
     snmp_interfaces = domains.get("interfaces") if domains["complete"]["interface_status"] else None
     snmp_addresses = domains.get("addresses") if domains["complete"]["interface_addresses"] else None
@@ -1568,6 +1586,7 @@ def _collect_interface_status_target(
             "errors": dict(domains.get("errors") or {}),
         },
         "vlan_transport": "ssh" if collect_vlans and not vlan_cli_error else ("failed" if vlan_cli_error else "disabled"),
+        "carrier_capacity": domains.get("carrier_capacity"),
         "description_updated_count": description_updated,
         "vlan_projection": vlan_projection,
         "unknown_status_count": unknown,

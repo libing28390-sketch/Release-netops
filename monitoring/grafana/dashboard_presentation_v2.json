@@ -4122,6 +4122,19 @@
                         }
                       ]
                     }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "-1": {
+                            "text": "无数据"
+                          }
+                        }
+                      }
+                    ]
                   }
                 ]
               },
@@ -4169,7 +4182,7 @@
           }
         },
         "16": {
-          "title": "接口配置带宽",
+          "title": "利用率计算带宽",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -4192,6 +4205,27 @@
                   {
                     "id": "unit",
                     "value": "bps"
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "-1": {
+                            "text": "容量未知"
+                          }
+                        }
+                      },
+                      {
+                        "type": "value",
+                        "options": {
+                          "-2": {
+                            "text": "速率未知"
+                          }
+                        }
+                      }
+                    ]
                   }
                 ]
               },
@@ -9280,6 +9314,148 @@
               }
             ]
           }
+        },
+        "904": {
+          "title": "专线 A/Z 端监控",
+          "type": "row"
+        },
+        "38": {
+          "title": "A 端接口状态",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#3B82F6",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "DOWN",
+                      "color": "#F43F5E"
+                    },
+                    "1": {
+                      "text": "UP",
+                      "color": "#22C55E"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "39": {
+          "title": "Z 端接口状态",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#3B82F6",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "DOWN",
+                      "color": "#F43F5E"
+                    },
+                    "1": {
+                      "text": "UP",
+                      "color": "#22C55E"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "37": {
+          "title": "专线 A/Z 端流量",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          }
         }
       }
     },
@@ -10637,6 +10813,19 @@
                         }
                       ]
                     }
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "-1": {
+                            "text": "无数据"
+                          }
+                        }
+                      }
+                    ]
                   }
                 ]
               },
@@ -10666,7 +10855,7 @@
           }
         },
         "17": {
-          "title": "接口配置带宽",
+          "title": "利用率计算带宽",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -10689,6 +10878,27 @@
                   {
                     "id": "unit",
                     "value": "bps"
+                  },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "-1": {
+                            "text": "容量未知"
+                          }
+                        }
+                      },
+                      {
+                        "type": "value",
+                        "options": {
+                          "-2": {
+                            "text": "速率未知"
+                          }
+                        }
+                      }
+                    ]
                   }
                 ]
               },
