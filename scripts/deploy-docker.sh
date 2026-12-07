@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Docker deployment helper for the sanitized public release repository.
+# Docker deployment helper for the Nexora release repository.
 # It never pushes to Git and never runs a host-wide Docker prune.
 
-readonly RELEASE_REPO="${NETOPS_RELEASE_REPO:-https://github.com/libing28390-sketch/Release-netops.git}"
+readonly DEFAULT_RELEASE_REPO="https://github.com/libing28390-sketch/Release-netops.git"
+readonly RELEASE_REPO="${NETOPS_RELEASE_REPO:-}"
 readonly RELEASE_BRANCH="${NETOPS_RELEASE_BRANCH:-main}"
 
 die() {
@@ -31,9 +32,9 @@ Usage:
   bash scripts/deploy-docker.sh reset-data [deployment-directory] [--yes]
 
 Commands:
-  install    Clone/sync the public release, initialize .env, build, and start.
+  install    Clone/sync the release, initialize .env, build, and start.
   update     Preserve .env, Docker volumes, and nginx/ssl; report environment
-             parameter changes, sync the public release, and rebuild only when
+             parameter changes, sync the release, and rebuild only when
              the release content changed. Use --force to rebuild unconditionally.
   save-images Save the Compose images (including monitoring services,
              Guacamole, and Redis when enabled) to a
@@ -55,7 +56,8 @@ Commands:
              Docker projects. Use --yes or NETOPS_CONFIRM=YES for automation.
 
 Environment:
-  NETOPS_RELEASE_REPO    Override the public release URL.
+  NETOPS_RELEASE_REPO    Override the release URL. Defaults to the existing
+                         origin, or the GitHub release URL for a fresh install.
   NETOPS_RELEASE_BRANCH  Override the release branch (default: main).
   NETOPS_DIR              Default deployment directory (default: current dir).
   RELEASE_BACKUP_DIR      Backup destination (default: ../netops-release-backups).
@@ -334,12 +336,12 @@ set_release_remote() {
     local current
     if git remote get-url origin >/dev/null 2>&1; then
         current="$(git remote get-url origin)"
-        if [[ "$current" != "$RELEASE_REPO" ]]; then
-            log "Switching origin from $current to $RELEASE_REPO"
+        if [[ -n "$RELEASE_REPO" && "$current" != "$RELEASE_REPO" ]]; then
+            log "Updating origin to the configured release repository"
             git remote set-url origin "$RELEASE_REPO"
         fi
     else
-        git remote add origin "$RELEASE_REPO"
+        git remote add origin "${RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
     fi
 }
 
@@ -378,8 +380,8 @@ prepare_source() {
             die "$deployment_dir exists and is not an empty Git deployment directory"
         fi
         mkdir -p "$(dirname "$deployment_dir")"
-        log "Cloning $RELEASE_REPO into $deployment_dir"
-        git clone --branch "$RELEASE_BRANCH" "$RELEASE_REPO" "$deployment_dir"
+        log "Cloning the release repository into $deployment_dir"
+        git clone --branch "$RELEASE_BRANCH" "${RELEASE_REPO:-$DEFAULT_RELEASE_REPO}" "$deployment_dir"
     fi
     cd "$deployment_dir"
     [[ -f docker-compose.yml ]] || die "docker-compose.yml is missing in $deployment_dir"

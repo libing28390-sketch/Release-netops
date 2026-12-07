@@ -40,9 +40,10 @@ fail()  { echo -e "${RED}[FAIL]${NC}  $*"; exit 1; }
 # ---------- 配置 ----------
 NODE_MAJOR=22
 PYTHON_MIN="3.10"
-# One-click deployments use the sanitized public release repository by
-# default. Developers can still override this with GIT_REPO.
-GIT_REPO="${GIT_REPO:-https://github.com/libing28390-sketch/Release-netops.git}"
+# Fresh installs use the GitHub release by default. GIT_REPO can override
+# the source for a new install or an existing clone managed by this script.
+DEFAULT_GIT_REPO="https://github.com/libing28390-sketch/Release-netops.git"
+GIT_REPO="${GIT_REPO:-}"
 PROJECT_NAME="nexora-automation"
 SERVICE_NAME="netops"
 BACKEND_PORT=8003
@@ -227,15 +228,21 @@ else
     if [ -d "$PROJECT_DIR/.git" ]; then
         info "项目目录已存在，拉取最新代码..."
         cd "$PROJECT_DIR"
+        if ! git remote get-url origin >/dev/null 2>&1; then
+            git remote add origin "${GIT_REPO:-$DEFAULT_GIT_REPO}" || fail "无法添加发布仓库 origin"
+        elif [ -n "$GIT_REPO" ]; then
+            git remote set-url origin "$GIT_REPO" || fail "无法切换发布仓库 origin"
+        fi
         # 远端可能做过 force push（历史重写），--ff-only 会失败
         # 直接 reset 到远端最新状态，确保与发布版本完全一致
-        git fetch origin main 2>&1 || warn "git fetch 失败，使用当前版本继续"
-        git reset --hard origin/main 2>&1 && ok "代码已同步到最新版本: $PROJECT_DIR" || warn "git reset 失败，使用当前版本继续"
+        git fetch origin main || fail "无法从发布仓库获取 main 分支"
+        git reset --hard FETCH_HEAD || fail "无法更新部署目录到刚获取的版本"
+        ok "代码已同步到最新版本: $PROJECT_DIR"
     else
         info "从 Git 克隆项目..."
         sudo mkdir -p "$INSTALL_BASE"
         sudo chown "$RUN_USER:$(id -gn $RUN_USER)" "$INSTALL_BASE" 2>/dev/null || true
-        git clone "$GIT_REPO" "$PROJECT_DIR"
+        git clone --branch main "${GIT_REPO:-$DEFAULT_GIT_REPO}" "$PROJECT_DIR" || fail "无法克隆发布仓库"
         ok "项目克隆完成: $PROJECT_DIR"
     fi
 fi
@@ -246,7 +253,7 @@ info "目标目录: $PROJECT_DIR"
 # an actionable message instead of reporting a cryptic Docker COPY checksum
 # error when an old/incomplete checkout is used.
 if [ ! -f "$PROJECT_DIR/scripts/terminal_agent.py" ]; then
-    fail "当前代码不是完整的 Nexora 主仓库（缺少 scripts/terminal_agent.py）。请执行 git fetch origin main && git reset --hard origin/main，或重新从 $GIT_REPO 克隆。"
+    fail "当前代码不是完整的 Nexora 发布仓库（缺少 scripts/terminal_agent.py）。请检查 origin 是否指向正确的发布仓库及其 main 分支。"
 fi
 
 # ============================================================

@@ -108,6 +108,26 @@ https://<服务器IP>
 
 首次登录使用 `admin / admin`，登录后请立即修改密码。
 
+### 使用 Gitee 私有发布仓库
+
+发布方将 GitHub `Release-netops` 的已发布 `main` 提交同步到 [Gitee 私有发布仓库 `leerbon/nexora`](https://gitee.com/leerbon/nexora/)。发布机的 Gitee 远端使用 `git@gitee.com:leerbon/nexora.git` 和有权限推送的账号。每次发布后，用 `git ls-remote --exit-code <仓库地址> refs/heads/main` 分别查询两个仓库，并核对提交 SHA。按标签交付时也核对对应标签。发行附件由各平台单独发布。
+
+在每台客户服务器上，用实际执行部署的账号生成专用 SSH 密钥，将 `.pub` 的内容添加到 Gitee 仓库的 **管理 → 部署公钥管理 → 添加公钥**，授予只读访问。私钥保留在服务器。配置 SSH 使用该私钥，并在首次使用时核对并保存 Gitee 的主机密钥。
+
+已有部署可在原目录切换。确认 `ls-remote` 返回 `refs/heads/main` 后再切换。若为专用密钥配置了 SSH 主机别名，把地址中的 `gitee.com` 替换为该别名。
+
+```bash
+cd /data/nexora-automation
+repo='git@gitee.com:leerbon/nexora.git'
+GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote --exit-code "$repo" refs/heads/main &&
+  git remote set-url origin "$repo"
+git remote get-url origin
+```
+
+以上操作只切换 Git 远端。对于仍在运行旧版部署脚本的 Docker 环境，第一次升级时用 `NETOPS_RELEASE_REPO="$repo" bash scripts/deploy-docker.sh update`，并给仍使用旧脚本的定时任务设置同一变量。新版脚本默认沿用已有的 `origin`。
+
+Gitee 新装时，可以先用 SSH 克隆该仓库，再进入目录运行 Docker 安装脚本或 `bash deploy-ubuntu.sh`。独立运行 Ubuntu 安装脚本时，可以用 `GIT_REPO="$repo" bash /tmp/deploy-nexora.sh` 指定 Gitee 地址。
+
 ### Ubuntu 原生部署
 
 支持 Ubuntu 20.04 / 22.04 / 24.04（x86_64 / arm64）：
