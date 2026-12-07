@@ -115,6 +115,38 @@ describe('AssetManagementTab request states', () => {
     vi.unstubAllGlobals();
   });
 
+  it('requires MFA before opening a privileged local SSH session from an asset row', async () => {
+    const asset = {
+      id: 'asset-privileged', asset_type: 'server', asset_tag: 'SRV-MFA',
+      hostname: 'mfa-device', management_ip: '192.0.2.40', management_port: 33226,
+      connection_method: 'ssh', status: 'active', lifecycle_status: 'production', tags: [],
+    };
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith('/api/assets?')) return response({ items: [asset], total: 1 });
+      if (url === '/api/assets/summary') return assetSummary(0, 1);
+      if (url === '/api/system/launch-terminal') return response({ success: true, client_side: true, session_token: 'fixture', terminal_mode: 'relay' });
+      if (url.endsWith('/v1/terminal/relay')) return response({ success: true });
+      return response({ data: [] });
+    });
+    render(<AssetManagementTab language="en" t={key => key} currentUser={{ role: 'Operator' }} />);
+    await screen.findByText('mfa-device');
+    fireEvent.click(screen.getByRole('button', { name: 'Privileged local SSH' }));
+    const verify = screen.getByRole('button', { name: 'Verify & connect' }) as HTMLButtonElement;
+    expect(verify.disabled).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/system/launch-terminal')).toBe(false);
+    fireEvent.change(screen.getByPlaceholderText('••••••'), { target: { value: '123456' } });
+    fireEvent.change(screen.getByPlaceholderText('000000'), { target: { value: '654321' } });
+    fireEvent.click(verify);
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:17890/v1/terminal/relay', expect.objectContaining({ method: 'POST' }),
+    ));
+    const request = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/system/launch-terminal');
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      host: '192.0.2.40', access_level: 'admin', fixed_pin: '123456', mfa_code: '654321',
+    });
+  });
+
   it('keeps the batch takeover confirmation keyboard-contained and returns focus when cancelled', async () => {
     const asset = {
       id: 'asset-takeover-focus-1',

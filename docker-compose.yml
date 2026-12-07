@@ -181,7 +181,7 @@ services:
       - LOG_FILE_BACKUP_COUNT=${LOG_FILE_BACKUP_COUNT:-5}
       # A Windows browser can download its local Agent from this release URL
       # while the Nexora server itself runs in Linux/Docker.
-      - TERMINAL_AGENT_WINDOWS_URL=${TERMINAL_AGENT_WINDOWS_URL:-https://github.com/libing28390-sketch/Release-netops/releases/latest/download/NexoraTerminalAgent.exe}
+      - TERMINAL_AGENT_WINDOWS_URL=${TERMINAL_AGENT_WINDOWS_URL:-}
       # Optional integration. Empty means /api/templates reads PostgreSQL
       # directly instead of waiting on an external private-network endpoint.
       - CONFIG_MANAGEMENT_URL=${CONFIG_MANAGEMENT_URL:-}

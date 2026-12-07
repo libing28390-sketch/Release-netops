@@ -15,8 +15,10 @@ needed for an SSH client, remain in memory only for the duration of launch.
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import json
 import os
+import shlex
 import shutil
 import socket
 import ssl
@@ -37,13 +39,15 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 
-AGENT_VERSION = "1.2.0"
+AGENT_VERSION = "1.3.3"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 17890
 AUTOSTART_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_REGISTRY_VALUE = "NexoraTerminalAgent"
 MANAGED_START_FLAG = "--managed-start"
 MAX_BODY_BYTES = 64 * 1024
+SSH_RELAY_CHUNK_SIZE = 64 * 1024
+LOCAL_TERMINAL_RELAY_PREFIX = "local-relay-"
 AGENT_ID = os.environ.get("NEXORA_AGENT_ID", "").strip() or f"{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
 MAX_WEB_RECORDING_BYTES = 50 * 1024 * 1024
 WEB_RECORDING_INTERVAL_SECONDS = 2.0
@@ -689,6 +693,7 @@ def _launch_client(client: str, executable: str, details: dict[str, Any]) -> Non
     user = str(details.get("user") or "")
     port = int(details.get("port") or 22)
     password = str(details.get("password") or "")
+    host_key_alias = details.get('host_key_alias')
     if not host or not user:
         raise ValueError("Token exchange returned incomplete connection details")
     if not 1 <= port <= 65535 or host.startswith('-') or user.startswith('-') or any(
@@ -697,22 +702,40 @@ def _launch_client(client: str, executable: str, details: dict[str, Any]) -> Non
         raise ValueError('Token exchange returned invalid connection details')
 
     if client == "standard":
-        args = [executable, "-p", str(port), f"{user}@{host}"]
+        args = [executable]
+        if host_key_alias:
+            args += ['-o', f'HostKeyAlias={host_key_alias}']
+        args += ["-p", str(port), f"{user}@{host}"]
     elif client == "xshell":
         target = f"ssh://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}" if password else f"ssh://{quote(user, safe='')}@{host}:{port}"
-        args = [executable, "-url", target]
+        args = [executable, "-newtab", f"SSH {host_key_alias or host}", "-url", target]
     elif client == "putty":
         args = [executable, "-ssh", f"{user}@{host}", "-P", str(port)]
         if password:
             args += ["-pw", password]
     elif client == "securecrt":
-        args = [executable, "/SSH2", "/L", user, "/P", str(port)]
+        args = [executable, "/T", "/SSH2", "/L", user, "/P", str(port)]
         if password:
             args += ["/PASSWORD", password]
         args.append(host)
     elif client == "mobaxterm":
-        target = f"ssh://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}" if password else f"ssh://{quote(user, safe='')}@{host}:{port}"
-        args = [executable, target]
+        ssh_args = ['ssh', '-p', str(port), '-l', user]
+        if host_key_alias:
+            ssh_args += ['-o', f'HostKeyAlias={host_key_alias}']
+        ssh_command = shlex.join([*ssh_args, '--', host])
+        command = f'exec {ssh_command}'
+        if password:
+            # sshpass cannot confirm a new host key. Start interactive SSH
+            # before claiming the one-shot connection when the key is unknown.
+            key_lookup = shlex.quote(host_key_alias or (host if port == 22 else f'[{host}]:{port}'))
+            noninteractive = shlex.join([*ssh_args, '-o', 'StrictHostKeyChecking=yes', '--', host])
+            command = (
+                'if command -v sshpass >/dev/null 2>&1 && '
+                f'ssh-keygen -F {key_lookup} >/dev/null 2>&1; then '
+                f'SSHPASS={shlex.quote(password)} exec sshpass -e {noninteractive}; '
+                f'else {command}; fi'
+            )
+        args = [executable, '-newtab', command]
     else:
         raise ValueError(f"Unsupported terminal client: {client}")
 
@@ -720,6 +743,89 @@ def _launch_client(client: str, executable: str, details: dict[str, Any]) -> Non
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(args, **kwargs)
+
+
+def _forward_local_ssh(listener: socket.socket, relay: Any) -> None:
+    from websockets.exceptions import ConnectionClosed
+
+    try:
+        with listener:
+            local, _ = listener.accept()
+        with local:
+            def send_to_relay():
+                try:
+                    while data := local.recv(SSH_RELAY_CHUNK_SIZE):
+                        relay.send(data)
+                except (OSError, ConnectionClosed):
+                    pass
+                finally:
+                    relay.close()
+
+            sender = threading.Thread(target=send_to_relay, daemon=True, name='ssh-relay-send')
+            sender.start()
+            try:
+                for data in relay:
+                    if not isinstance(data, bytes):
+                        break
+                    local.sendall(data)
+            finally:
+                with suppress(OSError):
+                    local.shutdown(socket.SHUT_RDWR)
+                relay.close()
+                sender.join(timeout=3)
+    except (OSError, ConnectionClosed):
+        pass
+    finally:
+        relay.close()
+
+
+def _launch_relay_client(backend_url: str, token: str, client: str, executable: str) -> None:
+    from websockets.exceptions import ConnectionClosed, InvalidStatus
+    from websockets.sync.client import connect
+
+    parsed = urlparse(_backend_origin(backend_url))
+    if parsed.scheme != 'https' and parsed.hostname not in {'127.0.0.1', 'localhost', '::1'}:
+        raise ValueError('SSH relay requires a trusted HTTPS Nexora address')
+    websocket_url = f"{'wss' if parsed.scheme == 'https' else 'ws'}://{parsed.netloc}/api/pam/ws/local-terminal"
+    tls_options = {'ssl': ssl.create_default_context()} if parsed.scheme == 'https' else {}
+    try:
+        relay = connect(
+            websocket_url,
+            additional_headers={'Authorization': f'Bearer {token}'},
+            open_timeout=10, close_timeout=2, max_size=SSH_RELAY_CHUNK_SIZE,
+            compression=None, **tls_options,
+        )
+    except InvalidStatus as exc:
+        raise RuntimeError(f'SSH relay handshake failed (HTTP {exc.response.status_code})') from exc
+
+    listener = None
+    try:
+        try:
+            reply = relay.recv(timeout=12)
+        except (ConnectionClosed, TimeoutError) as exc:
+            raise RuntimeError('SSH relay did not confirm the connection to the device') from exc
+        if not isinstance(reply, str):
+            raise RuntimeError('Invalid SSH relay response')
+        details = json.loads(reply)
+        if not details.get('success'):
+            raise RuntimeError(details.get('error') or 'SSH relay could not start')
+
+        target_ip, target_port = details['ip'], details['port']
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.settimeout(30)
+        listener.bind((DEFAULT_HOST, 0))
+        listener.listen(1)
+        details.update(
+            ip=DEFAULT_HOST, port=listener.getsockname()[1],
+            host_key_alias=target_ip if target_port == 22 else f'[{target_ip}]:{target_port}',
+        )
+        _launch_client(client, executable, details)
+        threading.Thread(target=_forward_local_ssh, args=(listener, relay), daemon=True, name='ssh-relay').start()
+    except Exception:
+        if listener is not None:
+            listener.close()
+        relay.close()
+        raise
 
 
 def _browse_windows_executable(initial_path: str = "") -> str:
@@ -832,7 +938,7 @@ class AgentHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.rstrip("/")
-        if path not in {"/v1/terminal/launch", "/v1/web/launch", "/v1/terminal/browse"}:
+        if path not in {"/v1/terminal/launch", "/v1/terminal/relay", "/v1/web/launch", "/v1/terminal/browse"}:
             self._send(404, {"success": False, "error": "Not found"})
             return
         try:
@@ -880,13 +986,17 @@ class AgentHandler(BaseHTTPRequestHandler):
             configured_path = str(payload.get("path") or "")
             if not token:
                 raise ValueError("session_token is required")
+            if path == '/v1/terminal/relay' and not token.startswith(LOCAL_TERMINAL_RELAY_PREFIX):
+                raise ValueError('Invalid SSH relay ticket')
             if client not in {"standard", "xshell", "putty", "securecrt", "mobaxterm"}:
                 raise ValueError("Unsupported terminal client")
-            details = _exchange_token(backend_url, token)
             executable = _resolve_executable(client, configured_path)
             if not executable:
                 raise FileNotFoundError(f"Terminal executable not found for {client}")
-            _launch_client(client, executable, details)
+            if token.startswith(LOCAL_TERMINAL_RELAY_PREFIX):
+                _launch_relay_client(backend_url, token, client, executable)
+            else:
+                _launch_client(client, executable, _exchange_token(backend_url, token))
             self._send(200, {"success": True, "client": client})
         except Exception as exc:
             self._send(400, {"success": False, "error": str(exc)})

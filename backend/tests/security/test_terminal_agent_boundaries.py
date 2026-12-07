@@ -3,8 +3,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import shlex
+import socket
 import ssl
 import sys
+import threading
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -88,3 +91,92 @@ def test_agent_passes_password_as_one_argument(monkeypatch):
     agent._launch_client('putty', 'putty.exe', {'ip': '192.0.2.1', 'user': 'operator', 'password': password, 'port': 22})
     assert calls[0][0][0][-1] == password
     assert not calls[0][1].get('shell')
+
+
+def test_securecrt_opens_separate_sessions_in_tabs(monkeypatch):
+    launches = []
+    monkeypatch.setattr(agent.subprocess, 'Popen', lambda args, **kwargs: launches.append(args))
+
+    for port in (49152, 49153):
+        agent._launch_client('securecrt', 'SecureCRT.exe', {
+            'ip': '127.0.0.1', 'user': 'operator', 'port': port, 'password': 'synthetic password',
+        })
+
+    assert launches == [
+        ['SecureCRT.exe', '/T', '/SSH2', '/L', 'operator', '/P', str(port), '/PASSWORD', 'synthetic password', '127.0.0.1']
+        for port in (49152, 49153)
+    ]
+
+
+def test_xshell_requests_named_tab_and_preserves_the_connection_url(monkeypatch):
+    launches = []
+    monkeypatch.setattr(agent.subprocess, 'Popen', lambda args, **kwargs: launches.append(args))
+
+    agent._launch_client('xshell', 'Xshell.exe', {
+        'ip': '127.0.0.1', 'user': 'operator', 'port': 49152, 'password': 'test @pass',
+        'host_key_alias': '[192.0.2.10]:33226',
+    })
+
+    assert launches == [[
+        'Xshell.exe', '-newtab', 'SSH [192.0.2.10]:33226', '-url',
+        'ssh://operator:test%20%40pass@127.0.0.1:49152',
+    ]]
+
+
+@pytest.mark.parametrize('password', ['', "pass'$(printf unsafe);&"])
+def test_mobaxterm_requests_tab_with_quoted_ssh_arguments(monkeypatch, password):
+    launches = []
+    monkeypatch.setattr(agent.subprocess, 'Popen', lambda args, **kwargs: launches.append(args))
+    username = "net user'$(printf unsafe)"
+    agent._launch_client('mobaxterm', 'MobaXterm.exe', {
+        'ip': '127.0.0.1', 'user': username, 'port': 49153, 'password': password,
+        'host_key_alias': '[192.0.2.10]:33226',
+    })
+
+    executable, flag, command = launches[0]
+    assert (executable, flag) == ('MobaXterm.exe', '-newtab')
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    ssh = ['ssh', '-p', '49153', '-l', username, '-o', 'HostKeyAlias=[192.0.2.10]:33226', '--', '127.0.0.1']
+    if password:
+        assert list(lexer) == [
+            'if', 'command', '-v', 'sshpass', '>', '/dev/null', '2', '>&', '1', '&&',
+            'ssh-keygen', '-F', '[192.0.2.10]:33226', '>', '/dev/null', '2', '>&', '1', ';', 'then',
+            f'SSHPASS={password}', 'exec', 'sshpass', '-e', *ssh[:-2], '-o', 'StrictHostKeyChecking=yes', *ssh[-2:],
+            ';', 'else', 'exec', *ssh, ';', 'fi',
+        ]
+    else:
+        assert list(lexer) == ['exec', *ssh]
+
+
+def test_agent_ssh_relay_exposes_only_loopback_and_forwards_bytes(monkeypatch):
+    from websockets.sync.server import serve
+
+    def relay(ws):
+        assert ws.request.path == '/api/pam/ws/local-terminal'
+        assert ws.request.headers['Authorization'] == 'Bearer local-relay-synthetic'
+        ws.send(json.dumps({'success': True, 'ip': '192.0.2.1', 'port': 33226, 'user': 'test'}))
+        ws.send(b'SSH-2.0-test-relay\r\n')
+        ws.send(ws.recv(timeout=3))
+
+    launches = []
+    monkeypatch.setattr(agent, '_launch_client', lambda *args: launches.append(args))
+    with serve(relay, '127.0.0.1', 0) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        origin = f'http://127.0.0.1:{server.socket.getsockname()[1]}'
+        agent._launch_relay_client(origin, 'local-relay-synthetic', 'standard', 'ssh')
+        client_details = launches[0][-1]
+        assert client_details['ip'] == '127.0.0.1'
+        assert client_details['host_key_alias'] == '[192.0.2.1]:33226'
+        with socket.create_connection(('127.0.0.1', client_details['port']), timeout=3) as client:
+            with client.makefile('rb') as received:
+                assert received.readline() == b'SSH-2.0-test-relay\r\n'
+                client.sendall(b'local SSH bytes\n')
+                assert received.readline() == b'local SSH bytes\n'
+
+
+def test_agent_ssh_relay_requires_https_for_remote_backend(monkeypatch):
+    monkeypatch.delenv('NEXORA_AGENT_ALLOWED_ORIGINS', raising=False)
+    with pytest.raises(ValueError, match='trusted HTTPS'):
+        agent._launch_relay_client('http://192.0.2.1', 'local-relay-synthetic', 'putty', 'putty.exe')

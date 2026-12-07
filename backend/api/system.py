@@ -1,10 +1,17 @@
-from fastapi import APIRouter, Request, HTTPException
+import asyncio
+from contextlib import suppress
+from datetime import datetime, timezone
+import logging
+from time import monotonic
+
+from fastapi import APIRouter, Request, HTTPException, WebSocket, WebSocketDisconnect
 from typing import Dict, Any
 import os
 from core.version import VERSION, EDITION, BUILD_DATE
 from core.config import settings
 
 from core.crypto import decrypt_credential
+from core.tenant_policy import tenant_id_for_write
 from database import get_db_connection
 from services.connection_profile import resolve_ssh_port
 from services.vault_service import resolve_device_credentials
@@ -13,6 +20,15 @@ from services.rack_scope_service import enforce_loaded_resource
 router = APIRouter(prefix="/system", tags=["System"])
 
 LOCAL_TERMINAL_TOKEN_TTL_SECONDS = 20 * 60
+LOCAL_TERMINAL_RELAY_PREFIX = "local-relay-"
+SSH_RELAY_CHUNK_SIZE = 64 * 1024
+WINDOWS_AGENT_VERSION = "1.3.3"
+LEGACY_WINDOWS_AGENT_URL = "https://github.com/libing28390-sketch/Release-netops/releases/latest/download/NexoraTerminalAgent.exe"
+DEFAULT_WINDOWS_AGENT_URL = (
+    "https://github.com/libing28390-sketch/Release-netops/releases/download/"
+    f"terminal-agent-v{WINDOWS_AGENT_VERSION}/NexoraTerminalAgent.exe"
+)
+logger = logging.getLogger(__name__)
 
 
 def _get_system_name() -> str:
@@ -126,14 +142,13 @@ def download_terminal_agent(platform: str = "windows"):
     if platform_key not in {"windows", "win"}:
         return {"success": False, "error": "Unsupported Terminal Agent platform"}
 
-    executable_path = os.path.join(project_root, "NexoraTerminalAgent.exe")
+    executable_path = os.path.join(project_root, "artifacts", "terminal-agent", f"v{WINDOWS_AGENT_VERSION}", "NexoraTerminalAgent.exe")
     if os.path.exists(executable_path):
         return FileResponse(executable_path, media_type="application/vnd.microsoft.portable-executable", filename="NexoraTerminalAgent.exe")
 
-    release_url = os.environ.get(
-        "TERMINAL_AGENT_WINDOWS_URL",
-        "https://github.com/libing28390-sketch/Release-netops/releases/latest/download/NexoraTerminalAgent.exe",
-    ).strip()
+    release_url = os.environ.get("TERMINAL_AGENT_WINDOWS_URL", "").strip()
+    if not release_url or release_url == LEGACY_WINDOWS_AGENT_URL:
+        release_url = DEFAULT_WINDOWS_AGENT_URL
     if release_url.startswith(("https://", "http://")):
         try:
             remote_response = urlopen(
@@ -173,12 +188,12 @@ def download_terminal_agent(platform: str = "windows"):
 
 @router.get("/exchange-token")
 async def exchange_token(token: str) -> Dict[str, Any]:
-    import logging
-    from datetime import datetime, timezone
-    from core.crypto import decrypt_credential
+    if token.startswith(LOCAL_TERMINAL_RELAY_PREFIX):
+        return {"success": False, "error": "Terminal Agent upgrade required for SSH relay"}
+    return _exchange_terminal_token(token)
 
-    logger = logging.getLogger(__name__)
 
+def _exchange_terminal_token(token: str, *, relay: bool = False) -> Dict[str, Any]:
     conn = get_db_connection()
     try:
         res = conn.execute(
@@ -191,6 +206,12 @@ async def exchange_token(token: str) -> Dict[str, Any]:
             return {"success": False, "error": "Invalid session token"}
 
         session_data = dict(res)
+        if relay and (
+            not token.startswith(LOCAL_TERMINAL_RELAY_PREFIX)
+            or session_data.get("connect_method") != "local"
+            or session_data.get("status") not in {"pending", "connecting"}
+        ):
+            return {"success": False, "error": "Invalid SSH relay ticket"}
 
         if session_data.get("token_consumed"):
             return {"success": False, "error": "Token already consumed"}
@@ -211,10 +232,20 @@ async def exchange_token(token: str) -> Dict[str, Any]:
         user = session_data.get("login_username")
         target_port = resolve_ssh_port(session_data)
 
-        # Fetch device password
-        dev_res = conn.execute("SELECT * FROM devices WHERE ip_address = ? LIMIT 1", (host,)).fetchone()
-        if not dev_res:
-            dev_res = conn.execute("SELECT * FROM physical_assets WHERE management_ip = ? LIMIT 1", (host,)).fetchone()
+        # Relay tickets are bound to the inventory record authorized at creation.
+        if relay:
+            if session_data.get('device_id'):
+                dev_res = conn.execute(
+                    'SELECT * FROM devices WHERE id = ? AND ip_address = ?', (session_data['device_id'], host),
+                ).fetchone()
+            else:
+                dev_res = conn.execute(
+                    'SELECT * FROM physical_assets WHERE id = ? AND management_ip = ?', (session_data['asset_id'], host),
+                ).fetchone()
+        else:
+            dev_res = conn.execute("SELECT * FROM devices WHERE ip_address = ? LIMIT 1", (host,)).fetchone()
+            if not dev_res:
+                dev_res = conn.execute("SELECT * FROM physical_assets WHERE management_ip = ? LIMIT 1", (host,)).fetchone()
 
         if not dev_res:
             return {"success": False, "error": f"Device/Asset with IP {host} not found in database"}
@@ -228,7 +259,11 @@ async def exchange_token(token: str) -> Dict[str, Any]:
         target_port = resolve_ssh_port(session_data) if session_data.get("target_port") else resolve_ssh_port(device_data)
         resolved_credentials = resolve_device_credentials(device_data)
         password = ""
-        if user == resolved_credentials.get('normal_username'):
+        if relay:
+            role = session_data['access_level']
+            if role in {'normal', 'admin'} and user == resolved_credentials.get(f'{role}_username'):
+                password = resolved_credentials.get(f'{role}_password') or ''
+        elif user == resolved_credentials.get('normal_username'):
             password = resolved_credentials.get('normal_password') or ''
         elif user == resolved_credentials.get('admin_username'):
             password = resolved_credentials.get('admin_password') or ''
@@ -247,23 +282,154 @@ async def exchange_token(token: str) -> Dict[str, Any]:
 
         # Consume token
         conn.execute(
-            "UPDATE pam_sessions SET token_consumed = 1, updated_at = ? WHERE session_token = ?",
-            (datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+00:00'), token)
+            "UPDATE pam_sessions SET token_consumed = 1, "
+            "status = CASE WHEN ? = 1 THEN 'connecting' ELSE status END, updated_at = ? WHERE session_token = ?",
+            (int(relay), datetime.now(timezone.utc).isoformat(timespec='seconds'), token),
         )
         conn.commit()
 
         return {
             "success": True,
+            **({'session_id': session_data['id']} if relay else {}),
             "ip": host,
             "port": target_port,
             "user": user,
             "password": plain_password
         }
     except Exception as e:
-        logger.error(f"[System] Token exchange failed: {str(e)}")
-        return {"success": False, "error": f"Internal error during exchange: {str(e)}"}
+        logger.exception('[System] Terminal token exchange failed')
+        error = 'SSH relay ticket exchange failed' if relay else f'Internal error during exchange: {e}'
+        return {"success": False, "error": error}
     finally:
         conn.close()
+
+
+def _update_terminal_relay_status(session_id: str, status: str, reason: str = '', duration: int = 0) -> bool:
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    conn = get_db_connection()
+    try:
+        if status == 'active':
+            result = conn.execute(
+                "UPDATE pam_sessions SET status = 'active', connected_at = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'connecting' AND token_consumed = 1",
+                (now, now, session_id),
+            )
+        else:
+            result = conn.execute(
+                "UPDATE pam_sessions SET status = ?, closed_at = ?, close_reason = ?, duration_seconds = ?, updated_at = ? "
+                "WHERE id = ? AND status IN ('active', 'connecting')",
+                (status, now, reason, duration, now, session_id),
+            )
+        conn.commit()
+        return result.rowcount == 1
+    finally:
+        conn.close()
+
+
+def expire_pending_terminal_relays(conn, now: str) -> None:
+    conn.execute(
+        "UPDATE pam_sessions SET status = 'timeout', closed_at = ?, updated_at = ?, "
+        "close_reason = 'local_ssh_relay_ticket_expired' "
+        "WHERE status IN ('pending', 'connecting') AND token_consumed = 0 "
+        "AND session_token LIKE ? AND token_expires_at <= ?",
+        (now, now, f'{LOCAL_TERMINAL_RELAY_PREFIX}%', now),
+    )
+    conn.commit()
+
+
+def _terminal_relay_is_active(session_id: str) -> bool:
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT status FROM pam_sessions WHERE id = ?", (session_id,)).fetchone()
+        return bool(row and row['status'] == 'active')
+    finally:
+        conn.close()
+
+
+async def _forward_terminal_relay(websocket: WebSocket, reader, writer, session_id: str) -> None:
+    async def from_client():
+        while True:
+            data = await websocket.receive_bytes()
+            if not 0 < len(data) <= SSH_RELAY_CHUNK_SIZE:
+                raise ValueError('Invalid SSH relay frame size')
+            writer.write(data)
+            await writer.drain()
+
+    async def from_device():
+        while data := await reader.read(SSH_RELAY_CHUNK_SIZE):
+            await websocket.send_bytes(data)
+
+    async def until_revoked():
+        # A kill request can be handled by a worker which doesn't own this socket.
+        while await asyncio.to_thread(_terminal_relay_is_active, session_id):
+            await asyncio.sleep(2)
+
+    tasks = [asyncio.create_task(coro) for coro in (from_client(), from_device(), until_revoked())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def local_terminal_relay(websocket: WebSocket, active_sessions: dict) -> None:
+    auth = websocket.headers.get('Authorization', '')
+    prefix = f'Bearer {LOCAL_TERMINAL_RELAY_PREFIX}'
+    if not auth.startswith(prefix) or len(auth) != len(prefix) + 32:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    details = await asyncio.to_thread(_exchange_terminal_token, auth[7:], relay=True)
+    if not details['success']:
+        await websocket.send_json(details)
+        await websocket.close(code=1008)
+        return
+
+    session_id = details.pop('session_id')
+    active_sessions[session_id] = {'ws': websocket, 'loop': asyncio.get_running_loop()}
+    started = monotonic()
+    writer = None
+    ready = False
+    status, reason = 'closed', 'local_ssh_relay_disconnected'
+    try:
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(details['ip'], details['port']), timeout=8,
+            )
+        except (OSError, TimeoutError) as exc:
+            logger.info('SSH relay could not connect for session %s: %s', session_id, exc)
+            status, reason = 'error', 'local_ssh_relay_connect_failed'
+            await websocket.send_json({'success': False, 'error': 'SSH relay could not connect to the device'})
+            return
+
+        if not await asyncio.to_thread(_update_terminal_relay_status, session_id, 'active'):
+            return
+        await websocket.send_json(details)
+        ready = True
+        await _forward_terminal_relay(websocket, reader, writer, session_id)
+    except (WebSocketDisconnect, OSError):
+        pass
+    except Exception:
+        logger.exception('SSH relay failed for session %s', session_id)
+        status, reason = 'error', 'local_ssh_relay_failed'
+        if not ready:
+            with suppress(Exception):
+                await websocket.send_json({'success': False, 'error': 'SSH relay could not start'})
+    finally:
+        active_sessions.pop(session_id, None)
+        if writer is not None:
+            writer.close()
+            with suppress(OSError, TimeoutError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=2)
+        try:
+            await asyncio.to_thread(_update_terminal_relay_status, session_id, status, reason, int(monotonic() - started))
+        finally:
+            with suppress(Exception):
+                await websocket.close(code=1000 if status == 'closed' else 1011)
 
 
 @router.post("/launch-terminal")
@@ -356,12 +522,9 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
         # sent by an older client and launch the selected role account.
         user = login_user
 
-        # ── PAM audit record for local terminal ──────────────────────
-        # We cannot intercept or record local terminal traffic, but we
-        # can at least create an audit trail so the session appears in
-        # the PAM history with connect_method='local'.
-        asset_id = device_data.get("asset_id") or device_data.get("id") or ""
-        device_id = device_data.get("id") or ""
+        # The relay carries encrypted SSH. Track the connection lifecycle in PAM.
+        asset_id = asset_row['id'] if asset_row else None
+        device_id = device_row['id'] if device_row else ""
         hostname = device_data.get("hostname") or host
 
         session_id = f"session-{uuid.uuid4().hex[:12]}"
@@ -369,37 +532,36 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
         now_str = now.strftime('%Y-%m-%dT%H:%M:%S+00:00')
         expires_at = (now + timedelta(seconds=LOCAL_TERMINAL_TOKEN_TTL_SECONDS)).strftime('%Y-%m-%dT%H:%M:%S+00:00')
 
-        session_token = f"local-{uuid.uuid4().hex}"
+        session_token = f"{LOCAL_TERMINAL_RELAY_PREFIX}{uuid.uuid4().hex}"
         try:
             conn.execute('''
                 INSERT INTO pam_sessions (
-                    id, asset_id, device_id, requester_username, access_level,
+                    id, tenant_id, asset_id, device_id, requester_username, access_level,
                     login_username, connect_method, target_ip, target_port,
                     status, connected_at, closed_at, close_reason,
                     duration_seconds, recording_path,
                     session_token, token_expires_at, token_consumed,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
-                session_id, asset_id, device_id, requester_username, access_level,
+                session_id, tenant_id_for_write(user=auth_session), asset_id, device_id, requester_username, access_level,
                 user, 'local', host, target_port,
-                # Local sessions are immediately 'closed' — we have no way to track
-                # when the user actually disconnects from their local client.
-                'closed', now_str, now_str, 'local_client_launched',
+                'pending', None, None, '',
                 0, '',  # no recording for local sessions
                 session_token, expires_at, 0,
                 now_str, now_str,
             ))
             conn.commit()
         except Exception as db_err:
-            logger.warning(f"[System] Failed to write PAM audit record for local session: {db_err}")
+            logger.exception("[System] Failed to create local SSH relay session")
+            raise HTTPException(status_code=503, detail="Unable to create SSH relay session") from db_err
 
         log_audit_event(
             event_type='pam.session.local_launch',
             category='access',
             severity='info' if access_level == 'normal' else 'warning',
             status='open',
-            summary=f'Local terminal launched: {user}@{host} via {app_type} ({access_level})',
+            summary=f'Local SSH relay requested: {user}@{host} via {app_type} ({access_level})',
             actor_username=requester_username,
             target_type='asset',
             target_id=asset_id,
@@ -410,7 +572,7 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
                 'app_type': app_type,
                 'login_username': user,
                 'access_level': access_level,
-                'note': 'Local terminal — no recording available',
+                'note': 'SSH relay carries encrypted traffic without command recording',
             },
         )
         # ─────────────────────────────────────────────────────────────
@@ -424,6 +586,7 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
         "success": True,
         "session_id": session_id,
         "client_side": True,
+        "terminal_mode": "relay",
         "session_token": session_token,
         "port": target_port,
         "path_unavailable": bool(path),

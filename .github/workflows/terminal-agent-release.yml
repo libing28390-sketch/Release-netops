@@ -1,0 +1,67 @@
+name: Publish Windows Terminal Agent
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/terminal_agent.py
+      - backend/api/system.py
+      - .github/workflows/terminal-agent-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: terminal-agent-release
+  cancel-in-progress: false
+
+jobs:
+  windows-agent:
+    if: github.ref == 'refs/heads/main' && github.repository == 'libing28390-sketch/Release-netops'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check version and release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $agent = Get-Content scripts/terminal_agent.py -Raw
+          $backend = Get-Content backend/api/system.py -Raw
+          $version = [regex]::Match($agent, '(?m)^AGENT_VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+          if (!$version -or !$backend.Contains("WINDOWS_AGENT_VERSION = `"$version`"")) { throw 'Terminal Agent and download API versions differ' }
+          $tag = "terminal-agent-v$version"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          $assets = gh release view $tag --json assets --jq '.assets[].name' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            'exists=true' >> $env:GITHUB_OUTPUT
+            "build=$($assets -notcontains 'NexoraTerminalAgent.exe')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          } else {
+            'exists=false' >> $env:GITHUB_OUTPUT
+            'build=true' >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+      - name: Build Windows Agent
+        if: steps.release.outputs.build == 'true'
+        run: |
+          python -m pip install PyInstaller==6.16.0 websockets==16.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --onefile --noconsole --name NexoraTerminalAgent scripts/terminal_agent.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish versioned download
+        if: steps.release.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_EXISTS: ${{ steps.release.outputs.exists }}
+        run: |
+          if ($env:RELEASE_EXISTS -eq 'true') {
+            gh release upload $env:RELEASE_TAG dist/NexoraTerminalAgent.exe
+          } else {
+            gh release create $env:RELEASE_TAG dist/NexoraTerminalAgent.exe --target $env:GITHUB_SHA --latest=false --title "Nexora $($env:RELEASE_TAG)" --notes 'Windows workstation agent for Nexora local SSH.'
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -23,7 +23,8 @@ import { ApiError, apiRequest, authHeaders } from '../../api/http';
 import { useSystem } from '../../hooks/useSystem';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
-import { formatTerminalAgentError, getLocalTerminalConfig, TERMINAL_APP_LABELS } from '../../utils/localTerminal';
+import { formatTerminalAgentError, getLocalTerminalConfig, launchTerminalAgent, TERMINAL_APP_LABELS } from '../../utils/localTerminal';
+import DeviceMfaModal from '../AccessCenterTab/components/DeviceMfaModal';
 import { useInventoryStore } from '../../store/inventoryStore';
 import type { TagDefinition } from '../../types';
 
@@ -320,7 +321,12 @@ const formatFallbackTemplateDateColumns = (
   }
 };
 
-const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setActiveTab }) => {
+type AssetTerminalTarget = {
+  accessLevel: 'normal' | 'admin';
+  device: { hostname: string; ip_address: string; management_port: number };
+};
+
+const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setActiveTab, currentUser }) => {
   const { systemInfo } = useSystem();
   const refreshSharedAssetTotal = useInventoryStore(state => state.fetchAssetsTotal);
   const zh = language === 'zh';
@@ -349,7 +355,9 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
   const [dcFilter, setDcFilter]         = useState('all');
   const [deviceCategoryFilter, setDeviceCategoryFilter] = useState('');
   const [tagFilter, setTagFilter]       = useState<string[]>([]);
-  const [terminalSession, setTerminalSession] = useState<{ token: string; title: string } | null>(null);
+  const [terminalSession, setTerminalSession] = useState<(AssetTerminalTarget & { token: string; title: string }) | null>(null);
+  const [localTerminalMfa, setLocalTerminalMfa] = useState<{ target: AssetTerminalTarget; fixedPin: string; code: string; visible: boolean } | null>(null);
+  const localTerminalLaunching = React.useRef(false);
   const [terminalLines, setTerminalLines] = useState<string>('');
   const [terminalInput, setTerminalInput] = useState('');
   const terminalWsRef = React.useRef<WebSocket | null>(null);
@@ -364,6 +372,43 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
   const [terminalAccessLevel, setTerminalAccessLevel] = useState<'normal' | 'admin'>('normal');
   const [terminalReason, setTerminalReason] = useState('');
   const [terminalRequesting, setTerminalRequesting] = useState(false);
+
+  const launchAssetTerminal = async (target: AssetTerminalTarget, mfa?: { fixedPin: string; code: string }) => {
+    if (localTerminalLaunching.current) return;
+    if (target.accessLevel === 'admin' && !mfa) {
+      setLocalTerminalMfa({ target, fixedPin: '', code: '', visible: false });
+      return;
+    }
+    const { app, path } = getLocalTerminalConfig();
+    localTerminalLaunching.current = true;
+    setLocalTerminalMfa(null);
+    try {
+      const response = await fetch('/api/system/launch-terminal', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          app_type: app,
+          path,
+          host: target.device.ip_address,
+          access_level: target.accessLevel,
+          ...(mfa ? { fixed_pin: mfa.fixedPin, mfa_code: mfa.code } : {}),
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.success) {
+        setFeedbackMsg({ type: 'error', text: result.error || result.detail || (zh ? '无法创建本地终端会话' : 'Unable to create the local terminal session') });
+        return;
+      }
+      if (result.client_side) {
+        await launchTerminalAgent(result.session_token, app, path, result.terminal_mode);
+      }
+      setTerminalSession((current) => current === target ? null : current);
+    } catch (error) {
+      setFeedbackMsg({ type: 'error', text: formatTerminalAgentError(error, zh) });
+    } finally {
+      localTerminalLaunching.current = false;
+    }
+  };
 
   const initTerminal = (container: HTMLDivElement, id: string) => {
     if (terminals[id] || terminalInitializingRef.current.has(id)) return;
@@ -1253,7 +1298,16 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
           const connHint = `${sd.connect?.username || '-'}@${sd.connect?.host || '-'}:${sd.connect?.port || 22}`;
           setTerminalLines('');
           setTerminalInput('');
-          setTerminalSession({ token: sd.session_token, title: connHint });
+          setTerminalSession({
+            token: sd.session_token,
+            title: connHint,
+            accessLevel: terminalAccessLevel,
+            device: {
+              hostname: terminalTarget.hostname,
+              ip_address: terminalTarget.management_ip,
+              management_port: Number(terminalTarget.management_port || 22) || 22,
+            },
+          });
           setTerminalTarget(null);
           setTerminalReason('');
           setApprovalData({ ticket: '', reason: '', mfa: '' });
@@ -2914,6 +2968,17 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
                         ))}
                         <TableActionCell className="px-3 py-2.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
                           <ActionIconGroup label={zh ? '资产操作' : 'Asset actions'}>
+                            {a.management_ip && a.connection_method?.toLowerCase() === 'ssh' &&
+                              (currentUser?.role === 'Operator' || currentUser?.role === 'Administrator') && (
+                              <ActionIconButton
+                                icon={Terminal}
+                                label={zh ? '特权本地 SSH' : 'Privileged local SSH'}
+                                onClick={() => void launchAssetTerminal({
+                                  accessLevel: 'admin',
+                                  device: { hostname: a.hostname, ip_address: a.management_ip, management_port: Number(a.management_port || 22) || 22 },
+                                })}
+                              />
+                            )}
                             {a.asset_type === 'network_device' && (
                               <ActionIconButton
                                 icon={Layers}
@@ -2987,95 +3052,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
                   <div className="font-semibold">{terminalSession.title}</div>
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={async () => {
-                        const { app: terminalType, path: terminalPath } = getLocalTerminalConfig();
-                        let user = '';
-                        let host = '';
-                        let port = 22;
-
-                        if (terminalTarget) {
-                          user = terminalAccessLevel === 'admin' ? (terminalTarget.admin_username || 'admin') : (terminalTarget.normal_username || 'user');
-                          host = terminalTarget.management_ip;
-                          port = Number(terminalTarget.management_port || 22) || 22;
-                        } else if (terminalSession.title.includes('@')) {
-                          const [u, h] = terminalSession.title.split('@');
-                          user = u;
-                          host = h.split(':')[0];
-                          port = Number(h.split(':')[1] || 22) || 22;
-                        }
-
-                        if (host && user) {
-                          let sessionToken = '';
-                          try {
-                            const res = await fetch('/api/system/launch-terminal', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                app_type: terminalType,
-                                path: terminalPath,
-                                host, user,
-                                requester_username: 'unknown',
-                                access_level: terminalTarget ? terminalAccessLevel : 'normal',
-                              })
-                            });
-                            const result = await res.json();
-                            if (result.success && result.session_token) {
-                              sessionToken = result.session_token;
-                            }
-                            if (result.success && result.port) {
-                              port = Number(result.port) || port;
-                            }
-                            if (!result.success) {
-                              setFeedbackMsg({
-                                type: 'error',
-                                text: zh
-                                  ? `设备会话创建失败：${result.error || '无法创建本地终端会话'}`
-                                  : `Device session creation failed: ${result.error || 'Unable to create the local terminal session'}`,
-                              });
-                              setTerminalSession(null);
-                              return;
-                            }
-                            if (!result.client_side) {
-                              setTerminalSession(null);
-                              return;
-                            }
-                            try {
-                              const agentBase = (localStorage.getItem('terminal_agent_url') || 'http://127.0.0.1:17890').replace(/\/$/, '');
-                              const agentRes = await fetch(`${agentBase}/v1/terminal/launch`, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                  backend_url: window.location.origin,
-                                  session_token: sessionToken,
-                                  client: terminalType,
-                                  path: terminalPath,
-                                }),
-                              });
-                              const agentResult = await agentRes.json().catch(() => ({}));
-                              if (!agentRes.ok || !agentResult.success) {
-                                throw new Error(agentResult.error || `HTTP ${agentRes.status}`);
-                              }
-                            } catch (agentError) {
-                              console.error('Local Terminal Agent launch failed', agentError);
-                              setFeedbackMsg({ type: 'error', text: formatTerminalAgentError(agentError, zh) });
-                              setTerminalSession(null);
-                              return;
-                            }
-                            setTerminalSession(null);
-                            return;
-                          } catch (err) {
-                            console.error('Local terminal session request failed', err);
-                            const detail = err instanceof Error ? err.message : String(err || 'Unknown error');
-                            setFeedbackMsg({
-                              type: 'error',
-                              text: zh ? `设备会话请求失败，请检查后端服务或网络连接：${detail}` : `Device session request failed. Check the backend service or network: ${detail}`,
-                            });
-                            setTerminalSession(null);
-                            return;
-                          }
-                        }
-                      }}
-                      className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-lg hover:bg-emerald-500/30 transition-all flex items-center gap-1 cursor-pointer"
+                      onClick={() => void launchAssetTerminal(terminalSession)}
+className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-lg hover:bg-emerald-500/30 transition-all flex items-center gap-1 cursor-pointer"
                     >
                       <MonitorSpeaker size={10} />
                       {(() => {
@@ -3174,6 +3152,21 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
         setIsApproved={setIsApproved}
         language={language}
       />
+
+      {localTerminalMfa && (
+        <DeviceMfaModal
+          isZh={zh}
+          target={{ device: localTerminalMfa.target.device, appType: 'xshell', identity: 'privileged' }}
+          fixedPin={localTerminalMfa.fixedPin}
+          dynamicCode={localTerminalMfa.code}
+          showFixedPin={localTerminalMfa.visible}
+          onFixedPinChange={(fixedPin) => setLocalTerminalMfa({ ...localTerminalMfa, fixedPin })}
+          onDynamicCodeChange={(code) => setLocalTerminalMfa({ ...localTerminalMfa, code })}
+          onToggleFixedPin={() => setLocalTerminalMfa({ ...localTerminalMfa, visible: !localTerminalMfa.visible })}
+          onClose={() => setLocalTerminalMfa(null)}
+          onVerify={() => void launchAssetTerminal(localTerminalMfa.target, localTerminalMfa)}
+        />
+      )}
 
       {/* Create/Edit Asset Modal */}
       <AssetModal

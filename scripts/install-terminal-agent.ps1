@@ -16,6 +16,11 @@ if (-not $python) {
     throw 'Python 3.10+ is required. Install Python, then rerun this script.'
 }
 
+& $python -m pip install 'websockets>=15,<17'
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to install Terminal Agent SSH relay support (exit code $LASTEXITCODE)."
+}
+
 if ($InstallWebRuntime) {
     # Kept for backwards compatibility with older deployment commands.  The
     # current Web PAM flow uses the workstation's installed system browser and

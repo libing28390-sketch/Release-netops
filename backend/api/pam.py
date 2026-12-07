@@ -723,9 +723,12 @@ def list_sessions(
     user=require_permission('pam', 'view'),
 ):
     """List PAM sessions for admin monitoring."""
+    from api.system import expire_pending_terminal_relays
+
     _enforce_requester_scope(requester_username, user)
     conn = get_db_connection()
     try:
+        expire_pending_terminal_relays(conn, _utc_now())
         # NOTE: Stale-session recovery has been moved to server startup
         # (_recover_stale_sessions_on_startup). We no longer close sessions
         # during list queries because the in-memory _active_sessions dict
@@ -751,7 +754,7 @@ def list_sessions(
             if normalized_status == 'active':
                 conditions.append("status IN ('active', 'connecting')")
             elif normalized_status == 'history':
-                conditions.append("status NOT IN ('active', 'connecting')")
+                conditions.append("status NOT IN ('active', 'connecting', 'pending')")
             else:
                 conditions.append('status = ?')
                 params.append(normalized_status)
@@ -1131,6 +1134,13 @@ def _consume_token(session_id: str):
         conn.close()
 
 
+@ws_router.websocket('/pam/ws/local-terminal')
+async def local_terminal_relay_ws(websocket: WebSocket):
+    from api.system import local_terminal_relay
+
+    await local_terminal_relay(websocket, _active_sessions)
+
+
 @ws_router.websocket('/pam/ws/{session_token}')
 async def pam_terminal_ws(websocket: WebSocket, session_token: str):
     """
@@ -1139,7 +1149,9 @@ async def pam_terminal_ws(websocket: WebSocket, session_token: str):
     Backend resolves credentials internally and proxies SSH.
     """
     # 1. Validate token (don't consume yet to allow for proxy retries)
-    session = _validate_token(session_token)
+    from api.system import LOCAL_TERMINAL_RELAY_PREFIX
+
+    session = None if session_token.startswith(LOCAL_TERMINAL_RELAY_PREFIX) else _validate_token(session_token)
     if not session:
         # If not accepted yet, Starlette might return 403/404. Let's just accept and close with reason.
         await websocket.accept()

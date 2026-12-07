@@ -16,7 +16,7 @@ import { createClientRequestId } from '../api/http';
 import type { WebAccessProfile, RemoteDesktopProfile, RemoteDesktopProtocol } from './AssetManagement/types';
 import { WebAccessRequestModal } from './AssetManagement/components/WebAccessRequestModal';
 import WindowsServiceModal from './AccessCenterTab/components/WindowsServiceModal';
-import { formatTerminalAgentError, getLocalTerminalConfig, TERMINAL_APP_LABELS } from '../utils/localTerminal';
+import { formatTerminalAgentError, getLocalTerminalConfig, launchTerminalAgent, TERMINAL_APP_LABELS } from '../utils/localTerminal';
 import { buildAccessCenterExportData } from './AccessCenterTab/exportData';
 import { listAccessEndpointSummariesBatch, type AccessEndpointSummary } from '../api/pamAccessEndpoints';
 import type { RemoteDesktopAccessLevel } from '../api/pamRemoteDesktop';
@@ -645,6 +645,7 @@ export default function AccessCenterTab({
     const user = level === 'admin' ? (dev.admin_username || 'admin') : (dev.normal_username || 'user');
     let port = Number(dev.management_port || 22) || 22;
     let sessionToken = '';
+    let terminalMode: string | undefined;
     const authToken = localStorage.getItem('netops_token');
     const authHeaders = authToken
       ? { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` }
@@ -672,12 +673,17 @@ export default function AccessCenterTab({
           })
         });
         const result = await res.json();
+        if (!res.ok) {
+          showToast(result.detail || (isZh ? '无法创建本地终端会话' : 'Unable to create local terminal session'), 'error');
+          return;
+        }
         if (result.requires_mfa) { openMFAModal({ device: dev, appType: 'xshell', identity: 'privileged' }); return; }
         if (!result.success && result.error && !result.error.includes('path not found') && !result.error.includes('Executable')) {
           showToast(result.error, 'error'); return;
         }
         if (result.success && result.session_token) {
           sessionToken = result.session_token;
+          terminalMode = result.terminal_mode;
         }
         if (result.success && result.port) {
           port = Number(result.port) || port;
@@ -710,6 +716,7 @@ export default function AccessCenterTab({
         const result = await res.json();
         if (result.success && result.session_token) {
           sessionToken = result.session_token;
+          terminalMode = result.terminal_mode;
         }
         if (result.success && result.port) {
           port = Number(result.port) || port;
@@ -719,7 +726,7 @@ export default function AccessCenterTab({
           return;
         }
         if (!result.success) {
-          showToast(result.error || (isZh ? '无法创建本地终端会话' : 'Unable to create local terminal session'), 'error');
+          showToast(result.error || result.detail || (isZh ? '无法创建本地终端会话' : 'Unable to create local terminal session'), 'error');
           return;
         }
       } catch (err) {
@@ -739,21 +746,7 @@ export default function AccessCenterTab({
         return;
       }
 
-      const agentBase = (localStorage.getItem('terminal_agent_url') || 'http://127.0.0.1:17890').replace(/\/$/, '');
-      const agentRes = await fetch(`${agentBase}/v1/terminal/launch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          backend_url: window.location.origin,
-          session_token: sessionToken,
-          client: terminalType,
-          path: terminalPath || '',
-        }),
-      });
-      const agentResult = await agentRes.json().catch(() => ({}));
-      if (!agentRes.ok || !agentResult.success) {
-        throw new Error(agentResult.error || `HTTP ${agentRes.status}`);
-      }
+      await launchTerminalAgent(sessionToken, terminalType, terminalPath || '', terminalMode);
 
       const appName = TERMINAL_APP_LABELS[terminalType] || 'Terminal';
 

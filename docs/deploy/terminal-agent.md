@@ -25,6 +25,22 @@ Invoke-WebRequest http://127.0.0.1:17890/health
 
 Xshell、PuTTY 等终端程序路径仍在个人设置中配置。个人设置会根据打开浏览器的工作站系统匹配 Agent 下载入口；需要自定义端口时，将 `terminal_agent_url` 设置为 `http://127.0.0.1:<端口>`。
 
+## 本地 SSH 中继
+
+使用支持 SSH 中继的后端和 Terminal Agent 1.3.0 或更高版本。升级 Windows EXE 时先关闭原来的 Agent，再启动新版，并通过 `/health` 确认版本。发布时将 `TERMINAL_AGENT_WINDOWS_URL` 指向匹配的 Windows 安装包。
+
+操作工作台仍一键拉起本地 Xshell、SecureCRT 或其他受支持的客户端。客户端连接 Agent 的临时回环端口，Agent 通过 Nexora 的 HTTPS WebSocket 转发到后端，后端再连接该会话获准的设备和 SSH 端口。远程工作台须使用证书匹配且受工作站信任的 HTTPS 地址；反向代理须转发 `/api/pam/ws/local-terminal` 的 WebSocket 升级请求。
+
+新部署由管理员统一配置工作台 HTTPS 证书、WebSocket 转发和 Agent 下载包。使用企业 CA 时，通过工作站管理统一分发信任。受管 Chrome 和 Edge 可仅给工作台地址下发 `LoopbackNetworkAllowedForUrls` 策略；浏览器未受管时，首次使用可能提示允许该站点访问本机 Agent。[Chrome 企业策略](https://support.google.com/chrome/a/answer/2657289) · [Edge 企业策略](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/loopbacknetworkallowedforurls)
+
+首次使用时，操作员在个人信息中下载并运行 Agent，选择本地终端和程序路径并保存，然后在操作工作台点击「本地 SSH」。Agent 使用浏览器当前的工作台地址，普通工作站无需填写服务器 IP 或配置来源环境变量。
+
+Windows Agent 1.3.1 起，使用 SecureCRT 时每次点击「本地 SSH」都会请求在现有窗口中打开一个独立标签页。第一次连接由 SecureCRT 打开主窗口。
+
+Windows Agent 1.3.2 增加 Xshell 和 MobaXterm 的标签页启动。Xshell 标签名显示目标设备地址，窗口复用遵循 Xshell 的单窗口设置。Windows Agent 1.3.3 起，MobaXterm 在设备主机密钥已知且本机可用 `sshpass` 时自动使用会话密码。首次连接时，由 SSH 交互处理主机密钥确认和认证。各标签页通过各自的临时回环端口连接。
+
+设备看到的是 Nexora 后端的实际出站源地址。配置交换机来源白名单前，先分别用 Web SSH 和本地 SSH 登录并核对设备上的在线会话来源。PAM 记录本地中继的连接生命周期；SSH 加密内容由终端客户端和设备处理，平台没有这类会话的命令录屏。首次使用图形终端通过回环端口连接时，终端可能提示确认设备主机密钥。
+
 ## Ubuntu 工作站
 
 ```bash
@@ -39,7 +55,7 @@ Ubuntu/Linux 工作站不需要配置 Windows 客户端路径，安装并运行�
 后端服务端不需要运行 Terminal Agent。每台需要 SSH 或 Web PAM 的操作员工作站都要运行自己的 Agent。前端调用：
 
 ```text
-POST http://127.0.0.1:17890/v1/terminal/launch
+POST http://127.0.0.1:17890/v1/terminal/relay
 POST http://127.0.0.1:17890/v1/web/launch
 ```
 
@@ -55,10 +71,10 @@ Agent 始终只绑定 `127.0.0.1`、`localhost` 或 `::1`，不能直接暴露�
 服务端不需要把 Windows Agent 打进 Linux 镜像。Windows 浏览器访问服务端时，API 会从配置的 release URL 流式返回本机 Agent；内部部署可改成企业内网地址：
 
 ```text
-TERMINAL_AGENT_WINDOWS_URL=https://github.com/libing28390-sketch/Release-netops/releases/latest/download/NexoraTerminalAgent.exe
+TERMINAL_AGENT_WINDOWS_URL=https://downloads.example.com/NexoraTerminalAgent.exe
 ```
 
-个人设置会识别浏览器所在的工作站系统，并只显示匹配的下载入口：Windows 显示 EXE，Ubuntu/Linux 显示安装脚本。不要在远程设备的操作系统和本机 Agent 包之间做映射。
+留空时，后端下载与其版本匹配的 Windows Agent。GitHub 发布仓库更新 `main` 后，由 `Publish Windows Terminal Agent` 工作流构建并发布对应的 `terminal-agent-v<版本>` 独立下载。个人设置按工作站的操作系统提供下载，Windows 显示 EXE，Ubuntu/Linux 显示安装脚本。
 
 ## Web PAM（HTTP/HTTPS 设备页面）
 

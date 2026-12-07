@@ -101,6 +101,19 @@ export function getLocalTerminalConfig(platform = detectTerminalPlatform()): Loc
   };
 }
 
+export async function launchTerminalAgent(sessionToken: string, client: string, path: string, mode?: string) {
+  const base = (readLocalStorage('terminal_agent_url') || 'http://127.0.0.1:17890').replace(/\/$/, '');
+  const relay = mode === 'relay';
+  const response = await fetch(`${base}/v1/terminal/${relay ? 'relay' : 'launch'}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ backend_url: window.location.origin, session_token: sessionToken, client, path }),
+  });
+  if (relay && response.status === 404) throw new Error('Terminal Agent upgrade required for SSH relay');
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.success) throw new Error(result.error || `HTTP ${response.status}`);
+}
+
 /**
  * Turn a local-agent failure into a message that distinguishes transport
  * failures from errors returned after the Agent has already been reached.
@@ -108,6 +121,12 @@ export function getLocalTerminalConfig(platform = detectTerminalPlatform()): Loc
 export function formatTerminalAgentError(error: unknown, isZh: boolean): string {
   const detail = error instanceof Error ? error.message : String(error || 'Unknown error');
   const normalized = detail.toLowerCase();
+
+  if (normalized.includes('terminal agent upgrade required for ssh relay')) {
+    return isZh
+      ? '服务器已启用 SSH 中继。请在个人信息中下载并启动新版 Terminal Agent，再重新连接。'
+      : 'The server requires SSH relay. Download and start the updated Terminal Agent from Profile, then reconnect.';
+  }
 
   if (/backend origin is not allowed|origin is not trusted|launch origin does not match/.test(normalized)) {
     return isZh
@@ -134,6 +153,10 @@ export function formatTerminalAgentError(error: unknown, isZh: boolean): string 
     return isZh
       ? `Terminal Agent 已连接，但找不到本机终端程序，请检查个人设置中的程序路径：${detail}`
       : `The Terminal Agent is reachable, but the local terminal executable was not found. Check the path in Profile: ${detail}`;
+  }
+
+  if (normalized.includes('ssh relay')) {
+    return isZh ? `本地 SSH 中继启动失败：${detail}` : `Local SSH relay failed: ${detail}`;
   }
 
   if (/invalid session token|token already consumed|session token.*(expired|invalid)|session.*expired/.test(normalized)) {

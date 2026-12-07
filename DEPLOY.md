@@ -697,9 +697,9 @@ bash scripts/deploy-docker.sh update
 
 ### Terminal Agent trusted origins / 工作站终端助手的可信来源
 
-The API always delegates local terminal launch to the workstation Agent. Install/run the updated Agent on the user's workstation. By default it trusts only `http://localhost:5010` and `http://127.0.0.1:5010`. Remote deployments and other ports must configure `NEXORA_AGENT_ALLOWED_ORIGINS` in the **Agent process environment**, using exact HTTP(S) origins separated by commas. The browser origin must match the selected backend origin. Backend `.env` settings do not configure an Agent on another workstation.
+The workstation Agent launches the local terminal. The workbench uses its current browser origin as the Agent's backend address, including the scheme and any non-default port. With an empty or unset `NEXORA_AGENT_ALLOWED_ORIGINS`, no workstation allowlist setup is required. Administrators can restrict access by setting comma-separated exact origins in the **Agent process environment**. The browser origin must match the backend origin, and a backend `.env` does not configure other workstations.
 
-本地终端统一由工作站 Agent 启动。默认仅信任 `http://localhost:5010` 和 `http://127.0.0.1:5010`；远程部署或其他端口必须在**运行 Agent 的工作站**配置 `NEXORA_AGENT_ALLOWED_ORIGINS`，多个来源以逗号分隔，写明协议、主机和非默认端口。浏览器来源必须与后端来源一致。服务器上的 `.env` 不会自动配置其他工作站的 Agent。
+本地终端由工作站 Agent 启动。工作台会把当前页面的协议、主机和非默认端口传给 Agent 作为后端地址。`NEXORA_AGENT_ALLOWED_ORIGINS` 未设置或为空时，工作站无需单独配置允许来源。管理员可以在 **Agent 进程环境**里配置以逗号分隔的完整来源，限制允许调用的站点。浏览器来源必须与后端来源一致，服务器的 `.env` 不会同步到其他工作站。
 
 Linux 示例（将示例域名替换为实际平台地址，并重启 Agent）：
 

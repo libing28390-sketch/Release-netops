@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
-from api import setup, system, users
+from api import pam, setup, system, users
 from ai.prompts.renderer import prompt_renderer
 from ai.security.permissions import require_ai_permission
 from core import rbac
@@ -252,11 +253,123 @@ def test_terminal_never_launches_server_process_and_token_is_single_use(make_use
     result = asyncio.run(system.launch_terminal({'host': '192.0.2.10', 'app_type': 'putty', 'path': __file__}, request))
     assert result['success'] and result['client_side']
     assert 'password' not in result
+    assert not asyncio.run(system.exchange_token(result['session_token']))['success']
     # Concurrent redemption must yield credentials to exactly one caller.
     with ThreadPoolExecutor(max_workers=2) as executor:
-        results = list(executor.map(lambda _: asyncio.run(system.exchange_token(result['session_token'])), range(2)))
+        results = list(executor.map(lambda _: system._exchange_terminal_token(result['session_token'], relay=True), range(2)))
     assert sum(bool(item['success']) for item in results) == 1
     assert next(item for item in results if item['success'])['password'] == 'synthetic-password'
+
+
+def test_terminal_relay_uses_authorized_endpoint_and_tracks_disconnect(make_user, monkeypatch):
+    _, request = _session(make_user)
+    _asset()
+    _credentials(monkeypatch)
+    session = asyncio.run(system.launch_terminal({'host': '192.0.2.10', 'app_type': 'putty'}, request))
+
+    async def open_device(host, port):
+        assert (host, port) == ('192.0.2.10', 22)
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'SSH-2.0-fixture\r\n')
+
+        class Writer:
+            def write(self, message):
+                reader.feed_data(message)
+                reader.feed_eof()
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                pass
+
+        return reader, Writer()
+
+    monkeypatch.setattr(system.asyncio, 'open_connection', open_device)
+    app = FastAPI()
+    app.include_router(pam.ws_router, prefix='/api')
+    with TestClient(app) as client:
+        headers = {'Authorization': f"Bearer {session['session_token']}"}
+        with client.websocket_connect('/api/pam/ws/local-terminal', headers=headers) as ws:
+            assert ws.receive_json()['success']
+            assert ws.receive_bytes() == b'SSH-2.0-fixture\r\n'
+            ws.send_bytes(b'client SSH bytes')
+            assert ws.receive_bytes() == b'client SSH bytes'
+            assert ws.receive()['type'] == 'websocket.close'
+        with client.websocket_connect('/api/pam/ws/local-terminal', headers=headers) as ws:
+            assert not ws.receive_json()['success']
+
+    with get_db_connection() as conn:
+        row = conn.execute('SELECT status, close_reason FROM pam_sessions WHERE id = ?', (session['session_id'],)).fetchone()
+    assert row['status'] == 'closed'
+    assert row['close_reason'] == 'local_ssh_relay_disconnected'
+
+
+def test_terminal_unclaimed_ticket_leaves_active_view_and_expires(make_user, monkeypatch):
+    _, request = _session(make_user)
+    _asset()
+    _credentials(monkeypatch)
+    session = asyncio.run(system.launch_terminal({'host': '192.0.2.10', 'app_type': 'putty'}, request))
+    with get_db_connection() as conn:
+        row = conn.execute('SELECT status, token_expires_at FROM pam_sessions WHERE id = ?', (session['session_id'],)).fetchone()
+        assert row['status'] == 'pending'
+        system.expire_pending_terminal_relays(conn, row['token_expires_at'])
+        expired = conn.execute('SELECT status, close_reason FROM pam_sessions WHERE id = ?', (session['session_id'],)).fetchone()
+        assert expired['status'] == 'timeout'
+        assert expired['close_reason'] == 'local_ssh_relay_ticket_expired'
+
+
+def test_terminal_relay_stops_when_another_worker_closes_session(make_user, monkeypatch):
+    _, request = _session(make_user)
+    _asset()
+    _credentials(monkeypatch)
+    session = asyncio.run(system.launch_terminal({'host': '192.0.2.10', 'app_type': 'putty'}, request))
+    closed = []
+
+    async def open_device(host, port):
+        class Writer:
+            def close(self):
+                closed.append(True)
+
+            async def wait_closed(self):
+                pass
+
+        return asyncio.StreamReader(), Writer()
+
+    monkeypatch.setattr(system.asyncio, 'open_connection', open_device)
+    app = FastAPI()
+    app.include_router(pam.ws_router, prefix='/api')
+    with TestClient(app) as client:
+        with client.websocket_connect('/api/pam/ws/local-terminal', headers={'Authorization': f"Bearer {session['session_token']}"}) as ws:
+            assert ws.receive_json()['success']
+            # Simulate a kill request on a worker without this WebSocket in memory.
+            pam._update_session_status(session['session_id'], 'closed', close_reason='admin_kill')
+            assert ws.receive()['type'] == 'websocket.close'
+
+    assert closed
+    with get_db_connection() as conn:
+        row = conn.execute('SELECT close_reason FROM pam_sessions WHERE id = ?', (session['session_id'],)).fetchone()
+    assert row['close_reason'] == 'admin_kill'
+
+
+@pytest.mark.parametrize('configured_url', ['', system.LEGACY_WINDOWS_AGENT_URL, 'https://agent.example.test/new.exe'])
+def test_terminal_download_selects_versioned_default_and_preserves_override(monkeypatch, configured_url):
+    from urllib import request
+
+    requested = []
+
+    def fake_download(req, **kwargs):
+        requested.append(req.full_url)
+        return io.BytesIO(b'fixture')
+
+    monkeypatch.setenv('TERMINAL_AGENT_WINDOWS_URL', configured_url)
+    monkeypatch.setattr(request, 'urlopen', fake_download)
+    system.download_terminal_agent()
+    expected = configured_url if configured_url.startswith('https://agent.example.test/') else system.DEFAULT_WINDOWS_AGENT_URL
+    assert requested == [expected]
 
 
 def test_terminal_respects_explicit_resource_scope(make_user, monkeypatch):
