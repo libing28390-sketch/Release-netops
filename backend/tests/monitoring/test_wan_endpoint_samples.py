@@ -4,6 +4,29 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 
+def test_compare_endpoint_traffic_uses_physical_directions_and_window_overlap():
+    from services.wan_link_service import _compare_endpoint_traffic
+
+    a = {
+        "side": "A", "collection_status": "success", "download_bps": 300, "upload_bps": 100,
+        "quality_flags": {"measurement_scope": "dedicated", "counter_orientation": "reversed",
+                          "rate_window_started_at": "2026-12-08T00:00:00+00:00",
+                          "observed_at": "2026-12-08T00:01:00+00:00"},
+    }
+    z = {
+        "side": "Z", "collection_status": "success", "download_bps": 320, "upload_bps": 110,
+        "quality_flags": {"measurement_scope": "dedicated",
+                          "rate_window_started_at": "2026-12-08T00:00:03+00:00",
+                          "observed_at": "2026-12-08T00:01:03+00:00"},
+    }
+    comparison = _compare_endpoint_traffic([a, z])
+    assert comparison["status"] == "comparable"
+    assert comparison["directions"]["a_to_z"] == {"egress_bps": 300, "ingress_bps": 320, "difference_bps": 20}
+    assert comparison["overlap_ratio"] == 0.95
+    z["quality_flags"]["rate_window_started_at"] = "2026-12-08T00:00:15+00:00"
+    assert _compare_endpoint_traffic([a, z])["reason"] == "rate_windows_misaligned"
+
+
 def _seed_endpoint_link(conn, *, link_id: str = "wan-endpoint-test", z_managed: bool = True) -> dict:
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     conn.execute(

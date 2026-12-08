@@ -41,11 +41,15 @@ const CustomTooltip = ({ active, payload, label, zh }: any) => {
 const translateErrorType = (type: string) => {
   const dict: Record<string, string> = {
     'CONNECT_TIMEOUT': '连接超时',
+    'ICMP_TOOL_MISSING': 'Ping 工具缺失',
+    'ICMP_PERMISSION_DENIED': 'ICMP 权限不足',
+    'ICMP_EXECUTION_TIMEOUT': 'Ping 进程执行超时',
+    'SOURCE_BIND_UNSUPPORTED': '源地址绑定不可用',
+    'PING_FAILED': 'Ping 执行异常',
     'CONNECTION_REFUSED': '连接被拒绝',
     'NETWORK_UNREACHABLE': '网络不可达',
     'DNS_TIMEOUT': 'DNS 解析超时',
     'HTTP_STATUS_ERROR': 'HTTP 状态码错误',
-    'PING_FAILED': 'Ping 失败',
   };
   return dict[type] || type;
 };
@@ -104,10 +108,11 @@ const OutboundOverviewSummary: React.FC<{
     { label: zh ? '平均时延' : 'Average latency', value: current?.average_latency_ms == null ? '--' : `${Math.round(current.average_latency_ms)} ms` },
     { label: zh ? '探测目标' : 'Probe targets', value: data?.targets.length ?? '--' },
   ];
-  const availability = Math.max(0, Math.min(100, Number(current?.availability_percent ?? 0)));
+  const availability = current?.availability_percent == null
+    ? null : Math.max(0, Math.min(100, current.availability_percent));
   const trendData = useMemo(() => (data?.history || []).slice(-24).map((item) => ({
     time: formatTime(item.finished_at, zh),
-    availability: Number(item.availability_percent ?? 0),
+    availability: item.availability_percent,
     latency: item.average_latency_ms == null ? null : Number(item.average_latency_ms),
   })), [data?.history, zh]);
 
@@ -143,9 +148,9 @@ const OutboundOverviewSummary: React.FC<{
         <div className="rounded-xl border border-[var(--card-border)] bg-black/[0.02] p-3">
           <p className="text-[10px] font-bold text-[var(--muted-text)]">{zh ? '可用率环形图' : 'Availability ring'}</p>
           <div className="mt-3 flex justify-center">
-            <div className="relative h-32 w-32 rounded-full" style={{ background: `conic-gradient(#10b981 ${availability * 3.6}deg, #e2e8f0 0deg)` }}>
+            <div className="relative h-32 w-32 rounded-full" style={{ background: `conic-gradient(#10b981 ${(availability ?? 0) * 3.6}deg, #e2e8f0 0deg)` }}>
               <div className="absolute inset-3 flex items-center justify-center rounded-full bg-[var(--card-bg)]">
-                <span className="text-2xl font-extrabold text-[var(--app-text)]">{current ? `${Math.round(availability)}%` : '--'}</span>
+                <span className="text-2xl font-extrabold text-[var(--app-text)]">{availability == null ? '--' : `${Math.round(availability)}%`}</span>
               </div>
             </div>
           </div>
@@ -183,7 +188,7 @@ const OutboundOverviewSummary: React.FC<{
           <div className="mt-2 flex flex-wrap gap-2">
             {Object.entries(current?.groups || {}).map(([group, item]) => (
               <span key={group} className="rounded-full border border-[var(--card-border)] px-2.5 py-1 text-[10px] font-semibold text-[var(--app-text)]">
-                {targetGroupLabel(group, zh)} · {item.success_count}/{item.total_count} · {Math.round(item.availability_percent)}%
+                {targetGroupLabel(group, zh)} · {item.success_count}/{item.total_count} · {item.availability_percent == null ? '--' : `${Math.round(item.availability_percent)}%`}
               </span>
             ))}
             {!current?.groups || Object.keys(current.groups).length === 0 ? <span className="text-xs text-[var(--muted-text)]">{zh ? '暂无分组数据' : 'No group data'}</span> : null}
@@ -223,7 +228,7 @@ const TargetHistoryCard: React.FC<{
     if (!data?.history) return {};
     const counts: Record<string, number> = {};
     data.history.forEach((point) => {
-      if (!point.success) {
+      if (point.success === false) {
         const type = point.error_type || (zh ? '未知错误' : 'Unknown Error');
         counts[type] = (counts[type] || 0) + 1;
       }
@@ -244,9 +249,9 @@ const TargetHistoryCard: React.FC<{
     // Compute 5-sample sliding window success rate for each raw point
     const pointsWithWindow = points.map((p, idx) => {
       const windowStart = Math.max(0, idx - 4);
-      const windowPoints = points.slice(windowStart, idx + 1);
+      const windowPoints = points.slice(windowStart, idx + 1).filter((wp) => wp.success != null);
       const successCount = windowPoints.filter((wp) => wp.success).length;
-      const slidingAvail = (successCount / windowPoints.length) * 100;
+      const slidingAvail = p.success == null ? null : (successCount / windowPoints.length) * 100;
       return {
         ...p,
         slidingAvail,
@@ -281,13 +286,13 @@ const TargetHistoryCard: React.FC<{
         const latencies = bucketPoints.map((p) => p.latency).filter((l): l is number => l !== null);
         const averageLatency = latencies.length > 0 ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null;
         
-        const avails = bucketPoints.map((p) => p.slidingAvail);
-        const avgAvail = avails.reduce((a, b) => a + b, 0) / avails.length;
+        const avails = bucketPoints.map((p) => p.slidingAvail).filter((value): value is number => value != null);
+        const avgAvail = avails.length ? avails.reduce((a, b) => a + b, 0) / avails.length : null;
         
         steps.push({
           time: formatTime(new Date(t).toISOString(), zh),
           latency: averageLatency == null ? null : Math.round(averageLatency * 100) / 100,
-          result: Math.round(avgAvail),
+          result: avgAvail == null ? null : Math.round(avgAvail),
         });
       } else {
         steps.push({
@@ -302,6 +307,11 @@ const TargetHistoryCard: React.FC<{
   }, [data?.history, selectedHours, granularity, zh]);
 
   if (!data) return null;
+  const availability = data.summary.availability_percent;
+  const availabilityLabel = availability == null ? '--' : `${Math.round(availability)}%`;
+  const unstable = availability != null && availability < 95;
+  const latestSuccess = data.latest?.success;
+  const unknownLabel = zh ? '未取得有效测量' : 'No valid measurement';
 
   return (
     <section className="mt-5 rounded-2xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4 shadow-sm">
@@ -312,19 +322,21 @@ const TargetHistoryCard: React.FC<{
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <span className="inline-flex rounded-md bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">{zh ? `查询范围：${rangeLabel}` : `Range: ${rangeLabel}`}</span>
             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
-              data.latest?.success 
-                ? (data.summary.availability_percent < 95 ? 'bg-yellow-50 text-yellow-700 border-yellow-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200')
-                : 'bg-red-50 text-red-700 border-red-200'
+              latestSuccess == null ? 'bg-slate-50 text-slate-600 border-slate-200'
+                : latestSuccess
+                  ? (unstable ? 'bg-yellow-50 text-yellow-700 border-yellow-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200')
+                  : 'bg-red-50 text-red-700 border-red-200'
             }`}>
               {zh ? '当前状态：' : 'Current: '}
-              {data.latest?.success ? (zh ? '可用' : 'Available') : (zh ? '不可用' : 'Unavailable')}
+              {latestSuccess == null ? unknownLabel : latestSuccess ? (zh ? '可用' : 'Available') : (zh ? '不可用' : 'Unavailable')}
             </span>
             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
-              data.summary.availability_percent < 95 ? 'bg-yellow-50 text-yellow-700 border-yellow-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              availability == null ? 'bg-slate-50 text-slate-600 border-slate-200'
+                : unstable ? 'bg-yellow-50 text-yellow-700 border-yellow-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
             }`}>
               {zh ? `近 ${selectedHours} 小时可用率：` : `Last ${selectedHours}h Avail: `}
-              {Math.round(data.summary.availability_percent)}%
-              {data.latest?.success && data.summary.availability_percent < 95 && (zh ? ' (不稳定)' : ' (Unstable)')}
+              {availabilityLabel}
+              {latestSuccess && unstable && (zh ? ' (不稳定)' : ' (Unstable)')}
             </span>
             <span className="text-[10px] font-semibold text-[var(--muted-text)] ml-2">{zh ? '数据颗粒度' : 'Granularity'}:</span>
             {[1, 5].map((g) => (
@@ -346,7 +358,7 @@ const TargetHistoryCard: React.FC<{
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-5">
         {[
-          [zh ? '可用率' : 'Availability', `${Math.round(data.summary.availability_percent)}%`],
+          [zh ? '可用率' : 'Availability', availabilityLabel],
           [zh ? '样本数' : 'Samples', data.summary.sample_count],
           [zh ? '平均时延' : 'Avg latency', data.summary.average_latency_ms == null ? '--' : `${Math.round(data.summary.average_latency_ms)} ms`],
           ['P95', data.summary.p95_latency_ms == null ? '--' : `${Math.round(data.summary.p95_latency_ms)} ms`],
@@ -412,9 +424,9 @@ const TargetHistoryCard: React.FC<{
         )}
       </div>
       {data.latest && !data.latest.success && (
-        <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700">
-          {zh ? '最近一次失败原因：' : 'Latest failure: '}
-          {translateErrorType(data.latest.error_type || '') || (zh ? '未知错误' : 'Unknown error')}
+        <p className={`mt-2 rounded-lg px-3 py-2 text-[11px] font-semibold ${latestSuccess == null ? 'bg-slate-50 text-slate-600' : 'bg-red-50 text-red-700'}`}>
+          {latestSuccess == null ? `${unknownLabel} · ` : (zh ? '最近一次失败原因：' : 'Latest failure: ')}
+          {(zh ? translateErrorType(data.latest.error_type || '') : data.latest.error_type) || (zh ? '未知错误' : 'Unknown error')}
           {data.latest.error_message ? ` · ${data.latest.error_message}` : ''}
         </p>
       )}
@@ -439,6 +451,7 @@ const TargetHistoryCard: React.FC<{
             <div className="flex gap-4 text-[10px] font-semibold text-[var(--muted-text)]">
               <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded bg-emerald-500" />{zh ? '成功' : 'Success'}</span>
               <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded bg-red-500" />{zh ? '失败' : 'Failure'}</span>
+              <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded bg-slate-400" />{unknownLabel}</span>
             </div>
           </div>
           <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-thin">
@@ -446,10 +459,10 @@ const TargetHistoryCard: React.FC<{
               <div
                 key={idx}
                 className={`h-5 min-w-[10px] flex-1 rounded-md transition-all ${
-                  point.success ? 'bg-emerald-500 hover:bg-emerald-600' : 'bg-red-500 hover:bg-red-600'
+                  point.success == null ? 'bg-slate-400' : point.success ? 'bg-emerald-500 hover:bg-emerald-600' : 'bg-red-500 hover:bg-red-600'
                 }`}
                 title={`${formatTime(point.sampled_at, zh)}: ${
-                  point.success ? (zh ? '探测成功' : 'Success') : `${zh ? '探测失败' : 'Failed'}: ${translateErrorType(point.error_type || '')}`
+                  point.success ? (zh ? '探测成功' : 'Success') : `${point.success == null ? unknownLabel : (zh ? '探测失败' : 'Failed')}: ${zh ? translateErrorType(point.error_type || '') : (point.error_type || '')}`
                 }`}
               />
             ))}
@@ -661,7 +674,7 @@ const OutboundHealthPage: React.FC = () => {
           {(outboundHealth?.targets || []).map((target) => {
             const result = outboundHealth?.current?.targets.find((item) => item.target_id === target.id);
             const selected = target.id === selectedTargetId;
-            return <button key={target.id} type="button" onClick={() => setSelectedTargetId(target.id)} className={`inline-flex min-w-[132px] items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${selected ? 'border-sky-400 bg-sky-50 text-sky-800 shadow-sm' : 'border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--app-text)] hover:border-sky-300'}`}><span className={`h-2 w-2 rounded-full ${result ? (result.success ? 'bg-emerald-500' : 'bg-red-500') : 'bg-slate-400'}`} /><span className="min-w-0"><span className="block truncate text-[11px] font-bold">{target.target_name}</span><span className="block truncate text-[9px] text-[var(--muted-text)]">{targetGroupLabel(target.group_name, zh)} · {target.probe_type}</span></span></button>;
+            return <button key={target.id} type="button" onClick={() => setSelectedTargetId(target.id)} className={`inline-flex min-w-[132px] items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${selected ? 'border-sky-400 bg-sky-50 text-sky-800 shadow-sm' : 'border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--app-text)] hover:border-sky-300'}`}><span className={`h-2 w-2 rounded-full ${result?.success == null ? 'bg-slate-400' : result.success ? 'bg-emerald-500' : 'bg-red-500'}`} /><span className="min-w-0"><span className="block truncate text-[11px] font-bold">{target.target_name}</span><span className="block truncate text-[9px] text-[var(--muted-text)]">{targetGroupLabel(target.group_name, zh)} · {target.probe_type}</span></span></button>;
           })}
           {!outboundHealth?.targets?.length && <span className="text-xs text-[var(--muted-text)]">{zh ? '暂无已启用的探测指标' : 'No probe targets configured'}</span>}
         </div>

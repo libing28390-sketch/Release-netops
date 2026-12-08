@@ -6,10 +6,11 @@ import Pagination from '../components/Pagination';
 import { ActionButton } from '../components/ui/ActionIconButton';
 import { sectionToolbarClass } from '../components/shared';
 import { useCoreApp } from '../contexts/AppDomainContext';
-import type { WanCircuitDetailResponse, WanCircuitFormPayload, WanCircuitHistoryResponse, WanCircuitItem, WanCircuitListResponse, WanCircuitOptionQuery, WanCircuitOptions, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse } from '../types/wan-circuits';
+import type { WanCircuitDetailResponse, WanCircuitFormPayload, WanCircuitHistoryResponse, WanCircuitItem, WanCircuitListResponse, WanCircuitOptionQuery, WanCircuitOptions, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse, WanProbeHistoryPoint, WanProbeHistorySource } from '../types/wan-circuits';
 import type { WanBusinessPurpose, WanServiceType } from '../types/wan';
 import { WanCircuitTable } from '../components/wan-circuits/WanCircuitTable';
 import { WanCircuitDetail } from '../components/wan-circuits/WanCircuitDetail';
+import { WanCircuitEvidence } from '../components/wan-circuits/WanCircuitEvidence';
 import { WanCircuitForm } from '../components/wan-circuits/WanCircuitForm';
 import { WanProbeBindingsPanel } from '../components/wan-circuits/WanProbeBindingsPanel';
 import { WanServiceOverviewPanel } from '../components/wan-circuits/WanServiceOverviewPanel';
@@ -18,8 +19,14 @@ import { EmptyState, ErrorState, ForbiddenState, LoadingState } from '../compone
 const DEFAULT_OPTIONS: WanCircuitOptions = { devices: [], interfaces: [], sites: [] };
 const pageSizeOptions = [10, 20, 50, 100];
 const LIST_FILTER_DEBOUNCE_MS = 180;
+const WAN_REFRESH_MS = 60_000;
 const serviceTypeFilters: WanServiceType[] = ['dia', 'broadband', 'mpls_l3vpn', 'mpls_l2vpn', 'ethernet_private', 'cloud_private', 'dark_fiber', 'other', 'unknown'];
 const businessPurposeFilters: WanBusinessPurpose[] = ['internet_access', 'branch_interconnect', 'dc_interconnect', 'cloud_interconnect', 'other', 'unknown'];
+const evidenceFilters = [
+  { key: 'health_status', label: ['线路状态', 'Circuit status'], options: [['healthy', '正常', 'Healthy'], ['unavailable', '不可用', 'Unavailable'], ['unknown', '未知', 'Unknown']] },
+  { key: 'monitoring_mode', label: ['监控模式', 'Monitoring mode'], options: [['dual_endpoint', '双端纳管', 'Dual endpoint'], ['single_endpoint', '单端纳管', 'Single endpoint'], ['probe_only', '基础探测', 'Probe only']] },
+  { key: 'endpoint_coverage', label: ['SNMP 采样覆盖', 'SNMP sample coverage'], options: [['full', '纳管端均有新鲜样本', 'All managed endpoints fresh'], ['partial', '部分纳管端有新鲜样本', 'Some managed endpoints fresh'], ['none', '无新鲜样本', 'No fresh samples']] },
+] as const;
 
 const serviceTypeLabel = (value: WanServiceType, zh: boolean) => ({
   dia: zh ? '互联网专线' : 'DIA',
@@ -88,6 +95,8 @@ export const WanCircuitsPage: React.FC = () => {
   const [siteId, setSiteId] = useState('');
   const [serviceType, setServiceType] = useState<WanServiceType | ''>('');
   const [businessPurpose, setBusinessPurpose] = useState<WanBusinessPurpose | ''>('');
+  const [provider, setProvider] = useState('');
+  const [evidenceFilterValues, setEvidenceFilterValues] = useState({ health_status: '', monitoring_mode: '', endpoint_coverage: '' });
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
@@ -101,6 +110,7 @@ export const WanCircuitsPage: React.FC = () => {
   const [detailError, setDetailError] = useState('');
   const [detailForbidden, setDetailForbidden] = useState(false);
   const [history, setHistory] = useState<WanCircuitHistoryResponse | null>(null);
+  const [historyMinutes, setHistoryMinutes] = useState(1440);
   const [sla, setSla] = useState<WanCircuitSlaResponse | null>(null);
   const [historyError, setHistoryError] = useState('');
   const [slaError, setSlaError] = useState('');
@@ -117,6 +127,15 @@ export const WanCircuitsPage: React.FC = () => {
     const match = location.pathname.match(/^\/monitor\/circuits\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : '';
   }, [location.pathname]);
+  const evidenceSelection = new URLSearchParams(location.search).get('evidence');
+
+  const loadProbeHistory = useCallback(async (source: WanProbeHistorySource, id: string, minutes: number, signal: AbortSignal) => {
+    const query = new URLSearchParams({ source, series_id: id, history_minutes: String(minutes) });
+    const url = `/api/monitoring/wan-links/${encodeURIComponent(selectedId)}/probe-history?${query}`;
+    const response = await fetch(url, { headers: authHeaders(), signal });
+    if (!response.ok) throw await responseError(response, zh ? '质量历史加载失败' : 'Probe history failed to load');
+    return (await response.json() as { points: WanProbeHistoryPoint[] }).points;
+  }, [selectedId, zh]);
 
   const loadOptions = useCallback(async (signal: AbortSignal) => {
     setOptionsLoading(true);
@@ -163,34 +182,52 @@ export const WanCircuitsPage: React.FC = () => {
     return () => controller.abort();
   }, [loadOptions, reloadToken, zh]);
 
-  const loadList = useCallback(async (signal: AbortSignal) => {
-    setListLoading(true); setListError(''); setForbidden(false);
+  const loadList = useCallback(async (signal: AbortSignal, background: boolean) => {
+    if (!background) {
+      setListLoading(true); setListError(''); setForbidden(false);
+    }
     const query = new URLSearchParams({ page: String(page), page_size: String(Math.min(100, Math.max(10, pageSize))) });
     if (appliedKeyword.trim()) query.set('keyword', appliedKeyword.trim());
     if (siteId) query.set('site_id', siteId);
     if (serviceType) query.set('service_type', serviceType);
     if (businessPurpose) query.set('business_purpose', businessPurpose);
+    if (provider.trim()) query.set('provider', provider.trim());
+    for (const { key } of evidenceFilters) {
+      if (evidenceFilterValues[key]) query.set(key, evidenceFilterValues[key]);
+    }
     const response = await fetch(`/api/monitoring/wan-links?${query.toString()}`, { headers: authHeaders(), signal });
     if (!response.ok) throw await responseError(response, zh ? '专线列表加载失败' : 'Circuit list failed to load');
     const body = await response.json() as WanCircuitListResponse;
     if (signal.aborted) return;
     setItems(Array.isArray(body.items) ? body.items : []); setTotal(Number(body.total || 0)); setSummary(body.summary || {});
+    setListError(''); setForbidden(false);
     setListLoading(false);
-  }, [appliedKeyword, businessPurpose, page, pageSize, serviceType, siteId, zh]);
+  }, [appliedKeyword, businessPurpose, evidenceFilterValues, page, pageSize, provider, serviceType, siteId, zh]);
 
   useEffect(() => {
     const controller = new AbortController();
+    let loading = false;
     setListLoading(true); setListError(''); setForbidden(false);
-    const timer = window.setTimeout(() => {
-      void loadList(controller.signal).catch((error: unknown) => {
+    const read = async (background: boolean) => {
+      if (loading || controller.signal.aborted) return;
+      loading = true;
+      try {
+        await loadList(controller.signal, background);
+      } catch (error) {
         if (controller.signal.aborted) return;
         setListLoading(false);
         if (isForbidden(error)) setForbidden(true);
         else setListError(error instanceof Error ? error.message : (zh ? '专线列表加载失败' : 'Circuit list failed to load'));
-      });
-    }, LIST_FILTER_DEBOUNCE_MS);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [loadList, reloadToken, zh]);
+      } finally {
+        loading = false;
+      }
+    };
+    const timer = window.setTimeout(() => { void read(false); }, LIST_FILTER_DEBOUNCE_MS);
+    const poller = window.setInterval(() => {
+      if (!document.hidden && viewMode === 'circuits') void read(true);
+    }, WAN_REFRESH_MS);
+    return () => { window.clearTimeout(timer); window.clearInterval(poller); controller.abort(); };
+  }, [loadList, reloadToken, viewMode, zh]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -198,6 +235,7 @@ export const WanCircuitsPage: React.FC = () => {
       return;
     }
     const controller = new AbortController();
+    let refreshing = false;
     const switching = detailRequestId.current !== selectedId;
     detailRequestId.current = selectedId;
     if (switching) {
@@ -215,8 +253,11 @@ export const WanCircuitsPage: React.FC = () => {
       return await response.json() as T;
     };
     const loadDetail = async () => {
+      if (refreshing || controller.signal.aborted) return;
+      refreshing = true;
+      setDetailRefreshing(true);
       const related = Promise.allSettled([
-        read<WanCircuitHistoryResponse>('/history?history_minutes=1440', zh ? '历史数据不可用' : 'History unavailable'),
+        read<WanCircuitHistoryResponse>(`/history?history_minutes=${historyMinutes}`, zh ? '历史数据不可用' : 'History unavailable'),
         read<WanCircuitSlaResponse>('/sla?window=24h', zh ? 'SLA 覆盖数据不可用' : 'SLA coverage is unavailable'),
       ]);
       try {
@@ -228,31 +269,47 @@ export const WanCircuitsPage: React.FC = () => {
         if (controller.signal.aborted) return;
         setDetailLoading(false);
         setDetailRefreshing(false);
-        controller.abort();
         if (isForbidden(error) || (error as { status?: number })?.status === 404) {
           setDetail(null); setHistory(null); setSla(null); setDetailForbidden(true);
         } else {
           setDetailError(errorText(error) || (zh ? '线路详情加载失败' : 'Circuit details failed to load'));
         }
+        await related;
+        refreshing = false;
         return;
       }
       const [historyResult, slaResult] = await related;
       if (controller.signal.aborted) return;
       setDetailRefreshing(false);
-      if (historyResult.status === 'fulfilled') setHistory(historyResult.value);
+      refreshing = false;
+      setDetailError('');
+      setDetailForbidden(false);
+      if (historyResult.status === 'fulfilled') {
+        setHistory(historyResult.value);
+        setHistoryError('');
+      }
       else {
         if (isForbidden(historyResult.reason)) setHistory(null);
         setHistoryError(errorText(historyResult.reason) || (zh ? '历史数据不可用' : 'History unavailable'));
       }
-      if (slaResult.status === 'fulfilled') setSla(slaResult.value);
+      if (slaResult.status === 'fulfilled') {
+        setSla(slaResult.value);
+        setSlaError('');
+      }
       else {
         if (isForbidden(slaResult.reason)) setSla(null);
         setSlaError(errorText(slaResult.reason) || (zh ? 'SLA 覆盖数据不可用' : 'SLA coverage is unavailable'));
       }
     };
     void loadDetail();
-    return () => controller.abort();
-  }, [detailReloadToken, selectedId, zh]);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadDetail();
+    }, WAN_REFRESH_MS);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [detailReloadToken, historyMinutes, selectedId, zh]);
 
   const selectedListItem = useMemo(() => items.find((item) => item.id === selectedId) || null, [items, selectedId]);
   const triggerReload = () => setReloadToken((value) => value + 1);
@@ -389,6 +446,11 @@ export const WanCircuitsPage: React.FC = () => {
               <option value="">{zh ? '全部业务用途' : 'All business purposes'}</option>
               {businessPurposeFilters.map((value) => <option key={value} value={value}>{businessPurposeLabel(value, zh)}</option>)}
             </select>
+            <input type="search" value={provider} onChange={(event) => { setProvider(event.target.value); setPage(1); }} placeholder={zh ? '运营商全称' : 'Exact provider name'} aria-label={zh ? '运营商筛选' : 'Filter by provider'} className="w-36 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" />
+            {evidenceFilters.map(({ key, label, options: values }) => <select key={key} value={evidenceFilterValues[key]} onChange={(event) => { setEvidenceFilterValues({ ...evidenceFilterValues, [key]: event.target.value }); setPage(1); }} aria-label={label[zh ? 0 : 1]} className="max-w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]">
+              <option value="">{label[zh ? 0 : 1]}{zh ? ' · 全部' : ' · All'}</option>
+              {values.map(([value, labelZh, labelEn]) => <option key={value} value={value}>{zh ? labelZh : labelEn}</option>)}
+            </select>)}
             <select value={pageSize} onChange={(event) => { setPageSize(Math.min(100, Math.max(10, Number(event.target.value)))); setPage(1); }} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '每页条数' : 'Items per page'}>{pageSizeOptions.map((size) => <option key={size} value={size}>{size} / {zh ? '页' : 'page'}</option>)}</select>
           </form>
           {optionsError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>{optionsError}</span><button type="button" className="font-semibold underline" onClick={triggerReload}>{zh ? '重试' : 'Retry'}</button></div>}
@@ -405,7 +467,8 @@ export const WanCircuitsPage: React.FC = () => {
                 </div>
               </div>
               <div key={selectedId} className="min-h-0 space-y-4 overflow-y-auto p-4 sm:p-5">
-                <WanCircuitDetail item={detail?.id === selectedId ? detail : detailError ? null : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={refreshDetail} historyLoading={detailRefreshing && !history} slaLoading={detailRefreshing && !sla} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
+                {detail?.id === selectedId && evidenceSelection && <WanCircuitEvidence key={evidenceSelection} linkId={selectedId} selection={evidenceSelection} zh={zh} />}
+                <WanCircuitDetail item={detail?.id === selectedId ? detail : detailError ? null : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={refreshDetail} historyMinutes={historyMinutes} onHistoryMinutesChange={setHistoryMinutes} loadProbeHistory={loadProbeHistory} historyLoading={detailRefreshing && !history} slaLoading={detailRefreshing && !sla} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
                 {detail?.id === selectedId && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan} showToast={showToast} />}
               </div>
             </div>

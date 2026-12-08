@@ -24,7 +24,7 @@ export interface OutboundTargetResult {
   target_name: string;
   group: string;
   probe_type: string;
-  success: boolean;
+  success: boolean | null;
   latency_ms?: number | null;
   packet_loss_percent?: number | null;
   rtt_jitter_ms?: number | null;
@@ -37,14 +37,14 @@ export interface OutboundTargetResult {
   resolved_ip?: string | null;
   http_status?: number | null;
   dns_answers?: string[];
-  recent_availability?: number;
+  recent_availability?: number | null;
 }
 
 export interface OutboundGroupStatus {
   status: OutboundStatus;
   success_count: number;
   total_count: number;
-  availability_percent: number;
+  availability_percent: number | null;
 }
 
 export interface OutboundHistoryPoint {
@@ -52,7 +52,7 @@ export interface OutboundHistoryPoint {
   status: OutboundStatus;
   success_count: number;
   total_targets: number;
-  availability_percent: number;
+  availability_percent: number | null;
   average_latency_ms?: number | null;
   public_ip?: string;
   public_ip_changed?: boolean | number;
@@ -85,7 +85,7 @@ export interface OutboundStatusPayload {
   status_reason: string;
   success_count: number;
   total_count: number;
-  availability_percent: number;
+  availability_percent: number | null;
   average_latency_ms?: number | null;
   p95_latency_ms?: number | null;
   max_latency_ms?: number | null;
@@ -126,7 +126,7 @@ export interface OutboundTargetHistorySummary {
   sample_count: number;
   success_count: number;
   failure_count: number;
-  availability_percent: number;
+  availability_percent: number | null;
   average_latency_ms?: number | null;
   p50_latency_ms?: number | null;
   p95_latency_ms?: number | null;

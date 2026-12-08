@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 import re
 from typing import Any, Optional
@@ -236,6 +237,9 @@ class SnmpWalkResult(list[tuple[str, Any]]):
 
 class SnmpInterfaceResult(list[dict[str, Any]]):
     """List-compatible interface sample with required/optional walk coverage."""
+
+    collection_started_at: datetime | None = None
+    collection_finished_at: datetime | None = None
 
     def __init__(
         self,

@@ -1604,6 +1604,8 @@ async def _snmp_get_many_versioned(
     oids: list[str],
     port: int,
     version: str,
+    *,
+    binary_oids: frozenset[str] = frozenset(),
 ) -> dict[str, Optional[str]]:
     """Read known instances in bounded GET batches, without walking columns.
 
@@ -1642,7 +1644,7 @@ async def _snmp_get_many_versioned(
             for oid, value in zip(batch, values):
                 if value is None:
                     continue
-                text = _val_to_str(value)
+                text = "0x" + value.hex() if oid in binary_oids and isinstance(value, bytes) else _val_to_str(value)
                 if not any(token in text.casefold() for token in ('nosuchobject', 'nosuchinstance', 'endofmibview')):
                     results[oid] = text
         except (NoSuchOID, TooBig) as exc:
@@ -5379,7 +5381,8 @@ async def collect_interface_data(
         return cached
 
     async def collect_once():
-        return await _collect_interface_data_uncached(
+        started_at = datetime.now(timezone.utc)
+        result = await _collect_interface_data_uncached(
             ip,
             community,
             port,
@@ -5387,6 +5390,10 @@ async def collect_interface_data(
             template_only=template_only,
             version=version_key,
         )
+        if isinstance(result, SnmpInterfaceResult):
+            result.collection_started_at = started_at
+            result.collection_finished_at = datetime.now(timezone.utc)
+        return result
 
     return await _collect_interface_single_flight(
         cache_key,
@@ -6841,6 +6848,11 @@ async def collect_interface_data_detailed(
     collection_status = str(
         getattr(result, 'collection_status', getattr(result, 'status', 'success')) or 'unknown'
     ).strip().lower()
+    timing = {
+        key: timestamp.isoformat()
+        for key in ('collection_started_at', 'collection_finished_at')
+        if isinstance(timestamp := getattr(result, key, None), datetime)
+    }
     if collection_status == 'disabled':
         return {
             'status': 'disabled',
@@ -6850,6 +6862,7 @@ async def collect_interface_data_detailed(
         }
     if collection_status in {'partial', 'timeout', 'transport_error', 'truncated'}:
         return {
+            **timing,
             'status': collection_status,
             'items': result,
             'error_code': 'partial_walk' if collection_status in {'partial', 'truncated'} else collection_status,
@@ -6883,6 +6896,7 @@ async def collect_interface_data_detailed(
         ]
         if len(complete_items) != len(result):
             return {
+                **timing,
                 'status': 'partial',
                 'items': result,
                 'error_code': 'partial_data',
@@ -6891,6 +6905,7 @@ async def collect_interface_data_detailed(
                 'total_items': len(result),
             }
         return {
+            **timing,
             'status': 'success',
             'items': result,
             'error_code': '',
@@ -6901,6 +6916,7 @@ async def collect_interface_data_detailed(
     # that its SNMP view exposes it, so keep it distinct from both timeout and
     # authoritative complete-empty snapshots.
     return {
+        **timing,
         'status': 'empty_unverified',
         'items': [],
         'error_code': 'empty_walk_unverified',

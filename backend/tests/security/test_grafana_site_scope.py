@@ -143,6 +143,17 @@ def test_site_scoped_user_cannot_receive_shared_grafana_identity(
     assert connection.closed
 
 
+def test_tenant_role_cannot_use_unscoped_shared_datasource(grafana_bridge, monkeypatch):
+    users, _ = grafana_bridge
+    monkeypatch.setattr(users, "TENANT_ISOLATION_ENABLED", True)
+    monkeypatch.setattr(users, "enforce_resource_scope", lambda *_args: None)
+
+    with pytest.raises(HTTPException) as denied:
+        users._enforce_grafana_asset_scope({"role": "Administrator", "tenant_id": "tenant-a"})
+    assert denied.value.detail["code"] == "GRAFANA_GLOBAL_SCOPE_REQUIRED"
+    users._enforce_grafana_asset_scope({"role": "Administrator", "tenant_id": ""})
+
+
 def test_existing_grafana_session_is_denied_on_next_auth_after_scope_narrows(
     grafana_bridge,
     monkeypatch: pytest.MonkeyPatch,

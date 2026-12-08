@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from services import outbound_probe_service
 from services import wan_line_probe_service as line_probe
+from services import wan_nqa_service
+from services import wan_probe_queue as probe_queue
 
 
 def _now_iso() -> str:
@@ -107,6 +111,227 @@ def test_icmp_quality_keeps_measured_packet_counts(monkeypatch):
     assert average == 2
     assert loss == 40
     assert jitter is None
+
+
+def test_linux_vrf_probe_requires_tenant_assignment_and_kernel_vrf(monkeypatch):
+    from services import wan_vrf
+
+    monkeypatch.setenv("WAN_PROBE_VRF_ASSIGNMENTS", "tenant-a:wan-blue,tenant-a:ambiguous,tenant-b:ambiguous")
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr(outbound_probe_service, "_resolve_and_validate", lambda *_args: ["8.8.8.8"])
+    checks = []
+    def ip_link(argv, timeout):
+        checks.append(argv)
+        return SimpleNamespace(returncode=0, stdout='[{"ifname":"wan-blue","linkinfo":{"info_kind":"vrf"}}]')
+    monkeypatch.setattr(wan_vrf, "run_console_command", ip_link)
+    def ping(argv, timeout):
+        checks.append(argv)
+        return SimpleNamespace(returncode=0, stdout="5 packets transmitted, 5 received, 0% packet loss", stderr="")
+    monkeypatch.setattr("core.subprocess_utils.run_console_command", ping)
+    target = {"id": "vrf-target", "target_name": "VRF target", "probe_type": "ICMP_PING", "host": "8.8.8.8"}
+    sample = outbound_probe_service._probe_target(target, tenant_id="tenant-a", vrf_name="wan-blue")
+    assert sample["success"] is True
+    assert checks[0] == ["ip", "-j", "-d", "link", "show", "dev", "wan-blue"]
+    assert checks[1][-3:] == ["-I", "wan-blue", "8.8.8.8"]
+    for tenant, vrf in (("tenant-b", "wan-blue"), ("tenant-a", "ambiguous")):
+        denied = outbound_probe_service._probe_target(target, tenant_id=tenant, vrf_name=vrf)
+        assert denied["success"] is None and denied["error_type"] == "VRF_UNSUPPORTED"
+    assert len(checks) == 2
+
+    monkeypatch.setattr(line_probe, "is_linux_vrf", lambda name: name == "wan-blue")
+    def route(argv, timeout):
+        checks.append(argv)
+        return SimpleNamespace(returncode=0, stdout='[{"dev":"wan0","prefsrc":"192.0.2.20"}]')
+    monkeypatch.setattr("core.subprocess_utils.run_console_command", route)
+    observation = line_probe._platform_path_observer({"target": target, "tenant_id": "tenant-a", "route_mode": "vrf", "vrf_name": "wan-blue"})
+    assert checks[-1] == ["ip", "-j", "-4", "route", "get", "8.8.8.8", "vrf", "wan-blue"]
+    assert observation["status"] == "unverified" and observation["diagnostic_only"] is True
+    assert observation["local_route_lookup"]["vrf_name"] == "wan-blue"
+
+
+def test_local_route_lookup_never_certifies_a_wan_path(monkeypatch):
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr(outbound_probe_service, "_resolve_and_validate", lambda *_args: ["198.51.100.10"])
+
+    def route_get(argv, timeout):
+        assert argv == ["ip", "-j", "-4", "route", "get", "198.51.100.10", "from", "192.0.2.20"]
+        return SimpleNamespace(returncode=0, stdout='[{"dev":"eth0","from":"192.0.2.20"}]')
+
+    monkeypatch.setattr("core.subprocess_utils.run_console_command", route_get)
+    context = {"target": {"host": "example.test"}, "route_mode": "source_ip", "source_ip": "192.0.2.20"}
+    evidence = line_probe._build_route_evidence(context, line_probe._platform_path_observer(context))
+    assert evidence["evidence_status"] == "unverified"
+    assert evidence["reason_code"] == "local_route_lookup_only"
+    assert evidence["local_route_lookup"]["local_interface"] == "eth0"
+
+
+def test_queue_claim_fences_dead_worker_and_seals_missing_evidence(isolated_db):
+    from database import get_db_connection
+
+    _seed_line_probe_rows(links=("link-a",))
+    slot = line_probe._slot_start()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "INSERT INTO wan_probe_schedule_owners VALUES (?, ?, 'queue')", ("link-a", slot),
+        )
+        conn.commit()
+        assert line_probe._load_contexts(conn, scheduled_at=slot) == []
+        assert probe_queue.schedule_slot(slot) == 1
+        assert probe_queue.schedule_slot(slot) == 0
+        conn.execute(
+            """UPDATE wan_probe_queue_tasks
+               SET ready_at = clock_timestamp(), deadline_at = clock_timestamp() + INTERVAL '30 seconds'""",
+        )
+        conn.commit()
+
+        old = probe_queue.claim_task()
+        assert old is not None
+        assert probe_queue.claim_task() is None
+        conn.execute("UPDATE wan_probe_queue_tasks SET lease_until = clock_timestamp() - INTERVAL '1 second'")
+        conn.commit()
+        current = probe_queue.claim_task()
+        assert current["claim_token"] != old["claim_token"]
+        assert not probe_queue.commit_result(old, probe_queue._execution_error("late"))
+        assert probe_queue.commit_result(current, probe_queue._execution_error("probe_unavailable"))
+        assert probe_queue.seal_slots() == 1
+        assert probe_queue.seal_slots() == 0
+        assert probe_queue.commit_result(current, probe_queue._execution_error("lost_ack"))
+        stored = conn.execute("SELECT status FROM wan_line_quality_slots WHERE link_id = 'link-a'").fetchone()
+        assert stored["status"] == "unknown"
+    finally:
+        conn.close()
+
+
+def test_queue_bulk_schedule_accepts_planned_context_scales(isolated_db, monkeypatch):
+    _seed_line_probe_rows(links=("link-a",))
+    slot = line_probe._slot_start()
+    context = {
+        "link_id": "link-a", "tenant_id": "tenant-probe",
+        "endpoint_site_id": "lab", "target": {"host": "example.test"},
+    }
+    for offset, size in enumerate((300, 1_000, 3_000, 6_000)):
+        contexts = [
+            {**context, "binding_id": f"binding-{index}", "context_id": f"context-{index}"}
+            for index in range(size)
+        ]
+        monkeypatch.setattr(line_probe, "_load_contexts", lambda *_args, **_kwargs: contexts)
+        window = slot + timedelta(minutes=offset)
+        assert probe_queue.schedule_slot(window) == size
+        assert probe_queue.schedule_slot(window) == 0
+
+
+def test_nqa_instances_record_only_new_measurements_for_current_generation(isolated_db):
+    from database import get_db_connection
+    from services.wan_circuit_service import get_wan_probe_history
+
+    _seed_line_probe_rows(links=("link-a",))
+    binding_id = wan_nqa_service.bind_instance(
+        tenant_id="tenant-probe", link_id="link-a", adapter="cisco_echo", instance="12", target="198.51.100.10",
+    )
+    normalized = wan_nqa_service._normalize("cisco_echo", {
+        "kind": "1", "protocol": "2", "sequence": "10000", "target": "0xc633640a", "outcome": "1", "rtt": "5",
+    })
+    assert normalized["rtt_ms"] == 5
+    assert normalized["packet_loss_percent"] is None
+    huawei = wan_nqa_service._normalize("huawei_icmp", {
+        "kind": "6", "sequence": "9", "target": "0xc633640a", "outcome": "1", "sent": 5, "received": 0,
+    })
+    assert huawei["packet_loss_percent"] == 100
+    conn = get_db_connection()
+    try:
+        now = datetime.now(timezone.utc) - timedelta(seconds=8)
+        for elapsed, uptime, sequence in ((0, 101, 10000), (4, 105, 10400), (6, 107, 10400)):
+            binding = dict(conn.execute("SELECT * FROM wan_nqa_bindings WHERE id = ?", (binding_id,)).fetchone())
+            wan_nqa_service._record(
+                conn, binding, {**normalized, "status": "observed", "uptime": uptime, "sequence": sequence},
+                now + timedelta(seconds=elapsed),
+            )
+        assert conn.execute("SELECT COUNT(*) FROM wan_nqa_samples WHERE binding_id = ?", (binding_id,)).fetchone()[0] == 1
+        result = wan_nqa_service.link_results(conn, "tenant-probe", "link-a")[0]
+        assert result["fresh"] is True
+        assert result["path_verified"] is False
+        conn.commit()
+        history = get_wan_probe_history("link-a", tenant_id="tenant-probe", source="nqa", series_id=binding_id, history_minutes=15)
+        observed = [point for point in history["points"] if point.get("timestamp")]
+        assert len(observed) == 1
+        assert observed[0]["latency_ms"] == 5
+        assert observed[0]["packet_loss_percent"] is None
+        assert get_wan_probe_history("link-a", tenant_id="tenant-other", source="nqa", series_id=binding_id, history_minutes=15) is None
+        binding = dict(conn.execute("SELECT * FROM wan_nqa_bindings WHERE id = ?", (binding_id,)).fetchone())
+        wan_nqa_service._record(
+            conn, binding, {**normalized, "status": "observed", "uptime": 10, "sequence": 500}, now + timedelta(seconds=7),
+        )
+        assert not wan_nqa_service.link_results(conn, "tenant-probe", "link-a")[0]["fresh"]
+    finally:
+        conn.close()
+
+
+def test_h3c_nqa_reads_only_completed_statistics_windows(isolated_db, monkeypatch):
+    from database import get_db_connection
+
+    _seed_line_probe_rows(links=("link-a",))
+    binding_id = wan_nqa_service.bind_instance(
+        tenant_id="tenant-probe", link_id="link-a", adapter="h3c_icmp",
+        instance="wan/link", target="198.51.100.10",
+    )
+    index = "3.119.97.110.4.108.105.110.107"
+    stats = "1.3.6.1.4.1.25506.8.3.1.11.1"
+    now = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(wan_nqa_service, "_now", lambda: now)
+    # Local DateAndTime values can be correlated when both values use the same device clock.
+    completed = bytes.fromhex("07ea0c08073b0000")
+    active = bytes.fromhex("07ea0c0808000000")
+
+    async def walk(_host, _credential, oid, _port, **_kwargs):
+        assert oid == f"{stats}.10"
+        return [(f"{index}.40", completed), (f"{index}.41", active)]
+
+    async def batch(_host, _credential, requested, _port, _version, *, binary_oids):
+        assert f"{stats}.3.{index}.40" in binary_oids
+        values = {
+            "1.3.6.1.2.1.1.3.0": "20000",
+            "1.3.6.1.2.1.25.1.2.0": "0x" + active.hex(),
+            f"1.3.6.1.2.1.80.1.2.1.16.{index}": "1.3.6.1.2.1.80.3.1",
+        }
+        for suffix, stamp, received in ((40, completed, "0"), (41, active, "3")):
+            values.update({
+                f"{stats}.3.{index}.{suffix}": "0xc633640a",
+                f"{stats}.6.{index}.{suffix}": "10",
+                f"{stats}.7.{index}.{suffix}": received,
+                f"{stats}.8.{index}.{suffix}": "5",
+                f"{stats}.10.{index}.{suffix}": "0x" + stamp.hex(),
+                f"{stats}.11.{index}.{suffix}": "60",
+            })
+        return {oid: values.get(oid) for oid in requested}
+
+    monkeypatch.setattr(wan_nqa_service.snmp_service, "_snmp_bulk_walk_complete", walk)
+    monkeypatch.setattr(wan_nqa_service.snmp_service, "_snmp_get_many_versioned", batch)
+    monkeypatch.setattr("services.snmp_collection_policy_service.is_snmp_collection_enabled", lambda _: True)
+    monkeypatch.setattr("services.vault_service.resolve_collector_credentials", lambda _: {
+        "snmp": {"configured": True, "server": "192.0.2.1", "community": "fixture-only"},
+    })
+    binding = {"id": binding_id, "adapter": "h3c_icmp", "instance_id": "wan/link", "target_ip": "198.51.100.10"}
+    device = {"id": "device-1"}
+    result = asyncio.run(wan_nqa_service._read_device(device, [binding], asyncio.Semaphore(1)))[0]
+    assert result["sequence"] == 40
+    assert result["packet_loss_percent"] == 100
+    assert result["rtt_ms"] is None
+    assert result["sampled_at"] == now
+    binding["target_ip"] = "198.51.100.11"
+    assert asyncio.run(wan_nqa_service._read_device(device, [binding], asyncio.Semaphore(1)))[0]["status"] == "target_mismatch"
+
+    conn = get_db_connection()
+    try:
+        for sequence in (39, 40, 40):
+            stored = dict(conn.execute("SELECT * FROM wan_nqa_bindings WHERE id = ?", (binding_id,)).fetchone())
+            wan_nqa_service._record(conn, stored, {**result, "sequence": sequence}, now)
+        result = wan_nqa_service.link_results(conn, "tenant-probe", "link-a")[0]
+        assert result["fresh"] is True and result["path_verified"] is False
+        assert result["sample_time_source"] == "device_statistics_window_end"
+        assert conn.execute("SELECT COUNT(*) FROM wan_nqa_samples WHERE binding_id = ?", (binding_id,)).fetchone()[0] == 1
+    finally:
+        conn.close()
 
 
 def test_path_evidence_never_promotes_source_ip_configuration():
@@ -283,6 +508,18 @@ def test_source_ip_evidence_and_probe_result_must_match_for_sla():
     assert good_execution["execution_status"] == "completed"
     assert good_sample["path_status"] == "verified"
     assert good_sample["sla_eligible"] is True
+
+    for error in ("ICMP_TOOL_MISSING", "ICMP_PERMISSION_DENIED", "NETWORK_UNREACHABLE", "ICMP_EXECUTION_TIMEOUT"):
+        execution = line_probe._execute_context(
+            context,
+            probe_runner=lambda target, source_ip=None: {"success": None, "error_type": error},
+        )
+        sample = line_probe._sample_record(context, execution, now)
+        assert execution["error_type"] == error
+        assert sample["success"] is None
+        assert sample["sla_eligible"] is False
+        assert line_probe._slot_for_contexts([context], [sample], slot_start=now)["status"] == "unknown"
+        assert line_probe._live_probe_status([context], [sample], purpose="availability")[0] == "unknown"
 
     invalid_count_sample = line_probe._sample_record(
         context,
@@ -583,6 +820,8 @@ def test_recurring_maintenance_expands_in_its_configured_timezone():
 
 
 def test_same_target_bound_to_two_links_has_isolated_contexts_and_unknown_sla(isolated_db, monkeypatch):
+    from services.wan_circuit_service import get_wan_circuit, get_wan_probe_history
+
     _seed_line_probe_rows()
     calls: list[str] = []
 
@@ -613,6 +852,17 @@ def test_same_target_bound_to_two_links_has_isolated_contexts_and_unknown_sla(is
         conn.close()
 
     for link_id in ("link-a", "link-b"):
+        evidence = get_wan_circuit(link_id, tenant_id="tenant-probe", include_probe_evidence=True)["probe_samples"]
+        assert len(evidence) == 1
+        assert evidence[0]["context_id"] == next(row[2] for row in rows if row[0] == link_id)
+        assert evidence[0]["sent_count"] == 5
+        assert evidence[0]["path_status"] != "verified"
+        ctx_id = evidence[0]["context_id"]
+        history = get_wan_probe_history(link_id, tenant_id="tenant-probe", source="probe", series_id=ctx_id, history_minutes=15)
+        assert len(history["points"]) == 15
+        assert [point["latency_ms"] for point in history["points"] if "latency_ms" in point] == [4.0]
+        other_link = "link-b" if link_id == "link-a" else "link-a"
+        assert get_wan_probe_history(other_link, tenant_id="tenant-probe", source="probe", series_id=ctx_id, history_minutes=15) is None
         sla = line_probe.get_wan_line_sla(link_id, tenant_id="tenant-probe", window="24h")
         assert sla is not None
         assert sla["status"] == "insufficient_data"

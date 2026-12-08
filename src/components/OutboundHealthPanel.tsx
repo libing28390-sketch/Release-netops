@@ -159,7 +159,7 @@ const OutboundHealthPanel: React.FC<OutboundHealthPanelProps> = ({
       timestamp: new Date(point.finished_at).getTime(),
       time: formatTime(point.finished_at, zh),
       latency: point.average_latency_ms == null ? null : Number(point.average_latency_ms),
-      raw_avail: Number(point.availability_percent ?? 100),
+      raw_avail: point.availability_percent,
       success_count: point.success_count,
       total_targets: point.total_targets,
       status: point.status,
@@ -167,12 +167,12 @@ const OutboundHealthPanel: React.FC<OutboundHealthPanelProps> = ({
 
     const sortedWithWindow = sorted.map((p, idx) => {
       const windowStart = Math.max(0, idx - 4);
-      const windowPoints = sorted.slice(windowStart, idx + 1);
-      const sumAvail = windowPoints.reduce((sum, item) => sum + item.raw_avail, 0);
-      const avgAvail = sumAvail / windowPoints.length;
+      const measurements = sorted.slice(windowStart, idx + 1)
+        .map((item) => item.raw_avail).filter((value): value is number => value != null);
+      const sumAvail = measurements.reduce((sum, value) => sum + value, 0);
       return {
         ...p,
-        availability: Math.round(avgAvail),
+        availability: p.raw_avail == null ? null : Math.round(sumAvail / measurements.length),
       };
     });
 
@@ -416,7 +416,7 @@ const OutboundHealthPanel: React.FC<OutboundHealthPanelProps> = ({
             <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-5">
               {Object.entries(current?.groups || {}).map(([group, item]) => {
                 const groupTone = statusTone(item.status);
-                return <div key={group} className={`rounded-xl border px-3 py-2 ${groupTone.border} ${groupTone.bg}`}><div className="flex items-center justify-between"><span className="text-[10px] font-bold text-[var(--muted-text)]">{groupLabel(group, zh)}</span><span className={`h-1.5 w-1.5 rounded-full ${groupTone.dot}`} /></div><p className={`mt-1 text-sm font-bold ${groupTone.text}`}>{item.success_count}/{item.total_count} · {Math.round(item.availability_percent)}%</p></div>;
+                return <div key={group} className={`rounded-xl border px-3 py-2 ${groupTone.border} ${groupTone.bg}`}><div className="flex items-center justify-between"><span className="text-[10px] font-bold text-[var(--muted-text)]">{groupLabel(group, zh)}</span><span className={`h-1.5 w-1.5 rounded-full ${groupTone.dot}`} /></div><p className={`mt-1 text-sm font-bold ${groupTone.text}`}>{item.success_count}/{item.total_count} · {item.availability_percent == null ? '--' : `${Math.round(item.availability_percent)}%`}</p></div>;
               })}
             </div>
 
@@ -500,14 +500,17 @@ const OutboundHealthPanel: React.FC<OutboundHealthPanelProps> = ({
                   let bgClass = 'bg-black/[0.01]';
                   
                   if (result) {
-                    const avail = result.recent_availability ?? 100;
-                    if (!result.success) {
+                    const avail = result.recent_availability;
+                    if (result.success == null) {
+                      statusText = zh ? '未取得有效测量' : 'No valid measurement';
+                      if (result.error_type) statusText += ` (${result.error_type})`;
+                    } else if (!result.success) {
                       statusText = result.error_type ? (zh ? `故障 (${result.error_type})` : `Failed (${result.error_type})`) : (zh ? '故障' : 'Failed');
                       targetToneText = 'text-red-600 font-extrabold';
                       targetToneDot = 'bg-red-500';
                       borderClass = 'border-red-200';
                       bgClass = 'bg-red-50/10';
-                    } else if (avail < 95) {
+                    } else if (avail != null && avail < 95) {
                       statusText = zh ? `不稳定 · 近1小时可用率 ${Math.round(avail)}%` : `Unstable · Last 1h ${Math.round(avail)}%`;
                       targetToneText = 'text-yellow-600 font-extrabold';
                       targetToneDot = 'bg-yellow-500 animate-pulse';

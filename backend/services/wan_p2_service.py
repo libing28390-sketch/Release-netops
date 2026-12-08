@@ -130,8 +130,8 @@ def upsert_probe_binding(payload: dict[str, Any], actor: dict[str, Any], binding
             raise ValueError("Probe target is disabled")
         purpose, protocol = _validate_probe_purpose(payload.get("purpose") or existing.get("purpose") or "availability", target[3])
         route_mode = str(payload.get("route_mode") or existing.get("route_mode") or "default").strip().lower()
-        if route_mode not in {"default", "source_ip"}:
-            raise ValueError("route_mode must be default or source_ip")
+        if route_mode not in {"default", "source_ip", "vrf"}:
+            raise ValueError("route_mode must be default, source_ip or vrf")
         default_probe_scope = "application" if purpose == "application" else "access_segment"
         probe_scope = str(payload.get("probe_scope") or existing.get("probe_scope") or default_probe_scope).strip().lower()
         if probe_scope not in {"access_segment", "application"}:
@@ -185,7 +185,7 @@ def upsert_probe_binding(payload: dict[str, Any], actor: dict[str, Any], binding
         if protocol not in allowed_probe_types:
             raise ValueError("Selected platform probe executor does not support this target protocol")
         allowed_route_modes = {str(value).strip().lower() for value in executor_capabilities.get("route_modes", []) if value}
-        if route_mode not in {"default", "source_ip"} or route_mode not in allowed_route_modes:
+        if route_mode != "vrf" and route_mode not in allowed_route_modes:
             raise ValueError("Selected platform probe executor does not support this route mode")
         executor_id = str(executor.get("id") or "")
         from services.wan_circuit_service import _validate_endpoint
@@ -204,8 +204,12 @@ def upsert_probe_binding(payload: dict[str, Any], actor: dict[str, Any], binding
             raise ValueError("source_interface_id must match the selected managed endpoint")
         vrf_value = payload.get("vrf_name")
         vrf_name = str((existing.get("vrf_name") or "") if vrf_value is None else (vrf_value or "")).strip()
-        if vrf_name:
-            raise ValueError("VRF probing is unsupported by the active platform executor")
+        if route_mode == "vrf":
+            from services.wan_vrf import validate_vrf_probe
+
+            validate_vrf_probe(str(link.get("tenant_id") or "tenant-default"), vrf_name, protocol, str(target[4] or ""))
+        else:
+            vrf_name = ""
         source_ip_value = payload.get("source_ip")
         source_ip = str((existing.get("source_ip") or "") if source_ip_value is None else (source_ip_value or "")).strip()
         if route_mode == "source_ip":
@@ -423,14 +427,17 @@ def list_probe_capabilities(
             and 0 <= heartbeat_age <= heartbeat_limit.total_seconds()
         )
         allowed_routes = {str(value).lower() for value in capabilities.get("route_modes", []) if value}
+        from services.wan_vrf import allowed_vrfs
+
+        vrfs = sorted(allowed_vrfs(link_tenant)) if online else []
         route_modes = []
         for mode, supported_reason in (
             ("default", ""),
             ("source_ip", "Source address binding does not verify the selected WAN path"),
             ("source_interface", "The platform executor has no source-interface adapter"),
-            ("vrf", "The platform executor has no VRF adapter"),
+            ("vrf", "VRF ICMP requires a Linux VRF assigned to this tenant and a literal target IP"),
         ):
-            supported = mode in allowed_routes and mode in {"default", "source_ip"}
+            supported = bool(vrfs) if mode == "vrf" else mode in allowed_routes and mode in {"default", "source_ip"}
             route_modes.append({
                 "mode": mode,
                 "supported": supported,
@@ -537,6 +544,7 @@ def list_probe_capabilities(
                 "supports_path_verification": path_verification,
                 "path_verification_reason": path_reason,
                 "route_modes": route_modes,
+                "vrf_names": vrfs,
                 "probe_scopes": probe_scopes,
                 "reason": "" if online else "Platform probe executor is offline or has no fresh heartbeat",
                 "probe_types": sorted(str(value) for value in capabilities.get("probe_types", []) if value),
@@ -618,7 +626,7 @@ def recompute_wan_correlations() -> dict[str, Any]:
             latest_sample = dict(conn.execute(f"SELECT * FROM {_sample_table()} WHERE link_id = ? ORDER BY sampled_at DESC LIMIT 1", (link["id"],)).fetchone() or {})
             bindings = [dict(row) for row in conn.execute("SELECT * FROM wan_probe_bindings WHERE link_id = ? AND enabled = TRUE AND purpose = 'availability'", (link["id"],)).fetchall()]
             target_results = _latest_target_results(conn, [str(item["target_id"]) for item in bindings], cutoff)
-            failed = [item for item in target_results if not bool(item.get("success"))]
+            failed = [item for item in target_results if item.get("success") is False]
             successful = [item for item in target_results if bool(item.get("success"))]
             scope = {"link_id": link["id"], "site_id": link.get("site_id"), "target_ids": [item["target_id"] for item in bindings]}
             scope["route_evidence"] = [_json_object(item.get("route_evidence_json")) for item in bindings]
@@ -635,7 +643,7 @@ def recompute_wan_correlations() -> dict[str, Any]:
             elif failed and successful:
                 _open_or_update_correlation(conn, group=f"link:{link['id']}", code="single_target_anomaly", title="单目标探测异常", summary="仅部分探测目标失败，暂不归因于出口链路。", severity="warning", confidence=0.88, scope={**scope, "failed_target_ids": [item["target_id"] for item in failed]}, evidence=[{"source_type": "probe_result", "source_id": item.get("id"), "metric": "success", "details": item} for item in failed])
                 created += 1
-            elif failed and not successful and bindings:
+            elif bindings and {item["target_id"] for item in failed} == {item["target_id"] for item in bindings}:
                 _open_or_update_correlation(conn, group=f"link:{link['id']}", code="egress_probe_failure", title="出口探测整体失败", summary="所有已绑定目标在同一窗口失败，结合链路状态继续判断设备、接口或路径故障。", severity="major", confidence=0.75, scope=scope, evidence=[{"source_type": "probe_result", "source_id": item.get("id"), "metric": "success", "details": item} for item in failed])
                 created += 1
             util = max(float(current.get("download_util_pct") or 0), float(current.get("upload_util_pct") or 0))

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Gauge, Link2, Network, Pencil, Save, ShieldCheck, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowLeftRight, ExternalLink, Gauge, Link2, Network, Pencil, Save, ShieldCheck, X } from 'lucide-react';
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import type { WanCircuitHistoryResponse, WanCircuitItem, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse } from '../../types/wan-circuits';
+import type { WanCircuitHistoryResponse, WanCircuitItem, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse, WanProbeHistoryPoint, WanProbeHistorySource } from '../../types/wan-circuits';
 import { alertPanelClass } from '../shared';
 import { ActionButton, ActionLink } from '../ui/ActionIconButton';
 import { ErrorState, ForbiddenState, LoadingState } from './WanCircuitStates';
@@ -24,6 +25,9 @@ interface Props {
   onRetry?: () => void;
   onSaveSlaPolicy?: (payload: WanCircuitSlaPolicyPayload) => Promise<void>;
   savingSlaPolicy?: boolean;
+  historyMinutes?: number;
+  onHistoryMinutesChange?: (minutes: number) => void;
+  loadProbeHistory?: (source: WanProbeHistorySource, id: string, minutes: number, signal: AbortSignal) => Promise<WanProbeHistoryPoint[]>;
 }
 
 const safeExternalUrl = (value?: string | null) => {
@@ -38,6 +42,7 @@ const safeExternalUrl = (value?: string | null) => {
 const formatDate = (value?: string | null, zh = true) => value ? new Date(value).toLocaleString(zh ? 'zh-CN' : 'en-US') : '--';
 const formatPercent = (value?: number | null) => value == null ? '--' : `${Number(value).toFixed(2)}%`;
 const formatRateMbps = (value?: number | null) => value == null || !Number.isFinite(Number(value)) ? '--' : `${(Number(value) / 1_000_000).toFixed(Number(value) >= 10_000_000 ? 1 : 2)} Mbps`;
+const historyRanges = [[15, '15 分钟', '15m'], [60, '1 小时', '1h'], [360, '6 小时', '6h'], [1440, '24 小时', '24h']] as const;
 const formatSignal = (value: string | null | undefined, zh: boolean) => {
   const raw = String(value || '').trim();
   if (!raw) return zh ? '未知' : 'Unknown';
@@ -91,18 +96,23 @@ const defaultPolicyForm = (sla: WanCircuitSlaResponse | null): PolicyForm => {
   };
 };
 
-export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language, loading, historyLoading, slaLoading, historyError, slaError, error, forbidden, canEdit, onRetry, onSaveSlaPolicy, savingSlaPolicy }) => {
+export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language, loading, historyLoading, slaLoading, historyError, slaError, error, forbidden, canEdit, onRetry, onSaveSlaPolicy, savingSlaPolicy, historyMinutes = 1440, onHistoryMinutesChange, loadProbeHistory }) => {
   const zh = language === 'zh';
   const chartData = useMemo(() => {
-    const points = new Map<number, Record<string, number | null>>();
+    const points = new Map<number, Record<string, number | string | null>>();
     const sides = history?.endpoint_history ?? { A: history?.history ?? [], Z: [] };
     for (const side of ['A', 'Z'] as const) {
+      const endpoint = item?.endpoints?.find((entry) => entry.side === side);
+      if (endpoint?.endpoint_type === 'unmanaged') continue;
       for (const sample of sides[side]) {
         const time = Date.parse(sample.sampled_at);
         if (!Number.isFinite(time)) continue;
         const values = points.get(time) ?? { time };
-        values[`${side}Received`] = sample.download_bps == null ? null : sample.download_bps / 1_000_000;
-        values[`${side}Sent`] = sample.upload_bps == null ? null : sample.upload_bps / 1_000_000;
+        const [received, sent] = endpoint?.counter_orientation === 'reversed'
+          ? [sample.upload_bps, sample.download_bps] : [sample.download_bps, sample.upload_bps];
+        values[`${side}Received`] = received == null ? null : received / 1_000_000;
+        values[`${side}Sent`] = sent == null ? null : sent / 1_000_000;
+        values[`${side}Quality`] = sample.collection_status || '';
         values[`${side}OutErrors`] = sample.out_error_rate ?? null;
         values[`${side}InErrors`] = sample.in_error_rate ?? null;
         values[`${side}OutDiscards`] = sample.out_discard_rate ?? null;
@@ -110,14 +120,31 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
         points.set(time, values);
       }
     }
+    const ordered = [...points.entries()].sort(([left], [right]) => left - right);
+    const step = Math.max(1, history?.resolution || 60) * 1_000;
+    for (const side of ['A', 'Z'] as const) {
+      let previous: number | undefined;
+      for (const [time, point] of ordered) {
+        if (point[`${side}Quality`] === undefined) continue;
+        if (previous !== undefined && time - previous > step * 1.5) {
+          const gapTime = previous + step;
+          const gap = points.get(gapTime) ?? { time: gapTime };
+          for (const suffix of ['Received', 'Sent', 'OutErrors', 'InErrors', 'OutDiscards', 'InDiscards']) {
+            gap[`${side}${suffix}`] = null;
+          }
+          points.set(gapTime, gap);
+        }
+        previous = time;
+      }
+    }
     return [...points.entries()].sort(([left], [right]) => left - right).map(([, point]) => point);
-  }, [history]);
+  }, [history, item?.endpoints]);
   const trafficSeries = (['A', 'Z'] as const).flatMap((side) => {
     const prefix = zh ? `${side} 端` : `${side} endpoint`;
     const packets = zh ? '包/秒' : 'pkts/s';
     return [
-      { key: `${side}Received`, label: prefix + (zh ? '下行' : ' download'), color: side === 'A' ? '#15803d' : '#0891b2', unit: 'Mbps', axis: 'traffic' },
-      { key: `${side}Sent`, label: prefix + (zh ? '上行' : ' upload'), color: side === 'A' ? '#2563eb' : '#7c3aed', unit: 'Mbps', axis: 'traffic' },
+      { key: `${side}Received`, label: (side === 'A' ? 'Z → A · ' : 'A → Z · ') + prefix + (zh ? '入' : ' ingress'), color: side === 'A' ? '#0891b2' : '#2563eb', unit: 'Mbps', axis: 'traffic' },
+      { key: `${side}Sent`, label: (side === 'A' ? 'A → Z · ' : 'Z → A · ') + prefix + (zh ? '出' : ' egress'), color: side === 'A' ? '#2563eb' : '#0891b2', unit: 'Mbps', axis: 'traffic' },
       { key: `${side}OutErrors`, label: prefix + (zh ? '出方向错误包' : ' outbound errors'), color: '#ea580c', unit: packets, axis: 'packets' },
       { key: `${side}InErrors`, label: prefix + (zh ? '入方向错误包' : ' inbound errors'), color: '#dc2626', unit: packets, axis: 'packets' },
       { key: `${side}OutDiscards`, label: prefix + (zh ? '出方向丢弃包' : ' outbound discards'), color: '#c2410c', unit: packets, axis: 'packets' },
@@ -164,11 +191,26 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
   const status = item.health_status || current?.health_status || 'unknown';
   const aPort = item.endpoints?.find((endpoint) => endpoint.side === 'A');
   const zPort = item.endpoints?.find((endpoint) => endpoint.side === 'Z');
+  const aSample = aPort?.current;
+  const circuitUtilization = aPort?.measurement_scope === 'dedicated' && aSample?.fresh === true && aSample.collection_status === 'success';
+  const managedCount = (item.endpoints ?? []).filter((endpoint) => endpoint.endpoint_type === 'managed').length;
+  const verifiedPath = item.probe_samples?.some((sample) => !sample.stale
+    && sample.path_status === 'verified' && sample.path_direction === 'bidirectional');
   const sharedEndpointSides = (item.endpoints || [])
     .filter((endpoint) => endpoint.measurement_scope === 'shared_interface')
     .map((endpoint) => endpoint.side);
   const showSignal = (value?: string | null) => formatSignal(value, zh);
-  const grafanaUrl = safeExternalUrl(item.grafana_url);
+  const showPort = (endpoint: typeof aPort) => {
+    if (endpoint?.endpoint_type !== 'managed') return zh ? '未采集' : 'Not monitored';
+    const sample = endpoint.current;
+    if (sample?.fresh === false) return zh ? '样本过期' : 'Stale sample';
+    if (sample?.collection_status && sample.collection_status !== 'success') return showSignal(sample.collection_status);
+    return `${showSignal(sample?.admin_status)} / ${showSignal(sample?.oper_status)}`;
+  };
+  const grafanaLink = safeExternalUrl(item.grafana_url);
+  const grafanaUrl = grafanaLink ? new URL(grafanaLink) : null;
+  grafanaUrl?.searchParams.set('from', `now-${historyMinutes}m`);
+  grafanaUrl?.searchParams.set('to', 'now');
   const diagnosticsUrl = safeExternalUrl(item.diagnostics_url);
   const availability = sla?.availability;
   const slots = sla?.slots;
@@ -183,20 +225,39 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
             <p className="mt-1 text-sm text-[var(--muted-text)]">{item.site_name || item.site_id || '--'} · {item.provider || (zh ? '运营商未填写' : 'Provider not set')} · {circuitServiceTypeLabel(item.service_type, zh)} · {circuitBusinessPurposeLabel(item.business_purpose, zh)}</p>
             {item.service_type === 'unknown' && item.link_type && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{zh ? '历史线路类型（原始值，未推断）' : 'Legacy circuit type (original, not inferred)'}: {item.link_type}</p>}
           </div>
-          <div className="flex flex-wrap gap-2">{grafanaUrl && <ActionLink href={grafanaUrl} target="_blank" rel="noreferrer" icon={ExternalLink} variant="default" size="sm">Grafana</ActionLink>}{diagnosticsUrl && <ActionLink href={diagnosticsUrl} target="_blank" rel="noreferrer" icon={Network} variant="default" size="sm">{zh ? '设备诊断' : 'Diagnostics'}</ActionLink>}</div>
+          <div className="flex flex-wrap gap-2">{grafanaUrl && <ActionLink href={grafanaUrl.toString()} target="_blank" rel="noreferrer" icon={ExternalLink} variant="default" size="sm">Grafana</ActionLink>}{diagnosticsUrl && <ActionLink href={diagnosticsUrl} target="_blank" rel="noreferrer" icon={Network} variant="default" size="sm">{zh ? '设备诊断' : 'Diagnostics'}</ActionLink>}</div>
         </div>
+        <p className="mt-3 text-xs text-[var(--muted-text)]">
+          {managedCount === 2 ? (zh ? '双端纳管' : 'Both endpoints monitored')
+            : managedCount === 1 ? (zh ? '单端纳管' : 'One endpoint monitored') : (zh ? '基础探测' : 'Probe only')}
+          {' · '}{zh ? '有效拨测覆盖' : 'Verified probe coverage'} {formatPercent(item.probe_health?.coverage_percent)}
+        </p>
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
           <Metric icon={Link2} label={zh ? '线路编号' : 'Circuit number'} value={item.circuit_number || '--'} />
-          <Metric icon={Gauge} label={zh ? 'A 端口状态' : 'A endpoint port'} value={`${showSignal(aPort?.current?.admin_status)} / ${showSignal(aPort?.current?.oper_status)}`} />
-          <Metric icon={Gauge} label={zh ? 'Z 端口状态' : 'Z endpoint port'} value={`${showSignal(zPort?.current?.admin_status)} / ${showSignal(zPort?.current?.oper_status)}`} />
+          <Metric icon={Gauge} label={zh ? 'A 端口状态' : 'A endpoint port'} value={showPort(aPort)} />
+          <Metric icon={Gauge} label={zh ? 'Z 端口状态' : 'Z endpoint port'} value={showPort(zPort)} />
           <Metric icon={Network} label={zh ? '线路传输状态' : 'Transport status'} value={showSignal(current?.transport_status || item.transport_status)} />
           <Metric icon={ShieldCheck} label={zh ? '应用状态' : 'Application status'} value={showSignal(current?.application_status || item.application_status)} />
-          <Metric icon={Network} label={zh ? '线路下行' : 'Circuit download'} value={formatRateMbps(current?.download_bps ?? item.download_bps)} />
-          <Metric icon={Network} label={zh ? '线路上行' : 'Circuit upload'} value={formatRateMbps(current?.upload_bps ?? item.upload_bps)} />
+          {item.probe_health && <Metric icon={Network} label={zh ? '路径验证拨测' : 'Path-verified probe'} value={`${showSignal(item.probe_health.connectivity)} · ${formatPercent(item.probe_health.coverage_percent)}`} />}
           <Metric icon={ShieldCheck} label={zh ? '配置版本' : 'Configuration version'} value={item.configuration_version == null ? '--' : String(item.configuration_version)} />
-          <Metric icon={Network} label={zh ? '最新采集' : 'Last collection'} value={formatDate(current?.last_success_at || item.last_success_at || current?.sampled_at || item.sampled_at, zh)} />
+          <Metric icon={Network} label={zh ? '最近成功采集' : 'Last successful collection'} value={formatDate(current?.last_success_at || item.last_success_at, zh)} />
+          {circuitUtilization && <Metric icon={Gauge} label={zh ? '合同利用率（下行 / 上行）' : 'Contract utilization (download / upload)'} value={`${formatPercent(aSample.download_util_pct)} / ${formatPercent(aSample.upload_util_pct)}`} />}
         </div>
         {item.health_status_reason && <div className={`mt-3 rounded-lg border px-4 py-3 text-sm leading-6 ${status === 'unavailable' ? 'border-rose-200 bg-rose-50/70 text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-200' : 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-200'}`}><span className="font-semibold">{zh ? '状态判定依据：' : 'Reason: '}</span>{circuitHealthReasonLabel(item.health_status_reason, zh)}</div>}
+      </div>
+
+      <div className={`${alertPanelClass} p-4`} aria-label={zh ? 'A/Z 线路关系' : 'A/Z circuit relationship'}>
+        <div className="grid items-stretch gap-3 md:grid-cols-[minmax(0,1fr)_minmax(9rem,0.55fr)_minmax(0,1fr)]">
+          {aPort ? <EndpointCard endpoint={aPort} language={language} /> : <p className="p-3 text-sm">{zh ? 'A 端未配置' : 'Endpoint A unconfigured'}</p>}
+          <div className="flex min-w-0 flex-col items-center justify-center gap-2 px-1 py-2 text-center">
+            <p className="text-sm font-semibold text-[var(--heading-text)]">{circuitServiceTypeLabel(item.service_type, zh)}</p>
+            <div className="flex w-full items-center gap-2 text-[var(--muted-text)]">
+              <span className={`flex-1 border-t ${verifiedPath ? 'border-solid' : 'border-dashed'}`} /><ArrowLeftRight size={20} /><span className={`flex-1 border-t ${verifiedPath ? 'border-solid' : 'border-dashed'}`} />
+            </div>
+            <span className="text-xs text-[var(--muted-text)]">{verifiedPath ? (zh ? '有双向路径证据' : 'Bidirectional path evidence') : (zh ? '逻辑线路 · 路径未验证' : 'Logical circuit · Path unverified')}</span>
+          </div>
+          {zPort ? <EndpointCard endpoint={zPort} language={language} /> : <p className="p-3 text-sm">{zh ? 'Z 端未配置' : 'Endpoint Z unconfigured'}</p>}
+        </div>
       </div>
 
       {sharedEndpointSides.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm leading-6 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-200">
@@ -205,18 +266,68 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
             : `Endpoint ${sharedEndpointSides.join(', ')} shares its port with other services. Its charted totals include all traffic on that port.`}
         </div>}
 
+      {item.nqa_results?.length ? (
+        <div className={`${alertPanelClass} p-4`}>
+          <h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '设备侧 NQA / IP SLA' : 'Device NQA / IP SLA'}</h3>
+          <ul className="mt-2 divide-y divide-[var(--ui-border)]">
+            {item.nqa_results.map((result) => (
+              <li key={`${result.adapter}-${result.instance_id}`} className="grid gap-1 py-2 text-xs sm:grid-cols-3">
+                <span>{result.adapter} · {result.instance_id} · {result.target_ip}</span>
+                <span>{result.fresh
+                  ? (result.outcome === 'reply' ? (zh ? '收到应答' : 'Reply received') : (zh ? '探测超时' : 'Probe timed out'))
+                  : (zh ? '暂无新鲜测量' : 'No fresh measurement')} · {zh ? '路径未验证' : 'Path unverified'}</span>
+                <span className="text-[var(--muted-text)]">{formatDate(result.sampled_at, zh)}
+                  {result.fresh && result.rtt_ms != null ? ` · ${result.rtt_ms} ms` : ''}
+                  {result.fresh && result.packet_loss_percent != null ? ` · ${zh ? '丢包' : 'Loss'} ${formatPercent(result.packet_loss_percent)}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <ProbeEvidence samples={item.probe_samples} zh={zh} />
       <div className="grid gap-3">
         <div className={`${alertPanelClass} p-5`}>
-          <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-base font-bold text-[var(--heading-text)]">{zh ? '专线流量与接口计数器' : 'Circuit traffic and interface counters'}</h3><p className="mt-1 text-xs text-[var(--muted-text)]">{item.link_name || item.circuit_number || '--'} · {history ? `${formatDate(history.start_time, zh)} – ${formatDate(history.end_time, zh)}` : (historyError || (zh ? '历史数据不可用' : 'History unavailable'))}</p><p className="mt-1 text-[11px] text-[var(--muted-text)]">{zh ? 'A/Z 两端分别展示流量、错误和丢弃。专用端点的新鲜非零流量可作为线路健康证据。' : 'Traffic, errors and discards are shown separately for A and Z. Fresh positive traffic on a dedicated endpoint can indicate circuit health.'}</p></div>{historyLoading && <span className="text-sm text-[var(--muted-text)]">{zh ? '加载中…' : 'Loading…'}</span>}</div>
-            <div className={hasTrafficData ? "mt-4 h-72 w-full min-w-0" : "mt-4"}>{historyLoading ? <LoadingState label={zh ? '加载历史样本…' : 'Loading samples…'} /> : hasTrafficData ? <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1} initialDimension={{ width: 320, height: 288 }}><ComposedChart data={chartData} margin={{ top: 8, right: 12, left: -14, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" stroke="var(--ui-border)" /><XAxis dataKey="time" type="number" domain={['dataMin', 'dataMax']} tickFormatter={(time) => new Date(time).toLocaleTimeString(zh ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit' })} tick={{ fontSize: 10 }} minTickGap={28} /><YAxis yAxisId="traffic" domain={[0, 'auto']} tickFormatter={(value) => `${Number(value).toFixed(0)} Mbps`} tick={{ fontSize: 10 }} /><YAxis yAxisId="packets" orientation="right" domain={[0, 'auto']} unit={zh ? '包/秒' : 'pkts/s'} tick={{ fontSize: 10 }} /><Tooltip formatter={(value, name) => { const series = trafficSeries.find((entry) => entry.label === String(name)); return [`${Number(value).toFixed(series?.axis === 'traffic' ? 2 : 3)} ${series?.unit || ''}`, name]; }} />{trafficSeries.map((series) => series.axis === 'traffic'
+          <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-base font-bold text-[var(--heading-text)]">{zh ? '专线流量与接口计数器' : 'Circuit traffic and interface counters'}</h3><p className="mt-1 text-xs text-[var(--muted-text)]">{item.link_name || item.circuit_number || '--'} · {history ? `${formatDate(history.start_time, zh)} – ${formatDate(history.end_time, zh)}` : (historyError || (zh ? '历史数据不可用' : 'History unavailable'))}</p><p className="mt-1 text-[11px] text-[var(--muted-text)]">{zh ? 'A/Z 两端分别展示流量、错误和丢弃。专用端点的新鲜非零流量可作为线路健康证据。' : 'Traffic, errors and discards are shown separately for A and Z. Fresh positive traffic on a dedicated endpoint can indicate circuit health.'}</p></div>
+            {onHistoryMinutesChange && <div className="flex flex-wrap gap-1" aria-label={zh ? '流量时间范围' : 'Traffic time range'}>
+              {historyRanges.map(([minutes, chinese, english]) => <button
+                key={minutes} type="button" aria-pressed={historyMinutes === minutes}
+                onClick={() => onHistoryMinutesChange(minutes)}
+                className="rounded-md border border-[var(--ui-border)] px-2 py-1 text-xs aria-pressed:bg-[var(--ui-surface-muted)] aria-pressed:font-semibold"
+              >{zh ? chinese : english}</button>)}
+            </div>}
+          </div>
+          {historyError && <p role="status" className="mt-2 text-xs text-amber-700">{historyError}</p>}
+            <div className={hasTrafficData ? "mt-4 h-72 w-full min-w-0" : "mt-4"}>{historyLoading ? <LoadingState label={zh ? '加载历史样本…' : 'Loading samples…'} /> : hasTrafficData ? <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1} initialDimension={{ width: 320, height: 288 }}><ComposedChart data={chartData} margin={{ top: 8, right: 12, left: -14, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" stroke="var(--ui-border)" /><XAxis dataKey="time" type="number" domain={['dataMin', 'dataMax']} tickFormatter={(time) => new Date(time).toLocaleTimeString(zh ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit' })} tick={{ fontSize: 10 }} minTickGap={28} /><YAxis yAxisId="traffic" domain={[0, 'auto']} tickFormatter={(value) => `${Number(value).toFixed(0)} Mbps`} tick={{ fontSize: 10 }} /><YAxis yAxisId="packets" orientation="right" domain={[0, 'auto']} unit={zh ? '包/秒' : 'pkts/s'} tick={{ fontSize: 10 }} /><Tooltip
+              labelFormatter={(time) => Number.isFinite(Number(time)) ? formatDate(new Date(Number(time)).toISOString(), zh) : '--'}
+              formatter={(value, name, entry) => {
+                const series = trafficSeries.find((point) => point.label === String(name));
+                const quality = series ? entry.payload?.[`${series.side}Quality`] : '';
+                return [`${Number(value).toFixed(series?.axis === 'traffic' ? 2 : 3)} ${series?.unit || ''} · SNMP · ${formatSignal(quality, zh)}`, name];
+              }}
+            />{trafficSeries.map((series) => series.axis === 'traffic'
               ? <Area key={series.key} yAxisId="traffic" dataKey={series.key} name={series.label} stroke={series.color} fill={series.color} fillOpacity={0.10} connectNulls={false} />
               : <Line key={series.key} yAxisId="packets" dataKey={series.key} name={series.label} stroke={series.color} strokeDasharray={series.side === 'Z' ? '5 3' : undefined} dot={false} connectNulls={false} />
             )}</ComposedChart></ResponsiveContainer> : <div className="flex items-center justify-center rounded-lg border border-dashed border-[var(--ui-border)] px-4 py-3 text-center text-sm text-[var(--muted-text)]">{zh ? '当前时间范围内暂无有效流量速率样本。首个计数器快照只建立计算基线。' : 'No valid traffic rate samples in this window. The first counter snapshot only establishes a baseline.'}</div>}</div>
             {hasTrafficData && <div className="mt-3 overflow-x-auto"><div className="min-w-[700px]"><div className="grid grid-cols-[minmax(190px,1.5fr)_repeat(4,minmax(90px,1fr))] gap-2 border-b border-[var(--ui-border)] pb-2 text-[10px] font-semibold text-[var(--muted-text)]"><span>{zh ? '接口指标' : 'Interface metric'}</span><span>{zh ? '最新' : 'Latest'}</span><span>{zh ? '最小' : 'Min'}</span><span>{zh ? '平均' : 'Average'}</span><span>{zh ? '最大' : 'Max'}</span></div>{trafficSeries.map((series) => { const stats = trafficStats(series.key); return <div key={series.key} className="grid grid-cols-[minmax(190px,1.5fr)_repeat(4,minmax(90px,1fr))] items-center gap-2 border-b border-[var(--ui-border)]/60 py-1.5 text-[11px] tabular-nums text-[var(--ui-fg)]"><span className="flex items-center gap-2"><i className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: series.color }} /><span className="truncate">{series.label}</span></span><span>{formatTrafficStat(stats.latest, series.unit)}</span><span>{formatTrafficStat(stats.min, series.unit)}</span><span>{formatTrafficStat(stats.average, series.unit)}</span><span>{formatTrafficStat(stats.max, series.unit)}</span></div>; })}</div></div>}
+          {item.traffic_comparison && (
+            <div className="mt-3 space-y-1 text-xs text-[var(--muted-text)]">
+              <p>{item.traffic_comparison.status === 'comparable'
+                ? (zh ? '双端速率窗口可比较' : 'Endpoint rate windows are comparable')
+                : (zh ? '双端速率窗口暂不可比较' : 'Endpoint rate windows cannot be compared yet')}
+                {item.traffic_comparison.max_skew_seconds != null ? ` · ${zh ? '最大时差' : 'Max skew'} ${item.traffic_comparison.max_skew_seconds}s` : ''}
+              </p>
+              {Object.entries(item.traffic_comparison.directions ?? {}).map(([direction, rates]) => (
+                <p key={direction}>{direction === 'a_to_z' ? 'A → Z' : 'Z → A'} · {formatRateMbps(rates.egress_bps)} / {formatRateMbps(rates.ingress_bps)}</p>
+              ))}
+            </div>
+          )}
           {history && <div className="mt-3 grid gap-2 text-[11px] text-[var(--muted-text)] sm:grid-cols-3"><span>{zh ? '样本' : 'Samples'}：{history.endpoint_history ? history.endpoint_history.A.length + history.endpoint_history.Z.length : history.history?.length || 0}</span><span>{zh ? '分辨率' : 'Resolution'}：{history.resolution ? `${history.resolution}s` : '--'}</span><span>{zh ? '事件' : 'Events'}：{history.events?.length || 0}</span></div>}
-          {history?.events?.length ? <div className="mt-3 space-y-1">{history.events.slice(0, 5).map((event) => <div key={event.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--ui-surface-muted)] px-3 py-2 text-[11px]"><span className={`rounded-full px-2 py-0.5 font-semibold ${circuitSeverityClass(event.status)}`}>{event.status}</span><span className="font-medium text-[var(--heading-text)]">{event.title}</span><span className="text-[var(--muted-text)]">{formatDate(event.started_at, zh)}</span></div>)}</div> : null}
+          {history?.events?.length ? <div className="mt-3 space-y-1">{history.events.slice(0, 5).map((event) => <div key={event.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--ui-surface-muted)] px-3 py-2 text-[11px]"><span className={`rounded-full px-2 py-0.5 font-semibold ${circuitSeverityClass(event.status)}`}>{event.status}</span><Link className="font-medium text-[var(--heading-text)] underline" to={`?evidence=${encodeURIComponent(`event:${event.id}`)}`}>{event.title}</Link><span className="text-[var(--muted-text)]">{formatDate(event.started_at, zh)}</span></div>)}</div> : null}
         </div>
 
+        {loadProbeHistory && <ProbeHistory item={item} history={history} minutes={historyMinutes} zh={zh} load={loadProbeHistory} />}
         <div className={`${alertPanelClass} p-5`}>
           <div className="flex items-start justify-between gap-2"><div><h3 className="text-base font-bold text-[var(--heading-text)]">{zh ? 'SLA 覆盖' : 'SLA coverage'}</h3><p className="mt-1 text-xs text-[var(--muted-text)]">{sla?.window_start && sla.window_end ? `${formatDate(sla.window_start, zh)} – ${formatDate(sla.window_end, zh)}` : (zh ? '窗口不可用' : 'Window unavailable')}</p></div><div className="flex items-center gap-2">{slaLoading && <span className="text-sm text-[var(--muted-text)]">{zh ? '加载中…' : 'Loading…'}</span>}{canEdit && onSaveSlaPolicy && !editingSlaPolicy && <ActionButton icon={Pencil} size="sm" onClick={() => setEditingSlaPolicy(true)}>{zh ? '编辑策略' : 'Edit policy'}</ActionButton>}</div></div>
           {slaLoading ? <div className="mt-4"><LoadingState label={zh ? '加载 SLA…' : 'Loading SLA…'} /></div> : sla?.status === 'available' ? <div className="mt-4 space-y-4"><div className="rounded-lg bg-[var(--ui-surface-muted)] p-4"><p className="text-xs text-[var(--muted-text)]">{zh ? '可用性估计' : 'Availability estimate'}</p><p className="mt-1 text-2xl font-bold text-[var(--heading-text)]">{formatPercent(availability?.value ?? sla.availability_pct)}</p><p className="mt-1 text-xs text-[var(--muted-text)]">{zh ? '置信区间' : 'Confidence interval'}：{formatPercent(availability?.lower_bound)} – {formatPercent(availability?.upper_bound)}</p></div><div><p className="mb-2 text-xs font-semibold text-[var(--heading-text)]">{zh ? '覆盖数据' : 'Coverage data'} · {formatPercent(sla.coverage_pct)}</p>{slotDistribution ? <div className="grid grid-cols-2 gap-2 text-xs text-[var(--muted-text)]"><span>↑ {slotDistribution.up ?? 0}</span><span>↓ {slotDistribution.down ?? 0}</span><span>? {slotDistribution.unknown ?? 0}</span><span>⚙ {slotDistribution.maintenance ?? 0}</span></div> : <div className="text-xs text-[var(--muted-text)]">{zh ? '覆盖槽位' : 'Coverage slots'}：{typeof slots === 'number' ? slots : '--'}</div>}</div></div> : <div className="mt-4 rounded-lg border border-dashed border-amber-300 bg-amber-50/70 p-4 text-sm leading-6 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-200"><p className="font-semibold">{zh ? 'SLA 数据不足' : 'Insufficient SLA data'}</p><p className="mt-1">{slaReasonLabel(slaError, sla, zh)}</p><p className="mt-2 text-xs">{zh ? '接口 UP 只代表接口状态，不能替代端到端可用性。' : 'Interface UP does not establish end-to-end availability.'}</p></div>}
@@ -224,12 +335,122 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
         </div>
       </div>
 
-      <div className={`${alertPanelClass} p-4`}><h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '端点与合同' : 'Endpoints and contract'}</h3><div className="mt-3 grid gap-3 md:grid-cols-2">{item.endpoints?.length === 2 ? item.endpoints.map((endpoint) => <EndpointCard key={endpoint.id || endpoint.side} endpoint={endpoint} language={language} />) : <div className="rounded-lg border border-dashed border-[var(--ui-border)] p-3 text-xs text-[var(--muted-text)]">{zh ? '后端未返回完整 A/Z 端点，无法确认端到端路径。' : 'The API did not return a complete A/Z pair; the end-to-end path cannot be confirmed.'}</div>}</div><div className="mt-3 grid gap-2 text-xs text-[var(--muted-text)] sm:grid-cols-3"><span>{zh ? '下行合同' : 'Download contract'}：{item.contracted_download_bps ? `${(item.contracted_download_bps / 1_000_000).toFixed(0)} Mbps` : '--'}</span><span>{zh ? '上行合同' : 'Upload contract'}：{item.contracted_upload_bps ? `${(item.contracted_upload_bps / 1_000_000).toFixed(0)} Mbps` : '--'}</span><span>{zh ? 'SLA 目标' : 'SLA target'}：{formatPercent(item.sla_target_pct)}</span></div></div>
+      <div className={`${alertPanelClass} p-4`}><h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '合同带宽' : 'Contract capacity'}</h3><div className="mt-3 grid gap-2 text-xs text-[var(--muted-text)] sm:grid-cols-3"><span>{zh ? '下行合同' : 'Download contract'}：{item.contracted_download_bps ? `${(item.contracted_download_bps / 1_000_000).toFixed(0)} Mbps` : '--'}</span><span>{zh ? '上行合同' : 'Upload contract'}：{item.contracted_upload_bps ? `${(item.contracted_upload_bps / 1_000_000).toFixed(0)} Mbps` : '--'}</span><span>{zh ? 'SLA 目标' : 'SLA target'}：{formatPercent(item.sla_target_pct)}</span></div></div>
     </section>
   );
 };
 
 const Metric: React.FC<{ icon: React.ComponentType<{ size?: number; className?: string }>; label: string; value: string }> = ({ icon: Icon, label, value }) => <div className="rounded-lg bg-[var(--ui-surface-muted)] p-3"><div className="flex items-center gap-2 text-xs text-[var(--muted-text)]"><Icon size={14} />{label}</div><div className="mt-1.5 truncate text-sm font-semibold text-[var(--heading-text)]" title={value}>{value}</div></div>;
+
+const probeMeasures = [
+  ['latency_ms', '时延', 'Latency', 'ms'],
+  ['packet_loss_percent', '丢包率', 'Packet loss', '%'],
+  ['rtt_jitter_ms', '抖动', 'Jitter', 'ms'],
+] as const;
+
+function ProbeHistory({ item, history, minutes, zh, load }: {
+  item: WanCircuitItem;
+  history: WanCircuitHistoryResponse | null;
+  minutes: number;
+  zh: boolean;
+  load: NonNullable<Props['loadProbeHistory']>;
+}) {
+  const [selection, setSelection] = useState('');
+  const [metric, setMetric] = useState<(typeof probeMeasures)[number][0]>('latency_ms');
+  const [result, setResult] = useState<{ key: string; points?: WanProbeHistoryPoint[]; error?: string }>();
+  const options = [
+    ...(item.nqa_results ?? []).flatMap((row) => row.binding_id && row.binding_current !== false
+      ? [{ source: 'nqa' as const, id: row.binding_id, label: `${row.adapter} · ${row.instance_id} · ${row.target_ip}` }] : []),
+    ...(item.probe_samples ?? []).map((row) => ({ source: 'probe' as const, id: row.context_id, label: `${row.protocol} · ${row.target_host} · ${row.executor_id}` })),
+  ];
+  const selected = options.find(({ source, id }) => `${source}:${id}` === selection);
+  const source = selected?.source;
+  const seriesId = selected?.id;
+  const key = `${selection}:${minutes}`;
+  useEffect(() => {
+    if (!source || !seriesId) return;
+    const controller = new AbortController();
+    void load(source, seriesId, minutes, controller.signal).then((points) => {
+      if (!controller.signal.aborted) setResult({ key, points });
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult({ key, error: zh ? '质量历史加载失败' : 'Probe history failed to load' });
+    });
+    return () => controller.abort();
+  }, [history, key, load, minutes, seriesId, source, zh]);
+  if (!options.length) return null;
+  const activeResult = result?.key === key ? result : undefined;
+  const measures = probeMeasures.filter(([field]) => field === 'latency_ms' || activeResult?.points?.some((point) => point[field] != null));
+  const [field, labelZh, labelEn, unit] = measures.find(([name]) => name === metric) ?? measures[0];
+  return <section className={`${alertPanelClass} p-4`}>
+    <h3 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '逐探测质量趋势' : 'Probe quality by series'}</h3>
+    <div className="mt-3 flex flex-wrap gap-2">
+      <select aria-label={zh ? '探测序列' : 'Probe series'} value={selected ? selection : ''} onChange={(event) => { setSelection(event.target.value); setMetric('latency_ms'); }} className="max-w-full rounded border border-[var(--ui-border)] bg-[var(--ui-surface)] p-1.5 text-xs">
+        <option value="">{zh ? '选择探测序列' : 'Select a probe series'}</option>
+        {options.map(({ source: kind, id, label }) => <option key={`${kind}:${id}`} value={`${kind}:${id}`}>{label}</option>)}
+      </select>
+      {selected && measures.length > 1 && <select aria-label={zh ? '质量指标' : 'Quality measure'} value={field} onChange={(event) => setMetric(event.target.value as typeof metric)} className="rounded border border-[var(--ui-border)] bg-[var(--ui-surface)] p-1.5 text-xs">
+        {measures.map(([value, chinese, english]) => <option key={value} value={value}>{zh ? chinese : english}</option>)}
+      </select>}
+    </div>
+    {selected && <p className="mt-2 break-all text-xs text-[var(--muted-text)]">{zh ? 'Grafana 序列' : 'Grafana series'} · <code>{item.id}</code> / <code>{selected.source}</code> / <code>{selected.id}</code></p>}
+    {selected && (activeResult?.error ? <p role="alert" className="mt-2 text-xs text-amber-700">{activeResult.error}</p>
+      : !activeResult?.points ? <LoadingState label={zh ? '加载质量历史…' : 'Loading probe history…'} />
+      : !activeResult.points.some((point) => point[field] != null) ? <p className="mt-2 text-xs text-[var(--muted-text)]">{zh ? '当前范围没有该指标的有效样本。' : 'No valid measurement for this metric in the selected window.'}</p>
+      : <div className="mt-3 h-48 min-w-0"><ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 192 }}>
+        <ComposedChart data={activeResult.points}>
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--ui-border)" />
+          <XAxis dataKey="bucket_at" minTickGap={28} tick={{ fontSize: 10 }} tickFormatter={(time) => new Date(time).toLocaleTimeString(zh ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit' })} />
+          <YAxis domain={[0, unit === '%' ? 100 : 'auto']} unit={unit} tick={{ fontSize: 10 }} />
+          <Tooltip labelFormatter={(time, payload) => formatDate(payload?.[0]?.payload?.timestamp ?? String(time), zh)} formatter={(value, name, entry) => [`${value} ${unit} · ${formatSignal(entry.payload?.status, zh)}`, name]} />
+          <Line dataKey={field} name={zh ? labelZh : labelEn} stroke="#0e7490" connectNulls={false} isAnimationActive={false} dot={{ r: 2 }} />
+        </ComposedChart>
+      </ResponsiveContainer></div>)}
+  </section>;
+}
+
+function ProbeEvidence({ samples, zh }: { samples: WanCircuitItem['probe_samples']; zh: boolean }) {
+  if (!samples?.length) return null;
+  const icmp = samples.filter((sample) => sample.protocol === 'ICMP_PING');
+  const services = samples.filter((sample) => sample.protocol !== 'ICMP_PING');
+  return (
+    <div className={`${alertPanelClass} grid gap-4 p-4`}>
+      {([{ label: 'ICMP', records: icmp }, { label: zh ? 'TCP / 应用探测' : 'TCP / application probes', records: services }])
+        .filter(({ records }) => records.length).map(({ label, records }) => (
+          <section key={label}>
+            <h3 className="text-sm font-bold text-[var(--heading-text)]">{label}</h3>
+            {records.map((record) => (
+              <details key={record.context_id} className="mt-2 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs">
+                <summary className="cursor-pointer">
+                  {record.protocol} · {record.target_host}
+                  {' · '}{record.stale ? (zh ? '数据过期' : 'Stale')
+                    : record.success === true ? (zh ? '收到应答' : 'Reply received')
+                    : record.success === false ? (zh ? '探测未通过' : 'Probe failed') : formatSignal(record.execution_status, zh)}
+                  {' · '}{record.path_status === 'verified' && record.path_direction === 'bidirectional'
+                    ? (zh ? '双向路径已验证' : 'Bidirectional path verified')
+                    : record.path_status === 'expired' ? (zh ? '路径证据过期' : 'Path evidence expired')
+                    : record.path_status === 'verified' && record.path_direction === 'forward_only'
+                      ? (zh ? '仅正向路径证据' : 'Forward path evidence only')
+                      : (zh ? '路径未验证' : 'Path unverified')}
+                </summary>
+                <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[var(--muted-text)]">
+                  <dt>{zh ? '执行位置' : 'Executor'}</dt><dd className="break-all">{record.executor_type} {record.executor_id}</dd>
+                  <dt>{zh ? '时间' : 'Time'}</dt><dd>{formatDate(record.finished_at, zh)}</dd>
+                  <dt>{zh ? '源地址 / VRF' : 'Source / VRF'}</dt><dd>{record.source_ip || '--'} / {record.vrf_name || '--'}</dd>
+                  <dt>{zh ? '路径证据有效期' : 'Path evidence expiry'}</dt><dd>{formatDate(record.path_expires_at, zh)}</dd>
+                  <dt>{zh ? 'RTT / 建连或应用时延' : 'RTT / connection or application latency'}</dt><dd>{record.latency_ms == null ? '--' : `${record.latency_ms} ms`}</dd>
+                  {record.protocol === 'ICMP_PING' && <>
+                    <dt>{zh ? '发包 / 回包' : 'Sent / received'}</dt><dd>{record.sent_count ?? '--'} / {record.received_count ?? '--'}</dd>
+                    <dt>{zh ? '丢包' : 'Loss'}</dt><dd>{formatPercent(record.packet_loss_percent)}</dd>
+                  </>}
+                  {record.error_type && <><dt>{zh ? '错误原因' : 'Error reason'}</dt><dd>{record.error_type}</dd></>}
+                </dl>
+              </details>
+            ))}
+          </section>
+        ))}
+    </div>
+  );
+}
 
 const EndpointCard: React.FC<{ endpoint: NonNullable<WanCircuitItem['endpoints']>[number]; language: 'zh' | 'en' }> = ({ endpoint, language }) => {
   const zh = language === 'zh';
@@ -245,8 +466,51 @@ const EndpointCard: React.FC<{ endpoint: NonNullable<WanCircuitItem['endpoints']
   const role = endpoint.endpoint_role || 'unknown';
   const domain = endpoint.management_domain || 'unknown';
   const sample = endpoint.current;
-  const signal = (value?: string) => formatSignal(value, zh);
-  return <div className="rounded-lg border border-[var(--ui-border)] p-4 text-sm"><div className="flex items-center justify-between gap-2"><span className="font-semibold text-[var(--heading-text)]">{endpoint.side} · {managed ? (zh ? '托管' : 'Managed') : (zh ? '非托管' : 'Unmanaged')}</span><span className="text-xs text-[var(--muted-text)]">{endpoint.measurement_scope === 'shared_interface' ? (zh ? '共享接口' : 'Shared interface') : endpoint.measurement_scope === 'dedicated' ? (zh ? '专用接口' : 'Dedicated interface') : (zh ? '测量范围未知' : 'Scope unknown')}</span></div><div className="mt-3 grid gap-1.5 leading-5 text-[var(--muted-text)]"><span>{zh ? '站点' : 'Site'}：{endpoint.site_name || endpoint.site_id || '--'}</span>{managed ? <><span>{zh ? '设备' : 'Device'}：{endpoint.device_id || '--'}</span><span>{zh ? '接口' : 'Interface'}：{endpoint.interface_name || endpoint.endpoint_name || endpoint.interface_id || '--'} · ifIndex {endpoint.if_index ?? '--'}</span></> : <span>{zh ? '端点名称' : 'Endpoint name'}：{endpoint.endpoint_name || '--'}</span>}<span>{zh ? '端口状态' : 'Port status'}：{signal(sample?.admin_status)} / {signal(sample?.oper_status)}</span><span>{zh ? '采集状态' : 'Collection status'}：{signal(sample?.collection_status)}</span>{managed && <span>{zh ? '流量' : 'Traffic'}：↓ {formatRateMbps(sample?.download_bps)} · ↑ {formatRateMbps(sample?.upload_bps)}</span>}<span>{zh ? '端点角色' : 'Endpoint role'}：{roleLabels[role] || String(role)}</span><span>{zh ? '责任域' : 'Management domain'}：{domainLabels[domain] || String(domain)}</span>{endpoint.vrf_name && <span>VRF：{endpoint.vrf_name}</span>}{endpoint.peer_ip && <span>{zh ? '对端 IP' : 'Peer IP'}：{endpoint.peer_ip}</span>}{endpoint.vlan_id != null && <span>VLAN：{endpoint.vlan_id}</span>}<span>{zh ? '计数器方向' : 'Counter orientation'}：{endpoint.counter_orientation}</span><span>{zh ? '绑定版本' : 'Binding version'}：{endpoint.binding_version ?? '--'}</span><span>{zh ? '测量版本' : 'Measurement version'}：{endpoint.measurement_binding_version ?? '--'}</span>{sample?.sampled_at && <span>{zh ? '采样时间' : 'Sampled'}：{formatDate(sample.sampled_at, zh)}</span>}{endpoint.measurement_scope === 'shared_interface' && <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-700 dark:bg-amber-950/20 dark:text-amber-200">{zh ? '共享物理接口：SNMP 计数器是聚合值，线路级利用率/容量告警已停用。' : 'Shared physical interface: SNMP counters are aggregate values; circuit-level utilisation and capacity alerts are disabled.'}</p>}</div></div>;
+  const sampledAt = sample?.sampled_at ? Date.parse(sample.sampled_at) : NaN;
+  const ageMinutes = Number.isFinite(sampledAt) ? Math.floor((Date.now() - sampledAt) / 60_000) : null;
+  const flags = typeof sample?.quality_flags === 'object' ? sample.quality_flags : undefined;
+  const counterReset = Object.entries(flags ?? {}).some(([key, value]) => key.endsWith('_counter_reset') && value === true);
+  const usable = sample?.fresh !== false && sample?.collection_status === 'success';
+  const scope = endpoint.measurement_scope;
+  const collection = sample?.fresh === false ? (zh ? '样本过期' : 'Stale sample')
+    : formatSignal(sample?.collection_status, zh);
+  return (
+    <div className="rounded-lg border border-[var(--ui-border)] p-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-[var(--heading-text)]">{endpoint.side} · {managed ? (zh ? '托管' : 'Managed') : (zh ? '非托管' : 'Unmanaged')}</span>
+        <span className="text-xs text-[var(--muted-text)]">
+          {scope === 'shared_interface' ? (zh ? '共享接口' : 'Shared interface')
+            : scope === 'dedicated' ? (zh ? '专用接口' : 'Dedicated interface') : (zh ? '测量范围未知' : 'Scope unknown')}
+        </span>
+      </div>
+      <div className="mt-3 grid gap-1.5 leading-5 text-[var(--muted-text)]">
+        <span>{zh ? '站点' : 'Site'}：{endpoint.site_name || endpoint.site_id || '--'}</span>
+        {managed ? <>
+          <span>{zh ? '设备' : 'Device'}：{endpoint.device_id ? <Link className="underline" to={`?evidence=device:${endpoint.side}`}>{endpoint.device_id}</Link> : '--'}</span>
+          <span>{zh ? '接口' : 'Interface'}：{endpoint.interface_id ? <Link className="underline" to={`?evidence=interface:${endpoint.side}`}>{endpoint.interface_name || endpoint.endpoint_name || endpoint.interface_id}</Link> : '--'} · ifIndex {endpoint.if_index ?? '--'}</span>
+          <span>{zh ? '采集状态' : 'Collection status'}：{collection}</span>
+          {usable && <span>{zh ? '端口状态' : 'Port status'}：{formatSignal(sample?.admin_status, zh)} / {formatSignal(sample?.oper_status, zh)}</span>}
+          {usable && <span>{zh ? '流量' : 'Traffic'}：↓ {formatRateMbps(sample?.download_bps)} · ↑ {formatRateMbps(sample?.upload_bps)}</span>}
+          {sample?.sampled_at && <span>{zh ? '采样时间' : 'Sampled'}：{formatDate(sample.sampled_at, zh)}
+            {ageMinutes !== null && ageMinutes >= 0 && (zh ? ` · ${ageMinutes} 分钟前` : ` · ${ageMinutes} min ago`)}</span>}
+          {counterReset && <span>{zh ? '计数器重置' : 'Counter reset'}</span>}
+          {flags?.endpoint_binding_baseline === true && <span>{zh ? '接口绑定基线样本' : 'Interface binding baseline'}</span>}
+          <span>{zh ? '计数器方向' : 'Counter orientation'}：{endpoint.counter_orientation}</span>
+          <span>{zh ? '绑定版本' : 'Binding version'}：{endpoint.binding_version ?? '--'}</span>
+          <span>{zh ? '测量版本' : 'Measurement version'}：{endpoint.measurement_binding_version ?? '--'}</span>
+        </> : <>
+          <span>{zh ? '端点名称' : 'Endpoint name'}：{endpoint.endpoint_name || '--'}</span>
+          <span>{zh ? '接口与流量未采集' : 'Port and traffic not monitored'}</span>
+        </>}
+        <span>{zh ? '端点角色' : 'Endpoint role'}：{roleLabels[role] || String(role)}</span>
+        <span>{zh ? '责任域' : 'Management domain'}：{domainLabels[domain] || String(domain)}</span>
+        {endpoint.vrf_name && <span>VRF：{endpoint.vrf_name}</span>}
+        {endpoint.peer_ip && <span>{zh ? '对端 IP' : 'Peer IP'}：{endpoint.peer_ip}</span>}
+        {endpoint.vlan_id != null && <span>VLAN：{endpoint.vlan_id}</span>}
+        {scope === 'shared_interface' && <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-700 dark:bg-amber-950/20 dark:text-amber-200">{zh ? '共享物理接口：SNMP 计数器是聚合值，线路级利用率/容量告警已停用。' : 'Shared physical interface: SNMP counters are aggregate values; circuit-level utilisation and capacity alerts are disabled.'}</p>}
+      </div>
+    </div>
+  );
 };
 
 const formPolicyValue = (form: PolicyForm, key: Exclude<keyof PolicyForm, 'availability_rule' | 'maintenance_excluded'>) => String(form[key]);

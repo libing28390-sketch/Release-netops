@@ -4,13 +4,16 @@ import asyncio
 import heapq
 import json
 import logging
+import math
 import os
+import re
 import threading
 import time
 import uuid
 from pydantic import BaseModel, Field, model_validator
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
 from api.users import validate_session_token
 from core.rbac import enforce_resource_scope, require_role, resource_action_allowed
@@ -2890,6 +2893,100 @@ def get_monitoring_wan_circuit_summary(
     return {'summary': result.get('summary', {}), 'generated_at': result.get('generated_at')}
 
 
+@router.api_route('/monitoring/wan-grafana/api/v1/query', methods=['GET', 'POST'], include_in_schema=False)
+async def query_scoped_wan_grafana(request: Request, user=require_role('Viewer')):
+    """Serve allowlisted snapshots without passing client expressions to a global datasource."""
+    from starlette.concurrency import run_in_threadpool
+    from services.wan_circuit_service import WAN_OVERVIEW_DIMENSIONS, wan_overview_issues, wan_overview_rows
+
+    using_form = request.method == 'POST'
+    if using_form and request.headers.get('content-type', '').split(';', 1)[0] != 'application/x-www-form-urlencoded':
+        raise HTTPException(status_code=415, detail='Expected a URL-encoded query form')
+    params = await request.form() if using_form else request.query_params
+    queries = params.getlist('query')
+    expression = queries[0] if len(queries) == 1 else None
+    metrics = {metric: (dimension, label) for dimension, (metric, label) in WAN_OVERVIEW_DIMENSIONS.items()}
+
+    def read() -> dict:
+        tenant_id, device_scopes, scope = _wan_authorized_device_scope_context(user, 'view')
+        now = time.time()
+        if expression in {'1+1', '1 + 1'}:
+            return {'resultType': 'scalar', 'result': [now, '2']}
+        if expression == 'vector(1)':
+            return {'resultType': 'vector', 'result': [{'metric': {}, 'value': [now, '1']}]}
+        issue_metric = 'nexora_wan_circuit_recent_alerts'
+        if expression not in metrics and expression != issue_metric:
+            raise HTTPException(status_code=422, detail='Only the predefined WAN overview metrics are available')
+        if 'time' in params:
+            try:
+                requested = float(params['time'])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail='Expected a Unix timestamp') from exc
+            if not now - 300 <= requested <= now + 30:
+                raise HTTPException(status_code=422, detail='WAN overview supports current snapshots only')
+        conn = get_db_connection()
+        try:
+            if expression == issue_metric:
+                rows = wan_overview_issues(conn, tenant_id=tenant_id or '', site_ids=scope.site_ids, device_scopes=device_scopes)
+                return {'resultType': 'vector', 'result': [
+                    {'metric': {'__name__': issue_metric, **{key: str(row[key]) for key in ('link_id', 'link_name', 'event_id', 'severity', 'status')},
+                                'started_at': row['started_at'].isoformat()}, 'value': [now, str(row['active_count'])]}
+                    for row in rows
+                ]}
+            dimension, label = metrics[expression]
+            rows = wan_overview_rows(conn, dimension=dimension, tenant_id=tenant_id or '',
+                                     site_ids=scope.site_ids, device_scopes=device_scopes)
+        finally:
+            conn.close()
+        return {'resultType': 'vector', 'result': [
+            {'metric': {'__name__': expression, label: row['label']}, 'value': [now, str(row['count'])]}
+            for row in rows
+        ]}
+
+    data = await run_in_threadpool(read)
+    return JSONResponse({'status': 'success', 'data': data}, headers={'Cache-Control': 'private, no-store'})
+
+
+@router.get('/monitoring/wan-grafana/api/v1/query_range', include_in_schema=False)
+def query_scoped_wan_grafana_probe_history(
+    query: str = Query(max_length=512), start: float = Query(), end: float = Query(), user=require_role('Viewer'),
+):
+    from services.wan_circuit_service import get_wan_circuit, get_wan_probe_history
+
+    match = re.fullmatch(
+        r'nexora_wan_probe_(latency_ms|packet_loss_percent|rtt_jitter_ms)'
+        r'\{link_id="([\w.-]{1,128})",source="(probe|nqa)",series_id="([\w.-]{1,128})"\}',
+        query, re.ASCII,
+    )
+    if not match:
+        raise HTTPException(status_code=422, detail='Expected an explicitly selected WAN probe series and metric')
+    now = time.time()
+    if not now - 366 * 86400 <= start < end <= now + 30 or not 0 < end - start <= 1440 * 60:
+        raise HTTPException(status_code=422, detail='Probe quality requires a time window of at most 24 hours')
+    field, link_id, source, series_id = match.groups()
+    if '__unset__' in {link_id, series_id}:
+        _wan_authorized_device_scope_context(user, 'view')
+        return JSONResponse({'status': 'success', 'data': {'resultType': 'matrix', 'result': []}},
+                            headers={'Cache-Control': 'private, no-store'})
+    circuit = _enforce_wan_link_scope(user, get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)))
+    payload = get_wan_probe_history(
+        link_id, tenant_id=circuit['tenant_id'], source=source, series_id=series_id,
+        history_minutes=math.ceil((end - start) / 60), end_at=datetime.fromtimestamp(end, timezone.utc),
+    )
+    if payload is None:
+        raise HTTPException(status_code=404, detail='Probe series not found')
+    values = []
+    for point in payload['points']:
+        bucket = point['bucket_at'].timestamp()
+        if bucket >= start:
+            value = point.get(field)
+            values.append([bucket, str(value) if value is not None else 'NaN'])
+    metric = {'__name__': f'nexora_wan_probe_{field}', 'link_id': link_id, 'source': source, 'series_id': series_id}
+    result = [{'metric': metric, 'values': values}] if any(value != 'NaN' for _, value in values) else []
+    return JSONResponse({'status': 'success', 'data': {'resultType': 'matrix', 'result': result}},
+                        headers={'Cache-Control': 'private, no-store'})
+
+
 @router.get('/monitoring/wan-links')
 def get_monitoring_wan_links(
     page: int = Query(default=1, ge=1),
@@ -2897,6 +2994,8 @@ def get_monitoring_wan_links(
     site_id: str = Query(default=''),
     provider: str = Query(default=''),
     health_status: str = Query(default=''),
+    monitoring_mode: Literal['probe_only', 'single_endpoint', 'dual_endpoint'] | None = None,
+    endpoint_coverage: Literal['full', 'partial', 'none'] | None = None,
     link_role: str = Query(default=''),
     group_id: str = Query(default=''),
     keyword: str = Query(default=''),
@@ -2918,6 +3017,8 @@ def get_monitoring_wan_links(
             site_id=site_id,
             provider=provider,
             health_status=health_status,
+            monitoring_mode=monitoring_mode,
+            endpoint_coverage=endpoint_coverage,
             link_role=link_role,
             group_id=group_id,
             keyword=keyword,
@@ -2937,18 +3038,58 @@ def get_monitoring_wan_link_history(
 ):
     from services.wan_link_service import get_wan_link_history
     from services.wan_circuit_service import get_wan_circuit
-    _enforce_wan_link_scope(user, get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)))
+    circuit = get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user))
+    _enforce_wan_link_scope(user, circuit)
     duration_minutes = history_minutes if history_minutes is not None else (history_hours * 60 if history_hours is not None else 60)
-    payload = get_wan_link_history(link_id, history_minutes=duration_minutes)
+    payload = get_wan_link_history(link_id, history_minutes=duration_minutes, tenant_id=circuit['tenant_id'])
     if payload is None:
         raise HTTPException(status_code=404, detail={"code": "WAN_LINK_NOT_FOUND", "message": "WAN link not found"})
     return payload
 
 
+@router.get('/monitoring/wan-links/{link_id}/probe-history')
+def get_monitoring_wan_probe_history(
+    link_id: str,
+    source: Literal['probe', 'nqa'],
+    series_id: str = Query(min_length=1, max_length=128),
+    history_minutes: int = Query(default=60, ge=15, le=1440),
+    user=require_role('Viewer'),
+):
+    from services.wan_circuit_service import get_wan_circuit, get_wan_probe_history
+
+    circuit = get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user))
+    _enforce_wan_link_scope(user, circuit)
+    result = get_wan_probe_history(
+        link_id, tenant_id=circuit['tenant_id'], source=source, series_id=series_id, history_minutes=history_minutes,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail={'code': 'WAN_PROBE_SERIES_NOT_FOUND', 'message': 'Probe series not found'})
+    return result
+
+
+@router.get('/monitoring/wan-links/{link_id}/evidence')
+def get_monitoring_wan_circuit_evidence(
+    link_id: str,
+    kind: Literal['device', 'interface', 'event'],
+    side: Literal['A', 'Z'] | None = None,
+    event_id: str | None = Query(default=None, max_length=128),
+    user=require_role('Viewer'),
+):
+    from services.wan_circuit_service import get_wan_circuit, get_wan_circuit_evidence
+
+    circuit = _enforce_wan_link_scope(user, get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)))
+    evidence = get_wan_circuit_evidence(circuit, kind=kind, side=side, event_id=event_id)
+    if evidence is None:
+        raise HTTPException(status_code=404, detail={'code': 'WAN_EVIDENCE_NOT_FOUND', 'message': 'Circuit evidence not found'})
+    return evidence
+
+
 @router.get('/monitoring/wan-links/{link_id}')
 def get_monitoring_wan_link(link_id: str, user=require_role('Viewer')):
     from services.wan_circuit_service import get_wan_circuit
-    payload = _enforce_wan_link_scope(user, get_wan_circuit(link_id, tenant_id=_wan_tenant_filter(user)))
+    payload = _enforce_wan_link_scope(user, get_wan_circuit(
+        link_id, tenant_id=_wan_tenant_filter(user), include_probe_evidence=True,
+    ))
     return {'item': payload}
 
 

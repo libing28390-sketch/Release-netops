@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { WanCircuitForm } from '../components/wan-circuits/WanCircuitForm';
@@ -70,6 +70,19 @@ describe('WanCircuitsPage deep links', () => {
     expect(screen.queryByRole('dialog', { name: '线路详情' })).toBeNull();
   });
 
+  it('opens an interface evidence link using the circuit and endpoint identifiers', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => String(input).includes('/evidence?')
+      ? Promise.resolve(response({ record: { description: 'WAN handoff evidence' }, samples: [] }))
+      : originalFetch(input, init));
+    render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('link', { name: 'Gi0/0' }));
+    expect(await screen.findByText('WAN handoff evidence')).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/wan-links/deep-circuit/evidence?kind=interface&side=A'))).toBe(true);
+    expect(screen.getByRole('dialog', { name: '线路详情' })).toBeTruthy();
+  });
+
   it('keeps the current circuit visible while a manual refresh is in flight', async () => {
     render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
     await screen.findByText('Deep circuit');
@@ -119,15 +132,95 @@ describe('WanCircuitsPage deep links', () => {
       const result = await originalFetch(input, init);
       if (url !== '/api/monitoring/wan-links/deep-circuit') return result;
       const { item } = await result.json();
-      return response({ item: { ...item, grafana_url: grafanaUrl } });
+      return response({ item: {
+        ...item, grafana_url: grafanaUrl,
+        endpoints: item.endpoints.map((endpoint: { side: string }) => endpoint.side === 'Z'
+          ? { ...endpoint, endpoint_type: 'managed', counter_orientation: 'reversed' } : endpoint),
+      } });
     });
     render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
 
     expect((await screen.findByRole('link', { name: 'Grafana' })).getAttribute('href')).toContain(grafanaUrl);
-    expect(await screen.findByText('A 端下行')).toBeTruthy();
-    expect(await screen.findByText('Z 端下行')).toBeTruthy();
+    expect(await screen.findByText('Z → A · A 端入')).toBeTruthy();
+    expect(await screen.findByText('Z → A · Z 端出')).toBeTruthy();
     expect(screen.getAllByText('12.0 Mbps').length).toBeGreaterThan(0);
     expect(screen.getAllByText('34.0 Mbps').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the selected history range and missing Z evidence during read-only polling', async () => {
+    const timers = vi.spyOn(window, 'setInterval');
+    try {
+      render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+      expect(await screen.findByText('接口与流量未采集')).toBeTruthy();
+      expect(screen.getByText('逻辑线路 · 路径未验证')).toBeTruthy();
+      const range = screen.getByRole('button', { name: '15 分钟' });
+      fireEvent.click(range);
+      const historyRequests = () => vi.mocked(fetch).mock.calls.filter(
+        ([url]) => String(url).endsWith('/history?history_minutes=15'),
+      ).length;
+      await waitFor(() => expect(historyRequests()).toBe(1));
+      const interval = timers.mock.calls.filter(([, delay]) => delay === 60_000).at(-1)?.[0];
+      expect(typeof interval).toBe('function');
+      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '刷新详情' }).disabled).toBe(false));
+      await act(async () => (interval as () => void)());
+      expect(historyRequests()).toBe(2);
+      expect(range.getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('dialog', { name: '线路详情' })).toBeTruthy();
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
+  it('requests circuit evidence filters before pagination', async () => {
+    const timers = vi.spyOn(window, 'setInterval');
+    try {
+      render(<MemoryRouter initialEntries={['/monitor/circuits']}><WanCircuitsPage /></MemoryRouter>);
+      fireEvent.change(screen.getByLabelText('运营商筛选'), { target: { value: 'Test ISP' } });
+      fireEvent.change(screen.getByLabelText('线路状态'), { target: { value: 'unknown' } });
+      fireEvent.change(screen.getByLabelText('监控模式'), { target: { value: 'dual_endpoint' } });
+      fireEvent.change(screen.getByLabelText('SNMP 采样覆盖'), { target: { value: 'partial' } });
+      const listRequests = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/wan-links?'));
+      await waitFor(() => {
+        const query = new URL(String(listRequests().at(-1)?.[0]), window.location.origin).searchParams;
+        expect(Object.fromEntries(query)).toMatchObject({
+          page: '1', provider: 'Test ISP', health_status: 'unknown', monitoring_mode: 'dual_endpoint', endpoint_coverage: 'partial',
+        });
+      });
+      await screen.findByText('暂无专线');
+      const priorRequest = listRequests().at(-1)?.[0];
+      const count = listRequests().length;
+      const poll = timers.mock.calls.filter(([, delay]) => delay === 60_000).at(-1)?.[0] as () => void;
+      await act(async () => poll());
+      expect(listRequests()).toHaveLength(count + 1);
+      expect(listRequests().at(-1)?.[0]).toBe(priorRequest);
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
+  it('queries only the selected probe series and keeps its measurement separate from SNMP', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/probe-history?')) {
+        return response({ points: [{ bucket_at: '2026-12-08T08:00:00Z', latency_ms: 6, packet_loss_percent: 0, status: 'success' }] });
+      }
+      const original = await originalFetch(input, init);
+      if (!url.endsWith('/wan-links/deep-circuit')) return original;
+      const body = await original.json();
+      body.item.nqa_results = [{ binding_id: 'nqa-binding', binding_current: true, adapter: 'h3c_icmp', instance_id: 'admin/test', target_ip: '192.0.2.20' }];
+      body.item.probe_samples = [{ protocol: 'ICMP_PING', context_id: 'icmp-binding', target_host: '192.0.2.20', executor_id: 'worker-a' }];
+      return response(body);
+    });
+    render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+    const series = await screen.findByLabelText('探测序列');
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/probe-history?'))).toBe(false);
+    fireEvent.change(series, { target: { value: 'nqa:nqa-binding' } });
+    expect(await screen.findByRole('option', { name: '丢包率' })).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/probe-history?source=nqa&series_id=nqa-binding&history_minutes=1440'))).toBe(true);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('series_id=icmp-binding'))).toBe(false);
   });
 });
 

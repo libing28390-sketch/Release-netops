@@ -28,8 +28,11 @@ RUN apt-get update && \
         libffi-dev \
         libssl-dev \
         libcap2-bin \
+        iputils-ping \
+        iproute2 \
         git \
         tzdata && \
+    command -v ping && \
     ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
     echo "Asia/Shanghai" > /etc/timezone && \
     rm -rf /var/lib/apt/lists/*

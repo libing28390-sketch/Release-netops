@@ -12,6 +12,7 @@ null = None
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DASHBOARDS_DIR = ROOT_DIR / "monitoring" / "grafana" / "dashboards"
+SCOPED_WAN_DASHBOARD_PATH = DASHBOARDS_DIR.parent / "scoped" / "nexora-wan-scoped-overview.json"
 FRONTEND_DASHBOARD_NAVIGATION_PATH = (
     ROOT_DIR / "src" / "generated" / "grafana_dashboard_navigation.ts"
 )
@@ -21,6 +22,7 @@ TELEMETRY_DASHBOARD_SOURCE_PATH = (
 PRESENTATION_CONFIG_PATH = ROOT_DIR / "monitoring" / "grafana" / "dashboard_presentation_v2.json"
 DS_UID = "victoriametrics"
 DASHBOARD_VERSION = 33
+WAN_DASHBOARD_VERSION = 36
 NO_VALUE_TEXT = "暂无采集数据"
 
 # Nexora NOC Dark V2 palette. These defaults also keep newly authored panels
@@ -4370,7 +4372,7 @@ def build_outbound_probe_quality_dashboard():
             17,
             "当前 WAN 接口健康状态",
             [{
-                "expr": 'nexora_wan_links_by_health_status',
+                "expr": 'nexora_wan_circuit_health',
                 "legendFormat": "{{status}}",
                 "refId": "A",
             }],
@@ -4499,7 +4501,7 @@ def build_outbound_probe_quality_dashboard():
     panels = normalize_summary_cards(panels)
     circuit_selectors = {
         side: f"tenant_id=${{circuit_tenant:doublequote}},asset_id=${{{side}_asset:doublequote}},"
-              f"ifIndex=${{{side}_ifindex:doublequote}}"
+              f"ifIndex=${{{side}_ifindex:doublequote}},interface_id=~${{{side}_interface:doublequote}}"
         for side in ("a", "z")
     }
     port_states = [{"type": "value", "options": {
@@ -4513,21 +4515,83 @@ def build_outbound_probe_quality_dashboard():
         stat_panel(39, "Z 端接口状态", f'nexora_wan_endpoint_port_up{{{circuit_selectors["z"]}}}',
                    12, 53, 12, 4, value_mappings=port_states),
         timeseries_panel(
-            37, "专线 A/Z 端流量",
+            37, "专线双向接口流量",
             [
                 {"expr": f'nexora_wan_endpoint_port_bps{{{selector},direction="{direction}"}}',
-                 "legendFormat": f"{side.upper()} 端{label}", "refId": f"{side.upper()}{direction.upper()}"}
+                 "legendFormat": f'{"A → Z" if (side, direction) in (("a", "out"), ("z", "in")) else "Z → A"} · {side.upper()} 端{label}',
+                 "refId": f"{side.upper()}{direction.upper()}"}
                 for side, selector in circuit_selectors.items()
                 for direction, label in (("in", "入向"), ("out", "出向"))
             ],
             0, 57, 24, 8, unit="bps",
             description="从 Nexora 专线详情打开以选择 A/Z 接口。曲线按接口实际入出方向展示。",
         ),
+        timeseries_panel(43, "A/Z 样本年龄", [
+            {"expr": f'time() - nexora_wan_endpoint_last_sample_timestamp_seconds{{{selector}}}',
+             "legendFormat": f"{side.upper()} 端", "refId": side.upper()}
+            for side, selector in circuit_selectors.items()
+        ], 0, 65, 24, 6, unit="s",
+            description="按当前接口绑定显示最后样本的年龄。无序列表示当前绑定尚无样本。"),
+        row_panel(905, "WAN 监控覆盖与采集调度", 71),
+        timeseries_panel(44, "启用专线的监控模式", [
+            {"expr": "nexora_wan_circuits_by_mode", "legendFormat": "{{mode}}", "refId": "A"},
+        ], 0, 72, 8, 7, unit="short"),
+        timeseries_panel(40, "探测队列任务数", [
+            {"expr": "nexora_wan_probe_queue_tasks", "legendFormat": "{{state}}", "refId": "A"},
+        ], 8, 72, 8, 7, unit="short"),
+        timeseries_panel(42, "设备侧实例覆盖", [
+            {"expr": "nexora_wan_nqa_instances", "legendFormat": "{{adapter}} · {{status}}", "refId": "A"},
+        ], 16, 72, 8, 7, unit="short"),
+        timeseries_panel(41, "排队时长与探测耗时", [
+            {"expr": "nexora_wan_probe_queue_oldest_ready_seconds", "legendFormat": "最早待执行任务", "refId": "A"},
+            {"expr": "nexora_wan_probe_execution_p95_seconds", "legendFormat": "执行与入库 P95", "refId": "B"},
+            {"expr": "nexora_wan_probe_execution_p99_seconds", "legendFormat": "执行与入库 P99", "refId": "C"},
+            {"expr": "nexora_wan_probe_schedule_wait_p95_seconds", "legendFormat": "可执行至开工 P95", "refId": "D"},
+        ], 0, 79, 12, 7, unit="s"),
+        timeseries_panel(45, "ICMP 执行端异常", [
+            {"expr": "nexora_wan_icmp_execution_errors", "legendFormat": "{{reason}}", "refId": "A"},
+        ], 12, 79, 12, 7, unit="short",
+            description="最近一小时探测执行端错误，独立于目标或线路故障。"),
+    ])
+    panels.extend(wan_overview_panels(y=86))
+    panels.extend([
+        row_panel(907, "专线接口利用率与计数器质量", 119),
+        timeseries_panel(54, "A 端合同带宽利用率", [
+            {"expr": f'nexora_wan_endpoint_contract_utilization_percent{{{circuit_selectors["a"]},direction="{direction}"}}',
+             "legendFormat": label, "refId": direction}
+            for direction, label in (("download", "合同下行"), ("upload", "合同上行"))
+        ], 0, 120, 8, 8, unit="percent", description="仅使用 A 端专用接口和已知合同带宽。共享端口与无有效样本显示为空。"),
+        *[
+            timeseries_panel(panel_id, title, [
+                {"expr": f'nexora_wan_endpoint_packet_rate{{{selector},kind="{kind}"}}',
+                 "legendFormat": f'{side.upper()} 端 {{{{direction}}}}', "refId": side.upper()}
+                for side, selector in circuit_selectors.items()
+            ], x, 120, 8, 8, unit="pps", description="采用当前绑定的连续样本计算每秒增量。计数器重置、采样中断或无有效基线时保留空值。")
+            for panel_id, title, kind, x in ((55, "A/Z 错误包速率", "error", 8), (56, "A/Z 丢弃包速率", "discard", 16))
+        ],
+        timeseries_panel(57, "线路 ICMP 结果与执行状态", [
+            {"expr": "nexora_wan_icmp_probe_outcomes", "legendFormat": "{{outcome}}", "refId": "A"},
+        ], 0, 128, 12, 8, unit="short", description="过去一小时以报文计数识别目标无应答，独立展示执行失败、跳过和能力不支持。"),
+        timeseries_panel(58, "SNMP、NQA 与 ICMP 证据覆盖", [
+            {"expr": f"100 * (sum({numerator}) or on() (0 * sum({denominator}))) / (sum({denominator}) > 0)", "legendFormat": label, "refId": ref}
+            for ref, label, numerator, denominator in (
+                ("A", "SNMP 纳管端均有新鲜样本", 'nexora_wan_circuit_snmp_coverage{coverage="full"}', "nexora_wan_circuit_snmp_coverage"),
+                ("B", "NQA 绑定有新鲜结果", 'nexora_wan_nqa_instances{status="fresh"}', 'nexora_wan_nqa_instances{status="configured"}'),
+                ("C", "ICMP 有可判定应答结果", 'nexora_wan_icmp_probe_outcomes{outcome=~"reply|no_reply"}', "nexora_wan_icmp_probe_outcomes"),
+            )
+        ], 12, 128, 12, 8, unit="percent", description="SNMP 按启用专线计，NQA 按有效绑定的实例计，ICMP 按过去一小时记录的任务计。无分母保留空值。"),
+        timeseries_panel(59, "专用 A 端接口流量合计", [
+            {"expr": f'nexora_wan_dedicated_a_port_traffic_bps{{direction="{direction}"}}', "legendFormat": label, "refId": ref}
+            for ref, direction, label in (("A", "a_to_z", "A → Z"), ("Z", "z_to_a", "Z → A"))
+        ], 0, 136, 24, 8, unit="bps", description="仅合计有新鲜流量的专用 A 端接口。同一物理接口只计一次，共享端口不计入。"),
     ])
     circuit_variables = [
-        {"name": key, "label": key, "type": "textbox", "query": "__unset__", "hide": 2,
-         "current": {"text": "__unset__", "value": "__unset__"}}
-        for key in ("circuit_tenant", "a_asset", "z_asset", "a_ifindex", "z_ifindex")
+        {"name": key, "label": key, "type": "textbox", "query": default, "hide": 2,
+         "current": {"text": default, "value": default}}
+        for key, default in [
+            *( (key, "__unset__") for key in ("circuit_tenant", "a_asset", "z_asset", "a_ifindex", "z_ifindex")),
+            ("a_interface", ".*"), ("z_interface", ".*"),
+        ]
     ]
     return {
         "annotations": {"list": []},
@@ -4546,7 +4610,67 @@ def build_outbound_probe_quality_dashboard():
         "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
         "description": "展示 WAN 接口采样健康、专线两端接口流量和全局出向拨测质量。专线详情可以带入 A/Z 接口筛选。端口状态和全局拨测独立于线路 SLA。",
         "uid": "nexora-outbound-probe-quality",
-        "version": DASHBOARD_VERSION,
+        "version": WAN_DASHBOARD_VERSION,
+    }
+
+
+def wan_overview_panels(y=0):
+    groups = (
+        (46, "线路总数与启用数", "inventory", "state"),
+        (47, "线路健康状态", "health", "status"),
+        (48, "SNMP 有效采样覆盖", "snmp_coverage", "coverage"),
+        (49, "监控模式", "mode", "mode"),
+        (50, "按运营商", "provider", "provider"),
+        (51, "按站点", "site", "site"),
+        (52, "按服务类型", "service_type", "service_type"),
+        (53, "按线路角色", "role", "role"),
+    )
+    return [row_panel(906, "WAN 专线总览", y)] + [
+        bar_gauge_panel(
+            panel_id, title, f"nexora_wan_circuits{'_' if metric == 'inventory' else '_by_'}{metric}"
+            if metric not in {"health", "snmp_coverage"} else f"nexora_wan_circuit_{metric}",
+            (index % 2) * 12, y + 1 + (index // 2) * 8, unit="short",
+            legend_format="{{" + label + "}}", max_value=None, color=NEUTRAL_COLOR, thresholds=[], instant=True,
+        )
+        for index, (panel_id, title, metric, label) in enumerate(groups)
+    ]
+
+
+def build_scoped_wan_dashboard():
+    panels = wan_overview_panels()
+    for panel_id, title, field, unit, x in (
+        (60, "探测时延", "latency_ms", "ms", 0),
+        (61, "探测丢包率", "packet_loss_percent", "percent", 8),
+        (62, "探测抖动", "rtt_jitter_ms", "ms", 16),
+    ):
+        panel = timeseries_panel(panel_id, title, [{
+            "expr": f'nexora_wan_probe_{field}{{link_id="${{link_id:raw}}",source="${{probe_source:raw}}",series_id="${{series_id:raw}}"}}',
+            "legendFormat": title, "refId": "A", "range": True, "instant": False,
+        }], x, 34, 8, 8, unit=unit)
+        panel["fieldConfig"]["defaults"]["custom"]["spanNulls"] = False
+        panels.append(panel)
+    panels.append(table_panel(63, "异常线路与最近告警", "nexora_wan_circuit_recent_alerts", 0, 42, 24, 9,
+        transformations=clean_organize_transformation(
+            value_col_name="当前告警数", extra_excludes={"Time": True},
+            extra_renames={"link_name": "线路", "link_id": "线路 ID", "event_id": "事件 ID", "severity": "级别", "status": "状态", "started_at": "开始时间"},
+        ), value_col_name="当前告警数", unit="short",
+        description="按当前告警数量和时间排序。每条线路返回一条最近的事件，优先返回当前告警。"))
+    source = {"type": "prometheus", "uid": "${DS_WAN_SCOPED}"}
+    for panel in panels:
+        if panel["type"] != "row":
+            panel["datasource"] = source
+            for target in panel.get("targets", []):
+                target["datasource"] = source
+    return {
+        "__inputs": [{"name": "DS_WAN_SCOPED", "label": "Nexora WAN (scoped)", "type": "datasource", "pluginId": "prometheus", "pluginName": "Prometheus"}],
+        "id": None, "uid": "nexora-wan-scoped-overview", "version": 1, "schemaVersion": 39,
+        "title": "WAN 专线总览（授权范围）", "editable": False, "refresh": "1m",
+        "panels": panels, "time": {"from": "now-15m", "to": "now"}, "timezone": "browser",
+        "tags": ["nexora", "wan"], "templating": {"list": [
+            {"name": "link_id", "label": "线路 ID", "type": "textbox", "query": "__unset__", "current": {"text": "__unset__", "value": "__unset__"}},
+            {"name": "probe_source", "label": "采集来源", "type": "custom", "query": "probe,nqa", "current": {"text": "probe", "value": "probe"}},
+            {"name": "series_id", "label": "探测序列 ID", "type": "textbox", "query": "__unset__", "current": {"text": "__unset__", "value": "__unset__"}},
+        ]},
     }
 
 
@@ -4978,7 +5102,8 @@ def validate_dashboard(source_name, dashboard):
     title = dashboard.get("title")
     assert isinstance(uid, str) and uid, f"{source_name}: missing uid"
     assert isinstance(title, str) and title, f"{source_name}: missing title"
-    assert dashboard.get("version") == DASHBOARD_VERSION, f"{source_name}: stale version"
+    expected_version = WAN_DASHBOARD_VERSION if uid == "nexora-outbound-probe-quality" else DASHBOARD_VERSION
+    assert dashboard.get("version") == expected_version, f"{source_name}: stale version"
 
     panels = dashboard.get("panels") or []
     panel_ids = [panel.get("id") for panel in iter_panels(panels)]
@@ -5675,6 +5800,7 @@ def build_generated_artifacts(dashboards, frontend_navigation):
     artifacts[FRONTEND_DASHBOARD_NAVIGATION_PATH] = render_frontend_dashboard_navigation(
         frontend_navigation
     )
+    artifacts[SCOPED_WAN_DASHBOARD_PATH] = render_dashboard_json(build_scoped_wan_dashboard())
     return artifacts
 
 
@@ -5754,9 +5880,12 @@ def main(argv=None):
         artifacts[FRONTEND_DASHBOARD_NAVIGATION_PATH] = render_frontend_dashboard_navigation(
             frontend_navigation
         )
+        if args.dashboard == "nexora-outbound-probe-quality":
+            artifacts[SCOPED_WAN_DASHBOARD_PATH] = render_dashboard_json(build_scoped_wan_dashboard())
     else:
         artifacts = build_generated_artifacts(dashboards, frontend_navigation)
     for path, rendered in artifacts.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(rendered, encoding="utf-8")
         print(f"Generated {path}")
     return 0

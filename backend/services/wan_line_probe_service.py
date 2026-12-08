@@ -19,6 +19,8 @@ import ipaddress
 import json
 import logging
 import math
+import platform
+import subprocess
 import threading
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
@@ -27,6 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from database import _USE_PG, get_db_connection
 from services import outbound_probe_service
+from services.wan_vrf import is_linux_vrf, validate_vrf_probe
 
 logger = logging.getLogger(__name__)
 
@@ -450,7 +453,10 @@ def _load_executor(conn, requested_id: str = "") -> dict[str, Any]:
         return {"id": "", "status": "unavailable", "capabilities": {}, "registry_version": ""}
 
 
-def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict[str, Any]]:
+def _load_contexts(
+    conn, *, link_id: str = "", tenant_id: str = "",
+    scheduled_at: datetime | None = None, schedule_owner: str = "legacy",
+) -> list[dict[str, Any]]:
     clauses = ["b.enabled IS TRUE", "l.enabled IS TRUE", "(t.enabled IS TRUE OR t.is_active IS TRUE)"]
     params: list[Any] = []
     if link_id:
@@ -459,6 +465,13 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
     if tenant_id:
         clauses.append("l.tenant_id = ?")
         params.append(tenant_id)
+    if scheduled_at is not None:
+        clauses.append("""COALESCE((
+            SELECT owner FROM wan_probe_schedule_owners
+            WHERE link_id = l.id AND effective_at <= ?
+            ORDER BY effective_at DESC LIMIT 1
+        ), 'legacy') = ?""")
+        params.extend((scheduled_at, schedule_owner))
     rows = conn.execute(
         f"""
         SELECT b.*, l.tenant_id AS link_tenant_id, l.configuration_version,
@@ -665,8 +678,15 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
             path = {**path, "status": "unsupported", "reason_code": "probe_scope_unsupported", "reason": "No executor is configured for this measurement scope"}
         elif base["source_interface_id"] and base["source_interface_id"] != base["endpoint_interface_id"]:
             path = {**path, "status": "invalid", "reason_code": "source_interface_mismatch", "reason": "Source interface does not match the selected circuit endpoint"}
+        elif base["route_mode"] == "vrf":
+            try:
+                validate_vrf_probe(link_tenant, base["vrf_name"], _canonical_probe_protocol(item.get("probe_type")), _text(item.get("host")))
+            except ValueError as exc:
+                path = {**path, "status": "unsupported", "reason_code": "vrf_adapter_unsupported", "reason": str(exc)}
+            else:
+                path = {**path, "status": "unverified", "reason_code": "vrf_execution_only", "reason": "A Linux VRF binds execution without proving the circuit path"}
         elif base["vrf_name"]:
-            path = {**path, "status": "unsupported", "reason_code": "vrf_adapter_unsupported", "reason": "The platform executor cannot verify a VRF route"}
+            path = {**path, "status": "unsupported", "reason_code": "vrf_route_mode_required", "reason": "Select VRF mode for the configured routing domain"}
         elif base["route_mode"] not in set(base["executor_capabilities"].get("route_modes") or []):
             path = {**path, "status": "unsupported", "reason_code": "route_mode_unsupported", "reason": "The registered executor does not support this route mode"}
         elif not bool(base["executor_capabilities"].get("path_verification")) and path["status"] == "verified":
@@ -746,12 +766,65 @@ def _load_contexts(conn, *, link_id: str = "", tenant_id: str = "") -> list[dict
 
 
 def _platform_path_observer(context: dict[str, Any]) -> dict[str, Any]:
-    """Fail closed until a platform route-observation adapter is configured."""
-    del context
-    return {
-        "status": "unsupported",
+    """Record a Linux route lookup for diagnostics without certifying a circuit."""
+    from core.subprocess_utils import run_console_command
+
+    unavailable = {
+        "status": "unverified",
+        "diagnostic_only": True,
         "reason_code": "path_observer_unavailable",
-        "reason": "The platform executor can run probes but cannot observe a trusted WAN route",
+        "reason": "A Linux route lookup is unavailable for this probe context",
+    }
+    if platform.system() != "Linux":
+        return unavailable
+    target = context["target"]
+    try:
+        vrf = _text(context.get("vrf_name"))
+        if context.get("route_mode") == "vrf":
+            validate_vrf_probe(_text(context.get("tenant_id")), vrf, _canonical_probe_protocol(target.get("probe_type")), target["host"])
+            if not is_linux_vrf(vrf):
+                return {**unavailable, "reason_code": "vrf_unavailable"}
+        elif vrf:
+            return unavailable
+        destination = ipaddress.ip_address(
+            outbound_probe_service._resolve_and_validate(target["host"], int(target.get("port") or 80))[0],
+        )
+        command = ["ip", "-j", f"-{destination.version}", "route", "get", str(destination)]
+        if vrf:
+            command.extend(["vrf", vrf])
+        if context.get("route_mode") == "source_ip":
+            source = ipaddress.ip_address(context["source_ip"])
+            if source.version != destination.version:
+                return {**unavailable, "reason_code": "route_lookup_family_mismatch"}
+            command.extend(["from", str(source)])
+        process = run_console_command(command, timeout=2.0)
+        if process.returncode:
+            return {**unavailable, "reason_code": "route_lookup_failed", "reason": "The kernel did not return a usable route"}
+        routes = json.loads(process.stdout)
+        route = routes[0] if isinstance(routes, list) and routes and isinstance(routes[0], dict) else {}
+        interface = _text(route.get("dev"))
+        if not interface:
+            return {**unavailable, "reason_code": "route_lookup_device_missing"}
+        lookup = {
+            "target_ip": str(destination),
+            "requested_source_ip": _text(context.get("source_ip")) if context.get("route_mode") == "source_ip" else "",
+            "lookup_source_ip": _text(route.get("prefsrc") or route.get("from") or route.get("src")),
+            "local_interface": interface,
+            **({"vrf_name": vrf} if vrf else {}),
+            "gateway": _text(route.get("gateway")),
+        }
+    except FileNotFoundError:
+        return {**unavailable, "reason_code": "route_lookup_tool_missing"}
+    except (IndexError, KeyError, ValueError, PermissionError, subprocess.TimeoutExpired):
+        return {**unavailable, "reason_code": "route_lookup_failed"}
+
+    return {
+        "status": "unverified",
+        "diagnostic_only": True,
+        "reason_code": "local_route_lookup_only",
+        "reason": "The local routing table selected an egress. This does not prove the configured circuit or return path.",
+        "observed_at": _now_iso(),
+        "local_route_lookup": {**lookup, "fingerprint": _digest(lookup, prefix="route-")},
     }
 
 
@@ -767,7 +840,9 @@ def _build_route_evidence(
     observation_time = _parse_datetime(observation.get("observed_at"))
     capabilities = context.get("executor_capabilities")
     if not isinstance(capabilities, dict) or not bool(capabilities.get("path_verification")):
-        if status not in {"invalid", "unsupported"}:
+        if status not in {"invalid", "unsupported"} and not (
+            status == "unverified" and observation.get("diagnostic_only")
+        ):
             status = "unsupported"
             observation = {
                 **observation,
@@ -825,6 +900,10 @@ def _build_route_evidence(
         "executor_type": context.get("executor_type"),
         "executor_registry_version": context.get("executor_registry_version"),
     }
+    if status == "unverified" and observation.get("diagnostic_only"):
+        evidence["evidence_source"] = "local_route_lookup"
+        if observation.get("local_route_lookup"):
+            evidence["local_route_lookup"] = observation["local_route_lookup"]
     checked = _path_evidence(
         {**context, "route_evidence_json": evidence},
         context_version=str(context.get("context_version") or ""),
@@ -893,7 +972,9 @@ def refresh_probe_binding_evidence(
                     "reason_code": path_reason_code or "probe_context_invalid",
                     "reason": _text(context.get("path_reason")) or "The current probe context cannot verify this route",
                 }
-            elif context.get("executor_status") != "online" or not isinstance(capabilities, dict) or not capabilities.get("path_verification"):
+            elif context.get("executor_status") != "online" or (
+                path_observer is not None and (not isinstance(capabilities, dict) or not capabilities.get("path_verification"))
+            ):
                 observation = {
                     "status": "unsupported",
                     "reason_code": "path_observer_unavailable",
@@ -1024,7 +1105,7 @@ def _execute_context(
     capabilities = context.get("executor_capabilities")
     if isinstance(capabilities, dict):
         allowed_route_modes = {str(value).lower() for value in capabilities.get("route_modes", []) if value}
-        if context.get("route_mode") not in allowed_route_modes:
+        if context.get("route_mode") != "vrf" and context.get("route_mode") not in allowed_route_modes:
             return {
                 "execution_status": "unsupported",
                 "success": None,
@@ -1041,13 +1122,25 @@ def _execute_context(
         # auditability, but never let it silently alter default-route probes.
         source_ip = context.get("source_ip") if context.get("route_mode") == "source_ip" else None
         source_ip = source_ip or None
-        if source_ip:
+        if context.get("route_mode") == "vrf":
+            result = runner(context["target"], vrf_name=context["vrf_name"], tenant_id=context["tenant_id"])
+        elif source_ip:
             result = runner(context["target"], source_ip=source_ip)
         else:
             # Preserve the legacy callable contract for default-route targets.
             result = runner(context["target"])
         if not isinstance(result, dict):
             raise TypeError("probe runner must return a mapping")
+        if result.get("success") is None and result.get("error_type"):
+            return {
+                "execution_status": "unsupported" if result.get("unsupported") or result["error_type"] == "SOURCE_BIND_UNSUPPORTED" else "internal_error",
+                "success": None,
+                "started_at": started,
+                "finished_at": _now_iso(),
+                "error_type": _text(result["error_type"]),
+                "error_message": _text(result.get("error_message")),
+                "result": result,
+            }
         if source_ip and not _source_ip_matches(source_ip, result.get("source_ip_used")):
             return {
                 "execution_status": "unsupported",
@@ -1948,7 +2041,7 @@ def run_wan_line_probe_once(
     try:
         slot_start = _slot_start(scheduled_at)
         conn = get_db_connection()
-        contexts = _load_contexts(conn, link_id=link_id, tenant_id=tenant_id)
+        contexts = _load_contexts(conn, link_id=link_id, tenant_id=tenant_id, scheduled_at=slot_start)
         evaluated_at = _now_iso(slot_start)
         _reset_application_status_without_probe_contexts(
             conn,

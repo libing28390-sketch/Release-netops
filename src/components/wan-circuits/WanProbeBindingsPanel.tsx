@@ -268,8 +268,10 @@ export const WanProbeBindingsPanel: React.FC<Props> = ({ linkId, language, canEd
   );
   const missingRouteValue = (routeMode === 'source_ip' && !sourceIp.trim())
     || (routeMode === 'source_interface' && !sourceInterfaceId)
-    || (routeMode === 'vrf' && !vrfName.trim());
-  const targetRouteReason = routeMode === 'source_ip'
+    || (routeMode === 'vrf' && !selectedExecutor?.vrf_names?.includes(vrfName));
+  const targetRouteReason = routeMode === 'vrf' && (canonicalProbeType(selectedTarget?.probe_type) !== 'ICMP_PING' || !isIpLiteral(selectedTarget?.host))
+    ? (zh ? 'VRF 仅支持目标为 IP 地址的 ICMP 探测。' : 'VRF probes require an explicit IP address and ICMP.')
+    : routeMode === 'source_ip'
     && purpose === 'application'
     && canonicalProbeType(selectedTarget?.probe_type) === 'DNS_RESOLVE'
     && !isIpLiteral(selectedTarget?.host)
@@ -349,7 +351,7 @@ export const WanProbeBindingsPanel: React.FC<Props> = ({ linkId, language, canEd
       route_mode: routeMode,
       source_ip: routeMode === 'source_ip' ? sourceIp.trim() : sourceIp,
       source_interface_id: sourceInterfaceId,
-      vrf_name: routeMode === 'vrf' ? vrfName.trim() : vrfName,
+      vrf_name: routeMode === 'vrf' ? vrfName.trim() : '',
       priority: Math.max(1, Number(priority) || 100),
       enabled,
       ...(selectedBinding ? { expected_version: selectedBinding.binding_configuration_version ?? 1 } : {}),
@@ -525,7 +527,11 @@ export const WanProbeBindingsPanel: React.FC<Props> = ({ linkId, language, canEd
                   </select>
                 </label>}
                 {routeMode === 'vrf' && <label className="text-[10px] font-semibold text-[var(--muted-text)]">VRF
-                  <input value={vrfName} onChange={(event) => setVrfName(event.target.value)} aria-label="VRF" className="mt-1 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 py-2 text-xs text-[var(--ui-fg)]" />
+                  <select value={vrfName} onChange={(event) => setVrfName(event.target.value)} aria-label="VRF" className="mt-1 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 py-2 text-xs text-[var(--ui-fg)]">
+                    <option value="">{zh ? '选择 VRF' : 'Select VRF'}</option>
+                    {vrfName && !selectedExecutor?.vrf_names?.includes(vrfName) && <option value={vrfName} disabled>{vrfName}</option>}
+                    {selectedExecutor?.vrf_names?.map((name) => <option key={name} value={name}>{name}</option>)}
+                  </select>
                 </label>}
                 <label className="text-[10px] font-semibold text-[var(--muted-text)]">{zh ? '优先级' : 'Priority'}
                   <input type="number" min="1" value={priority} onChange={(event) => setPriority(event.target.value)} aria-label={zh ? '优先级' : 'Priority'} className="mt-1 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 py-2 text-xs text-[var(--ui-fg)]" />

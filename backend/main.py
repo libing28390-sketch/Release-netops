@@ -492,6 +492,12 @@ def _register_periodic_scheduler_jobs(schedule_cfg: dict) -> None:
         'interval', seconds=60, id='wan_link_sampler', replace_existing=True,
         max_instances=1, coalesce=True,
     )
+    from services.wan_nqa_service import collect_nqa_once
+    scheduler.add_job(
+        synchronized_scheduler_job("wan_nqa_sampler", expire_seconds=55)(collect_nqa_once),
+        "interval", seconds=60, id="wan_nqa_sampler", replace_existing=True,
+        max_instances=1, coalesce=True,
+    )
     from services.wan_p1_service import apply_wan_retention_once, ensure_wan_partitions_once, rollup_wan_samples_once
     scheduler.add_job(synchronized_scheduler_job('wan_partition_maintenance', expire_seconds=900)(ensure_wan_partitions_once), 'cron', hour=2, minute=10, id='wan_partition_maintenance', replace_existing=True)
     scheduler.add_job(

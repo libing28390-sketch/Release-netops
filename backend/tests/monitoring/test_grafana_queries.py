@@ -61,7 +61,7 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 302
+    assert panel_count == 325
 
 
 def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
@@ -82,6 +82,19 @@ def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
         status = panels[status_id]["targets"][0]["expr"]
         assert status.startswith("nexora_wan_endpoint_port_up{")
         assert all(selector in status for selector in selectors)
+
+
+def test_scoped_wan_overview_uses_only_its_bound_datasource_and_metrics():
+    from monitoring.grafana.generate_dashboards import build_scoped_wan_dashboard
+    from services.wan_circuit_service import WAN_OVERVIEW_DIMENSIONS
+
+    dashboard = build_scoped_wan_dashboard()
+    targets = [target for panel in dashboard["panels"] for target in panel.get("targets", [])]
+    assert {t["expr"] for t in targets if t.get("instant")} == {
+        "nexora_wan_circuit_recent_alerts", *(metric for metric, _ in WAN_OVERVIEW_DIMENSIONS.values()),
+    }
+    assert len([t for t in targets if t.get("range")]) == 3
+    assert all(t["datasource"]["uid"] == "${DS_WAN_SCOPED}" for t in targets)
 
 
 def test_interface_utilization_prefers_high_speed_and_rejects_saturated_legacy_speed():
@@ -655,7 +668,7 @@ def test_uptime_and_if_last_change_queries_cover_the_900_second_system_scrape(ca
     assert "last_over_time(sysUpTime{" in uptime_query
     assert "[20m])" in uptime_query
     assert "time() - timestamp(last_over_time(sysUpTime{" in uptime_query
-    assert "* 100) < 4294967296) / 100" in uptime_query
+    assert re.search(r"\* 100\) < 4294967296\)+ / 100$", uptime_query)
 
     for dashboard_name in ("nexora-network-interface", "nexora-interface-detail"):
         expressions = [

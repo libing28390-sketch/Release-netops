@@ -1932,7 +1932,7 @@
           },
           "targets": [
             {
-              "expr": "nexora_wan_links_by_health_status",
+              "expr": "nexora_wan_circuit_health",
               "legendFormat": "{{status}}",
               "refId": "A"
             }
@@ -2237,7 +2237,7 @@
       },
       "targets": [
         {
-          "expr": "nexora_wan_endpoint_port_up{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote}}",
+          "expr": "nexora_wan_endpoint_port_up{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote}}",
           "refId": "A",
           "instant": true
         }
@@ -2332,7 +2332,7 @@
       },
       "targets": [
         {
-          "expr": "nexora_wan_endpoint_port_up{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote}}",
+          "expr": "nexora_wan_endpoint_port_up{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},interface_id=~${z_interface:doublequote}}",
           "refId": "A",
           "instant": true
         }
@@ -2340,7 +2340,7 @@
     },
     {
       "id": 37,
-      "title": "专线 A/Z 端流量",
+      "title": "专线双向接口流量",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -2351,6 +2351,1233 @@
         "w": 24,
         "x": 0,
         "y": 37
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^A → Z"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#2563eb"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^Z → A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#0891b2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote},direction=\"in\"}",
+          "legendFormat": "Z → A · A 端入向",
+          "refId": "AIN"
+        },
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote},direction=\"out\"}",
+          "legendFormat": "A → Z · A 端出向",
+          "refId": "AOUT"
+        },
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},interface_id=~${z_interface:doublequote},direction=\"in\"}",
+          "legendFormat": "A → Z · Z 端入向",
+          "refId": "ZIN"
+        },
+        {
+          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},interface_id=~${z_interface:doublequote},direction=\"out\"}",
+          "legendFormat": "Z → A · Z 端出向",
+          "refId": "ZOUT"
+        }
+      ],
+      "description": "从 Nexora 专线详情打开以选择 A/Z 接口。曲线按接口实际入出方向展示。"
+    },
+    {
+      "id": 43,
+      "title": "A/Z 样本年龄",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "time() - nexora_wan_endpoint_last_sample_timestamp_seconds{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote}}",
+          "legendFormat": "A 端",
+          "refId": "A"
+        },
+        {
+          "expr": "time() - nexora_wan_endpoint_last_sample_timestamp_seconds{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},interface_id=~${z_interface:doublequote}}",
+          "legendFormat": "Z 端",
+          "refId": "Z"
+        }
+      ],
+      "description": "按当前接口绑定显示最后样本的年龄。无序列表示当前绑定尚无样本。"
+    },
+    {
+      "id": 905,
+      "title": "WAN 监控覆盖与采集调度",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      },
+      "panels": []
+    },
+    {
+      "id": 44,
+      "title": "启用专线的监控模式",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_by_mode",
+          "legendFormat": "{{mode}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "title": "探测队列任务数",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_probe_queue_tasks",
+          "legendFormat": "{{state}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "title": "设备侧实例覆盖",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_nqa_instances",
+          "legendFormat": "{{adapter}} · {{status}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "title": "排队时长与探测耗时",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_probe_queue_oldest_ready_seconds",
+          "legendFormat": "最早待执行任务",
+          "refId": "A"
+        },
+        {
+          "expr": "nexora_wan_probe_execution_p95_seconds",
+          "legendFormat": "执行与入库 P95",
+          "refId": "B"
+        },
+        {
+          "expr": "nexora_wan_probe_execution_p99_seconds",
+          "legendFormat": "执行与入库 P99",
+          "refId": "C"
+        },
+        {
+          "expr": "nexora_wan_probe_schedule_wait_p95_seconds",
+          "legendFormat": "可执行至开工 P95",
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "title": "ICMP 执行端异常",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_icmp_execution_errors",
+          "legendFormat": "{{reason}}",
+          "refId": "A"
+        }
+      ],
+      "description": "最近一小时探测执行端错误，独立于目标或线路故障。"
+    },
+    {
+      "id": 906,
+      "title": "WAN 专线总览",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 66
+      },
+      "panels": []
+    },
+    {
+      "id": 46,
+      "title": "线路总数与启用数",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_inventory",
+          "legendFormat": "{{state}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "title": "线路健康状态",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuit_health",
+          "legendFormat": "{{status}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "title": "SNMP 有效采样覆盖",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuit_snmp_coverage",
+          "legendFormat": "{{coverage}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "title": "监控模式",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_by_mode",
+          "legendFormat": "{{mode}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "title": "按运营商",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 83
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_by_provider",
+          "legendFormat": "{{provider}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "title": "按站点",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 83
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_by_site",
+          "legendFormat": "{{site}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "title": "按服务类型",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 91
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_by_service_type",
+          "legendFormat": "{{service_type}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "title": "按线路角色",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 91
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64748B"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "lcd",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "minVizWidth": 8,
+        "minVizHeight": 16,
+        "sizing": "auto"
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_circuits_by_role",
+          "legendFormat": "{{role}}",
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 907,
+      "title": "专线接口利用率与计数器质量",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 99
+      },
+      "panels": []
+    },
+    {
+      "id": 54,
+      "title": "A 端合同带宽利用率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_contract_utilization_percent{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote},direction=\"download\"}",
+          "legendFormat": "合同下行",
+          "refId": "download"
+        },
+        {
+          "expr": "nexora_wan_endpoint_contract_utilization_percent{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote},direction=\"upload\"}",
+          "legendFormat": "合同上行",
+          "refId": "upload"
+        }
+      ],
+      "description": "仅使用 A 端专用接口和已知合同带宽。共享端口与无有效样本显示为空。"
+    },
+    {
+      "id": 55,
+      "title": "A/Z 错误包速率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_packet_rate{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote},kind=\"error\"}",
+          "legendFormat": "A 端 {{direction}}",
+          "refId": "A"
+        },
+        {
+          "expr": "nexora_wan_endpoint_packet_rate{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},interface_id=~${z_interface:doublequote},kind=\"error\"}",
+          "legendFormat": "Z 端 {{direction}}",
+          "refId": "Z"
+        }
+      ],
+      "description": "采用当前绑定的连续样本计算每秒增量。计数器重置、采样中断或无有效基线时保留空值。"
+    },
+    {
+      "id": 56,
+      "title": "A/Z 丢弃包速率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 100
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_endpoint_packet_rate{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},interface_id=~${a_interface:doublequote},kind=\"discard\"}",
+          "legendFormat": "A 端 {{direction}}",
+          "refId": "A"
+        },
+        {
+          "expr": "nexora_wan_endpoint_packet_rate{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},interface_id=~${z_interface:doublequote},kind=\"discard\"}",
+          "legendFormat": "Z 端 {{direction}}",
+          "refId": "Z"
+        }
+      ],
+      "description": "采用当前绑定的连续样本计算每秒增量。计数器重置、采样中断或无有效基线时保留空值。"
+    },
+    {
+      "id": 57,
+      "title": "线路 ICMP 结果与执行状态",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 108
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "nexora_wan_icmp_probe_outcomes",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "description": "过去一小时以报文计数识别目标无应答，独立展示执行失败、跳过和能力不支持。"
+    },
+    {
+      "id": 58,
+      "title": "SNMP、NQA 与 ICMP 证据覆盖",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 108
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "100 * (sum(nexora_wan_circuit_snmp_coverage{coverage=\"full\"}) or on() (0 * sum(nexora_wan_circuit_snmp_coverage))) / (sum(nexora_wan_circuit_snmp_coverage) > 0)",
+          "legendFormat": "SNMP 纳管端均有新鲜样本",
+          "refId": "A"
+        },
+        {
+          "expr": "100 * (sum(nexora_wan_nqa_instances{status=\"fresh\"}) or on() (0 * sum(nexora_wan_nqa_instances{status=\"configured\"}))) / (sum(nexora_wan_nqa_instances{status=\"configured\"}) > 0)",
+          "legendFormat": "NQA 绑定有新鲜结果",
+          "refId": "B"
+        },
+        {
+          "expr": "100 * (sum(nexora_wan_icmp_probe_outcomes{outcome=~\"reply|no_reply\"}) or on() (0 * sum(nexora_wan_icmp_probe_outcomes))) / (sum(nexora_wan_icmp_probe_outcomes) > 0)",
+          "legendFormat": "ICMP 有可判定应答结果",
+          "refId": "C"
+        }
+      ],
+      "description": "SNMP 按启用专线计，NQA 按有效绑定的实例计，ICMP 按过去一小时记录的任务计。无分母保留空值。"
+    },
+    {
+      "id": 59,
+      "title": "专用 A 端接口流量合计",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 116
       },
       "fieldConfig": {
         "defaults": {
@@ -2388,27 +3615,17 @@
       },
       "targets": [
         {
-          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},direction=\"in\"}",
-          "legendFormat": "A 端入向",
-          "refId": "AIN"
+          "expr": "nexora_wan_dedicated_a_port_traffic_bps{direction=\"a_to_z\"}",
+          "legendFormat": "A → Z",
+          "refId": "A"
         },
         {
-          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${a_asset:doublequote},ifIndex=${a_ifindex:doublequote},direction=\"out\"}",
-          "legendFormat": "A 端出向",
-          "refId": "AOUT"
-        },
-        {
-          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},direction=\"in\"}",
-          "legendFormat": "Z 端入向",
-          "refId": "ZIN"
-        },
-        {
-          "expr": "nexora_wan_endpoint_port_bps{tenant_id=${circuit_tenant:doublequote},asset_id=${z_asset:doublequote},ifIndex=${z_ifindex:doublequote},direction=\"out\"}",
-          "legendFormat": "Z 端出向",
-          "refId": "ZOUT"
+          "expr": "nexora_wan_dedicated_a_port_traffic_bps{direction=\"z_to_a\"}",
+          "legendFormat": "Z → A",
+          "refId": "Z"
         }
       ],
-      "description": "从 Nexora 专线详情打开以选择 A/Z 接口。曲线按接口实际入出方向展示。"
+      "description": "仅合计有新鲜流量的专用 A 端接口。同一物理接口只计一次，共享端口不计入。"
     }
   ],
   "refresh": "1m",
@@ -2475,6 +3692,28 @@
           "text": "__unset__",
           "value": "__unset__"
         }
+      },
+      {
+        "name": "a_interface",
+        "label": "a_interface",
+        "type": "textbox",
+        "query": ".*",
+        "hide": 2,
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
+      },
+      {
+        "name": "z_interface",
+        "label": "z_interface",
+        "type": "textbox",
+        "query": ".*",
+        "hide": 2,
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
       }
     ]
   },
@@ -2486,5 +3725,5 @@
   "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
   "description": "广域网链路质量与多协议拨测全景：并行呈现 WAN 端口连续故障/流量健康，以及 ICMP/HTTP/TCP/DNS 拨测可用率与响应时延。",
   "uid": "nexora-outbound-probe-quality",
-  "version": 33
+  "version": 36
 }

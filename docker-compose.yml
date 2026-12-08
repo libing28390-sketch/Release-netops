@@ -114,6 +114,7 @@ services:
       - VICTORIAMETRICS_URL=${VICTORIAMETRICS_URL:-http://victoriametrics:8428}
       - VICTORIAMETRICS_ALLOWED_HOSTS=${VICTORIAMETRICS_ALLOWED_HOSTS:-victoriametrics}
       - MONITORING_VM_RUNTIME_DIR=/app/data/vm-runtime
+      - WAN_PROBE_VRF_ASSIGNMENTS=${WAN_PROBE_VRF_ASSIGNMENTS:-}
       - VM_MIN_FREE_DISK_SPACE_BYTES=${VM_MIN_FREE_DISK_SPACE_BYTES:-10737418240}
       # Keep Docker-internal object storage calls off any inherited HTTP proxy.
       # External S3-compatible endpoints can still use the configured proxy.
@@ -266,6 +267,7 @@ services:
       - VICTORIAMETRICS_URL=${VICTORIAMETRICS_URL:-http://victoriametrics:8428}
       - VICTORIAMETRICS_ALLOWED_HOSTS=${VICTORIAMETRICS_ALLOWED_HOSTS:-victoriametrics}
       - MONITORING_VM_RUNTIME_DIR=/app/data/vm-runtime
+      - WAN_PROBE_VRF_ASSIGNMENTS=${WAN_PROBE_VRF_ASSIGNMENTS:-}
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set to a non-default secret}
       - CREDENTIAL_ENCRYPTION_KEY=${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY must be set to a non-default secret}
       - WORKERS=1
@@ -289,6 +291,25 @@ services:
       - remote_desktop_api
       - telemetry_control
       - semantic_embedding
+    restart: unless-stopped
+    logging: *container-logging
+
+  wan-probe-worker:
+    image: nexora-netops
+    profiles: ["wan-probe-worker"]
+    env_file: [.env]
+    environment:
+      - ENVIRONMENT=production
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set to a non-default secret}@db:5432/${POSTGRES_DB:-netops}
+    command: ["python", "-m", "services.wan_probe_queue", "serve"]
+    healthcheck:
+      disable: true
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+      netops:
+        condition: service_healthy
     restart: unless-stopped
     logging: *container-logging
 

@@ -458,12 +458,20 @@ def test_outbound_report_uses_weighted_icmp_loss_and_separate_probe_failures():
             "success": False, "latency_ms": None, "error_type": "HTTP_STATUS_ERROR", "attempts": 1, "successes": 0,
             "packets_sent": 0, "packets_received": 0, "measured_runs": 0, "execution_error_count": 0,
         },
+        {
+            "id": "icmp-d", "name": "ICMP-D", "target_type": "ICMP_PING", "target": "192.0.2.12",
+            "isp": "ISP-A", "is_active": True, "latest_probe_type": "ICMP_PING", "sampled_at": sampled_at,
+            "success": None, "latency_ms": None, "error_type": "ICMP_TOOL_MISSING", "attempts": 1,
+            "measured_attempts": 0, "successes": 0, "execution_error_count": 1,
+        },
     ]
     result = fetch_outbound_report_data(conn=DummyConnection(rows))
     by_name = {item["name"]: item for item in result["items"]}
 
     assert result["summary"]["avg_packet_loss"] == 1.0
     assert result["summary"]["avg_probe_failure_pct"] == pytest.approx(33.33)
+    assert result["summary"]["attempts"] == 4
+    assert result["summary"]["probe_failures"] == 1
     assert result["summary"]["packets_sent"] == 100
     assert result["summary"]["packets_received"] == 99
     assert result["summary"]["measured_runs"] == 2
@@ -471,6 +479,9 @@ def test_outbound_report_uses_weighted_icmp_loss_and_separate_probe_failures():
     assert by_name["HTTP-C"]["probe_failure_pct"] == 100.0
     assert by_name["HTTP-C"]["sample_quality"] == "current"
     assert by_name["HTTP-C"]["status"] == "DEGRADED"
+    assert by_name["ICMP-D"]["probe_status"] == "ERROR"
+    assert by_name["ICMP-D"]["probe_success"] is None
+    assert by_name["ICMP-D"]["probe_failure_pct"] is None
 
 
 def test_csv_and_xlsx_escape_formula_cells_and_csv_has_one_bom():

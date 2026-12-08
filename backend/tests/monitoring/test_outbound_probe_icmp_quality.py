@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 
 import database
+import pytest
 from services import outbound_probe_service
 
 
@@ -30,6 +32,18 @@ def test_parse_icmp_counts_supports_windows_and_rejects_impossible_pairs():
     assert outbound_probe_service._validated_icmp_count_pair("4", 3) == (None, None)
 
 
+def test_icmp_reported_source_requires_ping_header():
+    assert outbound_probe_service._icmp_reported_source(
+        "PING 198.51.100.7 from 192.0.2.8 eth0: 56 data bytes",
+    ) == "192.0.2.8"
+    assert outbound_probe_service._icmp_reported_source(
+        "PING 2001:db8::7 from 2001:db8::8 : 56 data bytes",
+    ) == "2001:db8::8"
+    assert outbound_probe_service._icmp_reported_source(
+        "64 bytes from 198.51.100.7: icmp_seq=1 ttl=62 time=5 ms",
+    ) == ""
+
+
 def test_icmp_probe_sends_bounded_multi_echo_and_persists_quality_values(monkeypatch):
     captured = {}
 
@@ -40,7 +54,7 @@ def test_icmp_probe_sends_bounded_multi_echo_and_persists_quality_values(monkeyp
         captured["command"] = command
         captured["timeout"] = timeout
         return SimpleNamespace(
-            returncode=0,
+            returncode=1,
             stdout=(
                 "64 bytes from 203.0.113.8: time=5.000 ms\n"
                 "64 bytes from 203.0.113.8: time=7.000 ms\n"
@@ -131,7 +145,68 @@ def test_icmp_summary_percentage_without_counts_is_marked_unweighted(monkeypatch
     assert result["packet_loss_quality"] == "unweighted_legacy"
 
 
-def test_packet_counts_are_persisted_only_for_icmp_and_returned_in_target_history(isolated_db, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "expected", "counts"),
+    [
+        (FileNotFoundError(), "ICMP_TOOL_MISSING", (None, None)),
+        (PermissionError(), "ICMP_PERMISSION_DENIED", (None, None)),
+        (TimeoutExpired("ping", 3), "ICMP_EXECUTION_TIMEOUT", (None, None)),
+        (
+            TimeoutExpired("ping", 3, output=b"2 packets transmitted, 1 received"),
+            "ICMP_EXECUTION_TIMEOUT",
+            (2, 1),
+        ),
+    ],
+)
+def test_icmp_launch_or_process_failure_is_unmeasured(monkeypatch, error, expected, counts):
+    monkeypatch.setattr(outbound_probe_service, "_resolve_and_validate", lambda host, port: ["203.0.113.8"])
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+
+    def run_command(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr("core.subprocess_utils.run_console_command", run_command)
+    target = {"id": "icmp", "target_name": "icmp", "host": "example.test", "probe_type": "ICMP_PING"}
+    result = outbound_probe_service._probe_icmp(target)
+    assert result["success"] is None
+    assert result["error_type"] == expected
+    assert (result["sent_count"], result["received_count"]) == counts
+
+
+@pytest.mark.parametrize(
+    ("system", "returncode", "output", "expected", "success", "loss"),
+    [
+        ("Linux", 2, "ping: socket: Operation not permitted", "ICMP_PERMISSION_DENIED", None, None),
+        ("Linux", 2, "ping: connect: Network is unreachable", "NETWORK_UNREACHABLE", None, None),
+        ("Linux", 2, "ping: bind: Cannot assign requested address", "SOURCE_BIND_UNSUPPORTED", None, None),
+        ("Linux", 1, "5 packets transmitted, 0 received, 100% packet loss", "CONNECT_TIMEOUT", False, 100),
+        (
+            "Windows", 0, "来自 203.0.113.8 的回复: 字节=32 时间<1ms TTL=64",
+            None, True, None,
+        ),
+        (
+            "Windows", 0, "Reply from 192.0.2.1: Destination host unreachable.\nPackets: Sent = 5, Received = 5",
+            "PING_FAILED", None, None,
+        ),
+    ],
+)
+def test_icmp_command_result_distinguishes_no_reply_from_execution_errors(
+    monkeypatch, system, returncode, output, expected, success, loss,
+):
+    monkeypatch.setattr(outbound_probe_service, "_resolve_and_validate", lambda host, port: ["203.0.113.8"])
+    monkeypatch.setattr("platform.system", lambda: system)
+    monkeypatch.setattr(
+        "core.subprocess_utils.run_console_command",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=returncode, stdout=output, stderr=""),
+    )
+    target = {"id": "icmp", "target_name": "icmp", "host": "example.test", "probe_type": "ICMP_PING"}
+    result = outbound_probe_service._probe_icmp(target)
+    assert result["success"] is success
+    assert result["error_type"] == expected
+    assert result["packet_loss_percent"] == loss
+
+
+def test_outbound_store_distinguishes_measured_icmp_from_execution_errors(isolated_db, monkeypatch):
     conn = database.get_db_connection()
     try:
         conn.execute("UPDATE outbound_probe_targets SET enabled = FALSE, is_active = FALSE")
@@ -208,3 +283,42 @@ def test_packet_counts_are_persisted_only_for_icmp_and_returned_in_target_histor
     assert icmp_history["latest"]["packet_loss_quality"] == "measured"
     assert http_history["latest"]["packets_sent"] is None
     assert http_history["latest"]["packets_received"] is None
+
+    monkeypatch.setattr(outbound_probe_service, "_resolve_and_validate", lambda host, port: [host])
+
+    def missing_ping(*_args, **_kwargs):
+        raise FileNotFoundError("ping")
+
+    monkeypatch.setattr("core.subprocess_utils.run_console_command", missing_ping)
+    monkeypatch.setattr(
+        outbound_probe_service, "_probe_target",
+        lambda target: outbound_probe_service._probe_icmp(target) if target["probe_type"] == "ICMP_PING" else fake_probe(target),
+    )
+    partial = outbound_probe_service.run_outbound_probe_once()
+    assert partial["raw_status"] == "unknown"
+    assert partial["availability_percent"] == 100
+    assert partial["groups"]["business"]["status"] == "unknown"
+    assert "监控覆盖不足" in partial["status_reason"]
+
+    conn = database.get_db_connection()
+    try:
+        conn.execute(
+            "UPDATE outbound_probe_targets SET enabled = FALSE, is_active = FALSE WHERE id = 'packet-count-http'",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    unmeasured = outbound_probe_service.run_outbound_probe_once()
+    assert unmeasured["availability_percent"] is None
+    for tenant in (None, "tenant-a"):
+        status = outbound_probe_service.get_outbound_status(tenant_id=tenant)
+        assert status["current"]["raw_status"] == "unknown"
+        assert status["current"]["consecutive_failure_count"] == 0
+        assert status["current"]["targets"][0]["success"] is None
+        assert status["current"]["targets"][0]["error_type"] == "ICMP_TOOL_MISSING"
+        assert status["history"][-1]["availability_percent"] is None
+    history = outbound_probe_service.get_outbound_target_history(target_id="packet-count-icmp", tenant_id="tenant-a")
+    assert history["summary"]["sample_count"] == 3
+    assert history["summary"]["failure_count"] == 0
+    assert history["summary"]["availability_percent"] == 100

@@ -963,21 +963,22 @@ def fetch_outbound_report_data(
             ), recent AS (
                 SELECT result.target_id, result.probe_type,
                        COUNT(*) AS attempts,
+                       COUNT(result.success) AS measured_attempts,
                        COUNT(*) FILTER (WHERE result.success IS TRUE) AS successes,
                        SUM(result.packets_sent) FILTER (
-                           WHERE result.packets_sent > 0
+                           WHERE result.success IS NOT NULL AND result.packets_sent > 0
                              AND result.packets_received BETWEEN 0 AND result.packets_sent
                        ) AS packets_sent,
                        SUM(result.packets_received) FILTER (
-                           WHERE result.packets_sent > 0
+                           WHERE result.success IS NOT NULL AND result.packets_sent > 0
                              AND result.packets_received BETWEEN 0 AND result.packets_sent
                        ) AS packets_received,
                        COUNT(*) FILTER (
-                           WHERE result.packets_sent > 0
+                           WHERE result.success IS NOT NULL AND result.packets_sent > 0
                              AND result.packets_received BETWEEN 0 AND result.packets_sent
                        ) AS measured_runs,
                        COUNT(*) FILTER (
-                           WHERE result.error_type IN (
+                           WHERE result.success IS NULL OR result.error_type IN (
                                'UNKNOWN', 'SOURCE_BIND_UNSUPPORTED', 'SOURCE_FAMILY_MISMATCH',
                                'SSRF_BLOCKED', 'NETWORK_UNREACHABLE'
                            )
@@ -996,6 +997,7 @@ def fetch_outbound_report_data(
                    latest.sampled_at, latest.success, latest.latency_ms,
                    latest.error_type,
                    COALESCE(recent.attempts, 0) AS attempts,
+                   COALESCE(recent.measured_attempts, 0) AS measured_attempts,
                    COALESCE(recent.successes, 0) AS successes,
                    COALESCE(recent.packets_sent, 0) AS packets_sent,
                    COALESCE(recent.packets_received, 0) AS packets_received,
@@ -1042,7 +1044,9 @@ def fetch_outbound_report_data(
         is_stale = parsed_at is None or (age_seconds is not None and age_seconds > stale_after_seconds)
         attempts = int(item.get("attempts") or 0)
         successes = int(item.get("successes") or 0)
-        failures = max(0, attempts - successes)
+        measured_attempts = int(item.get("measured_attempts", attempts) or 0)
+        failures = max(0, measured_attempts - successes)
+        probe_success = item.get("success") if latest_type_matches and parsed_at else None
         try:
             packets_sent = int(item.get("packets_sent") or 0)
             packets_received = int(item.get("packets_received") or 0)
@@ -1056,7 +1060,7 @@ def fetch_outbound_report_data(
             round((packets_sent - packets_received) / packets_sent * 100, 2)
             if is_icmp and packets_sent > 0 else None
         )
-        probe_failure_pct = round(failures / attempts * 100, 2) if attempts else None
+        probe_failure_pct = round(failures / measured_attempts * 100, 2) if measured_attempts else None
         latency = (
             float(item["latency_ms"])
             if latest_type_matches and item.get("success") and item.get("latency_ms") is not None
@@ -1074,7 +1078,9 @@ def fetch_outbound_report_data(
             status, sample_quality, grade = "NO_DATA", "no_data", "无采样"
         elif is_stale:
             status, sample_quality, grade = "STALE", "stale", "采样过期"
-        elif not bool(item.get("success")):
+        elif item.get("success") is None:
+            status, sample_quality, grade = "ERROR", "error", "未取得有效测量"
+        elif not item["success"]:
             status, sample_quality, grade = "DEGRADED", "current", "探测失败"
         else:
             status, sample_quality, grade = "NORMAL", "current", "采样成功"
@@ -1103,10 +1109,10 @@ def fetch_outbound_report_data(
             "health_grade": grade,
             "status": status,
             "probe_status": (
-                "SUCCESS" if bool(item.get("success")) else "FAILED"
-            ) if latest_type_matches and parsed_at else status,
+                "SUCCESS" if probe_success else "FAILED"
+            ) if probe_success is not None else status,
             "sample_quality": sample_quality,
-            "probe_success": bool(item.get("success")) if latest_type_matches and parsed_at else None,
+            "probe_success": probe_success,
             "sample_time": parsed_at.astimezone(timezone.utc).isoformat() if parsed_at else None,
             "error_type": item.get("error_type"),
             "recent_sample_count": attempts,
@@ -1138,6 +1144,8 @@ def fetch_outbound_report_data(
     measured_latency = [x["latency_ms"] for x in filtered if x["latency_ms"] is not None and x["sample_quality"] == "current"]
     total_attempts = sum(x["attempt_count"] for x in filtered)
     total_successes = sum(x["success_count"] for x in filtered)
+    total_failures = sum(x["probe_failure_count"] for x in filtered)
+    total_measured = total_successes + total_failures
     total_sent = sum(x["packets_sent"] or 0 for x in filtered)
     total_received = sum(x["packets_received"] or 0 for x in filtered)
     measured_runs = sum(x["measured_runs"] for x in filtered)
@@ -1145,8 +1153,7 @@ def fetch_outbound_report_data(
     avg_lat = round(sum(measured_latency) / len(measured_latency), 1) if measured_latency else None
     avg_loss = round((total_sent - total_received) / total_sent * 100, 2) if total_sent > 0 else None
     avg_probe_failure_pct = (
-        round((total_attempts - total_successes) / total_attempts * 100, 2)
-        if total_attempts else None
+        round(total_failures / total_measured * 100, 2) if total_measured else None
     )
 
     return {
@@ -1159,7 +1166,7 @@ def fetch_outbound_report_data(
             "avg_probe_failure_pct": avg_probe_failure_pct,
             "attempts": total_attempts,
             "successes": total_successes,
-            "probe_failures": max(0, total_attempts - total_successes),
+            "probe_failures": total_failures,
             "packets_sent": total_sent,
             "packets_received": total_received,
             "measured_runs": measured_runs,

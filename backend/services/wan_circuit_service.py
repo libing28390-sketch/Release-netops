@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
 
@@ -557,7 +558,9 @@ _CIRCUIT_HEALTH_JOIN = f"""
                 OR BOOL_OR(fresh AND measurement_scope = 'dedicated' AND (download_bps > 0 OR upload_bps > 0))
             ) THEN 'healthy'
             ELSE 'unknown'
-        END AS effective_health
+        END AS effective_health,
+        LEAST(COUNT(*), 2) AS managed_count,
+        LEAST(COUNT(*) FILTER (WHERE fresh), 2) AS fresh_count
         FROM (
             SELECT e.measurement_scope, s.download_bps, s.upload_bps,
                    REPLACE(REPLACE(LOWER(TRIM(s.admin_status)), ' ', '_'), '-', '_') AS admin,
@@ -568,7 +571,7 @@ _CIRCUIT_HEALTH_JOIN = f"""
                            AND CURRENT_TIMESTAMP AS fresh
               FROM wan_link_endpoints e
               LEFT JOIN LATERAL ({_LATEST_ENDPOINT_SAMPLE}) s ON TRUE
-             WHERE e.link_id = l.id AND e.tenant_id = l.tenant_id
+             WHERE e.link_id = l.id AND e.tenant_id = l.tenant_id AND e.endpoint_type = 'managed'
         ) endpoint_evidence
     ) health
 """
@@ -591,6 +594,9 @@ def _circuit_grafana_url(item: dict[str, Any]) -> str | None:
         if endpoint["endpoint_type"] == "managed" and endpoint.get("asset_id") and endpoint.get("if_index"):
             params[f"var-{side}_asset"] = endpoint["asset_id"]
             params[f"var-{side}_ifindex"] = endpoint["if_index"]
+            interface_id = _text(endpoint.get("interface_id"))
+            if re.fullmatch(r"[A-Za-z0-9_.-]+", interface_id):
+                params[f"var-{side}_interface"] = interface_id.replace(".", "[.]")
     if "var-a_asset" not in params and "var-z_asset" not in params:
         return None
     return "/grafana/d/nexora-outbound-probe-quality/nexora-outbound-probe-quality?" + urlencode(params)
@@ -659,22 +665,28 @@ def _detail(conn, link_id: str) -> dict[str, Any] | None:
 
 
 def _apply_health_status_reason(item: dict[str, Any]) -> dict[str, Any]:
-    from services.wan_link_service import _derive_interface_link_state
+    from services.wan_link_service import _compare_endpoint_traffic, _derive_interface_link_state
 
     now = datetime.now(timezone.utc)
     freshness_seconds = _freshness_seconds(item)
     endpoints = item.get("endpoints") or []
-    samples = [endpoint["current"] for endpoint in endpoints if isinstance(endpoint.get("current"), dict)]
-    fresh_samples = [
-        {**sample, "side": endpoint["side"]}
-        for endpoint in endpoints
-        if isinstance(sample := endpoint.get("current"), dict)
-        and _sample_is_fresh(sample.get("sampled_at"), now, freshness_seconds)
-    ]
+    samples = []
+    fresh_samples = []
+    for endpoint in endpoints:
+        sample = endpoint.get("current")
+        if endpoint.get("endpoint_type") != "managed" or not isinstance(sample, dict):
+            continue
+        sample["fresh"] = _sample_is_fresh(sample.get("sampled_at"), now, freshness_seconds)
+        samples.append(sample)
+        if sample["fresh"]:
+            fresh_samples.append({**sample, "side": endpoint["side"]})
     health, transport, reason = _derive_interface_link_state(endpoints, fresh_samples)
     if samples and not fresh_samples:
         reason = "interface_status_stale"
-    item.update(health_status=health, transport_status=transport, health_status_reason=reason or None)
+    item.update(
+        health_status=health, transport_status=transport, health_status_reason=reason or None,
+        traffic_comparison=_compare_endpoint_traffic(fresh_samples),
+    )
     current = item.get("current")
     if isinstance(current, dict):
         current.update(health_status=health, transport_status=transport, health_status_reason=reason or None)
@@ -1035,6 +1047,91 @@ def _endpoint_scope_exclusion(scopes: tuple[RackScope, ...] | None) -> tuple[str
     )
 
 
+WAN_OVERVIEW_DIMENSIONS = {
+    "inventory": ("nexora_wan_circuits_inventory", "state"),
+    "health": ("nexora_wan_circuit_health", "status"),
+    "coverage": ("nexora_wan_circuit_snmp_coverage", "coverage"),
+    "provider": ("nexora_wan_circuits_by_provider", "provider"),
+    "site": ("nexora_wan_circuits_by_site", "site"),
+    "service_type": ("nexora_wan_circuits_by_service_type", "service_type"),
+    "role": ("nexora_wan_circuits_by_role", "role"),
+    "mode": ("nexora_wan_circuits_by_mode", "mode"),
+}
+
+
+def _wan_overview_scope(tenant_id: str, site_ids: tuple[str, ...] | None,
+                        device_scopes: tuple[RackScope, ...] | None) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if tenant_id:
+        clauses.append("l.tenant_id = ?")
+        params.append(tenant_id)
+    if site_ids is not None:
+        if site_ids:
+            clauses.append("l.site_id IN (" + ",".join("?" for _ in site_ids) + ")")
+            params.extend(site_ids)
+        else:
+            clauses.append("1 = 0")
+    endpoint_scope, scope_params = _endpoint_scope_exclusion(device_scopes)
+    if endpoint_scope:
+        clauses.append(endpoint_scope)
+        params.extend(scope_params)
+    if device_scopes and any(scope.device_group_ids is not None or scope.site_ids is not None for scope in device_scopes):
+        clauses.append("EXISTS (SELECT 1 FROM wan_link_endpoints e WHERE e.link_id = l.id AND e.tenant_id = l.tenant_id)")
+    return clauses, params
+
+
+def wan_overview_rows(conn, *, dimension: str = "", tenant_id: str = "", site_ids: tuple[str, ...] | None = None,
+                      device_scopes: tuple[RackScope, ...] | None = None) -> list:
+    """Group current canonical WAN health once, with authorization before aggregation."""
+    clauses, params = _wan_overview_scope(tenant_id, site_ids, device_scopes)
+    where = "WHERE " + " AND ".join(clauses) if clauses else ""
+    return conn.execute(
+        f"""WITH grouped AS (
+                 SELECT groups.dimension, groups.label, COUNT(*) AS count
+                   FROM wan_links l {_CIRCUIT_HEALTH_JOIN}
+                   CROSS JOIN LATERAL (VALUES
+                       ('inventory', 'all', TRUE), ('inventory', 'enabled', l.enabled),
+                       ('health', health.effective_health, l.enabled),
+                       ('coverage', CASE WHEN health.fresh_count = 0 THEN 'none'
+                           WHEN health.fresh_count = health.managed_count THEN 'full' ELSE 'partial' END, l.enabled),
+                       ('mode', CASE health.managed_count WHEN 2 THEN 'dual_endpoint'
+                           WHEN 1 THEN 'single_endpoint' ELSE 'probe_only' END, l.enabled),
+                       ('provider', COALESCE(NULLIF(TRIM(l.provider), ''), 'unknown'), l.enabled),
+                       ('site', COALESCE(NULLIF(l.site_id, ''), 'unknown'), l.enabled),
+                       ('service_type', COALESCE(NULLIF(l.service_type, ''), 'unknown'), l.enabled),
+                       ('role', COALESCE(NULLIF(l.link_role, ''), 'unknown'), l.enabled)
+                   ) AS groups(dimension, label, included)
+                   {where} {'AND' if where else 'WHERE'} groups.included AND (? = '' OR groups.dimension = ?)
+                   GROUP BY groups.dimension, groups.label
+             ) SELECT dimension, label, count FROM (
+                 SELECT grouped.*, ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY count DESC, label) AS rank
+                   FROM grouped
+             ) ranked WHERE rank <= 25 ORDER BY dimension, rank""",
+        (*params, dimension, dimension),
+    ).fetchall()
+
+
+def wan_overview_issues(conn, *, tenant_id: str, site_ids: tuple[str, ...] | None,
+                        device_scopes: tuple[RackScope, ...]) -> list:
+    clauses, params = _wan_overview_scope(tenant_id, site_ids, device_scopes)
+    where = " AND ".join(["l.enabled IS TRUE", *clauses])
+    return conn.execute(
+        f"""SELECT l.id AS link_id, l.link_name, issue.event_id, issue.severity, issue.status,
+                   issue.started_at, issue.active_count
+              FROM wan_links l
+              JOIN LATERAL (
+                  SELECT e.id AS event_id, e.severity, e.status, e.started_at,
+                         COUNT(*) FILTER (WHERE e.status IN ('firing', 'acknowledged')) OVER () AS active_count
+                    FROM wan_alert_events e WHERE e.link_id = l.id
+                     AND (e.status IN ('firing', 'acknowledged') OR e.started_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours')
+                   ORDER BY (e.status IN ('firing', 'acknowledged')) DESC, e.started_at DESC, e.id LIMIT 1
+              ) issue ON TRUE
+              WHERE {where} ORDER BY issue.active_count DESC, issue.started_at DESC, l.id LIMIT 25""",
+        tuple(params),
+    ).fetchall()
+
+
 def list_wan_circuits(
     *,
     tenant_id: str | None,
@@ -1045,6 +1142,8 @@ def list_wan_circuits(
     site_ids: tuple[str, ...] | None = None,
     provider: str = "",
     health_status: str = "",
+    monitoring_mode: str | None = None,
+    endpoint_coverage: str | None = None,
     link_role: str = "",
     group_id: str = "",
     service_type: str = "",
@@ -1068,7 +1167,7 @@ def list_wan_circuits(
                 return {"items": [], "total": 0, "page": page, "page_size": page_size, "summary": {"total": 0, "healthy": 0, "risky": 0, "unknown": 0, "active_alerts": 0}}
             clauses.append("l.site_id IN (" + ",".join("?" for _ in normalized_sites) + ")")
             params.extend(normalized_sites)
-        elif site_id:
+        if site_id:
             clauses.append("l.site_id = ?")
             params.append(site_id)
         if provider:
@@ -1077,6 +1176,21 @@ def list_wan_circuits(
         if health_status:
             clauses.append("health.effective_health = ?")
             params.append(health_status)
+        if monitoring_mode:
+            managed_counts = {"probe_only": 0, "single_endpoint": 1, "dual_endpoint": 2}
+            if monitoring_mode not in managed_counts:
+                raise ValueError("invalid monitoring_mode")
+            clauses.append("health.managed_count = ?")
+            params.append(managed_counts[monitoring_mode])
+        if endpoint_coverage:
+            coverage_clauses = {
+                "full": "health.managed_count > 0 AND health.fresh_count = health.managed_count",
+                "partial": "health.fresh_count > 0 AND health.fresh_count < health.managed_count",
+                "none": "health.fresh_count = 0",
+            }
+            if endpoint_coverage not in coverage_clauses:
+                raise ValueError("invalid endpoint_coverage")
+            clauses.append(coverage_clauses[endpoint_coverage])
         if link_role:
             if link_role not in {"standalone", "primary", "backup", "load_balanced"}:
                 raise ValueError("link_role must be standalone, primary, backup or load_balanced")
@@ -1102,7 +1216,7 @@ def list_wan_circuits(
             clauses.append(endpoint_scope_sql)
             params.extend(endpoint_scope_params)
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
-        health_join = _CIRCUIT_HEALTH_JOIN if health_status else ""
+        health_join = _CIRCUIT_HEALTH_JOIN if health_status or monitoring_mode or endpoint_coverage else ""
         total = int(conn.execute(f"SELECT COUNT(*) FROM wan_links l {health_join} {where}", tuple(params)).fetchone()[0])
         rows = conn.execute(
             f"""SELECT l.*, c.health_status, c.oper_status, c.collection_status, c.active_alert_count, c.sampled_at,
@@ -1150,14 +1264,188 @@ def list_wan_circuits(
         conn.close()
 
 
-def get_wan_circuit(link_id: str, *, tenant_id: str | None) -> dict | None:
+def get_wan_circuit(link_id: str, *, tenant_id: str | None, include_probe_evidence: bool = False) -> dict | None:
+    from services.wan_nqa_service import link_results
+
     conn = get_db_connection()
     try:
         if tenant_id:
             row = conn.execute("SELECT id FROM wan_links WHERE id = ? AND tenant_id = ?", (link_id, tenant_id)).fetchone()
             if not row:
                 return None
-        return _detail(conn, link_id)
+        item = _detail(conn, link_id)
+        if item:
+            effective_tenant = str(item.get("tenant_id") or "tenant-default")
+            item["nqa_results"] = link_results(conn, effective_tenant, link_id)
+            slot = conn.execute(
+                """SELECT s.status, s.coverage_percent FROM wan_line_quality_slots s
+                     JOIN wan_link_sla_policies p ON p.link_id = s.link_id AND p.tenant_id = s.tenant_id
+                    WHERE s.tenant_id = ? AND s.link_id = ? AND s.configuration_version = ?
+                      AND s.policy_version = p.policy_version
+                      AND s.slot_start BETWEEN CURRENT_TIMESTAMP - INTERVAL '3 minutes' AND CURRENT_TIMESTAMP
+                    ORDER BY s.slot_start DESC, s.updated_at DESC LIMIT 1""",
+                (effective_tenant, link_id, int(item.get("configuration_version") or 1)),
+            ).fetchone()
+            item["probe_health"] = {
+                "connectivity": slot["status"] if slot else "unknown",
+                "coverage_percent": float(slot["coverage_percent"]) if slot and slot["coverage_percent"] is not None else None,
+            }
+            if include_probe_evidence:
+                item["probe_samples"] = _recent_probe_evidence(conn, effective_tenant, link_id, item)
+        return item
+    finally:
+        conn.close()
+
+
+def _recent_probe_evidence(conn, tenant_id: str, link_id: str, item: dict) -> list[dict]:
+    from services.wan_line_probe_service import _load_contexts, _parse_datetime
+
+    contexts = {row["context_id"]: row for row in _load_contexts(conn, link_id=link_id, tenant_id=tenant_id)}
+    if not contexts:
+        return []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    context_params = ", ".join("?" for _ in contexts)
+    rows = conn.execute(
+        f"""SELECT * FROM (
+                SELECT DISTINCT ON (s.context_id) s.context_id, s.protocol, s.executor_type,
+                       s.executor_id, s.target_host, s.source_ip, s.vrf_name,
+                       s.execution_status, s.success, s.scheduled_at, s.finished_at,
+                       s.latency_ms, s.sent_count, s.received_count, s.packet_loss_percent,
+                       s.rtt_jitter_ms, s.error_type, s.path_status, s.evidence_version,
+                       s.path_evidence ->> 'expires_at' AS path_expires_at,
+                       s.path_evidence ->> 'path_direction' AS path_direction
+                  FROM wan_line_probe_samples s
+                 WHERE s.tenant_id = ? AND s.link_id = ? AND s.scheduled_at >= ?
+                   AND s.context_id IN ({context_params})
+                 ORDER BY s.context_id, s.scheduled_at DESC
+            ) recent ORDER BY scheduled_at DESC LIMIT 40""",
+        (tenant_id, link_id, cutoff, *contexts),
+    ).fetchall()
+    now = datetime.now(timezone.utc)
+    results = []
+    for row in rows:
+        sample = dict(row)
+        context = contexts[sample["context_id"]]
+        # A slot timestamp identifies the schedule, while the process end time
+        # identifies when this execution actually produced its evidence.
+        sample["stale"] = not _sample_is_fresh(sample["finished_at"], now, _freshness_seconds(item))
+        if sample["path_status"] == "verified":
+            expires = _parse_datetime(sample["path_expires_at"])
+            if context["path_status"] != "verified" or sample["evidence_version"] != context["evidence_version"]:
+                sample["path_status"] = "invalid"
+            elif not expires or expires <= now or sample["stale"]:
+                sample["path_status"] = "expired"
+        results.append(sample)
+    return results
+
+
+def get_wan_probe_history(link_id: str, *, tenant_id: str, source: str, series_id: str, history_minutes: int,
+                          end_at: datetime | None = None) -> dict | None:
+    from services.wan_line_probe_service import _load_contexts
+
+    end = end_at or datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    start = end - timedelta(minutes=history_minutes)
+    step_minutes = 1 if history_minutes <= 120 else 5 if history_minutes <= 360 else 10
+    step = timedelta(minutes=step_minutes)
+    conn = get_db_connection()
+    try:
+        if source == "nqa":
+            binding = conn.execute(
+                """SELECT b.sample_generation FROM wan_nqa_bindings b
+                   JOIN wan_link_endpoints e ON e.id = b.endpoint_id AND e.tenant_id = b.tenant_id
+                         AND e.link_id = b.link_id AND e.device_id = b.device_id
+                         AND e.measurement_binding_version = b.endpoint_version
+                   WHERE b.id = ? AND b.tenant_id = ? AND b.link_id = ?""",
+                (series_id, tenant_id, link_id),
+            ).fetchone()
+            if not binding:
+                return None
+            rows = conn.execute(
+                """SELECT sampled_at AS timestamp, rtt_ms AS latency_ms, packet_loss_percent,
+                          NULL AS rtt_jitter_ms, outcome AS status
+                     FROM wan_nqa_samples WHERE binding_id = ? AND generation = ?
+                      AND sampled_at >= ? AND sampled_at < ? ORDER BY sampled_at""",
+                (series_id, binding["sample_generation"], start, end),
+            ).fetchall()
+        else:
+            contexts = _load_contexts(conn, link_id=link_id, tenant_id=tenant_id)
+            if not any(context["context_id"] == series_id for context in contexts):
+                return None
+            rows = conn.execute(
+                """SELECT scheduled_at AS timestamp, latency_ms, packet_loss_percent,
+                          rtt_jitter_ms, execution_status AS status
+                     FROM wan_line_probe_samples WHERE tenant_id = ? AND link_id = ? AND context_id = ?
+                      AND scheduled_at >= ? AND scheduled_at < ? ORDER BY scheduled_at""",
+                (tenant_id, link_id, series_id, start, end),
+            ).fetchall()
+    finally:
+        conn.close()
+
+    latest_by_bucket = {(row["timestamp"] - start) // step: dict(row) for row in rows}
+    return {"points": [
+        {"bucket_at": start + timedelta(minutes=offset), **latest_by_bucket.get(offset // step_minutes, {})}
+        for offset in range(0, history_minutes, step_minutes)
+    ]}
+
+
+def get_wan_circuit_evidence(circuit: dict, *, kind: str, side: str | None, event_id: str | None) -> dict | None:
+    conn = get_db_connection()
+    try:
+        if kind == "event":
+            event = conn.execute(
+                """SELECT e.id, e.title, e.message, e.metric, e.severity, e.status, e.metric_value,
+                          e.threshold_value, e.started_at, e.last_seen_at, e.recovered_at
+                     FROM wan_alert_events e JOIN wan_links l ON l.id = e.link_id
+                    WHERE e.id = ? AND e.link_id = ? AND l.tenant_id = ?""",
+                (event_id, circuit["id"], circuit["tenant_id"]),
+            ).fetchone()
+            if not event:
+                return None
+            audit = conn.execute(
+                """SELECT action, actor_name, created_at FROM wan_alert_event_audit
+                    WHERE event_id = ? ORDER BY created_at DESC LIMIT 20""", (event_id,),
+            ).fetchall()
+            maintenance = conn.execute(
+                """SELECT name, starts_at, ends_at FROM wan_maintenance_windows
+                    WHERE link_id = ? AND enabled IS TRUE AND deleted_at IS NULL
+                      AND COALESCE(recurrence, 'once') = 'once'
+                      AND starts_at <= ? AND ends_at >= ? ORDER BY starts_at DESC LIMIT 20""",
+                (circuit["id"], event["recovered_at"] or event["last_seen_at"], event["started_at"]),
+            ).fetchall()
+            return {"record": dict(event), "audit": [dict(row) for row in audit], "maintenance": [dict(row) for row in maintenance]}
+
+        endpoint = next((e for e in circuit.get("endpoints", []) if e["side"] == side and e["endpoint_type"] == "managed"), None)
+        if not endpoint:
+            return None
+        params = (endpoint["id"], circuit["id"], circuit["tenant_id"], endpoint["device_id"], endpoint["binding_version"])
+        binding = "e.id = ? AND e.link_id = ? AND e.tenant_id = ? AND e.device_id = ? AND e.binding_version = ?"
+        if kind == "device":
+            record = conn.execute(
+                f"""SELECT d.id, d.hostname, d.vendor, d.model, d.platform, d.role, e.site_name, d.snmp_collection_enabled
+                      FROM wan_link_endpoints e JOIN devices d ON d.id = e.device_id AND d.tenant_id = e.tenant_id
+                     WHERE {binding}""", params,
+            ).fetchone()
+            return {"record": dict(record)} if record else None
+
+        record = conn.execute(
+            f"""SELECT i.id, i.interface_name, i.description, i.if_index, i.speed, i.interface_role,
+                       e.measurement_scope, e.counter_orientation, e.vrf_name
+                  FROM wan_link_endpoints e JOIN interfaces i ON i.id = e.interface_id
+                       AND i.device_id = e.device_id AND i.if_index = e.if_index
+                 WHERE {binding} AND e.interface_id = ? AND e.measurement_binding_version = ?""",
+            (*params, endpoint["interface_id"], endpoint["measurement_binding_version"]),
+        ).fetchone()
+        if not record:
+            return None
+        samples = conn.execute(
+            """SELECT sampled_at, collection_status, admin_status, oper_status, download_bps, upload_bps,
+                      in_errors, out_errors, in_discards, out_discards
+                 FROM wan_endpoint_samples WHERE tenant_id = ? AND link_id = ? AND endpoint_id = ?
+                  AND measurement_binding_version = ? AND sampled_at <= CURRENT_TIMESTAMP
+                 ORDER BY sampled_at DESC LIMIT 20""",
+            (circuit["tenant_id"], circuit["id"], endpoint["id"], endpoint["measurement_binding_version"]),
+        ).fetchall()
+        return {"record": dict(record), "samples": [dict(row) for row in samples]}
     finally:
         conn.close()
 

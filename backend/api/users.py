@@ -1718,6 +1718,11 @@ def check_session(request: Request):
 
 def _enforce_grafana_asset_scope(user: dict) -> None:
     """Require global asset view for Grafana's shared, unscoped datasource."""
+    if TENANT_ISOLATION_ENABLED and not is_global_administrator(user):
+        raise HTTPException(status_code=403, detail={
+            "code": "GRAFANA_GLOBAL_SCOPE_REQUIRED",
+            "message": "The shared Grafana datasource requires cross-tenant access",
+        })
     enforce_resource_scope(user, "asset", "view")
 
 

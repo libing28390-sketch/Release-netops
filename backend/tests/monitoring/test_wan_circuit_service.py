@@ -63,7 +63,8 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
 
     from api.grafana_metrics import _collect_wan_endpoint_metrics
     from database import get_db_connection
-    from services.wan_circuit_service import get_wan_circuit, list_wan_circuits, save_wan_circuit
+    from services.rack_scope_service import RackScope
+    from services.wan_circuit_service import get_wan_circuit, get_wan_circuit_evidence, list_wan_circuits, save_wan_circuit, wan_overview_issues, wan_overview_rows
     from services.wan_link_service import get_wan_link_history
 
     _seed_inventory()
@@ -100,6 +101,34 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
         assert detail["health_status"] == "healthy"
         assert detail["health_status_reason"] == "dedicated_traffic_observed"
         assert [row["current"]["download_bps"] for row in detail["endpoints"]] == [20, 300]
+        evidence = get_wan_circuit_evidence(detail, kind="interface", side="Z", event_id=None)
+        assert evidence["record"]["id"] == "interface-z"
+        assert [sample["download_bps"] for sample in evidence["samples"]] == [300, 300]
+        assert get_wan_circuit_evidence(detail, kind="device", side="A", event_id=None)["record"]["hostname"] == "edge-circuit"
+        assert get_wan_circuit_evidence(detail, kind="event", side=None, event_id="missing") is None
+        conn.execute(
+            """INSERT INTO wan_alert_events (id, event_key, link_id, metric, severity, title, started_at, last_seen_at, created_at)
+                    VALUES ('event-z', 'event-key-z', ?, 'interface', 'warning', 'Interface down', ?, ?, ?)""",
+            (link_id, now, now, now),
+        )
+        conn.execute(
+            """INSERT INTO wan_maintenance_windows (id, link_id, name, starts_at, ends_at, created_at, updated_at)
+                    VALUES ('maintenance-z', ?, 'Maintenance test', ?, ?, ?, ?)""",
+            (link_id, now - timedelta(minutes=1), now + timedelta(minutes=1), now, now),
+        )
+        conn.commit()
+        event = get_wan_circuit_evidence(detail, kind="event", side=None, event_id="event-z")
+        assert event["record"]["title"] == "Interface down"
+        assert event["maintenance"][0]["name"] == "Maintenance test"
+        assert get_wan_circuit_evidence({**detail, "id": "another-link"}, kind="event", side=None, event_id="event-z") is None
+        device_scopes = (RackScope(tenant_id=tenant_id),)
+        assert wan_overview_issues(conn, tenant_id=tenant_id, site_ids=("site-circuit",), device_scopes=device_scopes)[0]["event_id"] == "event-z"
+        assert wan_overview_issues(conn, tenant_id=tenant_id, site_ids=("site-other",), device_scopes=device_scopes) == []
+        overview = {(row["dimension"], row["label"]): row["count"] for row in wan_overview_rows(conn, tenant_id=tenant_id)}
+        assert overview["provider", "Test ISP"] == overview["inventory", "enabled"] == 1
+        assert overview["coverage", "full"] == overview["health", "healthy"] == 1
+        assert not wan_overview_rows(conn, tenant_id="tenant-other")
+        assert not wan_overview_rows(conn, tenant_id=tenant_id, site_ids=("site-other",))
         selectors = parse_qs(urlsplit(detail["grafana_url"]).query)
         assert selectors["var-a_ifindex"] == ["7"]
         assert selectors["var-z_ifindex"] == ["8"]
@@ -107,25 +136,37 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
         list_options = {"tenant_id": tenant_id, "page": 1, "page_size": 20}
         listed = list_wan_circuits(**list_options, health_status="healthy")
         assert listed["total"] == listed["summary"]["healthy"] == 1
+        assert list_wan_circuits(**list_options, provider="Test ISP", monitoring_mode="dual_endpoint", endpoint_coverage="full")["total"] == 1
+        assert list_wan_circuits(**list_options, monitoring_mode="single_endpoint")["total"] == 0
+        assert list_wan_circuits(**list_options, site_ids=("site-circuit", "site-other"), site_id="site-other")["total"] == 0
         assert listed["items"][0]["health_status"] == detail["health_status"]
         series = get_wan_link_history(link_id, history_minutes=5, tenant_id=tenant_id)["endpoint_history"]
         assert [series[side][-1]["download_bps"] for side in ("A", "Z")] == [20, 300]
         assert [series[side][-1]["in_error_rate"] for side in ("A", "Z")] == [1, 1]
 
         metrics = []
+        conn.execute("UPDATE wan_endpoint_samples SET download_util_pct = 12.5 WHERE id = ?", ("A-1",))
+        conn.commit()
         _collect_wan_endpoint_metrics(metrics, conn)
         assert any('direction="in"' in row and 'ifIndex="7"' in row and row.endswith(" 20") for row in metrics)
         assert any('direction="out"' in row and 'ifIndex="8"' in row and row.endswith(" 300") for row in metrics)
+        assert any(row.startswith('nexora_wan_endpoint_contract_utilization_percent{') and 'ifIndex="7"' in row and row.endswith(" 12.5") for row in metrics)
+        assert any(row.startswith('nexora_wan_endpoint_packet_rate{') and 'kind="error"' in row and row.endswith(" 1") for row in metrics)
+        assert any(row.startswith('nexora_wan_dedicated_a_port_traffic_bps{direction="a_to_z"}') and row.endswith(" 10") for row in metrics)
         assert all(link_id not in row for row in metrics)
 
         conn.execute("UPDATE wan_endpoint_samples SET oper_status = 'down' WHERE id = ?", ("Z-1",))
         conn.commit()
         assert get_wan_circuit(link_id, tenant_id=tenant_id)["health_status"] == "unavailable"
         assert list_wan_circuits(**list_options, health_status="unavailable")["total"] == 1
+        conn.execute("UPDATE wan_endpoint_samples SET sampled_at = sampled_at - INTERVAL '1 hour' WHERE side = 'Z'")
+        conn.commit()
+        assert list_wan_circuits(**list_options, endpoint_coverage="partial")["total"] == 1
         conn.execute("UPDATE wan_endpoint_samples SET sampled_at = sampled_at - INTERVAL '1 hour'")
         conn.commit()
         assert get_wan_circuit(link_id, tenant_id=tenant_id)["health_status_reason"] == "interface_status_stale"
         assert list_wan_circuits(**list_options, health_status="unknown")["total"] == 1
+        assert list_wan_circuits(**list_options, endpoint_coverage="none")["total"] == 1
     finally:
         conn.close()
 

@@ -17,6 +17,7 @@ import re
 import socket
 import ssl
 import struct
+import subprocess
 import time
 import urllib.request
 import uuid
@@ -354,6 +355,20 @@ def _icmp_count_summary_present(output: str) -> bool:
     )
 
 
+def _icmp_reported_source(output: str) -> str:
+    """Read the source from the process header, never from an echo reply."""
+    header = re.search(r"^PING(?:ING)?\s+[^\r\n]+?\s+from\s+(\S+)", output, re.IGNORECASE | re.MULTILINE)
+    if not header:
+        return ""
+    candidate = header.group(1)
+    if "." in candidate and candidate.count(":") == 1:
+        candidate = candidate.removesuffix(":")
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return ""
+
+
 def _socket_family_for_address(address: str) -> int:
     return socket.AF_INET6 if ":" in str(address) else socket.AF_INET
 
@@ -388,14 +403,24 @@ def _create_connected_socket(address: str, port: int, timeout: float, *, source_
         raise
 
 
-def _probe_icmp(target: dict, *, source_ip: str | None = None) -> dict:
+def _probe_icmp(target: dict, *, source_ip: str | None = None, vrf_name: str = "", tenant_id: str = "") -> dict:
     import platform
-    from core.subprocess_utils import run_console_command
+    from core.subprocess_utils import decode_console_output, run_console_command
     result = _base_result(target)
+    result["success"] = None
     host = target["host"]
     timeout_ms = int(target.get("timeout_ms", 2000))
     result["source_ip_requested"] = str(source_ip or "")
     try:
+        if vrf_name:
+            from services.wan_vrf import is_linux_vrf, validate_vrf_probe
+
+            try:
+                validate_vrf_probe(tenant_id, vrf_name, "ICMP_PING", host)
+            except ValueError as exc:
+                return {**result, "unsupported": True, "error_type": "VRF_UNSUPPORTED", "error_message": str(exc)}
+            if source_ip or not is_linux_vrf(vrf_name):
+                return {**result, "unsupported": True, "error_type": "VRF_UNAVAILABLE", "error_message": "The assigned device is not available as a Linux VRF"}
         # Check SSRF/Allowed destination first (resolve IP)
         addresses = _resolve_and_validate(host, 80)
         ip_addr = addresses[0]
@@ -430,10 +455,44 @@ def _probe_icmp(target: dict, *, source_ip: str | None = None) -> dict:
             cmd = ["ping", "-n", "-c", str(ICMP_ECHO_COUNT), "-i", "0.2", "-W", str(timeout_sec), "-w", str(timeout_sec)]
             if source_ip:
                 cmd.extend(["-I", str(source_ip)])
+            if vrf_name:
+                cmd.extend(["-I", vrf_name])
             cmd.append(ip_addr)
 
-        proc = run_console_command(cmd, timeout=timeout_ms / 1000 + 1)
-        output = f"{getattr(proc, 'stdout', '')}\n{getattr(proc, 'stderr', '')}"
+        try:
+            proc = run_console_command(cmd, timeout=timeout_ms / 1000 + 1)
+        except FileNotFoundError:
+            result.update(error_type="ICMP_TOOL_MISSING", error_message="Ping executable is unavailable")
+            return result
+        except PermissionError:
+            result.update(error_type="ICMP_PERMISSION_DENIED", error_message="Permission denied when launching ping")
+            return result
+        except subprocess.TimeoutExpired as exc:
+            output = f"{decode_console_output(exc.stdout)}\n{decode_console_output(exc.stderr)}"
+            returncode = None
+        else:
+            output = f"{proc.stdout}\n{proc.stderr}"
+            returncode = proc.returncode
+
+        message = output.strip()
+        diagnostic = message.lower()
+        if any(token in diagnostic for token in ("operation not permitted", "permission denied", "access is denied")):
+            result.update(error_type="ICMP_PERMISSION_DENIED", error_message=message)
+            return result
+        if "cannot assign requested address" in diagnostic:
+            result.update(error_type="SOURCE_BIND_UNSUPPORTED", error_message=message)
+            return result
+        if "network is unreachable" in diagnostic or "no route to host" in diagnostic:
+            result.update(error_type="NETWORK_UNREACHABLE", error_message=message)
+            return result
+        if system == "windows" and any(token in diagnostic for token in (
+            "destination host unreachable", "destination net unreachable", "destination network unreachable",
+            "general failure", "无法访问目标主机", "无法访问目标网络", "一般故障",
+        )):
+            # Windows can count ICMP unreachable messages as received packets.
+            result.update(error_type="PING_FAILED", error_message=message)
+            return result
+
         average_rtt, packet_loss, jitter = _parse_icmp_quality(output)
         parsed_counts = _parse_icmp_counts(output)
         sent_count, received_count = _validated_icmp_count_pair(*parsed_counts)
@@ -454,12 +513,25 @@ def _probe_icmp(target: dict, *, source_ip: str | None = None) -> dict:
             result["packet_loss_quality"] = "unweighted_legacy"
         result["packet_loss_percent"] = packet_loss
         result["rtt_jitter_ms"] = jitter
-        if proc.returncode == 0:
-            result.update(success=True, latency_ms=average_rtt, resolved_ip=ip_addr, source_ip_used=str(source_ip or ""))
+        echo_confirmed = system != "windows" or average_rtt is not None or bool(
+            re.search(r"\bttl\s*=\s*\d+|时间\s*[=<]\s*\d+\s*ms", output, re.IGNORECASE)
+        )
+        if returncode is None:
+            result.update(
+                error_type="ICMP_EXECUTION_TIMEOUT",
+                error_message=message or "Ping process exceeded its execution deadline",
+            )
+        elif echo_confirmed and (
+            (returncode == 0 and received_count != 0) or (returncode == 1 and (received_count or 0) > 0)
+        ):
+            result.update(success=True, latency_ms=average_rtt)
+        elif returncode in (0, 1) and sent_count is not None and received_count == 0:
+            result.update(success=False, error_type="CONNECT_TIMEOUT", error_message=message)
         else:
-            result["error_type"] = "CONNECT_TIMEOUT" if packet_loss == 100 else "PING_FAILED"
-            result["error_message"] = proc.stderr.strip() or proc.stdout.strip() or f"Ping failed with exit code {proc.returncode}"
-    except BaseException as exc:
+            result.update(error_type="PING_FAILED", error_message=f"Ping exited with code {returncode}: {message}".rstrip())
+        if result["success"] is not None:
+            result.update(resolved_ip=ip_addr, source_ip_used=_icmp_reported_source(output) if source_ip else "")
+    except Exception as exc:
         result["error_type"], result["error_message"] = _classify_error(exc)
     return result
 
@@ -628,8 +700,12 @@ def _http_request(target: dict, *, source_ip: str | None = None) -> dict:
     return result
 
 
-def _probe_target(target: dict, *, source_ip: str | None = None) -> dict:
+def _probe_target(target: dict, *, source_ip: str | None = None, vrf_name: str = "", tenant_id: str = "") -> dict:
     probe_type = str(target.get("probe_type") or "TCP_CONNECT").upper()
+    if vrf_name:
+        if probe_type != "ICMP_PING":
+            return {**_base_result(target), "success": None, "unsupported": True, "error_type": "VRF_UNSUPPORTED"}
+        return _probe_icmp(target, source_ip=source_ip, vrf_name=vrf_name, tenant_id=tenant_id)
     if probe_type == "DNS_RESOLVE":
         return _probe_dns(target, source_ip=source_ip) if source_ip else _probe_dns(target)
     if probe_type in {"HTTP_GET", "HTTPS_GET"}:
@@ -647,6 +723,22 @@ def _raw_status(success_count: int, total_targets: int) -> str:
     if success_count == 0:
         return STATUS_UNAVAILABLE
     return STATUS_DEGRADED
+
+
+def _probe_summary(results: list[dict]) -> tuple[int, int, str, float | None]:
+    measured = sum(item["success"] is not None for item in results)
+    successes = sum(item["success"] is True for item in results)
+    status = _raw_status(successes, measured) if measured == len(results) else STATUS_UNKNOWN
+    availability = round(successes / measured * 100, 2) if measured else None
+    return successes, measured, status, availability
+
+
+def _probe_status_reason(successes: int, measured: int, total: int) -> str:
+    if not total:
+        return "没有探测样本"
+    if measured < total:
+        return f"监控覆盖不足，{total - measured} / {total} 个目标未取得有效测量"
+    return f"{successes} / {total} 个目标可用"
 
 
 def _status_with_hysteresis(previous: dict | None, raw_status: str) -> tuple[str, int, int]:
@@ -680,13 +772,12 @@ def _group_statuses(results: list[dict]) -> dict[str, dict]:
         grouped.setdefault(item["group"], []).append(item)
     output = {}
     for group, items in grouped.items():
-        success_count = sum(1 for item in items if item["success"])
-        raw = _raw_status(success_count, len(items))
+        success_count, _, raw, availability = _probe_summary(items)
         output[group] = {
             "status": raw,
             "success_count": success_count,
             "total_count": len(items),
-            "availability_percent": round(success_count / len(items) * 100, 2) if items else 0,
+            "availability_percent": availability,
         }
     return output
 
@@ -1143,12 +1234,13 @@ def run_outbound_probe_once(*, include_egress_ip: bool = False) -> dict:
                     result = future.result()
                 except BaseException as exc:
                     result = _base_result(target)
+                    if result["probe_type"] == "ICMP_PING":
+                        result["success"] = None
                     result["error_type"], result["error_message"] = _classify_error(exc)
                 results.append(result)
     results.sort(key=lambda item: (item["group"], item["target_name"]))
-    success_count = sum(1 for result in results if result["success"])
+    success_count, measured_count, raw_status, availability = _probe_summary(results)
     total_targets = len(results)
-    raw_status = _raw_status(success_count, total_targets)
     status, failure_count, recovery_count = _status_with_hysteresis(previous, raw_status)
     
     # Check if the mismatch affects overall health
@@ -1166,11 +1258,12 @@ def run_outbound_probe_once(*, include_egress_ip: bool = False) -> dict:
             raw_status = STATUS_DEGRADED
             status = STATUS_DEGRADED
     else:
-        reason = f"{success_count} / {total_targets} 个目标可用" if total_targets else "没有已启用的探测目标"
+        reason = _probe_status_reason(success_count, measured_count, total_targets)
+    if egress_info["public_ip_changed"] and measured_count < total_targets:
+        reason += f"。{_probe_status_reason(success_count, measured_count, total_targets)}"
 
     finished_at = utc_now_iso()
     latencies = [float(result["latency_ms"]) for result in results if result["success"] and result["latency_ms"] is not None]
-    availability = round(success_count / total_targets * 100, 2) if total_targets else 0
     group_statuses = _group_statuses(results)
     run_id = str(uuid.uuid4())
 
@@ -1210,24 +1303,25 @@ def run_outbound_probe_once(*, include_egress_ip: bool = False) -> dict:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (str(uuid.uuid4()), run_id, result["target_id"], result["target_name"], result["group"], result["probe_type"],
-                 finished_at, bool(result["success"]), result["latency_ms"], result["packet_loss_percent"],
+                 finished_at, result["success"], result["latency_ms"], result["packet_loss_percent"],
                  result["rtt_jitter_ms"], packets_sent, packets_received,
                  result.get("packet_loss_source") or "unknown", result.get("packet_loss_quality") or "unknown",
                  result["error_type"],
                  result["error_message"], result["resolved_ip"], result["http_status"], json.dumps(result["dns_answers"][:8])),
             )
-        # Preserve the existing aggregate table for older consumers.
-        conn.execute(
-            """
-            INSERT INTO outbound_probe_samples
-                (id, timestamp, success_count, total_targets, success_rate, egress_ip, avg_latency_ms,
-                 node_id, status, status_reason, public_ip_changed, consecutive_failure_count, consecutive_recovery_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (run_id, finished_at, success_count, total_targets, availability / 100, egress_info["public_ip"],
-             round(sum(latencies) / len(latencies), 2) if latencies else 0, node["id"], status, reason,
-             bool(egress_info["public_ip_changed"]), failure_count, recovery_count),
-        )
+        # The legacy aggregate only represents measured results.
+        if availability is not None:
+            conn.execute(
+                """
+                INSERT INTO outbound_probe_samples
+                    (id, timestamp, success_count, total_targets, success_rate, egress_ip, avg_latency_ms,
+                     node_id, status, status_reason, public_ip_changed, consecutive_failure_count, consecutive_recovery_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, finished_at, success_count, measured_count, availability / 100, egress_info["public_ip"],
+                 round(sum(latencies) / len(latencies), 2) if latencies else 0, node["id"], status, reason,
+                 bool(egress_info["public_ip_changed"]), failure_count, recovery_count),
+            )
         retention_days = max(1, int(getattr(settings, "OUTBOUND_PROBE_RETENTION_DAYS", 30) or 30))
         retention_hours = retention_days * 24
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
@@ -1310,7 +1404,7 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 'target_id': item.get('target_id'),
                 'target_name': item.get('target_name'),
                 'group': item.get('group_name') or 'business',
-                'success': bool(item.get('success')),
+                'success': item.get('success'),
                 'latency_ms': item.get('latency_ms'),
             }
             bucket['targets'].append(target_result)
@@ -1321,9 +1415,8 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
         previous_status: dict | None = None
         for bucket in runs_by_id.values():
             scoped_targets = bucket['targets']
-            success_count = sum(1 for item in scoped_targets if item['success'])
+            success_count, _, raw_status, availability = _probe_summary(scoped_targets)
             total_count = len(scoped_targets)
-            raw_status = _raw_status(success_count, total_count)
             status, failure_count, recovery_count = _status_with_hysteresis(previous_status, raw_status)
             point = {
                 'id': bucket['id'],
@@ -1332,7 +1425,7 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 'raw_status': raw_status,
                 'success_count': success_count,
                 'total_targets': total_count,
-                'availability_percent': round(success_count / total_count * 100, 2) if total_count else 0,
+                'availability_percent': availability,
                 'average_latency_ms': round(sum(bucket['latencies']) / len(bucket['latencies']), 2) if bucket['latencies'] else None,
                 'groups': _group_statuses(scoped_targets),
                 'consecutive_failure_count': failure_count,
@@ -1363,7 +1456,7 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
             recent_rows = conn.execute(
                 """
                 SELECT result.target_id,
-                       COUNT(*) AS total_count,
+                       COUNT(result.success) AS total_count,
                        SUM(CASE WHEN result.success IS TRUE THEN 1 ELSE 0 END) AS success_count
                 FROM outbound_probe_results AS result
                 JOIN outbound_probe_targets AS target ON target.id = result.target_id
@@ -1374,8 +1467,8 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 (recent_cutoff, tenant_scope),
             ).fetchall()
             recent_availability = {
-                row['target_id']: round(int(row['success_count'] or 0) / int(row['total_count'] or 1) * 100, 2)
-                for row in recent_rows
+                row['target_id']: round(int(row['success_count'] or 0) / int(row['total_count']) * 100, 2)
+                for row in recent_rows if row['total_count']
             }
             for row in current_rows:
                 item = dict(row)
@@ -1384,13 +1477,11 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 except (TypeError, ValueError):
                     item['dns_answers'] = []
                 item['group'] = item.pop('group_name', 'business')
-                item['success'] = bool(item.get('success'))
-                item['recent_availability'] = recent_availability.get(item.get('target_id'), 100.0)
+                item['recent_availability'] = recent_availability.get(item.get('target_id'))
                 current_targets.append(item)
 
-            success_count = sum(1 for item in current_targets if item['success'])
+            success_count, measured_count, raw_status, availability = _probe_summary(current_targets)
             total_count = len(current_targets)
-            raw_status = _raw_status(success_count, total_count)
             latest_point = next((item for item in reversed(history) if item['id'] == current['id']), None)
             status = latest_point['status'] if latest_point else raw_status
             failure_count = latest_point['consecutive_failure_count'] if latest_point else 0
@@ -1399,14 +1490,7 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 float(item['latency_ms']) for item in current_targets
                 if item['success'] and item.get('latency_ms') is not None
             ]
-            if not current_targets:
-                status_reason = '当前租户在最近一次检测中没有探测样本。'
-            elif success_count == total_count:
-                status_reason = '当前租户的探测目标均可用。'
-            elif success_count == 0:
-                status_reason = '当前租户的探测目标均不可用。'
-            else:
-                status_reason = '当前租户有部分探测目标不可用。'
+            status_reason = _probe_status_reason(success_count, measured_count, total_count)
 
             status_duration_seconds = 0
             transition_point = next(
@@ -1450,7 +1534,7 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 'status_reason': status_reason,
                 'success_count': success_count,
                 'total_count': total_count,
-                'availability_percent': round(success_count / total_count * 100, 2) if total_count else 0,
+                'availability_percent': availability,
                 'average_latency_ms': round(sum(latencies) / len(latencies), 2) if latencies else None,
                 'p95_latency_ms': _percentile(latencies, 0.95) if latencies else None,
                 'max_latency_ms': round(max(latencies), 2) if latencies else None,
@@ -1506,7 +1590,7 @@ def get_outbound_status(*, history_hours: int = 24, tenant_id: str | None = None
             recent_stats = conn.execute(
                 """
                 SELECT target_id, 
-                       COUNT(*) as total_count,
+                       COUNT(success) as total_count,
                        SUM(CASE WHEN success IS TRUE THEN 1 ELSE 0 END) as success_count
                 FROM outbound_probe_results
                 WHERE sampled_at >= ?
@@ -1518,8 +1602,8 @@ def get_outbound_status(*, history_hours: int = 24, tenant_id: str | None = None
             for row in recent_stats:
                 total_cnt = int(row["total_count"])
                 success_cnt = int(row["success_count"])
-                avail = round(success_cnt / total_cnt * 100, 2) if total_cnt > 0 else 100.0
-                recent_avail_map[row["target_id"]] = avail
+                if total_cnt:
+                    recent_avail_map[row["target_id"]] = round(success_cnt / total_cnt * 100, 2)
 
             result_rows = conn.execute(
                 "SELECT * FROM outbound_probe_results WHERE run_id = ? ORDER BY group_name, target_name",
@@ -1533,9 +1617,8 @@ def get_outbound_status(*, history_hours: int = 24, tenant_id: str | None = None
                 except (TypeError, ValueError):
                     item["dns_answers"] = []
                 item["group"] = item.pop("group_name", "business")
-                item["success"] = bool(item.get("success"))
                 tid = item.get("target_id")
-                item["recent_availability"] = recent_avail_map.get(tid, 100.0)
+                item["recent_availability"] = recent_avail_map.get(tid)
                 targets.append(item)
             # connectivity_status calculation:
             if current["status"] == STATUS_DEGRADED and bool(current.get("public_ip_changed")):
@@ -1595,7 +1678,7 @@ def get_outbound_status(*, history_hours: int = 24, tenant_id: str | None = None
                 if severity not in ("info", "warning", "critical"):
                     severity = "warning"
                 if expected_raw:
-                    msg = f"互联网访问正常，但当前公网出口 IP ({current.get('public_ip')}) 与期望静态 IP 不匹配，可能发生出口切换！"
+                    msg = f"当前公网出口 IP ({current.get('public_ip')}) 与期望静态 IP 不匹配，可能发生出口切换！"
                 else:
                     msg = f"公网出口 IP 发生变更 (当前为 {current.get('public_ip')})"
                 status_reasons.append({
@@ -1671,7 +1754,7 @@ def get_outbound_status(*, history_hours: int = 24, tenant_id: str | None = None
                 "status_reason": current["status_reason"],
                 "success_count": int(current["success_count"]),
                 "total_count": int(current["total_targets"]),
-                "availability_percent": float(current["availability_percent"]),
+                "availability_percent": current["availability_percent"],
                 "average_latency_ms": current["average_latency_ms"],
                 "p95_latency_ms": p95_latency,
                 "max_latency_ms": max_latency,
@@ -1698,7 +1781,6 @@ def get_outbound_status(*, history_hours: int = 24, tenant_id: str | None = None
                 item["groups"] = json.loads(item.pop("group_status_json", "{}") or "{}")
             except (TypeError, ValueError):
                 item["groups"] = {}
-            item["availability_percent"] = float(item.get("availability_percent") or 0)
             history.append(item)
         return {
             "current": current_payload,
@@ -1783,12 +1865,8 @@ def get_outbound_target_history(*, target_id: str, history_hours: int = 24, star
 
         samples: list[dict] = []
         latencies: list[float] = []
-        success_count = 0
         for row in rows:
             item = dict(row)
-            item["success"] = bool(item.get("success"))
-            if item["success"]:
-                success_count += 1
             if item.get("latency_ms") is not None:
                 item["latency_ms"] = float(item["latency_ms"])
                 if item["success"]:
@@ -1807,6 +1885,7 @@ def get_outbound_target_history(*, target_id: str, history_hours: int = 24, star
             samples.append(item)
 
         total = len(samples)
+        success_count, measured_count, _, availability = _probe_summary(samples)
         return {
             "target": dict(target_row),
             "history_hours": requested_history_hours,
@@ -1814,8 +1893,8 @@ def get_outbound_target_history(*, target_id: str, history_hours: int = 24, star
             "summary": {
                 "sample_count": total,
                 "success_count": success_count,
-                "failure_count": total - success_count,
-                "availability_percent": round(success_count / total * 100, 2) if total else 0,
+                "failure_count": measured_count - success_count,
+                "availability_percent": availability,
                 "average_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
                 "p50_latency_ms": _percentile(latencies, 0.50),
                 "p95_latency_ms": _percentile(latencies, 0.95),

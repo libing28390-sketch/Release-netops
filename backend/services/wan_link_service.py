@@ -34,6 +34,14 @@ def _iso(value: datetime | None = None) -> str:
     return (value or _now()).isoformat()
 
 
+def _sample_time(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 def _num(value: Any) -> float | None:
     try:
         return None if value is None or value == "" else float(value)
@@ -331,7 +339,11 @@ def _derive_interface_link_state(
         for sample in samples
         if str(sample.get("side") or "").upper() in {"A", "Z"}
     }
-    endpoint_sides = {str(endpoint.get("side") or "").upper() for endpoint in endpoints}
+    endpoint_sides = {
+        str(endpoint.get("side") or "").upper()
+        for endpoint in endpoints
+        if str(endpoint.get("endpoint_type") or "managed").lower() == "managed"
+    }
 
     # An explicit, successfully collected DOWN at either endpoint is enough
     # to report the circuit unavailable, even if the other poll failed.
@@ -372,6 +384,43 @@ def _derive_interface_link_state(
     if all(states):
         return "healthy", "up", ""
     return "unknown", "unknown", "interface_state_unknown"
+
+
+def _compare_endpoint_traffic(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Describe comparable traffic windows without assigning service health."""
+    by_side = {sample.get("side"): sample for sample in samples}
+    a, z = by_side.get("A"), by_side.get("Z")
+    if not a or not z or any(s.get("collection_status") != "success" for s in (a, z)):
+        return {"status": "unknown", "reason": "endpoint_collection_incomplete"}
+    a_flags, z_flags = (_json_object(s.get("quality_flags")) for s in (a, z))
+    if any(flags.get("measurement_scope") != "dedicated" for flags in (a_flags, z_flags)):
+        return {"status": "unknown", "reason": "measurement_scope_not_comparable"}
+    a_start, a_end = (_sample_time(a_flags.get(key)) for key in ("rate_window_started_at", "observed_at"))
+    z_start, z_end = (_sample_time(z_flags.get(key)) for key in ("rate_window_started_at", "observed_at"))
+    if not (a_start and a_end and z_start and z_end and a_start < a_end and z_start < z_end):
+        return {"status": "unknown", "reason": "rate_window_unknown"}
+    max_skew = max(abs((a_start - z_start).total_seconds()), abs((a_end - z_end).total_seconds()))
+    overlap = max(0.0, (min(a_end, z_end) - max(a_start, z_start)).total_seconds())
+    overlap /= max((a_end - a_start).total_seconds(), (z_end - z_start).total_seconds())
+    timing = {"max_skew_seconds": round(max_skew, 3), "overlap_ratio": round(overlap, 3)}
+    if max_skew > 5 or overlap < 0.9:
+        return {"status": "unknown", "reason": "rate_windows_misaligned", **timing}
+
+    # Undo presentation orientation before comparing physical egress with peer ingress.
+    def physical_rates(sample: dict, flags: dict) -> tuple[int | None, int | None]:
+        download, upload = sample.get("download_bps"), sample.get("upload_bps")
+        return (upload, download) if flags.get("counter_orientation") == "reversed" else (download, upload)
+
+    a_in, a_out = physical_rates(a, a_flags)
+    z_in, z_out = physical_rates(z, z_flags)
+    directions = {
+        key: {"egress_bps": egress, "ingress_bps": ingress, "difference_bps": abs(egress - ingress)}
+        for key, egress, ingress in (("a_to_z", a_out, z_in), ("z_to_a", z_out, a_in))
+        if egress is not None and ingress is not None
+    }
+    if not directions:
+        return {"status": "unknown", "reason": "rate_evidence_incomplete", **timing}
+    return {"status": "comparable", "directions": directions, **timing}
 
 
 def _ensure_alert_rules(conn, link: dict[str, Any], now: str) -> None:
@@ -800,6 +849,8 @@ async def _collect_link(
 
         endpoint_samples: list[dict[str, Any]] = []
         for endpoint in endpoints:
+            if str(endpoint.get("endpoint_type") or "managed").lower() != "managed":
+                continue
             side = str(endpoint.get("side") or "").upper()
             endpoint_detail = snapshot_map.get(str(endpoint.get("device_id") or ""))
             if side == "A" and endpoint_detail is None and not endpoint_snapshots:
@@ -815,7 +866,12 @@ async def _collect_link(
             ))
         a_sample = next((sample for sample in endpoint_samples if sample.get("side") == "A"), None)
         z_sample = next((sample for sample in endpoint_samples if sample.get("side") == "Z"), None)
-        health, transport_status, health_reason = _derive_interface_link_state(endpoints, endpoint_samples)
+        freshness_seconds = max(180, int(_num(link.get("collection_interval_sec")) or 60) * 3)
+        sample_age = (_now() - sampled_dt).total_seconds()
+        if 0 <= sample_age <= freshness_seconds:
+            health, transport_status, health_reason = _derive_interface_link_state(endpoints, endpoint_samples)
+        else:
+            health, transport_status, health_reason = "unknown", "unknown", "interface_status_stale"
         successful_endpoints = sum(
             1 for sample in endpoint_samples
             if str(sample.get("collection_status") or "").lower() == "success"
@@ -854,7 +910,9 @@ async def _collect_link(
                  transport_status = excluded.transport_status,
                  active_alert_count = excluded.active_alert_count,
                  last_success_at = COALESCE(excluded.last_success_at, wan_link_current_status.last_success_at),
-                 consecutive_down_count = excluded.consecutive_down_count, updated_at = excluded.updated_at""",
+                 consecutive_down_count = excluded.consecutive_down_count, updated_at = excluded.updated_at
+               WHERE wan_link_current_status.sampled_at IS NULL
+                  OR wan_link_current_status.sampled_at <= excluded.sampled_at""",
             (link["id"], sampled_at, derived["download_bps"], derived["upload_bps"], derived["download_util_pct"], derived["upload_util_pct"],
              current.get("admin_status") or "unknown", status, link_collection_status, health, active_alerts, sampled_at if link_collection_status == "success" else None,
              previous_down_count + 1 if transport_status == "down" else 0, z_admin_status, z_oper_status, transport_status, sampled_at, scope, scope),
@@ -873,6 +931,7 @@ async def _collect_link(
             "application_status": current_health.get("application_status") or "unknown",
             "health_status_reason": health_reason or None,
             "endpoint_samples": endpoint_samples,
+            "traffic_comparison": _compare_endpoint_traffic(endpoint_samples),
         }
     except Exception as exc:
         conn.rollback()
@@ -928,7 +987,18 @@ def _persist_wan_endpoint_sample(
         "measurement_scope_version": measurement_binding_version,
         "measurement_scope": measurement_scope,
         "counter_orientation": orientation,
+        "scheduled_at": _iso(sampled_dt),
     }
+    started_at = _sample_time(detail.get("collection_started_at"))
+    finished_at = _sample_time(detail.get("collection_finished_at"))
+    observed_at = None
+    if started_at and finished_at and started_at <= finished_at:
+        observed_at = started_at + (finished_at - started_at) / 2
+        quality_flags.update(
+            collection_started_at=_iso(started_at),
+            collection_finished_at=_iso(finished_at),
+            observed_at=_iso(observed_at),
+        )
     if measurement_scope == "shared_interface":
         quality_flags["measurement_scope_shared_interface"] = True
 
@@ -1007,7 +1077,15 @@ def _persist_wan_endpoint_sample(
         "download_util_pct": None, "upload_util_pct": None,
     }
     if collection_status == "success" and item:
-        derived, rate_flags = _calculate_rates(endpoint_link, current, previous, sampled_dt)
+        previous_observed_at = _sample_time(_json_object((previous or {}).get("quality_flags")).get("observed_at"))
+        if previous and previous_observed_at and observed_at:
+            derived, rate_flags = _calculate_rates(
+                endpoint_link, current, {**previous, "sampled_at": previous_observed_at}, observed_at,
+            )
+            if derived["download_bps"] is not None or derived["upload_bps"] is not None:
+                quality_flags["rate_window_started_at"] = _iso(previous_observed_at)
+        else:
+            derived, rate_flags = _calculate_rates(endpoint_link, current, previous, sampled_dt)
         quality_flags.update(rate_flags)
     values = {
         "id": f"wan-endpoint-sample-{uuid.uuid4().hex}",
@@ -1047,8 +1125,11 @@ def _persist_wan_endpoint_sample(
         "oper_status": oper_status,
         "collection_status": collection_status,
         "quality_flags": json.dumps(quality_flags, ensure_ascii=False),
-        "collection_latency_ms": max(0, int(collection_latency_ms)),
-        "created_at": _iso(sampled_dt),
+        "collection_latency_ms": (
+            round((finished_at - started_at).total_seconds() * 1000)
+            if observed_at else max(0, int(collection_latency_ms))
+        ),
+        "created_at": _iso(),
     }
     columns = list(values)
     placeholders = ", ".join("?::jsonb" if column == "quality_flags" else "?" for column in columns)
@@ -1488,6 +1569,28 @@ def _aggregate_history(rows: list[dict[str, Any]], step_seconds: int) -> list[di
     return result
 
 
+def endpoint_packet_rates(sample: dict[str, Any], baseline: dict[str, Any] | None, max_gap: int) -> dict[str, float | None]:
+    elapsed = 0.0
+    if baseline and baseline["collection_status"] == sample["collection_status"] == "success":
+        elapsed = (sample["sampled_at"] - baseline["sampled_at"]).total_seconds()
+        uptime, old_uptime = sample["device_uptime_cs"], baseline["device_uptime_cs"]
+        discontinuity, old_discontinuity = sample["counter_discontinuity_time"], baseline["counter_discontinuity_time"]
+        if (uptime is not None and old_uptime is not None and uptime < old_uptime) or (
+            discontinuity is not None and old_discontinuity is not None and discontinuity != old_discontinuity
+        ):
+            elapsed = 0.0
+    rates = {}
+    for counter in ("in_errors", "out_errors", "in_discards", "out_discards"):
+        value = sample[counter]
+        old = baseline[counter] if baseline else None
+        rates[f"{counter.removesuffix('s')}_rate"] = (
+            float(value - old) / elapsed
+            if 0 < elapsed <= max_gap and value is not None and old is not None and value >= old
+            else None
+        )
+    return rates
+
+
 def _endpoint_history(conn, link: dict[str, Any], cutoff: str, step_seconds: int) -> dict[str, list[dict[str, Any]]]:
     rows = conn.execute(
         """SELECT e.side, s.sampled_at, s.download_bps, s.upload_bps, s.collection_status,
@@ -1505,33 +1608,13 @@ def _endpoint_history(conn, link: dict[str, Any], cutoff: str, step_seconds: int
     history: dict[str, list[dict[str, Any]]] = {"A": [], "Z": []}
     previous: dict[str, dict[str, Any]] = {}
     max_gap = max(180, int(link.get("collection_interval_sec") or 60) * 3)
-    rate_fields = {
-        "in_errors": "in_error_rate", "out_errors": "out_error_rate",
-        "in_discards": "in_discard_rate", "out_discards": "out_discard_rate",
-    }
     for row in rows:
         sample = dict(row)
         side = sample["side"]
         baseline = previous.get(side)
         previous[side] = sample
         point = {key: sample[key] for key in ("sampled_at", "download_bps", "upload_bps", "collection_status")}
-        elapsed = 0.0
-        if baseline and baseline["collection_status"] == sample["collection_status"] == "success":
-            elapsed = (sample["sampled_at"] - baseline["sampled_at"]).total_seconds()
-            uptime, old_uptime = sample["device_uptime_cs"], baseline["device_uptime_cs"]
-            discontinuity, old_discontinuity = sample["counter_discontinuity_time"], baseline["counter_discontinuity_time"]
-            if (uptime is not None and old_uptime is not None and uptime < old_uptime) or (
-                discontinuity is not None and old_discontinuity is not None and discontinuity != old_discontinuity
-            ):
-                elapsed = 0.0
-        for counter, rate in rate_fields.items():
-            value = sample[counter]
-            old = baseline[counter] if baseline else None
-            point[rate] = (
-                float(value - old) / elapsed
-                if 0 < elapsed <= max_gap and value is not None and old is not None and value >= old
-                else None
-            )
+        point.update(endpoint_packet_rates(sample, baseline, max_gap))
         history[side].append(point)
     return {side: _aggregate_history(points, step_seconds) for side, points in history.items()}
 
@@ -2042,6 +2125,7 @@ def run_wan_collection_once() -> dict[str, Any]:
         return {"success": True, "total": 0, "results": []}
 
     async def _run() -> list[dict[str, Any]]:
+        sampled_dt = _now().replace(second=0, microsecond=0)
         semaphore = asyncio.Semaphore(8)
         device_ids = sorted({
             str(endpoint.get("device_id"))
@@ -2056,7 +2140,6 @@ def run_wan_collection_once() -> dict[str, Any]:
             for device_id in device_ids
         ))
         snapshots = dict(zip(device_ids, collected))
-        sampled_dt = _now().replace(second=0, microsecond=0)
         return await asyncio.gather(*(
             _collect_link(link, sampled_dt=sampled_dt, endpoint_snapshots=snapshots)
             for link in links

@@ -71,6 +71,7 @@ export interface WanCircuitEndpoint {
 
 export interface WanEndpointSample {
   sampled_at?: string | null;
+  fresh?: boolean;
   admin_status?: string;
   oper_status?: string;
   collection_status?: string;
@@ -98,6 +99,52 @@ export interface WanCircuitItem extends WanLink {
   sla_target_pct?: number | null;
   grafana_url?: string | null;
   diagnostics_url?: string | null;
+  probe_health?: { connectivity: string; coverage_percent: number | null };
+  probe_samples?: {
+    context_id: string;
+    protocol: string;
+    executor_type: string;
+    executor_id: string;
+    target_host: string;
+    source_ip: string;
+    vrf_name: string;
+    execution_status: string;
+    success: boolean | null;
+    scheduled_at: string;
+    finished_at: string | null;
+    latency_ms: number | null;
+    sent_count: number | null;
+    received_count: number | null;
+    packet_loss_percent: number | null;
+    rtt_jitter_ms: number | null;
+    error_type: string;
+    stale: boolean;
+    path_status: string;
+    path_expires_at: string | null;
+    path_direction: string | null;
+  }[];
+  traffic_comparison?: {
+    status: 'unknown' | 'comparable';
+    reason?: string;
+    max_skew_seconds?: number;
+    overlap_ratio?: number;
+    directions?: Record<string, { egress_bps: number; ingress_bps: number; difference_bps: number }>;
+  };
+  nqa_results?: {
+    binding_id?: string;
+    adapter: string;
+    instance_id: string;
+    target_ip: string;
+    sampled_at?: string | null;
+    poll_status: string;
+    sample_age_seconds?: number | null;
+    fresh: boolean;
+    binding_current?: boolean;
+    path_verified: boolean;
+    outcome?: 'reply' | 'timeout' | null;
+    rtt_ms?: number | null;
+    packet_loss_percent?: number | null;
+  }[];
 }
 
 export interface WanCircuitListResponse {
@@ -115,6 +162,17 @@ export interface WanCircuitDetailResponse {
 export interface WanCircuitHistoryResponse extends Omit<WanLinkHistoryResponse, 'link'> {
   link?: WanCircuitItem;
   endpoint_history?: Record<WanCircuitSide, WanEndpointHistoryPoint[]>;
+}
+
+export type WanProbeHistorySource = 'probe' | 'nqa';
+
+export interface WanProbeHistoryPoint {
+  bucket_at: string;
+  timestamp?: string;
+  status?: string;
+  latency_ms?: number | null;
+  packet_loss_percent?: number | null;
+  rtt_jitter_ms?: number | null;
 }
 
 export interface WanEndpointHistoryPoint {
@@ -223,6 +281,7 @@ export interface WanProbeExecutorCapability {
   online: boolean;
   supports_path_verification: boolean;
   route_modes: Array<WanProbeCapabilityOption<WanProbeRouteMode>>;
+  vrf_names?: string[];
   probe_scopes: Array<WanProbeCapabilityOption<WanProbeScope>>;
   reason?: string | null;
 }

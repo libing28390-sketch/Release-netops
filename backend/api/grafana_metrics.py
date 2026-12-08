@@ -29,7 +29,7 @@ router = APIRouter(tags=["internal metrics"])
 _METRICS_CACHE_LOCK = threading.Lock()
 _METRICS_CACHE: dict[tuple[str, str, str], tuple[float, bytes, str]] = {}
 _METRICS_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
-_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "wan_endpoints", "alerts", "delivery", "interface_capacity")
+_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "wan_overview", "wan_endpoints", "wan_probe_queue", "wan_nqa", "alerts", "delivery", "interface_capacity")
 _METRICS_SOURCE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "grafana_metrics_source_context",
     default=None,
@@ -519,6 +519,7 @@ def _collect_outbound_protocols(lines: list[str], conn: Any, cutoffs: dict[str, 
                AVG(rtt_jitter_ms) AS rtt_jitter_avg_ms
           FROM outbound_probe_results
          WHERE sampled_at >= ?
+            AND success IS NOT NULL
          GROUP BY 1
     """
     collected: list[tuple[str, dict[str, dict[str, float]]]] = []
@@ -578,6 +579,17 @@ def _collect_outbound_protocols(lines: list[str], conn: Any, cutoffs: dict[str, 
     lines.extend(family_lines)
 
 
+def _collect_wan_overview(lines: list[str], conn: Any) -> None:
+    from services.wan_circuit_service import WAN_OVERVIEW_DIMENSIONS, wan_overview_rows
+
+    overview = wan_overview_rows(conn)
+    for metric, label in WAN_OVERVIEW_DIMENSIONS.values():
+        _append_header(lines, metric, f"Current WAN circuit count grouped by {label}.")
+    for row in overview:
+        metric, label = WAN_OVERVIEW_DIMENSIONS[row["dimension"]]
+        lines.append(_metric_line(metric, row["count"], {label: row["label"]}))
+
+
 def _collect_wan(lines: list[str], conn: Any, cutoffs: dict[str, str]) -> None:
     sample_table = "wan_link_samples_1m_partitioned" if _USE_PG else "wan_link_samples_1m"
     status_name = "nexora_wan_links_by_health_status"
@@ -601,6 +613,20 @@ def _collect_wan(lines: list[str], conn: Any, cutoffs: dict[str, str]) -> None:
             counts[status] += int(_numeric(_row_value(row, "link_count", 1, 0), 0))
         for status, value in counts.items():
             lines.append(_metric_line(status_name, value, {"status": status}))
+
+    modes = _safe_query(conn, """
+        SELECT managed, COUNT(*) AS link_count FROM (
+            SELECT l.id, COUNT(e.id) FILTER (WHERE e.endpoint_type = 'managed') AS managed
+              FROM wan_links l LEFT JOIN wan_link_endpoints e ON e.link_id = l.id AND e.tenant_id = l.tenant_id
+             WHERE l.enabled IS TRUE GROUP BY l.id
+        ) circuits GROUP BY managed
+    """)
+    if modes is not None:
+        name = "nexora_wan_enabled_links_by_monitoring_mode"
+        _append_header(lines, name, "Enabled circuits by number of managed endpoints.")
+        counts = {int(row["managed"]): row["link_count"] for row in modes}
+        for managed, mode in ((0, "probe_only"), (1, "single_endpoint"), (2, "dual_endpoint")):
+            lines.append(_metric_line(name, counts.get(managed, 0), {"mode": mode}))
 
     outage_rows = _safe_query(
         conn,
@@ -1201,38 +1227,66 @@ def grafana_metrics() -> Response:
 
 def _collect_wan_endpoint_metrics(lines: list[str], conn) -> None:
     """Publish port evidence through the existing global asset datasource scope."""
+    from services.wan_link_service import endpoint_packet_rates
+
     rows = _safe_query(conn, """
-        SELECT DISTINCT ON (e.tenant_id, COALESCE(NULLIF(d.asset_id, ''), d.id), e.if_index)
+        SELECT DISTINCT ON (e.tenant_id, i.id)
                e.tenant_id, COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id, e.if_index,
+               i.id AS interface_id, e.side, e.measurement_scope,
                s.admin_status, s.oper_status, s.collection_status, s.counter_orientation,
-               s.download_bps, s.upload_bps
+               s.download_bps, s.upload_bps, s.download_util_pct, s.upload_util_pct,
+               s.sampled_at, EXTRACT(EPOCH FROM s.sampled_at) AS sampled_timestamp,
+               GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) AS max_gap,
+               s.device_uptime_cs, s.counter_discontinuity_time, s.in_errors, s.out_errors, s.in_discards, s.out_discards,
+               p.sampled_at AS prev_sampled_at, p.collection_status AS prev_collection_status,
+               p.device_uptime_cs AS prev_device_uptime_cs, p.counter_discontinuity_time AS prev_counter_discontinuity_time,
+               p.in_errors AS prev_in_errors, p.out_errors AS prev_out_errors, p.in_discards AS prev_in_discards, p.out_discards AS prev_out_discards,
+               s.sampled_at BETWEEN CURRENT_TIMESTAMP
+                   - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
+                   AND CURRENT_TIMESTAMP AS fresh
           FROM wan_link_endpoints e
           JOIN wan_links l ON l.id = e.link_id AND l.tenant_id = e.tenant_id AND l.enabled
           JOIN devices d ON d.id = e.device_id AND d.tenant_id = e.tenant_id AND d.snmp_collection_enabled
           JOIN interfaces i ON i.id = e.interface_id AND i.device_id = e.device_id AND i.if_index = e.if_index
           JOIN LATERAL (
-              SELECT s.sampled_at, s.admin_status, s.oper_status, s.collection_status,
-                     s.counter_orientation, s.download_bps, s.upload_bps
+              SELECT s.*
                 FROM wan_endpoint_samples s
                WHERE s.link_id = e.link_id AND s.tenant_id = e.tenant_id AND s.side = e.side
                  AND s.endpoint_id = e.id AND s.measurement_binding_version = e.measurement_binding_version
                ORDER BY s.sampled_at DESC LIMIT 1
           ) s ON TRUE
-         WHERE e.endpoint_type = 'managed' AND s.sampled_at BETWEEN CURRENT_TIMESTAMP
-                   - GREATEST(180, COALESCE(l.collection_interval_sec, 60) * 3) * INTERVAL '1 second'
-                   AND CURRENT_TIMESTAMP
-         ORDER BY e.tenant_id, COALESCE(NULLIF(d.asset_id, ''), d.id), e.if_index, s.sampled_at DESC, e.id
+          LEFT JOIN LATERAL (
+              SELECT p.sampled_at, p.collection_status, p.device_uptime_cs, p.counter_discontinuity_time,
+                     p.in_errors, p.out_errors, p.in_discards, p.out_discards
+                FROM wan_endpoint_samples p
+               WHERE p.link_id = e.link_id AND p.tenant_id = e.tenant_id AND p.side = e.side
+                 AND p.endpoint_id = e.id AND p.measurement_binding_version = e.measurement_binding_version
+                 AND p.sampled_at < s.sampled_at
+               ORDER BY p.sampled_at DESC LIMIT 1
+          ) p ON TRUE
+         WHERE e.endpoint_type = 'managed' AND s.sampled_at <= CURRENT_TIMESTAMP
+         ORDER BY e.tenant_id, i.id, s.sampled_at DESC, e.id
     """)
     if rows is None:
         return
     traffic_name = "nexora_wan_endpoint_port_bps"
     status_name = "nexora_wan_endpoint_port_up"
+    timestamp_name = "nexora_wan_endpoint_last_sample_timestamp_seconds"
+    utilization_name = "nexora_wan_endpoint_contract_utilization_percent"
+    packets_name = "nexora_wan_endpoint_packet_rate"
+    total_name = "nexora_wan_dedicated_a_port_traffic_bps"
     _append_header(lines, traffic_name, "WAN endpoint interface ingress or egress rate in bits per second.")
     _append_header(lines, status_name, "WAN endpoint interface state, 1 up and 0 explicitly down.")
+    _append_header(lines, timestamp_name, "Timestamp of the latest sample for the current WAN endpoint binding.")
+    _append_header(lines, utilization_name, "Contract utilization percent for a dedicated A endpoint only.")
+    _append_header(lines, packets_name, "Current interface error or discard rate in packets per second.")
+    totals: dict[str, float] = {}
     for sample in rows:
-        if sample["collection_status"] != "success":
+        labels = {"tenant_id": sample["tenant_id"], "asset_id": sample["asset_id"],
+                  "interface_id": sample["interface_id"], "ifIndex": str(sample["if_index"])}
+        lines.append(_metric_line(timestamp_name, sample["sampled_timestamp"], labels))
+        if not sample["fresh"] or sample["collection_status"] != "success":
             continue
-        labels = {"tenant_id": sample["tenant_id"], "asset_id": sample["asset_id"], "ifIndex": str(sample["if_index"])}
         admin = str(sample["admin_status"]).lower().replace(" ", "_").replace("-", "_")
         oper = sample["oper_status"]
         if admin in {"down", "administratively_down"} or oper == "down":
@@ -1245,6 +1299,24 @@ def _collect_wan_endpoint_metrics(lines: list[str], conn) -> None:
         for direction, rate in (("in", ingress), ("out", egress)):
             if rate is not None:
                 lines.append(_metric_line(traffic_name, rate, {**labels, "direction": direction}))
+        if sample["side"] == "A" and sample["measurement_scope"] == "dedicated":
+            for direction, rate in (("a_to_z", egress), ("z_to_a", ingress)):
+                if rate is not None:
+                    totals[direction] = totals.get(direction, 0) + float(rate)
+            for direction in ("download", "upload"):
+                if sample[f"{direction}_util_pct"] is not None:
+                    lines.append(_metric_line(utilization_name, sample[f"{direction}_util_pct"], {**labels, "direction": direction}))
+        fields = ("sampled_at", "collection_status", "device_uptime_cs", "counter_discontinuity_time", "in_errors", "out_errors", "in_discards", "out_discards")
+        previous = {field: sample[f"prev_{field}"] for field in fields} if sample["prev_sampled_at"] else None
+        rates = endpoint_packet_rates(sample, previous, sample["max_gap"])
+        for direction in ("in", "out"):
+            for kind in ("error", "discard"):
+                rate = rates.get(f"{direction}_{kind}_rate")
+                if rate is not None:
+                    lines.append(_metric_line(packets_name, rate, {**labels, "direction": direction, "kind": kind}))
+    _append_header(lines, total_name, "Traffic for fresh dedicated A ports, each physical interface counted once.")
+    for direction, total in totals.items():
+        lines.append(_metric_line(total_name, total, {"direction": direction}))
 
 
 def _collect_interface_capacity(lines: list[str], conn, now: datetime) -> None:
@@ -1298,6 +1370,99 @@ def _collect_interface_capacity(lines: list[str], conn, now: datetime) -> None:
                 }))
 
 
+def _collect_wan_probe_queue(lines: list[str], conn, cutoff: str) -> None:
+    rows = _safe_query(conn, """
+        SELECT state, COUNT(*) AS task_count,
+               MAX(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - ready_at)))
+                   FILTER (WHERE state = 'pending' AND ready_at <= CURRENT_TIMESTAMP) AS oldest_seconds,
+               PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (finished_at - started_at)))
+                   FILTER (WHERE state = 'completed' AND started_at IS NOT NULL) AS execution_seconds,
+               PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (finished_at - started_at)))
+                   FILTER (WHERE state = 'completed' AND started_at IS NOT NULL) AS execution_p99,
+               PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (started_at - ready_at)))
+                   FILTER (WHERE state = 'completed' AND started_at >= ready_at) AS schedule_wait_p95
+          FROM wan_probe_queue_tasks
+         WHERE scheduled_at >= ? OR state IN ('pending', 'running')
+         GROUP BY state
+    """, (cutoff,))
+    if rows is None:
+        return
+    by_state = {row["state"]: row for row in rows}
+    task_metric = "nexora_wan_probe_queue_tasks"
+    _append_header(lines, task_metric, "WAN probe queue tasks in the last hour, plus outstanding tasks.")
+    for state in ("pending", "running", "completed", "expired"):
+        count = by_state[state]["task_count"] if state in by_state else 0
+        lines.append(_metric_line(task_metric, count, {"state": state}))
+    oldest = by_state.get("pending")
+    name = "nexora_wan_probe_queue_oldest_ready_seconds"
+    _append_header(lines, name, "Age of the oldest runnable WAN probe task.")
+    lines.append(_metric_line(name, oldest["oldest_seconds"] or 0 if oldest else 0))
+    completed = by_state.get("completed")
+    if completed and completed["execution_seconds"] is not None:
+        name = "nexora_wan_probe_execution_p95_seconds"
+        _append_header(lines, name, "WAN probe execution and persistence P95 in the last hour.")
+        lines.append(_metric_line(name, completed["execution_seconds"]))
+    if completed:
+        for metric, column, description in (
+            ("nexora_wan_probe_execution_p99_seconds", "execution_p99", "WAN probe execution and persistence P99 in the last hour."),
+            ("nexora_wan_probe_schedule_wait_p95_seconds", "schedule_wait_p95", "WAN probe P95 time between eligibility and start in the last hour."),
+        ):
+            if completed[column] is not None:
+                _append_header(lines, metric, description)
+                lines.append(_metric_line(metric, completed[column]))
+
+    errors = _safe_query(conn, """
+        SELECT error_type, CASE WHEN execution_status = 'completed' AND success IS TRUE THEN 'reply'
+                    WHEN execution_status = 'completed' AND success IS FALSE AND sent_count > 0 AND received_count = 0 THEN 'no_reply'
+                    WHEN execution_status IN ('skipped', 'unsupported') THEN execution_status ELSE 'unknown_or_error' END AS outcome,
+               COUNT(*) AS amount FROM wan_line_probe_samples
+         WHERE scheduled_at >= ? AND protocol = 'ICMP_PING' GROUP BY 1, 2
+    """, (cutoff,))
+    if errors is not None:
+        metric = "nexora_wan_icmp_execution_errors"
+        _append_header(lines, metric, "ICMP monitoring capability failures in the last hour.")
+        by_error: dict[str, int] = {}
+        by_outcome: dict[str, int] = {}
+        for row in errors:
+            by_error[row["error_type"]] = by_error.get(row["error_type"], 0) + row["amount"]
+            outcome = row["outcome"]
+            by_outcome[outcome] = by_outcome.get(outcome, 0) + row["amount"]
+        for reason in ("ICMP_TOOL_MISSING", "ICMP_PERMISSION_DENIED", "ICMP_EXECUTION_TIMEOUT",
+                       "NETWORK_UNREACHABLE", "SOURCE_BIND_UNSUPPORTED", "VRF_UNSUPPORTED", "VRF_UNAVAILABLE"):
+            lines.append(_metric_line(metric, by_error.get(reason, 0), {"reason": reason.lower()}))
+        metric = "nexora_wan_icmp_probe_outcomes"
+        _append_header(lines, metric, "Measured ICMP outcomes and separate execution states in the last hour.")
+        for outcome in ("reply", "no_reply", "skipped", "unsupported", "unknown_or_error"):
+            lines.append(_metric_line(metric, by_outcome.get(outcome, 0), {"outcome": outcome}))
+
+
+def _collect_wan_nqa(lines: list[str], conn) -> None:
+    rows = _safe_query(conn, """
+        SELECT b.adapter, COUNT(*) AS configured, COUNT(*) FILTER (
+                   WHERE e.device_id = b.device_id AND e.measurement_binding_version = b.endpoint_version
+                     AND b.poll_status IN ('current', 'unchanged')
+                     AND s.sampled_at BETWEEN CURRENT_TIMESTAMP - INTERVAL '120 seconds' AND CURRENT_TIMESTAMP
+               ) AS fresh
+          FROM wan_nqa_bindings b JOIN wan_link_endpoints e ON e.id = b.endpoint_id
+          JOIN wan_links l ON l.id = b.link_id AND l.enabled IS TRUE
+          LEFT JOIN LATERAL (
+              SELECT sampled_at FROM wan_nqa_samples
+               WHERE binding_id = b.id AND generation = b.sample_generation
+               ORDER BY sampled_at DESC LIMIT 1
+          ) s ON TRUE
+         GROUP BY b.adapter
+    """)
+    if rows is None:
+        return
+    metric = "nexora_wan_nqa_instances"
+    _append_header(lines, metric, "Existing WAN NQA or IP SLA instances and fresh observations.")
+    by_adapter = {row["adapter"]: row for row in rows}
+    for adapter in ("huawei_icmp", "h3c_icmp", "cisco_echo"):
+        for status in ("configured", "fresh"):
+            value = by_adapter[adapter][status] if adapter in by_adapter else 0
+            lines.append(_metric_line(metric, value, {"adapter": adapter, "status": status}))
+
+
 def _build_grafana_metrics() -> tuple[bytes, int, str]:
     now = datetime.now(timezone.utc)
     cutoffs = {
@@ -1325,7 +1490,10 @@ def _build_grafana_metrics() -> tuple[bytes, int, str]:
             ("outbound", lambda: _collect_outbound(lines, conn, cutoffs)),
             ("outbound_protocols", lambda: _collect_outbound_protocols(lines, conn, cutoffs)),
             ("wan", lambda: _collect_wan(lines, conn, cutoffs)),
+            ("wan_overview", lambda: _collect_wan_overview(lines, conn)),
             ("wan_endpoints", lambda: _collect_wan_endpoint_metrics(lines, conn)),
+            ("wan_probe_queue", lambda: _collect_wan_probe_queue(lines, conn, cutoffs["1h"])),
+            ("wan_nqa", lambda: _collect_wan_nqa(lines, conn)),
             ("alerts", lambda: _collect_alerts(lines, conn, cutoffs["24h"], now=now)),
             ("delivery", lambda: _collect_delivery(lines, conn, cutoffs["24h"])),
             ("interface_capacity", lambda: _collect_interface_capacity(lines, conn, now)),

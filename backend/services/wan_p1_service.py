@@ -298,6 +298,12 @@ def apply_wan_retention_once() -> dict[str, int]:
             removed[table] = int(getattr(cur, "rowcount", 0) or 0)
         if _USE_PG:
             cutoff_dt = datetime.now(timezone.utc) - timedelta(days=int(policy.get("raw_days", 30)))
+            removed["wan_probe_queue_slots"] = conn.execute(
+                "DELETE FROM wan_probe_queue_slots WHERE sealed_at IS NOT NULL AND scheduled_at < ?", (cutoff_dt,),
+            ).rowcount
+            removed["wan_nqa_samples"] = conn.execute(
+                "DELETE FROM wan_nqa_samples WHERE sampled_at < ?", (cutoff_dt,),
+            ).rowcount
             partition_rows = conn.execute("""SELECT child.relname FROM pg_inherits JOIN pg_class child ON child.oid = pg_inherits.inhrelid JOIN pg_class parent ON parent.oid = pg_inherits.inhparent WHERE parent.relname = 'wan_link_samples_1m_partitioned'""").fetchall()
             dropped = 0
             for row in partition_rows:
