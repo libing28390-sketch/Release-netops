@@ -865,6 +865,43 @@ Grafana 不只是展示 Worker 是否运行，还必须成为专线质量、双�
 
 ---
 
+### 10.6 专线图形 UI 与 Grafana 验收
+
+**Nexora 专线 UI：**
+
+- 双端纳管线路能正确显示 A/Z 端点、接口、承载网络和双向箭头；图形关系与线路实际绑定一致。
+- 单端纳管线路明确显示 Z 端“非纳管 / 未采集”，不出现伪造的 Z 端接口状态或流量数值。
+- 未验证的实际路径使用明确的未验证状态，不绘制成已验证路径。
+- A→Z 与 Z→A 分开显示，双端流量按对应方向关联；单端流量不伪装成双端流量。
+- NQA、ICMP、TCP/HTTP 分开呈现，标明执行位置、目标和采样时间。
+- Healthy、Degraded、Unavailable、Unknown、Partial、No Traffic、No Data 语义互不混淆。
+- 数据过期、采集失败、能力不支持、计数器重置和身份冲突均有可见提示。
+- 默认 60 秒刷新不重置用户筛选、时间范围、弹窗、分页和滚动位置；刷新不触发设备采集。
+- 提供 15 分钟、1 小时、6 小时、24 小时趋势范围；Tooltip 显示时间、方向、值、单位、来源和质量。
+- 线路列表分页和按需加载通过性能测试；页面不一次性拉取所有线路和全部接口。
+
+**Grafana：**
+
+- 保留既有 Dashboard UID、Panel ID、深链接和数据源，不因本次改造无故重建仪表盘。
+- WAN Overview、WAN Probe Quality、WAN Traffic、WAN Collection & Scheduler Health 的指标口径与 Nexora 页面一致。
+- 系统级公网探测不混入逐线路质量和线路 SLA。
+- 双向流量方向、单位、带宽利用率、采样窗口与 Nexora 完全一致。
+- 同一接口不会因 instance / ifIndex / exporter 标签差异产生重复曲线。
+- Counter64 优先、Counter32 仅在 Counter64 不可用时回退，不得重复累加。
+- counter reset / wrap / ifIndex 重用不会产生错误尖峰或跨接口拼接。
+- 0、No Data、stale、query error 明确区分；旧样本不得显示为实时值。
+- ifHighSpeed 缺失时仅允许使用已验证的 ifSpeed fallback；速率未知时利用率为 null，不假设 1Gbps。
+- Collection Health、Device Health、WAN Line Health 分开，不用 scrape `up` 代替设备或线路健康。
+- Grafana 变量和查询严格遵守租户/站点授权；不能通过修改变量越权查看其他租户数据。
+- 关键 Panel 展示数据年龄、采样覆盖率和最后样本时间；查询性能通过真实 VictoriaMetrics 数据验证。
+
+**测试证据：**
+
+- 至少提供双端纳管、单端纳管、Z 端非纳管、路径未验证、No Data、数据过期、双向流量、接口 Counter reset 的 UI 截图。
+- 对应 Grafana Dashboard JSON、关键 Panel 查询、变量配置和真实 VictoriaMetrics 查询响应纳入评审附件。
+- 记录页面加载 P50/P95、Grafana 查询 P50/P95、VM 查询量、数据新鲜度和错误率。
+- UI、API、Grafana、CSV/XLSX 导出及告警对同一条线路给出一致的方向、单位、状态和数据质量结论。
+
 ## 11. 部署与灰度实施顺序
 
 ### 第一步：合并本次 ICMP 依赖修复
@@ -950,7 +987,13 @@ Grafana 不只是展示 Worker 是否运行，还必须成为专线质量、双�
 | NQA Collector | 设备原生实例、批量读取、结果入库 | 待开发 |
 | 双端同步采样 | A/Z 实际采样时间和速率窗口 | 待开发 |
 | 健康判定 | 单端 / 双端、路径、覆盖率和数据质量 | 待开发 |
-| Grafana | 队列、执行耗时、成功率、NQA 指标 | 待开发 |
+| 专线图形 UI | A/Z 拓扑、双向流量、质量趋势、覆盖率、数据新鲜度、状态语义及证据下钻 | 待开发 |
+| Grafana WAN Overview | 线路总览、异常排行、覆盖率、运营商/站点/类型分布 | 待开发 |
+| Grafana WAN Probe Quality | 逐线路 RTT、丢包、抖动、执行位置、路径证据 | 待开发 |
+| Grafana WAN Traffic | A→Z / Z→A 双向流量、利用率、计数器质量 | 待开发 |
+| Grafana Collection Health | 队列积压、Worker 并发、P95、失败分类、数据年龄 | 待开发 |
+| Grafana 查询治理 | 稳定身份、Counter64/32 回退、去重、租户隔离、查询性能 | 待开发 |
+| UI/Grafana 验收材料 | 截图、Dashboard JSON、Panel 查询、真实 VM 响应和性能记录 | 待测试 |
 | 压力测试报告 | 300 / 1,000 / 3,000 / 6,000 上下文 | 待测试 |
 
 ---
