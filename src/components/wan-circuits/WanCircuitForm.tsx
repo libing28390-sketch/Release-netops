@@ -512,7 +512,8 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
       setValidationError(zh ? 'VLAN 必须为空或为 1–4094 的整数；对端 IP 必须是单个 IPv4/IPv6 地址，VRF 名称最多 128 个字符。' : 'VLAN must be blank or an integer from 1 to 4094; peer IP must be one IPv4/IPv6 address and VRF names can contain up to 128 characters.');
       return;
     }
-    if (!aDevice || verifiedDeviceIds.A !== form.device_id || !aInterface || !hasValidIfIndex(aInterface.if_index) || !verifiedInterfaces.A.ids.includes(form.interface_id)) {
+    const unchangedA = item?.site_id === form.site_id && item?.device_id === form.device_id && item?.interface_id === form.interface_id;
+    if (!unchangedA && (!aDevice || verifiedDeviceIds.A !== form.device_id || !aInterface || !hasValidIfIndex(aInterface.if_index) || !verifiedInterfaces.A.ids.includes(form.interface_id))) {
       setValidationError(zh ? 'A 端设备或接口无法验证，或已超出当前权限。请重新加载候选项后再保存。' : 'The A-side device or interface could not be verified or is outside your current access. Reload the options before saving.');
       return;
     }
@@ -520,7 +521,10 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
       setValidationError(zh ? '请选择 Z 端（线路对端）的站点、设备和接口。' : 'Select a site, device and interface for the managed Z endpoint.');
       return;
     }
-    if (form.zEndpoint.endpoint_type === 'managed' && (!zInterface || !hasValidIfIndex(zInterface.if_index) || verifiedDeviceIds.Z !== form.zEndpoint.device_id || !verifiedInterfaces.Z.ids.includes(String(form.zEndpoint.interface_id || '')) || !zDevices.some((device) => device.id === form.zEndpoint.device_id))) {
+    const savedZ = item?.endpoints?.find((endpoint) => endpoint.side === 'Z');
+    const unchangedZ = savedZ?.endpoint_type === 'managed' && savedZ.site_id === form.zEndpoint.site_id
+      && savedZ.device_id === form.zEndpoint.device_id && savedZ.interface_id === form.zEndpoint.interface_id;
+    if (form.zEndpoint.endpoint_type === 'managed' && !unchangedZ && (!zInterface || !hasValidIfIndex(zInterface.if_index) || verifiedDeviceIds.Z !== form.zEndpoint.device_id || !verifiedInterfaces.Z.ids.includes(String(form.zEndpoint.interface_id || '')) || !zDevices.some((device) => device.id === form.zEndpoint.device_id))) {
       setValidationError(zh ? 'Z 端设备或接口无法验证，或已超出当前权限。请重新加载候选项后再保存。' : 'The Z-side device or interface could not be verified or is outside your current access. Reload the options before saving.');
       return;
     }
@@ -535,8 +539,8 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
       site_id: form.site_id,
       device_id: form.device_id,
       interface_id: form.interface_id,
-      endpoint_name: aInterface.interface_name,
-      if_index: aInterface.if_index,
+      endpoint_name: aInterface?.interface_name || item?.interface_name || '',
+      if_index: aInterface?.if_index ?? item?.if_index,
       counter_orientation: form.direction_mode,
       measurement_scope: form.aMeasurementScope,
       endpoint_role: form.aEndpointRole,
@@ -559,7 +563,7 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
         : String(form.zEndpoint.endpoint_name || '').trim(),
       ...(form.zEndpoint.endpoint_type === 'unmanaged' ? { device_id: null, interface_id: null, if_index: null } : {}),
     };
-    if (form.zEndpoint.endpoint_type === 'managed') zEndpoint.if_index = zInterface?.if_index ?? null;
+    if (form.zEndpoint.endpoint_type === 'managed') zEndpoint.if_index = zInterface?.if_index ?? (unchangedZ ? savedZ?.if_index : null) ?? null;
 
     onSubmit({
       id: item?.id,

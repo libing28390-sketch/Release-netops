@@ -103,6 +103,7 @@ def test_dashboards_suite_completeness():
         "nexora-windows-metrics.json",
         "nexora-platform-health.json",
         "nexora-outbound-probe-quality.json",
+        "nexora-wan-circuits.json",
         "nexora-alert-operations.json",
         "nexora-postgres-performance.json",
         "nexora-telemetry-realtime.json",
@@ -743,7 +744,7 @@ def test_dashboard_device_variables_use_current_up_targets():
 
 def test_all_grafana_dashboards_have_consistent_kpi_and_section_layout():
     catalog = build_dashboard_catalog()
-    assert len(catalog) == 14
+    assert len(catalog) == 15
 
     by_uid = {}
     for filename, dashboard in catalog:
@@ -776,7 +777,7 @@ def test_all_grafana_dashboards_have_consistent_kpi_and_section_layout():
         )
 
     assert by_uid["nexora-platform-health"][7]["fieldConfig"]["defaults"]["custom"]["lineInterpolation"] == "stepAfter"
-    assert by_uid["nexora-outbound-probe-quality"][20]["gridPos"]["y"] < by_uid["nexora-outbound-probe-quality"][9]["gridPos"]["y"]
+    assert by_uid["nexora-wan-circuits"][20]["gridPos"]["y"] < by_uid["nexora-wan-circuits"][17]["gridPos"]["y"]
     assert by_uid["nexora-windows-metrics"][11]["gridPos"]["y"] == by_uid["nexora-windows-metrics"][9]["gridPos"]["y"]
     assert by_uid["nexora-windows-metrics"][11]["gridPos"]["x"] == 12
     assert by_uid["nexora-interface-detail"][9]["options"]["legend"]["placement"] == "bottom"

@@ -91,6 +91,7 @@ export interface WanCircuitCurrentStatus extends Partial<WanLink> {
 }
 
 export interface WanCircuitItem extends WanLink {
+  archived_at?: string | null;
   endpoints?: WanCircuitEndpoint[];
   configuration_version?: number;
   current?: WanCircuitCurrentStatus | null;

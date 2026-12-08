@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 
 import pytest
 
 from monitoring.grafana.generate_dashboards import (
     PRESENTATION_CONFIG_PATH,
+    apply_device_role_value_mappings,
     build_dashboard_catalog,
     iter_panels,
 )
@@ -35,6 +37,7 @@ EXPECTED_DASHBOARD_UIDS = {
     "nexora-interface-detail",
     "nexora-platform-health",
     "nexora-outbound-probe-quality",
+    "nexora-wan-circuits",
     "nexora-alert-operations",
     "nexora-postgres-performance",
     "nexora-telemetry-realtime",
@@ -159,13 +162,13 @@ def test_catalog_covers_the_complete_v2_dashboard_set(catalog):
     gauge_count = sum(panel.get("type") == "gauge" for panel in panels)
     piechart_count = sum(panel.get("type") == "piechart" for panel in panels)
     bargauge_count = sum(panel.get("type") == "bargauge" for panel in panels)
-    assert len(panels) == 302
-    assert row_count == 66
-    assert len(panels) - row_count == 236
+    assert len(panels) == 324
+    assert row_count == 68
+    assert len(panels) - row_count == 256
     assert stat_count == 90
     assert gauge_count == 20
     assert piechart_count == 4
-    assert bargauge_count == 5
+    assert bargauge_count == 13
     device_panels = _panels_by_id(catalog["nexora-network-device"])
     assert device_panels["32"]["type"] == "timeseries"
     assert "11" not in device_panels
@@ -189,7 +192,9 @@ def test_generated_catalog_uses_every_effective_source_field_config(
             assert panel.get("title", "") == configured_panel.get("title", "")
             assert panel.get("type", "") == configured_panel.get("type", "")
             if "fieldConfig" in configured_panel:
-                assert panel.get("fieldConfig") == configured_panel["fieldConfig"], (
+                expected = {**panel, "fieldConfig": deepcopy(configured_panel["fieldConfig"])}
+                apply_device_role_value_mappings([(uid, {"panels": [expected]})])
+                assert panel.get("fieldConfig") == expected["fieldConfig"], (
                     f"{uid}/{panel_id}: final fieldConfig differs from V2 source"
                 )
             else:
@@ -360,7 +365,7 @@ def test_packet_quality_categories_and_zero_values_keep_semantic_colors(
 
 
 def test_wan_health_uses_only_the_real_health_enum(catalog):
-    panel = _panel(catalog, "nexora-outbound-probe-quality", 17)
+    panel = _panel(catalog, "nexora-wan-circuits", 17)
     expected_colors = {
         "healthy": GREEN,
         "degraded": AMBER,

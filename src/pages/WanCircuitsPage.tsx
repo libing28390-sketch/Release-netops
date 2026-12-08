@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Cable, Plus, RefreshCw, Search, X } from 'lucide-react';
+import { Cable, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import PageHero from '../components/PageHero';
 import Pagination from '../components/Pagination';
 import { ActionButton } from '../components/ui/ActionIconButton';
+import { FormDialogShell } from '../components/ui/FormLayout';
+import { useEscapeClose } from '../hooks/useEscapeClose';
 import { sectionToolbarClass } from '../components/shared';
 import { useCoreApp } from '../contexts/AppDomainContext';
 import type { WanCircuitDetailResponse, WanCircuitFormPayload, WanCircuitHistoryResponse, WanCircuitItem, WanCircuitListResponse, WanCircuitOptionQuery, WanCircuitOptions, WanCircuitSlaPolicyPayload, WanCircuitSlaResponse, WanProbeHistoryPoint, WanProbeHistorySource } from '../types/wan-circuits';
@@ -23,7 +25,7 @@ const WAN_REFRESH_MS = 60_000;
 const serviceTypeFilters: WanServiceType[] = ['dia', 'broadband', 'mpls_l3vpn', 'mpls_l2vpn', 'ethernet_private', 'cloud_private', 'dark_fiber', 'other', 'unknown'];
 const businessPurposeFilters: WanBusinessPurpose[] = ['internet_access', 'branch_interconnect', 'dc_interconnect', 'cloud_interconnect', 'other', 'unknown'];
 const evidenceFilters = [
-  { key: 'health_status', label: ['线路状态', 'Circuit status'], options: [['healthy', '正常', 'Healthy'], ['unavailable', '不可用', 'Unavailable'], ['unknown', '未知', 'Unknown']] },
+  { key: 'health_status', label: ['线路状态', 'Circuit status'], options: [['healthy', '接口侧正常', 'Interfaces healthy'], ['unavailable', '不可用', 'Unavailable'], ['unknown', '未知', 'Unknown']] },
   { key: 'monitoring_mode', label: ['监控模式', 'Monitoring mode'], options: [['dual_endpoint', '双端纳管', 'Dual endpoint'], ['single_endpoint', '单端纳管', 'Single endpoint'], ['probe_only', '基础探测', 'Probe only']] },
   { key: 'endpoint_coverage', label: ['SNMP 采样覆盖', 'SNMP sample coverage'], options: [['full', '纳管端均有新鲜样本', 'All managed endpoints fresh'], ['partial', '部分纳管端有新鲜样本', 'Some managed endpoints fresh'], ['none', '无新鲜样本', 'No fresh samples']] },
 ] as const;
@@ -115,6 +117,9 @@ export const WanCircuitsPage: React.FC = () => {
   const [historyError, setHistoryError] = useState('');
   const [slaError, setSlaError] = useState('');
   const [formItem, setFormItem] = useState<WanCircuitItem | null | undefined>(undefined);
+  const [deleteItem, setDeleteItem] = useState<WanCircuitItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savingSlaPolicy, setSavingSlaPolicy] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
@@ -317,8 +322,10 @@ export const WanCircuitsPage: React.FC = () => {
   const applySearch = (event: React.FormEvent) => { event.preventDefault(); setPage(1); setAppliedKeyword(keyword); };
   const selectCircuit = (item: WanCircuitItem) => navigate(`/monitor/circuits/${encodeURIComponent(item.id)}`);
   const closeCircuitDetail = useCallback(() => { navigate('/monitor/circuits'); }, [navigate]);
+  const closeDelete = useCallback(() => { if (!deleting) setDeleteItem(null); }, [deleting]);
+  useEscapeClose(Boolean(deleteItem) && !deleting, closeDelete);
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId || formItem !== undefined || deleteItem) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
     const focusDialog = window.requestAnimationFrame(() => detailDialogRef.current?.focus());
@@ -355,8 +362,13 @@ export const WanCircuitsPage: React.FC = () => {
       document.body.style.overflow = previousOverflow;
       if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     };
-  }, [closeCircuitDetail, selectedId]);
+  }, [closeCircuitDetail, deleteItem, formItem, selectedId]);
   const openEdit = (item: WanCircuitItem) => { if (canEditWan) setFormItem(item); };
+  const openDelete = (item: WanCircuitItem) => {
+    if (!canEditWan) return;
+    setDeleteError('');
+    setDeleteItem(item);
+  };
   const openCreate = () => { if (canEditWan) setFormItem(null); };
   const changeView = (next: 'circuits' | 'services') => {
     setFormItem(undefined);
@@ -399,6 +411,25 @@ export const WanCircuitsPage: React.FC = () => {
     } catch (error) { showToast(error instanceof Error ? error.message : (zh ? '线路保存失败' : 'Circuit save failed'), 'error'); } finally { setSaving(false); }
   };
 
+  const deleteCircuit = async () => {
+    if (!deleteItem || !canEditWan || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const response = await fetch(`/api/monitoring/wan-links/${encodeURIComponent(deleteItem.id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!response.ok) throw await responseError(response, zh ? '线路删除失败' : 'Circuit deletion failed');
+      if (selectedId === deleteItem.id) closeCircuitDetail();
+      if (items.some((item) => item.id === deleteItem.id)) setPage((current) => Math.min(current, Math.max(1, Math.ceil((total - 1) / pageSize))));
+      setDeleteItem(null);
+      triggerReload();
+      showToast(zh ? '线路已删除，历史记录已保留' : 'Circuit removed and history retained', 'success');
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : (zh ? '线路删除失败' : 'Circuit deletion failed'));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const saveSlaPolicy = async (payload: WanCircuitSlaPolicyPayload) => {
     if (!canEditWan || !selectedId) return;
     setSavingSlaPolicy(true);
@@ -415,7 +446,7 @@ export const WanCircuitsPage: React.FC = () => {
 
   const displayedSummary = [
     [zh ? '线路总数' : 'Circuits', summary.total ?? total],
-    [zh ? '正常' : 'Healthy', summary.healthy ?? items.filter((item) => item.health_status === 'healthy').length],
+    [zh ? '接口侧正常' : 'Interfaces healthy', summary.healthy ?? items.filter((item) => item.health_status === 'healthy').length],
     [zh ? '需关注' : 'Attention', summary.risky ?? summary.degraded ?? items.filter((item) => item.health_status === 'degraded' || item.health_status === 'critical').length],
     [zh ? '未知' : 'Unknown', summary.unknown ?? '--'],
   ];
@@ -455,27 +486,40 @@ export const WanCircuitsPage: React.FC = () => {
           </form>
           {optionsError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>{optionsError}</span><button type="button" className="font-semibold underline" onClick={triggerReload}>{zh ? '重试' : 'Retry'}</button></div>}
           <div className="min-w-0 space-y-2">
-            {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} canEdit={canEditWan} onSelect={selectCircuit} onEdit={openEdit} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
+            {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} canEdit={canEditWan} onSelect={selectCircuit} onEdit={openEdit} onDelete={openDelete} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
           </div>
           {selectedId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-[2px] sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCircuitDetail(); }}>
             <div ref={detailDialogRef} role="dialog" aria-modal="true" aria-labelledby="wan-circuit-detail-title" tabIndex={-1} className="flex max-h-[90dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl outline-none">
               <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] px-5 py-3">
                 <h2 id="wan-circuit-detail-title" className="text-base font-semibold text-[var(--heading-text)]">{zh ? '线路详情' : 'Circuit details'}</h2>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
+                  {canEditWan && detail?.id === selectedId && !detail.archived_at && <>
+                    <ActionButton icon={Pencil} size="sm" onClick={() => openEdit(detail)}>{zh ? '编辑线路' : 'Edit circuit'}</ActionButton>
+                    <ActionButton icon={Trash2} size="sm" variant="danger" onClick={() => openDelete(detail)}>{zh ? '删除线路' : 'Delete circuit'}</ActionButton>
+                  </>}
                   <ActionButton icon={RefreshCw} size="sm" disabled={detailRefreshing} onClick={refreshDetail}>{zh ? '刷新详情' : 'Refresh details'}</ActionButton>
                   <ActionButton icon={X} size="sm" onClick={closeCircuitDetail}>{zh ? '关闭详情' : 'Close details'}</ActionButton>
                 </div>
               </div>
               <div key={selectedId} className="min-h-0 space-y-4 overflow-y-auto p-4 sm:p-5">
                 {detail?.id === selectedId && evidenceSelection && <WanCircuitEvidence key={evidenceSelection} linkId={selectedId} selection={evidenceSelection} zh={zh} />}
-                <WanCircuitDetail item={detail?.id === selectedId ? detail : detailError ? null : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan} onRetry={refreshDetail} historyMinutes={historyMinutes} onHistoryMinutesChange={setHistoryMinutes} loadProbeHistory={loadProbeHistory} historyLoading={detailRefreshing && !history} slaLoading={detailRefreshing && !sla} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
-                {detail?.id === selectedId && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan} showToast={showToast} />}
+                <WanCircuitDetail item={detail?.id === selectedId ? detail : detailError ? null : selectedListItem} history={detail?.id === selectedId ? history : null} sla={detail?.id === selectedId ? sla : null} language={language} loading={detailLoading} forbidden={detailForbidden} error={detailError} canEdit={canEditWan && !detail?.archived_at} onRetry={refreshDetail} historyMinutes={historyMinutes} onHistoryMinutesChange={setHistoryMinutes} loadProbeHistory={loadProbeHistory} historyLoading={detailRefreshing && !history} slaLoading={detailRefreshing && !sla} historyError={historyError} slaError={slaError} onSaveSlaPolicy={canEditWan ? saveSlaPolicy : undefined} savingSlaPolicy={savingSlaPolicy} />
+                {detail?.id === selectedId && <WanProbeBindingsPanel linkId={selectedId} language={language} canEdit={canEditWan && !detail.archived_at} showToast={showToast} />}
               </div>
             </div>
           </div>}
         </>}
       </main>
       {formItem !== undefined && <WanCircuitForm item={formItem} options={options} language={language} saving={saving} onLoadOptions={loadCandidateOptions} onRefreshDeviceInterfaces={refreshDeviceInterfaces} onSubmit={saveCircuit} onClose={() => setFormItem(undefined)} />}
+      {deleteItem && <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/45 p-4">
+        <FormDialogShell title={zh ? '删除线路' : 'Delete circuit'} language={language} widthClassName="max-w-md" onClose={closeDelete} closeDisabled={deleting} actions={<>
+          <button type="button" autoFocus disabled={deleting} onClick={closeDelete} className="rounded-lg border border-[var(--ui-border)] px-3 py-1.5 text-sm">{zh ? '取消' : 'Cancel'}</button>
+          <ActionButton icon={Trash2} variant="danger" size="sm" disabled={deleting} onClick={() => void deleteCircuit()}>{deleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '确认删除' : 'Confirm delete')}</ActionButton>
+        </>}>
+          <p className="text-sm">{zh ? `删除「${deleteItem.link_name}」会将它移出专线列表并停止采集。已采集的样本和告警记录会保留。` : `Removing “${deleteItem.link_name}” stops collection and removes it from the circuit list. Existing samples and alerts are retained.`}</p>
+          {deleteError && <p role="alert" className="mt-2 text-sm text-rose-700">{deleteError}</p>}
+        </FormDialogShell>
+      </div>}
     </div>
   );
 };

@@ -22,7 +22,7 @@ TELEMETRY_DASHBOARD_SOURCE_PATH = (
 PRESENTATION_CONFIG_PATH = ROOT_DIR / "monitoring" / "grafana" / "dashboard_presentation_v2.json"
 DS_UID = "victoriametrics"
 DASHBOARD_VERSION = 33
-WAN_DASHBOARD_VERSION = 36
+WAN_DASHBOARD_VERSION = 37
 NO_VALUE_TEXT = "暂无采集数据"
 
 # Nexora NOC Dark V2 palette. These defaults also keep newly authored panels
@@ -4134,7 +4134,7 @@ def build_postgres_performance_dashboard():
 
 
 # 11. Internet Probe Quality Dashboard
-def build_outbound_probe_quality_dashboard():
+def _wan_legacy_panel_catalog():
     samples_1h = 'nexora_outbound_probe_samples{window="1h"}'
     availability_1h = 'nexora_outbound_probe_availability_ratio{window="1h"}'
     latency_avg_1h = 'nexora_outbound_probe_latency_avg_ms_by_type{window="1h",probe_type="icmp_ping"}'
@@ -4499,6 +4499,28 @@ def build_outbound_probe_quality_dashboard():
         ("WAN 接口健康与流量", 28),
     ])
     panels = normalize_summary_cards(panels)
+    return panels
+
+
+def build_outbound_probe_quality_dashboard():
+    panels = []
+    for panel in _wan_legacy_panel_catalog():
+        if panel["id"] <= 14 or panel["title"] in {"1h / 24h 拨测概览", "拨测质量趋势"}:
+            position = panel["gridPos"]
+            panels.append({**panel, "gridPos": {**position, "y": position["y"] - (4 if position["y"] >= 12 else 0)}})
+    return {
+        "annotations": {"list": []}, "editable": False, "id": None, "links": [],
+        "panels": panels, "refresh": "1m", "schemaVersion": 39,
+        "tags": ["nexora", "monitoring", "outbound", "probe"],
+        "templating": {"list": []}, "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
+        "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
+        "description": "系统级出向探测概览，覆盖 ICMP、TCP、DNS 和 HTTP。",
+        "uid": "nexora-outbound-probe-quality", "version": WAN_DASHBOARD_VERSION,
+    }
+
+
+def build_wan_circuits_dashboard():
+    panels = []
     circuit_selectors = {
         side: f"tenant_id=${{circuit_tenant:doublequote}},asset_id=${{{side}_asset:doublequote}},"
               f"ifIndex=${{{side}_ifindex:doublequote}},interface_id=~${{{side}_interface:doublequote}}"
@@ -4593,24 +4615,29 @@ def build_outbound_probe_quality_dashboard():
             ("a_interface", ".*"), ("z_interface", ".*"),
         ]
     ]
+    ordered_panels = []
+    for start, end, destination in ((86, 119, 0), (52, 71, 33), (119, 144, 52), (71, 86, 77)):
+        for panel in panels:
+            position = panel["gridPos"]
+            if start <= position["y"] < end:
+                ordered_panels.append({**panel, "gridPos": {**position, "y": position["y"] - start + destination}})
+    ordered_panels.append(row_panel(908, "WAN 接口采集与历史告警", 92))
+    positions = {
+        15: (0, 93, 5), 16: (5, 93, 5), 20: (10, 93, 4), 21: (14, 93, 5), 22: (19, 93, 5),
+        17: (0, 97, 12), 18: (12, 97, 12), 19: (0, 105, 24),
+    }
+    for panel in _wan_legacy_panel_catalog():
+        if panel["id"] in positions:
+            x, y, width = positions[panel["id"]]
+            ordered_panels.append({**panel, "gridPos": {**panel["gridPos"], "x": x, "y": y, "w": width}})
     return {
-        "annotations": {"list": []},
-        "editable": false,
-        "fiscalYearStartMonth": 0,
-        "graphTooltip": 1,
-        "id": None,
-        "links": [],
-        "panels": panels,
-        "refresh": "1m",
-        "schemaVersion": 39,
-        "tags": ["nexora", "monitoring", "outbound", "probe"],
-        "templating": {"list": circuit_variables},
-        "time": {"from": "now-24h", "to": "now"},
-        "timezone": "browser",
-        "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
-        "description": "展示 WAN 接口采样健康、专线两端接口流量和全局出向拨测质量。专线详情可以带入 A/Z 接口筛选。端口状态和全局拨测独立于线路 SLA。",
-        "uid": "nexora-outbound-probe-quality",
-        "version": WAN_DASHBOARD_VERSION,
+        "annotations": {"list": []}, "editable": False, "id": None, "links": [],
+        "panels": ordered_panels, "refresh": "1m", "schemaVersion": 39,
+        "tags": ["nexora", "wan", "circuits"], "templating": {"list": circuit_variables},
+        "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
+        "title": "15 专线监控（WAN Circuits）",
+        "description": "专线总览、选中线路的 A/Z 端口、接口计数器和采集调度。逐线路接口参数由 Nexora 专线详情传入。",
+        "uid": "nexora-wan-circuits", "version": DASHBOARD_VERSION,
     }
 
 
@@ -5180,15 +5207,15 @@ NOC_V3_PANEL_TYPE_UPGRADES = {
     ("nexora-outbound-probe-quality", 2): "gauge",
     ("nexora-outbound-probe-quality", 6): "gauge",
     ("nexora-outbound-probe-quality", 13): "gauge",
-    ("nexora-outbound-probe-quality", 15): "gauge",
-    ("nexora-outbound-probe-quality", 16): "gauge",
+    ("nexora-wan-circuits", 15): "gauge",
+    ("nexora-wan-circuits", 16): "gauge",
     ("nexora-alert-operations", 6): "gauge",
     ("nexora-postgres-performance", 7): "gauge",
     # Categorical Distributions -> Vibrant Donut Pie Charts
     ("nexora-network-wireless", 8): "piechart",
     ("nexora-alert-operations", 8): "piechart",
     ("nexora-alert-operations", 10): "piechart",
-    ("nexora-outbound-probe-quality", 17): "piechart",
+    ("nexora-wan-circuits", 17): "piechart",
     # Multi-Protocol SLA Comparison -> Horizontal LCD Bar Gauge
     ("nexora-outbound-probe-quality", 11): "bargauge",
 }
@@ -5211,7 +5238,7 @@ NOC_V3_DASHBOARD_DESCRIPTIONS = {
     "nexora-linux-metrics": "Linux 服务器核心性能大盘：覆盖主机 CPU 负载、内存与 Swap 分布、磁盘吞吐与容量热点、网卡收发流量及 TCP 活跃会话。",
     "nexora-windows-metrics": "Windows 服务器运行态势监控：集中展示主机 CPU 与内存水位、逻辑磁盘剩余空间告警、系统进程线程、网卡流量及关键服务运行状态。",
     "nexora-platform-health": "Nexora 监控平台自身健康度看板：实时巡检采集端点可达性、数据写入队列、VictoriaMetrics 存储水位及核心容器资源占用。",
-    "nexora-outbound-probe-quality": "广域网链路质量与多协议拨测全景：并行呈现 WAN 端口连续故障/流量健康，以及 ICMP/HTTP/TCP/DNS 拨测可用率与响应时延。",
+    "nexora-outbound-probe-quality": "系统级出向探测，展示 ICMP、HTTP、TCP 和 DNS 的可用率、响应时延及历史趋势。",
     "nexora-alert-operations": "告警运营效率与通知触达复盘：全面量化未恢复告警分布、24 小时告警生命周期、通知投递成功率及 MTTA/MTTR 响应处置效率。",
     "nexora-postgres-performance": "PostgreSQL 数据库核心性能透视：聚焦 SQL 调用速率、执行耗时、Shared Buffer 缓存命中率及慢查询 Query ID Top10 排行。",
 }
@@ -5264,12 +5291,12 @@ NOC_V3_PANEL_DESCRIPTIONS = {
     ("nexora-platform-health", 20): "展示各应用容器的最近观测时间戳与基础元数据。",
     # 11 WAN 链路健康与拨测质量
     ("nexora-outbound-probe-quality", 12): "对比 ICMP、HTTP、TCP、DNS 各协议近 24 小时平均响应时延，快速识别应用层或网络层劣化。",
-    ("nexora-outbound-probe-quality", 15): "近 1 小时已启用 WAN 出口接口的指标采集成功率。",
-    ("nexora-outbound-probe-quality", 16): "近 24 小时 WAN 出口接口保持 UP 状态的健康占比。",
-    ("nexora-outbound-probe-quality", 18): "近 24 小时滚动统计的 WAN 出口平均下行与上行速率波形。",
-    ("nexora-outbound-probe-quality", 20): "当前处于连续中断（DOWN）状态的已启用 WAN 专线数量。",
-    ("nexora-outbound-probe-quality", 21): "当前故障 WAN 链路的最长连续中断估算时长，便于评估业务影响范围。",
-    ("nexora-outbound-probe-quality", 22): "当前存在零流量告警的已启用专线数量；专线明细在 Nexora 专线中心的告警事件页查看。",
+    ("nexora-wan-circuits", 15): "近 1 小时已启用 WAN 出口接口的指标采集成功率。",
+    ("nexora-wan-circuits", 16): "近 24 小时 WAN 出口接口保持 UP 状态的健康占比。",
+    ("nexora-wan-circuits", 18): "近 24 小时滚动统计的 WAN 出口平均下行与上行速率波形。",
+    ("nexora-wan-circuits", 20): "当前处于连续中断（DOWN）状态的已启用 WAN 专线数量。",
+    ("nexora-wan-circuits", 21): "当前故障 WAN 链路的最长连续中断估算时长，便于评估业务影响范围。",
+    ("nexora-wan-circuits", 22): "当前存在零流量告警的已启用专线数量；专线明细在 Nexora 专线中心的告警事件页查看。",
     # 12 告警处置与通知效果
     ("nexora-alert-operations", 6): "近 24 小时已完成发送的通知中成功触达的比例，衡量告警通道可靠性。",
     ("nexora-alert-operations", 13): "平均首次响应时间（MTTA）：从告警产生到运维人员首次确认的平均耗时。",
@@ -5376,6 +5403,11 @@ def _build_noc_quick_links(current_uid):
             "url": f"/grafana/d/{target_uid}/{target_uid}",
         })
     if current_uid == "nexora-outbound-probe-quality":
+        links.append({
+            "type": "link", "title": "专线监控", "icon": "dashboard", "keepTime": True,
+            "includeVars": False, "targetBlank": False, "url": "/grafana/d/nexora-wan-circuits/nexora-wan-circuits",
+        })
+    if current_uid == "nexora-wan-circuits":
         links.append({
             "asDropdown": False,
             "icon": "external link",
@@ -5622,6 +5654,7 @@ def build_dashboard_catalog(frontend_navigation=None):
             "nexora-outbound-probe-quality.json",
             build_outbound_probe_quality_dashboard,
         ),
+        "nexora-wan-circuits": ("nexora-wan-circuits.json", build_wan_circuits_dashboard),
         "nexora-alert-operations": ("nexora-alert-operations.json", build_alert_operations_dashboard),
         "nexora-postgres-performance": (
             "nexora-postgres-performance.json",

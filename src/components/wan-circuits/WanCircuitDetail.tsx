@@ -188,7 +188,7 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
   if (!item) return <div className={`${alertPanelClass} flex min-h-48 items-center justify-center p-8 text-sm text-[var(--muted-text)]`}>{zh ? '选择一条线路查看详情' : 'Select a circuit to view details'}</div>;
 
   const current = item.current;
-  const status = item.health_status || current?.health_status || 'unknown';
+  const status = item.archived_at ? 'archived' : item.health_status || current?.health_status || 'unknown';
   const aPort = item.endpoints?.find((endpoint) => endpoint.side === 'A');
   const zPort = item.endpoints?.find((endpoint) => endpoint.side === 'Z');
   const aSample = aPort?.current;
@@ -221,7 +221,7 @@ export const WanCircuitDetail: React.FC<Props> = ({ item, history, sla, language
       <div className={`${alertPanelClass} p-5`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2"><h2 className="truncate text-lg font-bold text-[var(--heading-text)]">{item.link_name || item.id}</h2><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${circuitStatusBadgeClass(status)}`}>{circuitStatusLabel(status, zh)}</span></div>
+            <div className="flex flex-wrap items-center gap-2"><h2 className="truncate text-lg font-bold text-[var(--heading-text)]">{item.link_name || item.id}</h2><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${circuitStatusBadgeClass(status)}`}>{item.archived_at ? (zh ? '已归档' : 'Archived') : circuitStatusLabel(status, zh)}</span></div>
             <p className="mt-1 text-sm text-[var(--muted-text)]">{item.site_name || item.site_id || '--'} · {item.provider || (zh ? '运营商未填写' : 'Provider not set')} · {circuitServiceTypeLabel(item.service_type, zh)} · {circuitBusinessPurposeLabel(item.business_purpose, zh)}</p>
             {item.service_type === 'unknown' && item.link_type && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{zh ? '历史线路类型（原始值，未推断）' : 'Legacy circuit type (original, not inferred)'}: {item.link_type}</p>}
           </div>

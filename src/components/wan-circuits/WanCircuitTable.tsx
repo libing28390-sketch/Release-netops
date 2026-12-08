@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, Pencil } from 'lucide-react';
+import { Eye, Pencil, Trash2 } from 'lucide-react';
 import { ActionIconButton } from '../ui/ActionIconButton';
 import { TableActionCell, TableActionHeader } from '../ui/TableActionColumn';
 import { DataTable, DataTableFrame } from '../DataTable';
@@ -14,11 +14,12 @@ interface Props {
   canEdit: boolean;
   onSelect: (item: WanCircuitItem) => void;
   onEdit: (item: WanCircuitItem) => void;
+  onDelete: (item: WanCircuitItem) => void;
 }
 
 const statusLabel = (status: string | undefined, zh: boolean) => {
   const labels: Record<string, string> = {
-    healthy: zh ? '正常' : 'Healthy',
+    healthy: zh ? '接口侧正常' : 'Interfaces healthy',
     degraded: zh ? '关注' : 'Degraded',
     critical: zh ? '严重' : 'Critical',
     unavailable: zh ? '不可用' : 'Unavailable',
@@ -71,7 +72,7 @@ const formatMbps = (value: number | null | undefined) => {
 
 const statusBadgeClass = (status: string | undefined) => auditStatusBadgeClass(status === 'healthy' ? 'success' : status === 'degraded' ? 'warning' : status === 'critical' || status === 'unavailable' ? 'failed' : 'unknown');
 
-export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, canEdit, onSelect, onEdit }) => {
+export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, canEdit, onSelect, onEdit, onDelete }) => {
   const zh = language === 'zh';
   return (
     <DataTableFrame className="overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm" density="compact">
@@ -83,7 +84,7 @@ export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, 
               <th scope="col">{zh ? '站点 / 运营商' : 'Site / provider'}</th>
               <th scope="col">{zh ? '端点' : 'Endpoints'}</th>
               <th scope="col">{zh ? '状态' : 'Status'}</th>
-              <th scope="col">{zh ? '带宽' : 'Bandwidth'}</th>
+              <th scope="col">{zh ? '合同带宽' : 'Contract bandwidth'}</th>
               <TableActionHeader>{zh ? '操作' : 'Actions'}</TableActionHeader>
             </tr>
           </thead>
@@ -116,6 +117,7 @@ export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, 
                   <TableActionCell label={`${item.link_name} ${zh ? '操作' : 'actions'}`}>
                     <ActionIconButton icon={Eye} label={zh ? '查看详情' : 'View details'} variant="accent" onClick={() => onSelect(item)} />
                     {canEdit && <ActionIconButton icon={Pencil} label={zh ? '编辑线路' : 'Edit circuit'} onClick={() => onEdit(item)} />}
+                    {canEdit && <ActionIconButton icon={Trash2} variant="danger" label={zh ? '删除线路' : 'Delete circuit'} onClick={() => onDelete(item)} />}
                   </TableActionCell>
                 </tr>
               );

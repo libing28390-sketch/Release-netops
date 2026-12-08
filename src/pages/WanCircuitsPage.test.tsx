@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { WanCircuitForm } from '../components/wan-circuits/WanCircuitForm';
@@ -83,6 +83,28 @@ describe('WanCircuitsPage deep links', () => {
     expect(screen.getByRole('dialog', { name: '线路详情' })).toBeTruthy();
   });
 
+  it('saves existing circuit metadata without rediscovering its unchanged endpoints', async () => {
+    render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑线路' }));
+    const form = within(screen.getByRole('dialog', { name: 'Deep circuit' }));
+    fireEvent.change(form.getByLabelText(/线路名称/), { target: { value: 'Renamed circuit' } });
+    fireEvent.click(form.getByRole('button', { name: '保存线路' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith('/wan-links/deep-circuit')
+      && init?.method === 'PATCH' && JSON.parse(String(init.body)).link_name === 'Renamed circuit')).toBe(true));
+  });
+
+  it('requires confirmation before deleting and returns from the removed circuit', async () => {
+    render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '删除线路' }));
+    const dialog = within(screen.getByRole('dialog', { name: '删除线路' }));
+    expect(dialog.getByText(/历史|已采集的样本/)).toBeTruthy();
+    const deletes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'DELETE');
+    expect(deletes()).toHaveLength(0);
+    fireEvent.click(dialog.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '线路详情' })).toBeNull());
+    expect(deletes().map(([url]) => url)).toEqual(['/api/monitoring/wan-links/deep-circuit']);
+  });
+
   it('keeps the current circuit visible while a manual refresh is in flight', async () => {
     render(<MemoryRouter initialEntries={['/monitor/circuits/deep-circuit']}><WanCircuitsPage /></MemoryRouter>);
     await screen.findByText('Deep circuit');
@@ -116,7 +138,7 @@ describe('WanCircuitsPage deep links', () => {
   it('shows independent A and Z history and opens Grafana with the endpoint filters', async () => {
     const fetchMock = vi.mocked(fetch);
     const originalFetch = fetchMock.getMockImplementation()!;
-    const grafanaUrl = '/grafana/d/nexora-outbound-probe-quality/nexora-outbound-probe-quality?var-a_ifindex=7&var-z_ifindex=8&viewPanel=37';
+    const grafanaUrl = '/grafana/d/nexora-wan-circuits/nexora-wan-circuits?var-a_ifindex=7&var-z_ifindex=8';
     const sampledAt = '2026-12-07T05:00:00Z';
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);

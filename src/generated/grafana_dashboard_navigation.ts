@@ -19,7 +19,8 @@ export const GRAFANA_DASHBOARD_NAVIGATION = {
       "labelEn": "Link Quality",
       "dashboardUids": [
         "nexora-network-outbound",
-        "nexora-outbound-probe-quality"
+        "nexora-outbound-probe-quality",
+        "nexora-wan-circuits"
       ]
     },
     {
@@ -106,9 +107,19 @@ export const GRAFANA_DASHBOARD_NAVIGATION = {
       "uid": "nexora-outbound-probe-quality",
       "titleZh": "11 WAN 链路健康与拨测",
       "titleEn": "11 WAN Health & Probe Quality",
-      "descZh": "WAN 接口采样、DNS/TCP/HTTP/ICMP 拨测；逐线路 SLA 需源地址选路",
-      "descEn": "WAN interface samples and DNS/TCP/HTTP/ICMP probes; per-circuit SLA needs routed probes",
+      "descZh": "系统级 DNS、TCP、HTTP、ICMP 出向探测",
+      "descEn": "System-wide outbound DNS, TCP, HTTP and ICMP probing",
       "icon": "Globe",
+      "defaultTimeRange": "24h",
+      "categoryId": "link-quality"
+    },
+    {
+      "uid": "nexora-wan-circuits",
+      "titleZh": "15 专线监控",
+      "titleEn": "15 WAN Circuits",
+      "descZh": "专线总览、A/Z 双向流量与接口采集质量",
+      "descEn": "Circuit inventory, A/Z traffic and interface collection quality",
+      "icon": "Activity",
       "defaultTimeRange": "24h",
       "categoryId": "link-quality"
     },

@@ -2689,6 +2689,8 @@ def _enforce_wan_link_scope(user: dict, item: dict | None, action: str = 'view')
             for endpoint in endpoints
         ):
             raise HTTPException(status_code=404, detail={'code': 'WAN_LINK_NOT_FOUND', 'message': 'WAN link not found'})
+    if action == 'update' and item.get('archived_at'):
+        raise HTTPException(status_code=409, detail={'code': 'WAN_CIRCUIT_ARCHIVED', 'message': 'Archived circuits cannot be edited'})
     return item
 
 

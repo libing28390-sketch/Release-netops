@@ -588,7 +588,7 @@ def _current_endpoint_samples(conn, link_ids: list[str]) -> dict[str, dict[str, 
 
 
 def _circuit_grafana_url(item: dict[str, Any]) -> str | None:
-    params: dict[str, str | int] = {"var-circuit_tenant": item.get("tenant_id") or "tenant-default", "viewPanel": 37}
+    params: dict[str, str | int] = {"var-circuit_tenant": item.get("tenant_id") or "tenant-default"}
     for endpoint in item["endpoints"]:
         side = endpoint["side"].lower()
         if endpoint["endpoint_type"] == "managed" and endpoint.get("asset_id") and endpoint.get("if_index"):
@@ -599,7 +599,7 @@ def _circuit_grafana_url(item: dict[str, Any]) -> str | None:
                 params[f"var-{side}_interface"] = interface_id.replace(".", "[.]")
     if "var-a_asset" not in params and "var-z_asset" not in params:
         return None
-    return "/grafana/d/nexora-outbound-probe-quality/nexora-outbound-probe-quality?" + urlencode(params)
+    return "/grafana/d/nexora-wan-circuits/nexora-wan-circuits?" + urlencode(params)
 
 
 def _detail(conn, link_id: str) -> dict[str, Any] | None:
@@ -726,6 +726,8 @@ def save_wan_circuit(
             existing = _row_dict(conn.execute("SELECT * FROM wan_links WHERE id = ? FOR UPDATE", (link_id,)).fetchone())
             if not existing:
                 raise ValueError("WAN circuit not found")
+            if existing.get("archived_at"):
+                raise ValueError("Archived circuits cannot be edited")
         existing_endpoints: dict[str, dict[str, Any]] = {}
         if existing:
             existing_endpoints = {
@@ -1061,7 +1063,7 @@ WAN_OVERVIEW_DIMENSIONS = {
 
 def _wan_overview_scope(tenant_id: str, site_ids: tuple[str, ...] | None,
                         device_scopes: tuple[RackScope, ...] | None) -> tuple[list[str], list[Any]]:
-    clauses: list[str] = []
+    clauses = ["l.archived_at IS NULL"]
     params: list[Any] = []
     if tenant_id:
         clauses.append("l.tenant_id = ?")
@@ -1156,7 +1158,7 @@ def list_wan_circuits(
         page_size = max(1, min(100, int(page_size)))
         if site_ids is not None and len(site_ids) == 0:
             return {"items": [], "total": 0, "page": page, "page_size": page_size, "summary": {"total": 0, "healthy": 0, "risky": 0, "unknown": 0, "active_alerts": 0}}
-        clauses: list[str] = []
+        clauses = ["l.archived_at IS NULL"]
         params: list[Any] = []
         if tenant_id:
             clauses.append("l.tenant_id = ?")
@@ -1706,20 +1708,23 @@ def archive_wan_circuit(link_id: str, *, tenant_id: str, actor_id: str) -> dict:
         effective_tenant = _text(tenant_id) or _text(link.get("tenant_id"))
         if effective_tenant != _text(link.get("tenant_id")):
             raise ValueError("WAN circuit belongs to another tenant")
-        if bool(link.get("enabled")):
-            next_version = int(link.get("configuration_version") or 1) + 1
-            conn.execute("UPDATE wan_links SET enabled = FALSE, configuration_version = ?, updated_at = ? WHERE id = ?", (next_version, now, link_id))
-        else:
-            next_version = int(link.get("configuration_version") or 1)
+        if link.get("archived_at"):
+            conn.commit()
+            return link
+        next_version = int(link.get("configuration_version") or 1) + 1
+        conn.execute(
+            "UPDATE wan_links SET enabled = FALSE, archived_at = ?, configuration_version = ?, updated_at = ? WHERE id = ?",
+            (now, next_version, now, link_id),
+        )
         log_audit_event(
             event_type="wan_circuit_archived", category="monitoring", severity="info", status="completed",
             summary="WAN circuit archived", actor_id=actor_id, target_type="wan_link", target_id=link_id,
             details={"tenant_id": effective_tenant, "configuration_version": next_version},
             before={"enabled": bool(link.get("enabled")), "configuration_version": link.get("configuration_version")},
-            after={"enabled": False, "configuration_version": next_version}, conn=conn,
+            after={"enabled": False, "archived_at": now, "configuration_version": next_version}, conn=conn,
         )
         conn.commit()
-        return _detail(conn, link_id) or {"id": link_id, "enabled": False, "configuration_version": next_version}
+        return _detail(conn, link_id) or {"id": link_id, "enabled": False, "archived_at": now, "configuration_version": next_version}
     except Exception:
         conn.rollback()
         raise

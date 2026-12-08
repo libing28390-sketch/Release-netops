@@ -53,7 +53,7 @@ def _has_label_matcher(matchers, label):
 
 
 def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
-    assert len(catalog) == 14
+    assert len(catalog) == 15
 
     panel_count = 0
     for filename, dashboard in catalog.values():
@@ -61,11 +61,11 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 325
+    assert panel_count == 324
 
 
 def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
-    dashboard = catalog["nexora-outbound-probe-quality"][1]
+    dashboard = catalog["nexora-wan-circuits"][1]
     panels = _panels_by_id(dashboard)
     targets = {target["refId"]: target["expr"] for target in panels[37]["targets"]}
     for side, status_id in (("A", 38), ("Z", 39)):
@@ -82,6 +82,14 @@ def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
         status = panels[status_id]["targets"][0]["expr"]
         assert status.startswith("nexora_wan_endpoint_port_up{")
         assert all(selector in status for selector in selectors)
+
+    system = catalog["nexora-outbound-probe-quality"][1]
+    assert not system["templating"]["list"]
+    assert all("nexora_wan_" not in target.get("expr", "")
+               for panel in _panels_by_id(system).values() for target in panel.get("targets", []))
+    assert {37, 38, 39, 43, 46, 54, 55, 56} <= panels.keys()
+    assert all("nexora_outbound_probe" not in target.get("expr", "")
+               for panel in panels.values() for target in panel.get("targets", []))
 
 
 def test_scoped_wan_overview_uses_only_its_bound_datasource_and_metrics():

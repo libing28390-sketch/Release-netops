@@ -25,7 +25,7 @@ def test_frontend_dashboard_catalog_is_generated_from_the_v2_manifest() -> None:
 
     assert navigation["defaultRefreshRate"] == "1m"
     assert len(navigation["categories"]) == 5
-    assert len(dashboard_uids) == 13
+    assert len(dashboard_uids) == 14
     assert len(dashboard_uids) == len(set(dashboard_uids))
     assert set(dashboard_uids) == source_uids - excluded_uids
     assert excluded_uids == {"nexora-interface-detail"}
@@ -126,7 +126,7 @@ def test_check_mode_detects_all_json_and_frontend_drift_without_writing(tmp_path
     output = capsys.readouterr().out
     assert result == 1
     assert all(name in output for name in before)
-    assert len([name for name in before if name.endswith(".json")]) == 14
+    assert len([name for name in before if name.endswith(".json")]) == 15
     assert _snapshot_dashboard_artifacts(dashboard_dir, navigation_path) == before
 
 

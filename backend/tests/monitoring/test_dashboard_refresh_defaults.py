@@ -9,7 +9,7 @@ DASHBOARD_DIR = Path("monitoring/grafana/dashboards")
 
 def test_generated_dashboard_catalog_defaults_to_one_minute_refresh():
     dashboards = build_dashboard_catalog()
-    assert len(dashboards) == 14
+    assert len(dashboards) == 15
     assert {dashboard["uid"] for _, dashboard in dashboards} >= {
         "nexora-telemetry-realtime"
     }
@@ -25,9 +25,9 @@ def test_generated_dashboard_catalog_defaults_to_one_minute_refresh():
     assert not wrong_defaults, f"Generated dashboard refresh defaults differ: {wrong_defaults}"
 
 
-def test_all_fourteen_checked_in_dashboards_default_to_one_minute_refresh():
+def test_all_checked_in_dashboards_default_to_one_minute_refresh():
     dashboard_paths = sorted(DASHBOARD_DIR.glob("*.json"))
-    assert len(dashboard_paths) == 14
+    assert len(dashboard_paths) == 15
 
     wrong_defaults = {}
     for path in dashboard_paths:

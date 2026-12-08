@@ -57,6 +57,23 @@ def test_standalone_is_a_valid_default_circuit_role(isolated_db):
     assert list_wan_circuits(tenant_id="tenant-circuit", page=1, page_size=20, link_role="standalone")["total"] == 1
 
 
+def test_archiving_hides_circuit_but_preserves_detail_and_disabled_circuits(isolated_db):
+    from services.wan_circuit_service import archive_wan_circuit, get_wan_circuit, list_wan_circuits, save_wan_circuit
+
+    _seed_inventory()
+    tenant_id = "tenant-circuit"
+    item = save_wan_circuit({**_payload(), "enabled": False}, tenant_id=tenant_id, actor_id="operator-1")
+    options = {"tenant_id": tenant_id, "page": 1, "page_size": 10}
+    assert list_wan_circuits(**options)["total"] == 1
+    result = archive_wan_circuit(item["id"], tenant_id=tenant_id, actor_id="operator-1")
+    assert result["archived_at"] and not result["enabled"]
+    assert list_wan_circuits(**options)["total"] == 0
+    assert get_wan_circuit(item["id"], tenant_id=tenant_id)["endpoints"]
+    assert archive_wan_circuit(item["id"], tenant_id=tenant_id, actor_id="operator-1")["configuration_version"] == result["configuration_version"]
+    with pytest.raises(ValueError, match="Archived circuits"):
+        save_wan_circuit(_payload(), link_id=item["id"], tenant_id=tenant_id, actor_id="operator-1")
+
+
 def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db):
     from datetime import datetime, timedelta, timezone
     from urllib.parse import parse_qs, urlsplit
@@ -130,6 +147,8 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
         assert not wan_overview_rows(conn, tenant_id="tenant-other")
         assert not wan_overview_rows(conn, tenant_id=tenant_id, site_ids=("site-other",))
         selectors = parse_qs(urlsplit(detail["grafana_url"]).query)
+        assert urlsplit(detail["grafana_url"]).path == "/grafana/d/nexora-wan-circuits/nexora-wan-circuits"
+        assert "viewPanel" not in selectors
         assert selectors["var-a_ifindex"] == ["7"]
         assert selectors["var-z_ifindex"] == ["8"]
 
