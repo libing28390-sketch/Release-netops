@@ -117,8 +117,8 @@ export const GRAFANA_DASHBOARD_NAVIGATION = {
       "uid": "nexora-wan-circuits",
       "titleZh": "15 专线监控",
       "titleEn": "15 WAN Circuits",
-      "descZh": "专线总览、A/Z 双向流量与接口采集质量",
-      "descEn": "Circuit inventory, A/Z traffic and interface collection quality",
+      "descZh": "搜索线路，查看 A/Z 接口状态、流量、RTT、响应时延和抖动",
+      "descEn": "Search circuits and view A/Z interface status, traffic, RTT, response latency and jitter",
       "icon": "Activity",
       "defaultTimeRange": "24h",
       "categoryId": "link-quality"

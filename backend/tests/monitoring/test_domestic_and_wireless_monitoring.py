@@ -752,7 +752,7 @@ def test_all_grafana_dashboards_have_consistent_kpi_and_section_layout():
         by_uid[dashboard["uid"]] = {panel["id"]: panel for panel in _iter_panels(dashboard["panels"])}
 
         panels = dashboard["panels"]
-        assert any(panel["type"] == "row" for panel in panels)
+        assert any(panel["type"] == "row" for panel in panels) == (dashboard["uid"] != "nexora-wan-circuits")
         summary_panels = [
             panel for panel in panels
             if panel["type"] in {"stat", "gauge"}
@@ -777,7 +777,9 @@ def test_all_grafana_dashboards_have_consistent_kpi_and_section_layout():
         )
 
     assert by_uid["nexora-platform-health"][7]["fieldConfig"]["defaults"]["custom"]["lineInterpolation"] == "stepAfter"
-    assert by_uid["nexora-wan-circuits"][20]["gridPos"]["y"] < by_uid["nexora-wan-circuits"][17]["gridPos"]["y"]
+    circuits = by_uid["nexora-wan-circuits"]
+    assert circuits[38]["gridPos"]["y"] == circuits[39]["gridPos"]["y"] == circuits[43]["gridPos"]["y"] == 0
+    assert circuits[37]["gridPos"]["y"] < circuits[60]["gridPos"]["y"] == circuits[62]["gridPos"]["y"]
     assert by_uid["nexora-windows-metrics"][11]["gridPos"]["y"] == by_uid["nexora-windows-metrics"][9]["gridPos"]["y"]
     assert by_uid["nexora-windows-metrics"][11]["gridPos"]["x"] == 12
     assert by_uid["nexora-interface-detail"][9]["options"]["legend"]["placement"] == "bottom"

@@ -135,10 +135,10 @@ describe('WanCircuitsPage deep links', () => {
     expect(fetchMock.mock.calls.filter(([input]) => String(input) === detailPath)).toHaveLength(2);
   });
 
-  it('shows independent A and Z history and opens Grafana with the endpoint filters', async () => {
+  it('shows independent A and Z history and opens Grafana with the circuit preselected', async () => {
     const fetchMock = vi.mocked(fetch);
     const originalFetch = fetchMock.getMockImplementation()!;
-    const grafanaUrl = '/grafana/d/nexora-wan-circuits/nexora-wan-circuits?var-a_ifindex=7&var-z_ifindex=8';
+    const grafanaUrl = '/grafana/d/nexora-wan-circuits/nexora-wan-circuits?var-circuit=deep-circuit';
     const sampledAt = '2026-12-07T05:00:00Z';
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);

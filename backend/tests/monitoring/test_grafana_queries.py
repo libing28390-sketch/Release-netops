@@ -61,7 +61,7 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 324
+    assert panel_count == 294
 
 
 def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
@@ -70,26 +70,39 @@ def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
     targets = {target["refId"]: target["expr"] for target in panels[37]["targets"]}
     for side, status_id in (("A", 38), ("Z", 39)):
         selectors = (
-            "tenant_id=${circuit_tenant:doublequote}",
-            "asset_id=${" + side.lower() + "_asset:doublequote}",
-            "ifIndex=${" + side.lower() + "_ifindex:doublequote}",
+            'nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side="' + side + '"}',
+            "and on (tenant_id,asset_id,interface_id,ifIndex)",
+            "@ ${__to:date:seconds}",
         )
         for direction in ("in", "out"):
             expression = targets[side + direction.upper()]
-            assert expression.startswith("nexora_wan_endpoint_port_bps{")
+            assert expression.startswith("(nexora_wan_endpoint_port_bps{")
             assert all(selector in expression for selector in selectors)
             assert f'direction="{direction}"' in expression
         status = panels[status_id]["targets"][0]["expr"]
-        assert status.startswith("nexora_wan_endpoint_port_up{")
+        assert status.startswith("(nexora_wan_endpoint_port_up ")
         assert all(selector in status for selector in selectors)
 
     system = catalog["nexora-outbound-probe-quality"][1]
     assert not system["templating"]["list"]
     assert all("nexora_wan_" not in target.get("expr", "")
                for panel in _panels_by_id(system).values() for target in panel.get("targets", []))
-    assert {37, 38, 39, 43, 46, 54, 55, 56} <= panels.keys()
+    assert set(panels) == {37, 38, 39, 43, 60, 62}
     assert all("nexora_outbound_probe" not in target.get("expr", "")
                for panel in panels.values() for target in panel.get("targets", []))
+
+    [variable] = dashboard["templating"]["list"]
+    assert variable["name"] == "circuit" and variable["type"] == "query" and variable["hide"] == 0
+    assert "nexora_wan_circuit_catalog_timestamp_seconds" in variable["definition"]
+    assert "(?<text>" in variable["regex"] and "(?<value>" in variable["regex"]
+    assert not variable["includeAll"] and not variable["multi"]
+    assert variable["current"]["value"] == "__unset__"
+    assert {target["refId"] for target in panels[43]["targets"] if target["instant"]} == {"A", "Z"}
+    for panel_id, fields in ((60, {"rtt_ms", "latency_ms"}), (62, {"jitter_ms"})):
+        assert {target["expr"] for target in panels[panel_id]["targets"]} == {
+            f'nexora_wan_circuit_probe_{field}{{circuit_id=${{circuit:doublequote}}}}' for field in fields
+        }
+        assert panels[panel_id]["fieldConfig"]["defaults"]["custom"]["spanNulls"] is False
 
 
 def test_scoped_wan_overview_uses_only_its_bound_datasource_and_metrics():

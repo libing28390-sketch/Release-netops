@@ -74,11 +74,76 @@ def test_archiving_hides_circuit_but_preserves_detail_and_disabled_circuits(isol
         save_wan_circuit(_payload(), link_id=item["id"], tenant_id=tenant_id, actor_id="operator-1")
 
 
+def test_circuit_probe_metrics_distinguish_rtt_latency_and_jitter(isolated_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from api.grafana_metrics import _collect_wan_circuit_probe_quality
+    from database import get_db_connection
+    from services import wan_line_probe_service
+    from services.wan_circuit_service import save_wan_circuit
+
+    _seed_inventory()
+    tenant_id = "tenant-circuit"
+    circuit = save_wan_circuit(_payload(), tenant_id=tenant_id, actor_id="operator-1")
+    link_id = circuit["id"]
+    a_end = circuit["endpoints"][0]
+    now = datetime.now(timezone.utc) - timedelta(seconds=10)
+    monkeypatch.setattr(wan_line_probe_service, "_load_contexts", lambda conn: [
+        {"tenant_id": tenant_id, "link_id": link_id, "context_id": context, "tenant_mismatch": False}
+        for context in ("icmp", "tcp", "failed")
+    ])
+    conn = get_db_connection()
+    try:
+        for context, protocol, seconds, success, latency, jitter in (
+            ("icmp", "ICMP_PING", 0, True, 6.5, 0),
+            ("tcp", "TCP_CONNECT", 0, True, 12, None),
+            ("failed", "ICMP_PING", 60, True, 72, 2),
+            ("failed", "ICMP_PING", 0, False, None, None),
+            ("obsolete", "ICMP_PING", 0, True, 99, 3),
+        ):
+            conn.execute(
+                """INSERT INTO wan_line_probe_samples
+                       (id, tenant_id, link_id, target_id, context_id, context_version, protocol, target_name,
+                        scheduled_at, success, latency_ms, rtt_jitter_ms)
+                   VALUES (?, ?, ?, 'target', ?, '1', ?, 'test-target', ?, ?, ?, ?)""",
+                (f"sample-{context}-{seconds}", tenant_id, link_id, context, protocol,
+                 now - timedelta(seconds=seconds), success, latency, jitter),
+            )
+        conn.execute(
+            """INSERT INTO wan_nqa_bindings
+                   (id, tenant_id, link_id, endpoint_id, endpoint_version, device_id, adapter, instance_id,
+                    target_ip, poll_status, sample_generation)
+               VALUES ('nqa-a', ?, ?, ?, ?, 'device-circuit', 'h3c_icmp', 'instance-a', '192.0.2.1', 'current', 2)""",
+            (tenant_id, link_id, a_end["id"], a_end["measurement_binding_version"]),
+        )
+        for generation, rtt in ((1, 88), (2, 10)):
+            conn.execute(
+                """INSERT INTO wan_nqa_samples
+                       (binding_id, generation, sequence, sampled_at, observed_at, sample_time_source, outcome, rtt_ms)
+                   VALUES ('nqa-a', ?, '1', ?, ?, 'device', 'reply', ?)""",
+                (generation, now, now, rtt),
+            )
+        lines = []
+        _collect_wan_circuit_probe_quality(lines, conn)
+        assert {line for line in lines if line.startswith("nexora_wan_circuit_probe_")} == {
+            f'nexora_wan_circuit_probe_{field}{{circuit_id="{link_id}",series_id="{series}",side="A",'
+            f'source="{source}",target="{target}"}} {value}'
+            for field, series, source, target, value in (
+                ("rtt_ms", "icmp", "ICMP_PING", "test-target", "6.5"),
+                ("jitter_ms", "icmp", "ICMP_PING", "test-target", "0"),
+                ("latency_ms", "tcp", "TCP_CONNECT", "test-target", "12"),
+                ("rtt_ms", "nqa-a", "h3c_icmp", "instance-a", "10"),
+            )
+        }
+    finally:
+        conn.close()
+
+
 def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db):
     from datetime import datetime, timedelta, timezone
     from urllib.parse import parse_qs, urlsplit
 
-    from api.grafana_metrics import _collect_wan_endpoint_metrics
+    from api.grafana_metrics import _collect_wan_circuit_catalog, _collect_wan_endpoint_metrics
     from database import get_db_connection
     from services.rack_scope_service import RackScope
     from services.wan_circuit_service import get_wan_circuit, get_wan_circuit_evidence, list_wan_circuits, save_wan_circuit, wan_overview_issues, wan_overview_rows
@@ -149,8 +214,7 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
         selectors = parse_qs(urlsplit(detail["grafana_url"]).query)
         assert urlsplit(detail["grafana_url"]).path == "/grafana/d/nexora-wan-circuits/nexora-wan-circuits"
         assert "viewPanel" not in selectors
-        assert selectors["var-a_ifindex"] == ["7"]
-        assert selectors["var-z_ifindex"] == ["8"]
+        assert selectors == {"var-circuit": [link_id]}
 
         list_options = {"tenant_id": tenant_id, "page": 1, "page_size": 20}
         listed = list_wan_circuits(**list_options, health_status="healthy")
@@ -173,6 +237,12 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
         assert any(row.startswith('nexora_wan_endpoint_packet_rate{') and 'kind="error"' in row and row.endswith(" 1") for row in metrics)
         assert any(row.startswith('nexora_wan_dedicated_a_port_traffic_bps{direction="a_to_z"}') and row.endswith(" 10") for row in metrics)
         assert all(link_id not in row for row in metrics)
+        catalog = []
+        _collect_wan_circuit_catalog(catalog, conn)
+        assert any('circuit_label="— 选择线路 —"' in row for row in catalog)
+        assert any(f'circuit_id="{link_id}"' in row and 'circuit_label="Circuit A-Z · Circuit Site"' in row for row in catalog)
+        assert any(f'circuit_id="{link_id}"' in row and 'ifIndex="7"' in row and 'side="A"' in row for row in catalog)
+        assert any(f'circuit_id="{link_id}"' in row and 'ifIndex="8"' in row and 'side="Z"' in row for row in catalog)
 
         conn.execute("UPDATE wan_endpoint_samples SET oper_status = 'down' WHERE id = ?", ("Z-1",))
         conn.commit()

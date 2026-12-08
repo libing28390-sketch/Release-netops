@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -588,18 +587,9 @@ def _current_endpoint_samples(conn, link_ids: list[str]) -> dict[str, dict[str, 
 
 
 def _circuit_grafana_url(item: dict[str, Any]) -> str | None:
-    params: dict[str, str | int] = {"var-circuit_tenant": item.get("tenant_id") or "tenant-default"}
-    for endpoint in item["endpoints"]:
-        side = endpoint["side"].lower()
-        if endpoint["endpoint_type"] == "managed" and endpoint.get("asset_id") and endpoint.get("if_index"):
-            params[f"var-{side}_asset"] = endpoint["asset_id"]
-            params[f"var-{side}_ifindex"] = endpoint["if_index"]
-            interface_id = _text(endpoint.get("interface_id"))
-            if re.fullmatch(r"[A-Za-z0-9_.-]+", interface_id):
-                params[f"var-{side}_interface"] = interface_id.replace(".", "[.]")
-    if "var-a_asset" not in params and "var-z_asset" not in params:
+    if item.get("archived_at"):
         return None
-    return "/grafana/d/nexora-wan-circuits/nexora-wan-circuits?" + urlencode(params)
+    return "/grafana/d/nexora-wan-circuits/nexora-wan-circuits?" + urlencode({"var-circuit": item["id"]})
 
 
 def _detail(conn, link_id: str) -> dict[str, Any] | None:

@@ -12,8 +12,10 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
+from collections import Counter
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -29,7 +31,7 @@ router = APIRouter(tags=["internal metrics"])
 _METRICS_CACHE_LOCK = threading.Lock()
 _METRICS_CACHE: dict[tuple[str, str, str], tuple[float, bytes, str]] = {}
 _METRICS_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
-_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "wan_overview", "wan_endpoints", "wan_probe_queue", "wan_nqa", "alerts", "delivery", "interface_capacity")
+_METRICS_SOURCE_NAMES = ("outbound", "outbound_protocols", "wan", "wan_overview", "wan_endpoints", "wan_probe_quality", "wan_probe_queue", "wan_nqa", "alerts", "delivery", "interface_capacity")
 _METRICS_SOURCE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "grafana_metrics_source_context",
     default=None,
@@ -588,6 +590,107 @@ def _collect_wan_overview(lines: list[str], conn: Any) -> None:
     for row in overview:
         metric, label = WAN_OVERVIEW_DIMENSIONS[row["dimension"]]
         lines.append(_metric_line(metric, row["count"], {label: row["label"]}))
+    _collect_wan_circuit_catalog(lines, conn)
+
+
+def _collect_wan_circuit_catalog(lines: list[str], conn: Any) -> None:
+    """Publish circuit search metadata without duplicating interface measurements."""
+    rows = _safe_query(conn, """
+        SELECT l.id AS circuit_id, l.link_name, l.site_name, l.circuit_number, l.enabled, l.tenant_id,
+               e.side, COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id, i.id AS interface_id, i.if_index
+          FROM wan_links l
+          LEFT JOIN wan_link_endpoints e ON e.link_id = l.id AND e.tenant_id = l.tenant_id
+                 AND e.endpoint_type = 'managed'
+          LEFT JOIN devices d ON d.id = e.device_id AND d.tenant_id = l.tenant_id AND d.snmp_collection_enabled
+          LEFT JOIN interfaces i ON i.id = e.interface_id AND i.device_id = d.id AND i.if_index = e.if_index
+         WHERE l.archived_at IS NULL
+         ORDER BY l.id, e.side
+    """)
+    if rows is None:
+        return
+    catalog = "nexora_wan_circuit_catalog_timestamp_seconds"
+    binding = "nexora_wan_circuit_binding_timestamp_seconds"
+    _append_header(lines, catalog, "Time of the current circuit catalog entry for Grafana search.")
+    _append_header(lines, binding, "Time of the current circuit to sampled interface association.")
+    observed_at = time.time()
+    lines.append(_metric_line(catalog, observed_at, {"circuit_id": "__unset__", "circuit_label": "— 选择线路 —"}))
+    labels_by_id: dict[str, str] = {}
+    for row in rows:
+        circuit_id = row["circuit_id"]
+        if circuit_id not in labels_by_id:
+            parts = [row[key] for key in ("link_name", "site_name", "circuit_number") if row[key]]
+            if not row["enabled"]:
+                parts.append("停用")
+            display = re.sub(r'["\\\x00-\x1f]+', ' ', " · ".join(parts)).strip()
+            labels_by_id[circuit_id] = display or circuit_id
+        if row["enabled"] and row["interface_id"] and row["asset_id"] and row["if_index"]:
+            lines.append(_metric_line(binding, observed_at, {
+                "circuit_id": circuit_id, "side": row["side"], "tenant_id": row["tenant_id"],
+                "asset_id": row["asset_id"], "interface_id": row["interface_id"], "ifIndex": str(row["if_index"]),
+            }))
+    counts = Counter(labels_by_id.values())
+    for circuit_id, display in labels_by_id.items():
+        label = f"{display} · {circuit_id[-8:]}" if counts[display] > 1 else display
+        lines.append(_metric_line(catalog, observed_at, {"circuit_id": circuit_id, "circuit_label": label}))
+
+
+def _collect_wan_circuit_probe_quality(lines: list[str], conn: Any) -> None:
+    from services.wan_line_probe_service import _load_contexts
+
+    # Use the same current identities as the scheduler and the circuit detail page.
+    try:
+        current_contexts = _load_contexts(conn)
+    except Exception:
+        conn.rollback()
+        raise
+    contexts = [
+        {key: context[key] for key in ("tenant_id", "link_id", "context_id")}
+        for context in current_contexts if not context["tenant_mismatch"]
+    ]
+    rows = _safe_query(conn, """
+        SELECT c.link_id, c.context_id AS series_id, s.endpoint_side AS side,
+               s.protocol AS source, s.target_name AS target,
+               CASE WHEN s.protocol = 'ICMP_PING' THEN s.latency_ms END AS rtt_ms,
+               CASE WHEN s.protocol <> 'ICMP_PING' THEN s.latency_ms END AS latency_ms,
+               CASE WHEN s.protocol = 'ICMP_PING' THEN s.rtt_jitter_ms END AS jitter_ms
+          FROM jsonb_to_recordset(?::jsonb) AS c(tenant_id TEXT, link_id TEXT, context_id TEXT)
+          JOIN LATERAL (
+              SELECT protocol, endpoint_side, target_name, latency_ms, rtt_jitter_ms, success, execution_status
+                FROM wan_line_probe_samples
+               WHERE context_id = c.context_id AND tenant_id = c.tenant_id AND link_id = c.link_id
+                 AND scheduled_at BETWEEN CURRENT_TIMESTAMP - INTERVAL '150 seconds' AND CURRENT_TIMESTAMP
+               ORDER BY scheduled_at DESC LIMIT 1
+          ) s ON s.success IS TRUE AND s.execution_status = 'completed'
+        UNION ALL
+        SELECT b.link_id, b.id, e.side, b.adapter, b.instance_id, s.rtt_ms, NULL, NULL
+          FROM wan_nqa_bindings b
+          JOIN wan_links l ON l.id = b.link_id AND l.tenant_id = b.tenant_id
+                         AND l.enabled IS TRUE AND l.archived_at IS NULL
+          JOIN wan_link_endpoints e ON e.id = b.endpoint_id AND e.tenant_id = b.tenant_id
+                         AND e.link_id = b.link_id AND e.device_id = b.device_id
+                         AND e.measurement_binding_version = b.endpoint_version
+          JOIN LATERAL (
+              SELECT rtt_ms, outcome FROM wan_nqa_samples
+               WHERE binding_id = b.id AND generation = b.sample_generation
+                 AND sampled_at BETWEEN CURRENT_TIMESTAMP - INTERVAL '120 seconds' AND CURRENT_TIMESTAMP
+               ORDER BY sampled_at DESC LIMIT 1
+          ) s ON s.outcome = 'reply'
+         WHERE b.poll_status IN ('current', 'unchanged')
+    """, (json.dumps(contexts),))
+    if rows is None:
+        return
+    fields = {
+        "rtt_ms": "ICMP round-trip time reported by platform probes or device NQA/IP SLA.",
+        "latency_ms": "Response time measured by a configured non-ICMP circuit probe.",
+        "jitter_ms": "RTT jitter reported by a configured circuit ICMP probe.",
+    }
+    for field, description in fields.items():
+        _append_header(lines, f"nexora_wan_circuit_probe_{field}", description)
+    for row in rows:
+        labels = {"circuit_id": row["link_id"], **{key: row[key] for key in ("series_id", "side", "source", "target")}}
+        for field in fields:
+            if row[field] is not None:
+                lines.append(_metric_line(f"nexora_wan_circuit_probe_{field}", row[field], labels))
 
 
 def _collect_wan(lines: list[str], conn: Any, cutoffs: dict[str, str]) -> None:
@@ -1491,6 +1594,7 @@ def _build_grafana_metrics() -> tuple[bytes, int, str]:
             ("outbound_protocols", lambda: _collect_outbound_protocols(lines, conn, cutoffs)),
             ("wan", lambda: _collect_wan(lines, conn, cutoffs)),
             ("wan_overview", lambda: _collect_wan_overview(lines, conn)),
+            ("wan_probe_quality", lambda: _collect_wan_circuit_probe_quality(lines, conn)),
             ("wan_endpoints", lambda: _collect_wan_endpoint_metrics(lines, conn)),
             ("wan_probe_queue", lambda: _collect_wan_probe_queue(lines, conn, cutoffs["1h"])),
             ("wan_nqa", lambda: _collect_wan_nqa(lines, conn)),

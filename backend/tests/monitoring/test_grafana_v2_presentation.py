@@ -162,13 +162,13 @@ def test_catalog_covers_the_complete_v2_dashboard_set(catalog):
     gauge_count = sum(panel.get("type") == "gauge" for panel in panels)
     piechart_count = sum(panel.get("type") == "piechart" for panel in panels)
     bargauge_count = sum(panel.get("type") == "bargauge" for panel in panels)
-    assert len(panels) == 324
-    assert row_count == 68
-    assert len(panels) - row_count == 256
-    assert stat_count == 90
-    assert gauge_count == 20
-    assert piechart_count == 4
-    assert bargauge_count == 13
+    assert len(panels) == 294
+    assert row_count == 63
+    assert len(panels) - row_count == 231
+    assert stat_count == 88
+    assert gauge_count == 18
+    assert piechart_count == 3
+    assert bargauge_count == 5
     device_panels = _panels_by_id(catalog["nexora-network-device"])
     assert device_panels["32"]["type"] == "timeseries"
     assert "11" not in device_panels
@@ -208,7 +208,7 @@ def test_all_stat_panels_render_null_and_nan_as_gray_no_data(catalog):
         for panel in iter_panels(dashboard.get("panels", []))
         if panel.get("type") == "stat"
     ]
-    assert len(stat_panels) == 90
+    assert len(stat_panels) == 88
 
     for panel in stat_panels:
         defaults = panel.get("fieldConfig", {}).get("defaults", {})
@@ -364,27 +364,15 @@ def test_packet_quality_categories_and_zero_values_keep_semantic_colors(
     assert cell_options == {"type": "color-text"}
 
 
-def test_wan_health_uses_only_the_real_health_enum(catalog):
-    panel = _panel(catalog, "nexora-wan-circuits", 17)
-    expected_colors = {
-        "healthy": GREEN,
-        "degraded": AMBER,
-        "warning": AMBER,
-        "critical": RED,
-        "unavailable": RED,
-        "unknown": GRAY,
-    }
-    overrides = panel.get("fieldConfig", {}).get("overrides", [])
-    by_name = {
-        item.get("matcher", {}).get("options"): _property(item, "color").get(
-            "fixedColor"
-        )
-        for item in overrides
-        if item.get("matcher", {}).get("id") == "byName"
-    }
-    assert by_name == expected_colors
-    assert all(item.get("matcher", {}).get("id") == "byName" for item in overrides)
-    assert panel["targets"][0].get("legendFormat") == "{{status}}"
+def test_wan_dashboard_displays_interface_age_and_probe_units(catalog):
+    age_panel = _panel(catalog, "nexora-wan-circuits", 43)
+    assert age_panel["type"] == "stat"
+    assert age_panel["fieldConfig"]["defaults"]["unit"] == "s"
+    assert age_panel["options"]["textMode"] == "value_and_name"
+    for panel_id in (60, 62):
+        panel = _panel(catalog, "nexora-wan-circuits", panel_id)
+        assert panel["type"] == "timeseries"
+        assert panel["fieldConfig"]["defaults"]["unit"] == "ms"
 
 
 def _matching_status_colors(panel, state: str):

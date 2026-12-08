@@ -80,8 +80,8 @@
             "title_en": "15 WAN Circuits",
             "icon": "Activity",
             "default_time_range": "24h",
-            "description_zh": "专线总览、A/Z 双向流量与接口采集质量",
-            "description_en": "Circuit inventory, A/Z traffic and interface collection quality"
+            "description_zh": "搜索线路，查看 A/Z 接口状态、流量、RTT、响应时延和抖动",
+            "description_en": "Search circuits and view A/Z interface status, traffic, RTT, response latency and jitter"
           }
         ]
       },
@@ -12331,262 +12331,6 @@
     "nexora-wan-circuits": {
       "title": "15 专线监控（WAN Circuits）",
       "panels": {
-        "906": {
-          "title": "WAN 专线总览",
-          "type": "row"
-        },
-        "46": {
-          "title": "线路总数与启用数",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "47": {
-          "title": "线路健康状态",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "48": {
-          "title": "SNMP 有效采样覆盖",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "49": {
-          "title": "监控模式",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "50": {
-          "title": "按运营商",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "51": {
-          "title": "按站点",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "52": {
-          "title": "按服务类型",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "53": {
-          "title": "按线路角色",
-          "type": "bargauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "fixed",
-                "fixedColor": "#64748B"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "displayMode": "gradient",
-            "orientation": "horizontal",
-            "valueMode": "color",
-            "namePlacement": "auto",
-            "showUnfilled": true,
-            "minVizWidth": 8,
-            "minVizHeight": 16,
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ],
-              "values": false
-            }
-          }
-        },
-        "904": {
-          "title": "专线 A/Z 端监控",
-          "type": "row"
-        },
         "38": {
           "title": "A 端接口状态",
           "type": "stat",
@@ -12703,6 +12447,69 @@
             "overrides": []
           }
         },
+        "43": {
+          "title": "A/Z 接口样本年龄",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#3B82F6",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "background",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "orientation": "auto",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "textMode": "value_and_name",
+            "text": {
+              "titleSize": 13,
+              "valueSize": 28
+            }
+          }
+        },
         "37": {
           "title": "专线双向接口流量",
           "type": "timeseries",
@@ -12757,12 +12564,12 @@
             ]
           }
         },
-        "43": {
-          "title": "A/Z 样本年龄",
+        "60": {
+          "title": "RTT 与响应时延",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
-              "unit": "s",
+              "unit": "ms",
               "noValue": "暂无采集数据",
               "color": {
                 "mode": "palette-classic"
@@ -12772,852 +12579,67 @@
                 "lineInterpolation": "smooth",
                 "lineWidth": 2,
                 "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          }
-        },
-        "907": {
-          "title": "专线接口利用率与计数器质量",
-          "type": "row"
-        },
-        "54": {
-          "title": "A 端合同带宽利用率",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percent",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "max",
-                "mean"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          }
-        },
-        "55": {
-          "title": "A/Z 错误包速率",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "pps",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "max",
-                "mean"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          }
-        },
-        "56": {
-          "title": "A/Z 丢弃包速率",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "pps",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "max",
-                "mean"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          }
-        },
-        "57": {
-          "title": "线路 ICMP 结果与执行状态",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "max",
-                "mean"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          }
-        },
-        "58": {
-          "title": "SNMP、NQA 与 ICMP 证据覆盖",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percent",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "max",
-                "mean"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          }
-        },
-        "59": {
-          "title": "专用 A 端接口流量合计",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "bps",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "max",
-                "mean"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          }
-        },
-        "905": {
-          "title": "WAN 监控覆盖与采集调度",
-          "type": "row"
-        },
-        "44": {
-          "title": "启用专线的监控模式",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          }
-        },
-        "40": {
-          "title": "探测队列任务数",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          }
-        },
-        "42": {
-          "title": "设备侧实例覆盖",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          }
-        },
-        "41": {
-          "title": "排队时长与探测耗时",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          }
-        },
-        "45": {
-          "title": "ICMP 执行端异常",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": []
-          }
-        },
-        "908": {
-          "title": "WAN 接口采集与历史告警",
-          "type": "row"
-        },
-        "20": {
-          "title": "当前连续 DOWN 的 WAN 接口",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F43F5E",
-                    "value": 1
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "21": {
-          "title": "连续 DOWN 时长估算（最长）",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#F43F5E",
-                    "value": null
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "value",
-                  "options": {
-                    "0": {
-                      "text": "0 s",
-                      "color": "#22C55E"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "22": {
-          "title": "当前零流量告警专线数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F43F5E",
-                    "value": 1
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "15": {
-          "title": "1h WAN 接口采集成功率",
-          "type": "gauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#F43F5E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F59E0B",
-                    "value": 0.95
-                  },
-                  {
-                    "color": "#22C55E",
-                    "value": 0.99
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ],
-              "min": 0,
-              "max": 1
-            },
-            "overrides": []
-          }
-        },
-        "16": {
-          "title": "24h WAN 接口 Oper UP 比例",
-          "type": "gauge",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#F43F5E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F59E0B",
-                    "value": 0.95
-                  },
-                  {
-                    "color": "#22C55E",
-                    "value": 0.99
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ],
-              "min": 0,
-              "max": 1
-            },
-            "overrides": []
-          }
-        },
-        "17": {
-          "title": "当前 WAN 接口健康状态",
-          "type": "piechart",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 18,
-                "gradientMode": "opacity",
-                "showPoints": "never"
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "healthy"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#22C55E"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "degraded"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F59E0B"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "warning"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F59E0B"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "critical"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F43F5E"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "unavailable"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F43F5E"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "unknown"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#64748B"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "18": {
-          "title": "WAN 接口平均上下行流量（24h 滚动）",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "bps",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": false
               }
             },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "下行"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#22D3EE"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "上行"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#3B82F6"
-                    }
-                  },
-                  {
-                    "id": "custom.transform",
-                    "value": "negative-Y"
-                  }
-                ]
-              }
-            ]
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull",
+                "max",
+                "mean"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
           }
         },
-        "19": {
-          "title": "WAN 接口错误与丢弃（24h 累计）",
+        "62": {
+          "title": "RTT 抖动",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
-              "unit": "short",
+              "unit": "ms",
               "noValue": "暂无采集数据",
               "color": {
                 "mode": "palette-classic"
               },
               "custom": {
-                "drawStyle": "bars",
+                "drawStyle": "line",
                 "lineInterpolation": "smooth",
-                "lineWidth": 1,
-                "fillOpacity": 82,
+                "lineWidth": 2,
+                "fillOpacity": 18,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "barAlignment": 0,
-                "stacking": {
-                  "group": "A",
-                  "mode": "normal"
-                }
+                "spanNulls": false
               }
             },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "错误"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F59E0B"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "丢弃"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F43F5E"
-                    }
-                  }
-                ]
-              }
-            ]
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull",
+                "max",
+                "mean"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
           }
         }
       }
