@@ -385,6 +385,8 @@ export const navConfig: NavGroup[] = [
     children: [
       { id: 'audit',        label: '审计日志', labelEn: 'Audit Logs',        icon: 'Clock',  path: '/management/audit',       requiredRole: 'Administrator' },
       { id: 'users',        label: '用户管理', labelEn: 'Users',             icon: 'User',   path: '/management/users',       requiredRole: 'Administrator' },
+      { id: 'business-ownership', label: '业务归属', labelEn: 'Business Ownership', icon: 'User', path: '/management/business', requiredRole: 'Administrator' },
+      { id: 'business-workbench', label: '业务待办', labelEn: 'Business Tasks', icon: 'ClipboardList', path: '/business/workbench', requiredRole: 'Operator' },
       { id: 'credentials',  label: '凭据轮换', labelEn: 'Password Rotation', icon: 'Key',    path: '/management/credentials', requiredRole: 'Administrator' },
       { id: 'email-settings', label: '邮件通知', labelEn: 'Email Notifications', icon: 'Bell', path: '/management/notifications', requiredRole: 'Administrator' },
       {

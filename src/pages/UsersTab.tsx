@@ -36,7 +36,6 @@ const ADMINISTRATOR_ROLE = 'Administrator';
 const OPERATOR_ROLE = 'Operator';
 const STANDARD_USER_ROLE = 'Viewer';
 const CHANGE_REQUESTER_PROFILE = 'Change Requester';
-
 const createAccountRoleFor = (role: string) => role === ADMINISTRATOR_ROLE ? ADMINISTRATOR_ROLE : STANDARD_USER_ROLE;
 const editAccountRoleFor = (role: string) => role === ADMINISTRATOR_ROLE
   ? ADMINISTRATOR_ROLE
@@ -44,6 +43,25 @@ const editAccountRoleFor = (role: string) => role === ADMINISTRATOR_ROLE
 const accountProfileFor = (role: string) => role === ADMINISTRATOR_ROLE
   ? ''
   : role === OPERATOR_ROLE ? '' : CHANGE_REQUESTER_PROFILE;
+
+const SALES_PROFILE = 'Sales';
+const BUSINESS_STAFF_PROFILE = 'Business Staff';
+const BUSINESS_PROFILES = new Set([SALES_PROFILE, BUSINESS_STAFF_PROFILE]);
+const isBusinessProfile = (profile: string | undefined) => BUSINESS_PROFILES.has(profile || '');
+
+/** Account-type picker value: role, or role + restricted business profile. */
+const accountTypeValue = (form: { role: string; role_profile: string }) =>
+  form.role === STANDARD_USER_ROLE && isBusinessProfile(form.role_profile)
+    ? `${STANDARD_USER_ROLE}:${form.role_profile}`
+    : form.role;
+const parseAccountType = (value: string): { role: string; role_profile: string } => {
+  const [role, profile] = value.split(':');
+  if (role === STANDARD_USER_ROLE && isBusinessProfile(profile)) return { role, role_profile: profile };
+  return { role, role_profile: accountProfileFor(role) };
+};
+/** Role passed to the change-group and Copilot controls; business accounts get neither. */
+const dutyRoleFor = (form: { role: string; role_profile: string }) =>
+  isBusinessProfile(form.role_profile) ? 'BusinessProfile' : form.role;
 
 interface UserCopilotAccessToggleProps {
   role: string;
@@ -164,13 +182,15 @@ const UsersTab: React.FC<UsersTabProps> = ({
     });
     setShowAddUserModal(true);
   };
-  const updateAccountRole = (form: UserFormState, setter: (v: UserFormState) => void, role: string) => {
+  const updateAccountRole = (form: UserFormState, setter: (v: UserFormState) => void, accountType: string) => {
+    const { role, role_profile } = parseAccountType(accountType);
+    const business = isBusinessProfile(role_profile);
     setter({
       ...form,
       role,
-      role_profile: accountProfileFor(role),
-      change_groups: normalizeUserChangeGroups(form.change_groups, role),
-      ai_copilot_enabled: role === STANDARD_USER_ROLE && form.ai_copilot_enabled,
+      role_profile,
+      change_groups: business ? [] : normalizeUserChangeGroups(form.change_groups, role),
+      ai_copilot_enabled: !business && role === STANDARD_USER_ROLE && form.ai_copilot_enabled,
     });
   };
 
@@ -229,7 +249,11 @@ const UsersTab: React.FC<UsersTabProps> = ({
                     ? (isZh ? '管理员' : 'Administrator')
                     : user.role === OPERATOR_ROLE
                       ? (isZh ? '运维操作员' : 'Operator')
-                      : (isZh ? '普通用户' : 'Standard User')}
+                      : user.role_profile === SALES_PROFILE
+                        ? (isZh ? '销售人员' : 'Sales')
+                        : user.role_profile === BUSINESS_STAFF_PROFILE
+                          ? (isZh ? '业务人员' : 'Business Staff')
+                          : (isZh ? '普通用户' : 'Standard User')}
                 </td>
                 <td className="px-6 py-4">
                   {normalizeUserChangeGroups(user.change_groups, user.role).length > 0 ? (
@@ -262,7 +286,9 @@ const UsersTab: React.FC<UsersTabProps> = ({
                         username: user.username,
                         password: '',
                         role,
-                        role_profile: role === OPERATOR_ROLE ? user.role_profile || '' : accountProfileFor(role),
+                        role_profile: role === OPERATOR_ROLE || (role === STANDARD_USER_ROLE && isBusinessProfile(user.role_profile))
+                          ? user.role_profile || ''
+                          : accountProfileFor(role),
                         group_name: user.group_name || '',
                         change_groups: normalizeUserChangeGroups(user.change_groups, role),
                         ai_copilot_enabled: Boolean(user.ai_copilot_enabled),
@@ -324,22 +350,24 @@ const UsersTab: React.FC<UsersTabProps> = ({
                   <label className="text-xs font-semibold uppercase tracking-wider text-black/40 ml-1">{isZh ? '账号类型' : 'Account Type'}</label>
                   <select
                     title={isZh ? '账号类型' : 'Account Type'}
-                    value={newUserForm.role}
+                    value={accountTypeValue(newUserForm)}
                     onChange={(e) => updateAccountRole(newUserForm, setNewUserForm, e.target.value)}
                     className="w-full px-4 py-3 rounded-xl border border-black/10 focus:border-black focus:ring-4 focus:ring-black/5 outline-none transition-all bg-white"
                   >
                     <option value={ADMINISTRATOR_ROLE}>{isZh ? '管理员' : 'Administrator'}</option>
                     <option value={STANDARD_USER_ROLE}>{isZh ? '普通用户' : 'Standard User'}</option>
+                    <option value={`${STANDARD_USER_ROLE}:${SALES_PROFILE}`}>{isZh ? '销售人员' : 'Sales'}</option>
+                    <option value={`${STANDARD_USER_ROLE}:${BUSINESS_STAFF_PROFILE}`}>{isZh ? '业务人员（核查/审核）' : 'Business Staff'}</option>
                   </select>
                 </div>
                 <UserChangeGroupSelector
-                  role={newUserForm.role}
+                  role={dutyRoleFor(newUserForm)}
                   value={newUserForm.change_groups}
                   onChange={(change_groups) => setNewUserForm({ ...newUserForm, change_groups })}
                   isZh={isZh}
                 />
                 <UserCopilotAccessToggle
-                  role={newUserForm.role}
+                  role={dutyRoleFor(newUserForm)}
                   enabled={newUserForm.ai_copilot_enabled}
                   onChange={(ai_copilot_enabled) => setNewUserForm({ ...newUserForm, ai_copilot_enabled })}
                   isZh={isZh}
@@ -438,7 +466,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
                   <label className="text-xs font-semibold uppercase tracking-wider text-black/40 ml-1">{isZh ? '账号类型' : 'Account Type'}</label>
                   <select
                     title={isZh ? '账号类型' : 'Account Type'}
-                    value={editUserForm.role}
+                    value={accountTypeValue(editUserForm)}
                     onChange={(e) => updateAccountRole(editUserForm, setEditUserForm, e.target.value)}
                     className="w-full px-4 py-3 rounded-xl border border-black/10 focus:border-black focus:ring-4 focus:ring-black/5 outline-none transition-all bg-white"
                   >
@@ -447,16 +475,18 @@ const UsersTab: React.FC<UsersTabProps> = ({
                       <option value={OPERATOR_ROLE}>{isZh ? '运维操作员' : 'Operator'}</option>
                     )}
                     <option value={STANDARD_USER_ROLE}>{isZh ? '普通用户' : 'Standard User'}</option>
+                    <option value={`${STANDARD_USER_ROLE}:${SALES_PROFILE}`}>{isZh ? '销售人员' : 'Sales'}</option>
+                    <option value={`${STANDARD_USER_ROLE}:${BUSINESS_STAFF_PROFILE}`}>{isZh ? '业务人员（核查/审核）' : 'Business Staff'}</option>
                   </select>
                 </div>
                 <UserChangeGroupSelector
-                  role={editUserForm.role}
+                  role={dutyRoleFor(editUserForm)}
                   value={editUserForm.change_groups}
                   onChange={(change_groups) => setEditUserForm({ ...editUserForm, change_groups })}
                   isZh={isZh}
                 />
                 <UserCopilotAccessToggle
-                  role={editUserForm.role}
+                  role={dutyRoleFor(editUserForm)}
                   enabled={editUserForm.ai_copilot_enabled}
                   onChange={(ai_copilot_enabled) => setEditUserForm({ ...editUserForm, ai_copilot_enabled })}
                   isZh={isZh}

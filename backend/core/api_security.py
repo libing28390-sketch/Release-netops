@@ -2,7 +2,7 @@
 from fastapi import HTTPException, Request
 from starlette.requests import HTTPConnection
 
-from core.rbac import require_role
+from core.rbac import _get_current_user, is_business_profile_user, require_role
 
 
 # Exact registered route templates, never caller-controlled path prefixes.
@@ -27,6 +27,26 @@ SELF_SERVICE_ROUTES = {
     ('POST', '/api/mfa/setup'), ('POST', '/api/mfa/enable'), ('POST', '/api/mfa/disable'),
     ('POST', '/api/notifications/read'),
 }
+
+# Restricted business accounts (Sales / Business Staff) may reach only these
+# exact route templates, even when a route already carries an explicit
+# ``require_role('Viewer')`` dependency.  Business routers add their own
+# templates with ``register_business_routes``.
+BUSINESS_PROFILE_ROUTES: set[tuple[str, str]] = {
+    ('GET', '/api/session'), ('POST', '/api/logout'),
+    ('PUT', '/api/users/me/profile'), ('PUT', '/api/users/{user_id}'),
+    ('POST', '/api/mfa/setup'), ('POST', '/api/mfa/enable'), ('POST', '/api/mfa/disable'),
+    ('GET', '/api/notifications'), ('POST', '/api/notifications/read'),
+}
+
+
+def register_business_routes(router, prefix: str = '/api') -> None:
+    """Allow every route of a dedicated business router for business profiles."""
+    for route in getattr(router, 'routes', ()):
+        path = getattr(route, 'path', '')
+        for method in getattr(route, 'methods', ()) or ():
+            if method in {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'}:
+                BUSINESS_PROFILE_ROUTES.add((method, f"{prefix}{path}"))
 
 
 def _has_explicit_authorization(dependant) -> bool:
@@ -54,6 +74,15 @@ def enforce_api_access(request: HTTPConnection):
     key = (method, path)
     if key in PUBLIC_ROUTES:
         return
+    # Business profiles are checked before any existing role dependency: a
+    # coarse Viewer dependency is not a fine-grained grant for them.
+    if request.headers.get('authorization'):
+        user = _get_current_user(request)
+        if is_business_profile_user(user) and key not in BUSINESS_PROFILE_ROUTES:
+            raise HTTPException(status_code=403, detail={
+                'code': 'BUSINESS_PROFILE_ROUTE_DENIED',
+                'message': 'This account type may only use the business operations API',
+            })
     # Existing role/profile dependencies remain authoritative, including
     # read-only POST analyses and narrowly scoped release-manager actions.
     if _has_explicit_authorization(getattr(route, 'dependant', None)):

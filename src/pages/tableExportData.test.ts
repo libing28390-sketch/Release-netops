@@ -94,7 +94,8 @@ describe('audit table exports', () => {
     expect(data.rows[0]).toHaveLength(data.headers.length);
     expect(data.rows[0]).toEqual([
       '2026-09-28T12:00:00Z', 'summary:Updated device core-01', 'type:DEVICE_UPDATE',
-      'category:inventory', '未知', 'admin', 'status:success', 'severity:high',
+      // the source IP column says "未知" when no address was recorded
+      'category:inventory', '未知', 'admin', '未知', 'status:success', 'severity:high',
     ]);
     expect(data.headers).not.toContain('操作');
     expect(data.rows[0].join(' ')).not.toContain('internal-');

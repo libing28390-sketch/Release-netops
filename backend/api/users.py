@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Body, Request, Response
 from slowapi import Limiter
+from core.client_ip import client_ip_for_rate_limit, resolve_client_address
 from slowapi.util import get_remote_address
 import os
 import re
@@ -17,7 +18,9 @@ from services.audit_service import log_audit_event
 from services import notification_service
 from core.config import settings
 from core.rbac import (
+    BUSINESS_PROFILES,
     RECOMMENDED_ROLE_PROFILES,
+    VIEWER_PROFILES,
     enforce_resource_scope,
     is_global_administrator,
     require_role,
@@ -26,7 +29,34 @@ from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write, te
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=client_ip_for_rate_limit)
+
+
+def _audit_net(request) -> dict:
+    """Client address and user agent for audit rows, resolved once per request."""
+    resolved = resolve_client_address(request)
+    headers = getattr(request, "headers", None) or {}
+    return {
+        "source_ip": resolved.ip,
+        "ip_source": resolved.source,
+        "user_agent": str(headers.get("user-agent") or "")[:256] or None,
+    }
+
+
+def _viewer_profile_from_request(role: str, requested_profile) -> str:
+    """Whitelisted role/profile combinations; clients cannot pick other profiles.
+
+    Administrators carry no profile here.  A Viewer is an ordinary user
+    (Change Requester) unless an administrator explicitly selects one of the
+    restricted business profiles.
+    """
+    if role != 'Viewer':
+        return ''
+    profile = str(requested_profile or '').strip() or 'Change Requester'
+    if profile not in VIEWER_PROFILES:
+        raise HTTPException(status_code=400, detail='Unsupported account profile')
+    return profile
+
 ALLOWED_CHANGE_GROUPS = {'requester', 'initial_reviewer', 'final_approver', 'implementer'}
 
 # Simple in-memory session store: token -> { user_id, username, role, created_at }
@@ -350,17 +380,13 @@ def verify_totp(secret: str, code: str, window: int = 1) -> bool:
             
     return False
 
-# In-memory session store for temporary MFA tickets: temp_token -> { user_id, username, expires_at }
-_temp_mfa_tokens: dict[str, dict] = {}
-
-# In-memory store for Cyber Captchas: captcha_id -> { "code": "ABCD", "expires_at": timestamp }
-_captcha_cache: dict[str, dict] = {}
+# MFA step-up tickets and captchas are stored in PostgreSQL (m0374) so every
+# Uvicorn worker sees the same ticket and the same guess counter.
+from services.auth_ticket_store import captcha_tickets as _captcha_store
+from services.auth_ticket_store import mfa_tickets as _mfa_store
 
 def _clean_expired_captchas():
-    now = time.time()
-    expired = [k for k, v in _captcha_cache.items() if v.get('expires_at', 0) < now]
-    for k in expired:
-        _captcha_cache.pop(k, None)
+    _captcha_store.purge_expired()
 
 def _generate_cyber_captcha() -> dict:
     """Generate high-aesthetic Cyber SVG Captcha with neon glow & cyber waves."""
@@ -438,10 +464,7 @@ def _generate_cyber_captcha() -> dict:
     svg_content = ''.join(svg_parts)
     b64_img = "data:image/svg+xml;base64," + base64.b64encode(svg_content.encode('utf-8')).decode('utf-8')
     
-    _captcha_cache[captcha_id] = {
-        "code": code.upper(),
-        "expires_at": time.time() + 300,
-    }
+    _captcha_store.put(captcha_id, {"code": code.upper()}, 300)
     
     return {
         "captcha_id": captcha_id,
@@ -451,13 +474,10 @@ def _generate_cyber_captcha() -> dict:
 
 def _verify_captcha(captcha_id: str, code: str) -> bool:
     """Verify captcha and immediately consume it."""
-    _clean_expired_captchas()
     if not captcha_id or not code:
         return False
-    entry = _captcha_cache.pop(captcha_id, None)
+    entry = _captcha_store.consume(captcha_id)
     if not entry:
-        return False
-    if time.time() > entry.get('expires_at', 0):
         return False
     return entry.get('code', '').strip().upper() == code.strip().upper()
 
@@ -735,8 +755,12 @@ async def create_user(request: Request, user: dict = Body(...)):
     role = str(user.get('role') or '').strip()
     if role not in ('Administrator', 'Viewer'):
         raise HTTPException(status_code=400, detail='Account type must be Administrator or Viewer')
-    role_profile = 'Change Requester' if role == 'Viewer' else ''
-    ai_copilot_enabled = int(role == 'Viewer' and user.get('ai_copilot_enabled') is True)
+    role_profile = _viewer_profile_from_request(role, user.get('role_profile'))
+    if role_profile in BUSINESS_PROFILES:
+        change_groups = []  # business accounts never hold change-approval duties
+    ai_copilot_enabled = int(
+        role == 'Viewer' and role_profile == 'Change Requester' and user.get('ai_copilot_enabled') is True
+    )
     validation_error = _validate_new_user_fields(username, raw_password, display_name, phone, email, role, group_name)
     if validation_error:
         raise HTTPException(status_code=400, detail=validation_error)
@@ -765,7 +789,7 @@ async def create_user(request: Request, user: dict = Body(...)):
                 phone,
                 email,
                 tenant_id,
-                'restricted' if role_profile == 'Change Requester' else 'legacy',
+                'restricted' if role == 'Viewer' else 'legacy',
                 ai_copilot_enabled,
             ),
         )
@@ -793,7 +817,7 @@ async def create_user(request: Request, user: dict = Body(...)):
             summary=f"Created user {username}",
             actor_username=actor.get('username') or user.get('actor_username') or 'admin',
             actor_role=actor.get('role') or user.get('actor_role') or 'Administrator',
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='user',
             target_id=user_id,
             target_name=username,
@@ -862,7 +886,7 @@ def switch_user(request: Request, response: Response, payload: dict = Body(...))
             summary=f"Admin {current_sess['username']} switched to user {target_username}",
             actor_username=current_sess['username'],
             actor_role='Administrator',
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='user',
             target_id=str(user_dict['id']),
             target_name=target_username,
@@ -897,7 +921,7 @@ async def login(request: Request, response: Response, payload: dict = Body(...))
             summary=f"Login blocked for {safe_username} (account locked)",
             actor_username=safe_username,
             actor_role='unknown',
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='session',
             target_name=safe_username,
         )
@@ -934,11 +958,11 @@ async def login(request: Request, response: Response, payload: dict = Body(...))
     conn = get_db_connection()
     try:
         user = conn.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
+        # Never log password material (length, hash prefixes) at any level.
         if user:
-            db_pwd = user['password']
-            logger.info(f"[Auth Debug] User found: '{safe_username}', input_pwd_len={len(password or '')}, db_pwd_hash_prefix='{db_pwd[:12] if db_pwd else 'empty'}', is_bcrypt={_is_bcrypt_hash(db_pwd)}")
+            logger.debug("[Auth Debug] User found: '%s', is_bcrypt=%s", safe_username, _is_bcrypt_hash(user['password'] or ''))
         else:
-            logger.warning(f"[Auth Debug] User NOT found in database: '{safe_username}'")
+            logger.debug("[Auth Debug] User not found: '%s'", safe_username)
 
         if user and await _verify_password(password, user['password']):
             if str(user['status'] or '').strip().lower() != 'active':
@@ -952,41 +976,60 @@ async def login(request: Request, response: Response, payload: dict = Body(...))
                     actor_id=str(inactive_user.get('id') or ''),
                     actor_username=safe_username,
                     actor_role=str(inactive_user.get('role') or 'unknown'),
-                    source_ip=request.client.host if request and request.client else None,
+                    **_audit_net(request),
                     target_type='session',
                     target_id=str(inactive_user.get('id') or ''),
                     target_name=safe_username,
                 )
                 raise HTTPException(status_code=403, detail='Account is disabled')
-            logger.info(f"Login successful for user: {safe_username}")
-            last_login = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-            # Migrate legacy plaintext password to bcrypt on the fly
+            # The password is only the first factor. Upgrading a legacy
+            # plaintext hash is safe now, but login time, failure counters and
+            # the success event wait until a session actually exists.
             if not _is_bcrypt_hash(user['password']):
                 hashed = await _hash_password(password)
-                conn.execute('UPDATE users SET last_login = ?, password = ? WHERE id = ?', (last_login, hashed, user['id']))
+                conn.execute('UPDATE users SET password = ? WHERE id = ?', (hashed, user['id']))
+                conn.commit()
                 logger.info(f"Migrated password to bcrypt for user: {safe_username}")
-            else:
-                conn.execute('UPDATE users SET last_login = ? WHERE id = ?', (last_login, user['id']))
-            conn.commit()
 
             user_dict = dict(user)
-            _clear_login_failures(safe_username)
-            
+
             # --- MFA Check ---
             if user['mfa_enabled']:
                 temp_token = _create_token()
-                _temp_mfa_tokens[temp_token] = {
-                    "user_id": user_dict['id'],
+                _mfa_store.put(temp_token, {
+                    "user_id": str(user_dict['id']),
                     "username": user_dict['username'],
-                    "expires_at": time.time() + 300
-                }
+                }, 300)
+                logger.info(f"Password verified for user: {safe_username}; MFA required")
+                log_audit_event(
+                    event_type='LOGIN_MFA_CHALLENGE',
+                    category='identity',
+                    severity='low',
+                    status='pending',
+                    summary=f"Password verified for {safe_username}; MFA challenge issued",
+                    actor_id=str(user_dict['id']),
+                    actor_username=user_dict['username'],
+                    actor_role=user_dict['role'],
+                    **_audit_net(request),
+                    target_type='session',
+                    target_id=str(user_dict['id']),
+                    target_name=user_dict['username'],
+                )
                 return {
                     "success": True,
                     "mfa_required": True,
                     "temp_token": temp_token
                 }
 
+            _clean_sessions()
+            token = _create_token()
+            _store_session(token, user_dict)
+            last_login = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute('UPDATE users SET last_login = ? WHERE id = ?', (last_login, user_dict['id']))
+            conn.commit()
+            _clear_login_failures(safe_username)
+            logger.info(f"Login successful for user: {safe_username}")
             log_audit_event(
                 event_type='LOGIN_SUCCESS',
                 category='identity',
@@ -996,14 +1039,11 @@ async def login(request: Request, response: Response, payload: dict = Body(...))
                 actor_id=str(user_dict['id']),
                 actor_username=user_dict['username'],
                 actor_role=user_dict['role'],
-                source_ip=request.client.host if request and request.client else None,
+                **_audit_net(request),
                 target_type='session',
                 target_id=str(user_dict['id']),
                 target_name=user_dict['username'],
             )
-            _clean_sessions()
-            token = _create_token()
-            _store_session(token, user_dict)
             profile_row = conn.execute(
                 'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, mfa_enabled, ai_copilot_enabled FROM users WHERE id = ?',
                 (user_dict['id'],),
@@ -1036,7 +1076,7 @@ async def login(request: Request, response: Response, payload: dict = Body(...))
                 summary=f"Failed login attempt for user {safe_username} (count={current_count})",
                 actor_username=safe_username,
                 actor_role='unknown',
-                source_ip=request.client.host if request and request.client else None,
+                **_audit_net(request),
                 target_type='session',
                 target_name=safe_username,
             )
@@ -1201,7 +1241,7 @@ def forgot_password_send_code(request: Request, payload: dict = Body(...)):
             summary=f"Password reset code sent for user {username}",
             actor_username=username,
             actor_role='unknown',
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='user',
             target_name=username,
         )
@@ -1363,7 +1403,7 @@ async def forgot_password_reset(request: Request, payload: dict = Body(...)):
             summary=f"Password reset completed for user {username}",
             actor_username=username,
             actor_role='unknown',
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='user',
             target_name=username,
         )
@@ -1433,7 +1473,7 @@ async def forgot_password_mfa_reset(request: Request, payload: dict = Body(...))
             actor_id=str(user['id']),
             actor_username=username,
             actor_role=user['role'] or 'unknown',
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='user',
             target_id=str(user['id']),
             target_name=username,
@@ -1503,10 +1543,14 @@ async def _update_user_record(
             elif role not in ('Administrator', 'Viewer'):
                 raise HTTPException(status_code=400, detail='Account type must be Administrator or Viewer')
             else:
-                role_profile = 'Change Requester' if role == 'Viewer' else ''
+                role_profile = _viewer_profile_from_request(
+                    role,
+                    user.get('role_profile') if 'role_profile' in user
+                    else (existing['role_profile'] if str(existing['role'] or '') == 'Viewer' else ''),
+                )
         else:
             role_profile = str(existing['role_profile'] or '')
-        if can_manage_user and role == 'Viewer':
+        if can_manage_user and role == 'Viewer' and role_profile == 'Change Requester':
             if 'ai_copilot_enabled' in user:
                 ai_copilot_enabled = user.get('ai_copilot_enabled') is True
             else:
@@ -1526,6 +1570,8 @@ async def _update_user_record(
         except Exception:
             existing_change_groups = []
         change_groups = _normalize_change_groups(user.get('change_groups', existing_change_groups) if can_manage_user else existing_change_groups)
+        if role_profile in BUSINESS_PROFILES:
+            change_groups = []  # business accounts never hold change-approval duties
         preferred_language = user.get('preferred_language', existing['preferred_language'] if 'preferred_language' in (existing.keys() if existing else []) else 'zh')
         if preferred_language not in ('zh', 'en'):
             preferred_language = 'zh'
@@ -1626,7 +1672,7 @@ async def _update_user_record(
             or str(existing['role_profile'] or '') != str(role_profile or '')
         )
         if can_manage_user and authorization_changed:
-            scope_mode = 'restricted' if role_profile == 'Change Requester' else 'legacy'
+            scope_mode = 'restricted' if role == 'Viewer' else 'legacy'
             conn.execute('UPDATE users SET scope_mode = ? WHERE id = ?', (scope_mode, user_id))
             if role_profile == 'Change Requester':
                 tenant_id = existing_tenant_id or tenant_id_for_write(user=session)
@@ -1663,7 +1709,7 @@ async def _update_user_record(
             summary=f"Updated user {username}",
             actor_username=session['username'],
             actor_role=session['role'],
-            source_ip=request.client.host if request and request.client else None,
+            **_audit_net(request),
             target_type='user',
             target_id=user_id,
             target_name=username,
@@ -1958,25 +2004,46 @@ async def mfa_disable(request: Request, payload: dict = Body(...)):
 async def mfa_verify(request: Request, payload: dict = Body(...), response: Response = None):
     temp_token = payload.get('temp_token')
     code = payload.get('code')
-    
-    # Clean up expired temp tokens first
-    now_ts = time.time()
-    for k in list(_temp_mfa_tokens.keys()):
-        if _temp_mfa_tokens[k]["expires_at"] < now_ts:
-            _temp_mfa_tokens.pop(k, None)
 
     if not temp_token or not code:
         raise HTTPException(status_code=400, detail="temp_token and code are required")
 
-    token_info = _temp_mfa_tokens.get(temp_token)
+    _mfa_store.purge_expired()
+    token_info = _mfa_store.get(temp_token)
     if not token_info:
         raise HTTPException(status_code=400, detail="验证链接已失效或已过期，请重新登录")
-    # Bound guesses for each password-verified ticket, independent of IP.
-    token_info['attempts'] = token_info.get('attempts', 0) + 1
-    if token_info['attempts'] >= 5:
-        _temp_mfa_tokens.pop(temp_token, None)
-
     username = token_info["username"]
+    audit_net = _audit_net(request)
+
+    # The second factor shares the account lockout with the password step.
+    remaining = _check_lockout(username)
+    if remaining is not None:
+        _mfa_store.discard(temp_token)
+        log_audit_event(
+            event_type='LOGIN_LOCKED',
+            category='identity',
+            severity='high',
+            status='failed',
+            summary=f"MFA verification blocked for {username} (account locked)",
+            actor_username=username,
+            actor_role='unknown',
+            **audit_net,
+            target_type='session',
+            target_name=username,
+        )
+        minutes = max(1, (remaining + 59) // 60)
+        raise HTTPException(
+            status_code=429,
+            detail=f"错误次数过多，账号已被锁定。请在 {remaining} 秒（约 {minutes} 分钟）后再试，或联系系统管理员。",
+        )
+
+    # Bound guesses for each password-verified ticket, independent of IP.
+    attempts = _mfa_store.bump_attempts(temp_token)
+    if attempts is None:
+        raise HTTPException(status_code=400, detail="验证链接已失效或已过期，请重新登录")
+    if attempts >= 5:
+        _mfa_store.discard(temp_token)
+
     conn = get_db_connection()
     try:
         user = conn.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
@@ -1984,16 +2051,38 @@ async def mfa_verify(request: Request, payload: dict = Body(...), response: Resp
             raise HTTPException(status_code=400, detail="未启用 MFA 二次认证或用户不存在")
 
         if not verify_totp(user['mfa_secret'], code, window=1):
+            _record_login_failure(username)
+            logger.warning(f"MFA verification failed for user: {username}")
+            log_audit_event(
+                event_type='LOGIN_MFA_FAILED',
+                category='identity',
+                severity='medium',
+                status='failed',
+                summary=f"MFA verification failed for user {username}",
+                actor_id=str(user['id']),
+                actor_username=username,
+                actor_role=str(user['role'] or 'unknown'),
+                **audit_net,
+                target_type='session',
+                target_id=str(user['id']),
+                target_name=username,
+            )
             raise HTTPException(status_code=401, detail="二次验证码错误")
 
         # Success!
-        _temp_mfa_tokens.pop(temp_token, None) # consume temp token
+        # Consume atomically: two concurrent correct codes yield one session.
+        if attempts < 5 and _mfa_store.consume(temp_token) is None:
+            raise HTTPException(status_code=400, detail="验证链接已失效或已过期，请重新登录")
         user_dict = dict(user)
+        _clean_sessions()
+        token = _create_token()
+        _store_session(token, user_dict)
         last_login = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute('UPDATE users SET last_login = ? WHERE id = ?', (last_login, user['id']))
         conn.commit()
 
         _clear_login_failures(username)
+        logger.info(f"Login successful for user: {username} (MFA)")
         log_audit_event(
             event_type='LOGIN_SUCCESS_MFA',
             category='identity',
@@ -2003,15 +2092,12 @@ async def mfa_verify(request: Request, payload: dict = Body(...), response: Resp
             actor_id=str(user_dict['id']),
             actor_username=user_dict['username'],
             actor_role=user_dict['role'],
-            source_ip=request.client.host if request and request.client else None,
+            **audit_net,
             target_type='session',
             target_id=str(user_dict['id']),
             target_name=user_dict['username'],
         )
 
-        _clean_sessions()
-        token = _create_token()
-        _store_session(token, user_dict)
         profile_row = conn.execute(
             'SELECT id, username, role, role_profile, avatar_url, group_name, change_groups_json, notification_channels, preferred_language, mfa_enabled, ai_copilot_enabled FROM users WHERE id = ?',
             (user_dict['id'],),

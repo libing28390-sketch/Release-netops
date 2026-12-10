@@ -36,6 +36,11 @@ STATUS_UNKNOWN = "unknown"
 
 PROBE_TYPES = {"TCP_CONNECT", "HTTP_GET", "HTTPS_GET", "DNS_RESOLVE", "ICMP_PING"}
 GROUPS = {"domestic", "international", "dns", "web", "business"}
+# Only platform_egress targets decide the platform egress health; customer
+# and WAN-path targets are reported per target (a customer refusing ICMP must
+# not raise an "egress down" alarm).
+PURPOSES = {"platform_egress", "customer_reachability", "wan_path"}
+EGRESS_PURPOSE = "platform_egress"
 ERROR_TYPES = {
     "DNS_FAILED",
     "CONNECT_TIMEOUT",
@@ -92,17 +97,71 @@ def _allowed_private_networks() -> list[ipaddress._BaseNetwork]:
     return networks
 
 
+_POLICY_CACHE_TTL = 30.0
+_policy_cache: dict = {"expires": 0.0, "networks": []}
+
+
+def _approved_policy_networks() -> list[ipaddress._BaseNetwork]:
+    """Enabled, unexpired private networks approved in probe_destination_policies."""
+    now = time.monotonic()
+    if _policy_cache["expires"] > now:
+        return list(_policy_cache["networks"])
+    networks: list[ipaddress._BaseNetwork] = []
+    try:
+        conn = get_db_connection()
+        try:
+            rows = conn.execute(
+                "SELECT network::text AS network FROM probe_destination_policies "
+                "WHERE enabled AND (expires_at IS NULL OR expires_at > now())"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            try:
+                networks.append(ipaddress.ip_network(str(row["network"]), strict=False))
+            except ValueError:
+                continue
+    except Exception:
+        # Fail closed: without the policy table only the env allow-list applies.
+        logger.warning("Probe destination policies unavailable; using environment allow-list only", exc_info=True)
+    _policy_cache.update(expires=now + _POLICY_CACHE_TTL, networks=networks)
+    return networks
+
+
+def reset_policy_cache() -> None:
+    _policy_cache.update(expires=0.0, networks=[])
+
+
+_ALWAYS_DENIED = tuple(ipaddress.ip_network(net) for net in (
+    "169.254.0.0/16",   # link-local incl. cloud metadata 169.254.169.254
+    "100.100.100.200/32",  # Alibaba Cloud metadata
+    "fd00:ec2::254/128",  # AWS IPv6 metadata
+))
+
+
 def _is_allowed_ip(address: str) -> bool:
     try:
         parsed = ipaddress.ip_address(address)
     except ValueError:
         return False
+    mapped = getattr(parsed, "ipv4_mapped", None)
+    if mapped is not None:
+        parsed = mapped  # ::ffff:10.0.0.1 is judged as 10.0.0.1
     if parsed.is_loopback or parsed.is_link_local or parsed.is_multicast or parsed.is_unspecified or parsed.is_reserved:
         return False
-    if parsed.is_private:
+    if any(parsed.version == net.version and parsed in net for net in _ALWAYS_DENIED):
+        return False
+    if parsed.version == 4 and parsed == ipaddress.ip_address("255.255.255.255"):
+        return False
+    if not parsed.is_global:
+        # Private, CGNAT (100.64/10), benchmarking and other non-global space:
+        # allowed only inside the env limit AND an approved policy (or the
+        # legacy explicit CIDR allow-list).
         if not _allow_private_targets():
             return False
-        return any(parsed in network for network in _allowed_private_networks())
+        if any(parsed.version == net.version and parsed in net for net in _allowed_private_networks()):
+            return True
+        return any(parsed.version == net.version and parsed in net for net in _approved_policy_networks())
     return True
 
 
@@ -149,6 +208,7 @@ def normalize_target_payload(payload: dict, *, target_id: str | None = None) -> 
     host = str(payload.get("host") or "").strip()
     probe_type = str(payload.get("probe_type") or "TCP_CONNECT").strip().upper()
     group_name = str(payload.get("group_name") or payload.get("group") or "business").strip().lower()
+    purpose = str(payload.get("purpose") or ("customer_reachability" if group_name == "business" else EGRESS_PURPOSE)).strip().lower()
     url = str(payload.get("url") or "").strip()
     if not name or len(name) > 100:
         raise ValueError("Target name must be 1-100 characters")
@@ -156,6 +216,8 @@ def normalize_target_payload(payload: dict, *, target_id: str | None = None) -> 
         raise ValueError(f"Unsupported probe type: {probe_type}")
     if group_name not in GROUPS:
         raise ValueError(f"Unsupported target group: {group_name}")
+    if purpose not in PURPOSES:
+        raise ValueError(f"Unsupported target purpose: {purpose}")
     if probe_type in {"HTTP_GET", "HTTPS_GET"}:
         if not url:
             scheme = "https" if probe_type == "HTTPS_GET" else "http"
@@ -214,11 +276,15 @@ def normalize_target_payload(payload: dict, *, target_id: str | None = None) -> 
         "port": port,
         "probe_type": probe_type,
         "group_name": group_name,
+        "purpose": purpose,
+        "customer_id": str(payload.get("customer_id") or "").strip()[:64] or None,
+        "service_id": str(payload.get("service_id") or "").strip()[:64] or None,
+        "link_id": str(payload.get("link_id") or "").strip()[:64] or None,
         "url": url,
         "expected_status_code": expected_status,
         "expected_keyword": keyword,
         "timeout_ms": timeout_ms,
-        "enabled": 1 if bool(payload.get("enabled", payload.get("is_active", 1))) else 0,
+        "enabled": bool(payload.get("enabled", payload.get("is_active", True))),  # BOOLEAN columns in PG
         "updated_at": utc_now_iso(),
     }
 
@@ -248,6 +314,7 @@ def _base_result(target: dict) -> dict:
         "target_id": target["id"],
         "target_name": target["target_name"],
         "group": target.get("group_name") or "business",
+        "purpose": target.get("purpose") or EGRESS_PURPOSE,
         "probe_type": target.get("probe_type") or "TCP_CONNECT",
         "success": False,
         "latency_ms": None,
@@ -766,6 +833,10 @@ def _status_with_hysteresis(previous: dict | None, raw_status: str) -> tuple[str
     return raw_status, failures, recoveries
 
 
+def _egress_only(results: list[dict]) -> list[dict]:
+    return [item for item in results if (item.get("purpose") or EGRESS_PURPOSE) == EGRESS_PURPOSE]
+
+
 def _group_statuses(results: list[dict]) -> dict[str, dict]:
     grouped: dict[str, list[dict]] = {}
     for item in results:
@@ -801,41 +872,16 @@ def _latest_run(conn, node_id: str) -> dict | None:
 
 
 def list_outbound_targets(*, tenant_id: str | None = None) -> list[dict]:
+    """Pure read.  Default targets are seeded once by migration m0376, so a
+    target the user deleted or disabled is never re-created here."""
     conn = get_db_connection()
     try:
         target_scope = str(tenant_id or '').strip()
-        if not target_scope or target_scope == 'tenant-default':
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT target_name FROM outbound_probe_targets WHERE probe_type = 'ICMP_PING' AND COALESCE(tenant_id, 'tenant-default') = 'tenant-default'"
-            )
-            existing_pings = {str(row[0]) for row in cursor.fetchall()}
-            now = datetime.now(timezone.utc).isoformat()
-            default_pings = [
-                ("default-aliyun-ping", "Aliyun Ping", "223.5.5.5", 0, "ICMP_PING", "domestic", "", 200),
-                ("default-tencent-ping", "Tencent Ping", "119.29.29.29", 0, "ICMP_PING", "domestic", "", 200),
-                ("default-google-ping", "Google DNS Ping", "8.8.8.8", 0, "ICMP_PING", "international", "", 200),
-            ]
-            seeded_any = False
-            for target_id, name, host, port, probe_type, group_name, url, expected_status in default_pings:
-                if name not in existing_pings:
-                    cursor.execute(
-                        """
-                        INSERT INTO outbound_probe_targets (
-                            id, target_name, host, port, probe_type, enabled, created_at, group_name,
-                            url, expected_status_code, expected_keyword, timeout_ms, is_active, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (id) DO NOTHING
-                        """,
-                        (target_id, name, host, port, probe_type, True, now, group_name, url, expected_status, "", 2500, True, now),
-                    )
-                    seeded_any = True
-            if seeded_any:
-                conn.commit()
         where = "WHERE COALESCE(tenant_id, 'tenant-default') = ?" if target_scope else ""
         rows = conn.execute(
             "SELECT id, target_name, host, port, probe_type, group_name, url, expected_status_code, "
-            "expected_keyword, timeout_ms, enabled, is_active, tenant_id, created_at, updated_at "
+            "expected_keyword, timeout_ms, enabled, is_active, tenant_id, created_at, updated_at, "
+            "purpose, customer_id, service_id, link_id "
             f"FROM outbound_probe_targets {where} ORDER BY group_name, target_name",
             (target_scope,) if target_scope else (),
         ).fetchall()
@@ -862,25 +908,28 @@ def upsert_outbound_target(payload: dict, *, target_id: str | None = None, tenan
                 UPDATE outbound_probe_targets
                 SET target_name = ?, host = ?, port = ?, probe_type = ?, group_name = ?, url = ?,
                     expected_status_code = ?, expected_keyword = ?, timeout_ms = ?, enabled = ?,
-                    is_active = ?, updated_at = ?
+                    is_active = ?, updated_at = ?, purpose = ?, customer_id = ?, service_id = ?, link_id = ?
                 WHERE id = ?
                 """,
                 (target["target_name"], target["host"], target["port"], target["probe_type"], target["group_name"],
                  target["url"], target["expected_status_code"], target["expected_keyword"], target["timeout_ms"],
-                 target["enabled"], target["enabled"], target["updated_at"], target["id"]),
+                 target["enabled"], target["enabled"], target["updated_at"], target["purpose"],
+                 target["customer_id"], target["service_id"], target["link_id"], target["id"]),
             )
         else:
             conn.execute(
                 """
                 INSERT INTO outbound_probe_targets
                     (id, target_name, host, port, probe_type, is_active, created_at, group_name, url,
-                     expected_status_code, expected_keyword, timeout_ms, enabled, updated_at, tenant_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     expected_status_code, expected_keyword, timeout_ms, enabled, updated_at, tenant_id,
+                     purpose, customer_id, service_id, link_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (target["id"], target["target_name"], target["host"], target["port"], target["probe_type"],
                  target["enabled"], target["updated_at"], target["group_name"], target["url"],
                  target["expected_status_code"], target["expected_keyword"], target["timeout_ms"],
-                 target["enabled"], target["updated_at"], target_tenant),
+                 target["enabled"], target["updated_at"], target_tenant,
+                 target["purpose"], target["customer_id"], target["service_id"], target["link_id"]),
             )
         conn.commit()
         row = conn.execute("SELECT * FROM outbound_probe_targets WHERE id = ?", (target["id"],)).fetchone()
@@ -1239,8 +1288,9 @@ def run_outbound_probe_once(*, include_egress_ip: bool = False) -> dict:
                     result["error_type"], result["error_message"] = _classify_error(exc)
                 results.append(result)
     results.sort(key=lambda item: (item["group"], item["target_name"]))
-    success_count, measured_count, raw_status, availability = _probe_summary(results)
-    total_targets = len(results)
+    egress_results = _egress_only(results)
+    success_count, measured_count, raw_status, availability = _probe_summary(egress_results)
+    total_targets = len(egress_results)
     status, failure_count, recovery_count = _status_with_hysteresis(previous, raw_status)
     
     # Check if the mismatch affects overall health
@@ -1263,7 +1313,7 @@ def run_outbound_probe_once(*, include_egress_ip: bool = False) -> dict:
         reason += f"。{_probe_status_reason(success_count, measured_count, total_targets)}"
 
     finished_at = utc_now_iso()
-    latencies = [float(result["latency_ms"]) for result in results if result["success"] and result["latency_ms"] is not None]
+    latencies = [float(result["latency_ms"]) for result in egress_results if result["success"] and result["latency_ms"] is not None]
     group_statuses = _group_statuses(results)
     run_id = str(uuid.uuid4())
 
@@ -1377,7 +1427,8 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
             """
             SELECT run.id AS run_id, run.started_at, run.finished_at,
                    result.target_id, result.target_name, result.group_name,
-                   result.success, result.latency_ms
+                   result.success, result.latency_ms,
+                   COALESCE(target.purpose, 'platform_egress') AS purpose
             FROM outbound_probe_runs AS run
             JOIN outbound_probe_results AS result ON result.run_id = run.id
             JOIN outbound_probe_targets AS target ON target.id = result.target_id
@@ -1404,19 +1455,22 @@ def _get_outbound_status_for_tenant(*, history_hours: int, tenant_id: str) -> di
                 'target_id': item.get('target_id'),
                 'target_name': item.get('target_name'),
                 'group': item.get('group_name') or 'business',
+                'purpose': item.get('purpose') or EGRESS_PURPOSE,
                 'success': item.get('success'),
                 'latency_ms': item.get('latency_ms'),
             }
             bucket['targets'].append(target_result)
-            if target_result['success'] and target_result.get('latency_ms') is not None:
+            if (target_result['success'] and target_result.get('latency_ms') is not None
+                    and target_result['purpose'] == EGRESS_PURPOSE):
                 bucket['latencies'].append(float(target_result['latency_ms']))
 
         history: list[dict] = []
         previous_status: dict | None = None
         for bucket in runs_by_id.values():
             scoped_targets = bucket['targets']
-            success_count, _, raw_status, availability = _probe_summary(scoped_targets)
-            total_count = len(scoped_targets)
+            egress_targets = _egress_only(scoped_targets)
+            success_count, _, raw_status, availability = _probe_summary(egress_targets)
+            total_count = len(egress_targets)
             status, failure_count, recovery_count = _status_with_hysteresis(previous_status, raw_status)
             point = {
                 'id': bucket['id'],

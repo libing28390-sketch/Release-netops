@@ -215,13 +215,14 @@ def test_mfa_setup_does_not_disclose_or_replace_enabled_secret(make_user):
 
 def test_mfa_ticket_stops_after_five_guesses(make_user, monkeypatch):
     actor, request = _session(make_user, mfa_enabled=True)
-    monkeypatch.setattr(users, '_temp_mfa_tokens', {'ticket': {'username': actor['username'], 'expires_at': time.time() + 300}})
+    # Tickets live in PostgreSQL (m0374) so every worker shares the guess counter.
+    users._mfa_store.put('ticket', {'username': actor['username'], 'user_id': actor['user_id']}, 300)
     monkeypatch.setattr(users, 'verify_totp', lambda *a, **kw: False)
     for _ in range(5):
         with pytest.raises(HTTPException) as error:
             asyncio.run(users.mfa_verify(request, {'temp_token': 'ticket', 'code': '000000'}))
         assert error.value.status_code == 401
-    assert 'ticket' not in users._temp_mfa_tokens
+    assert users._mfa_store.get('ticket') is None
     with pytest.raises(HTTPException) as error:
         asyncio.run(users.mfa_verify(request, {'temp_token': 'ticket', 'code': '000000'}))
     assert error.value.status_code == 400

@@ -869,6 +869,9 @@ def _can_request_action(conn, request: dict[str, Any], user: dict[str, Any], act
 
 
 def _allowed_request_actions(conn, request: dict[str, Any], user: dict[str, Any]) -> list[str]:
+    if str(request.get("business_kind") or "legacy") != "legacy":
+        # Business workflow requests only move through services.workflow_service.
+        return []
     actions = ("approve", "reject", "assign", "claim", "acknowledge", "start", "wait_external", "resume", "deliver", "confirm_complete", "return", "cancel", "link_change_order")
     allowed: list[str] = []
     for action in actions:
@@ -1633,6 +1636,11 @@ def perform_service_request_action(
     change_order_number: str | None = None,
 ) -> dict[str, Any]:
     request = _request_row(conn, request_id, lock=True)
+    if str(request.get("business_kind") or "legacy") != "legacy":
+        raise HTTPException(status_code=409, detail={
+            "code": "BUSINESS_WORKFLOW_REQUEST",
+            "message": "This request follows a business workflow; use the business request actions",
+        })
     if action not in _allowed_request_actions(conn, request, user):
         raise HTTPException(status_code=403, detail="当前账号不能执行此操作")
     if action == "link_change_order":

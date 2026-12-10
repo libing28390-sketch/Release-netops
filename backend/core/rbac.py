@@ -74,6 +74,14 @@ RESOURCE_ACTION_CATALOG = {
     'textfsm': {'view', 'create', 'edit_draft', 'delete', 'test', 'submit', 'approve', 'publish', 'rollback', 'deprecate'},
     'sample_output': {'upload', 'view', 'delete'},
     'playbook': {'view', 'create', 'edit_draft', 'test', 'submit', 'approve', 'publish', 'execute', 'schedule', 'rollback'},
+    # Sales/service-delivery vocabulary (task book v1.1, PR02).  Object scope
+    # (ownership, current workflow step) is still checked by the business
+    # services; these names only describe what a profile may attempt.
+    'audit': {'view', 'export'},
+    'business_service': {'view', 'assign_owner', 'manage'},
+    'customer': {'view', 'manage'},
+    'business_request': {'create', 'view', 'withdraw', 'submit_step', 'approve_step', 'assign_step', 'publish', 'archive'},
+    'probe_target': {'view', 'manage', 'approve_target'},
 }
 
 # Named role profiles are persisted on users by migration m0093. The legacy
@@ -93,6 +101,19 @@ RECOMMENDED_ROLE_PROFILES = {
         'incident_ticket': {'view', 'create', 'confirm_close', 'cancel', 'link_change_order'},
         'service_request': {'view', 'create', 'confirm_complete', 'cancel', 'link_change_order'},
         'service_catalog': {'view'},
+    },
+    # Restricted business accounts.  Both stay on the coarse Viewer role,
+    # get no asset/WAN/device scope, and may only reach the business API
+    # allow-list in core.api_security.
+    'Sales': {
+        'business_service': {'view'},
+        'customer': {'view'},
+        'business_request': {'create', 'view', 'withdraw'},
+    },
+    'Business Staff': {
+        'business_service': {'view'},
+        'customer': {'view'},
+        'business_request': {'view', 'submit_step', 'approve_step'},
     },
     'Service Desk Manager': {
         'incident_ticket': {'view', 'assign', 'claim', 'start', 'request_confirmation', 'confirm_close', 'cancel', 'link_change_order'},
@@ -246,12 +267,24 @@ def _profile_for_user(user: dict, *, conn=None) -> str:
         return '__unavailable__'
 
 
+# Profiles a Viewer-class account may hold.  Anything else on a Viewer fails
+# closed (older forms allowed ordinary accounts to keep an execution profile).
+BUSINESS_PROFILES = frozenset({'Sales', 'Business Staff'})
+VIEWER_PROFILES = frozenset({'Change Requester'}) | BUSINESS_PROFILES
+# Resources whose object scope is enforced by the business services themselves.
+BUSINESS_RESOURCE_TYPES = frozenset({'business_service', 'customer', 'business_request'})
+
+
+def is_business_profile_user(user: dict | None) -> bool:
+    """Restricted business account: default-deny outside the business API."""
+    if not isinstance(user, dict):
+        return False
+    return str(user.get('role_profile') or '').strip() in BUSINESS_PROFILES
+
+
 def _action_allowed(user: dict, resource_type: str, action: str, *, conn=None) -> bool:
     profile = _profile_for_user(user, conn=conn)
-    if user.get('role') == 'Viewer' and profile and profile != 'Change Requester':
-        # Older user forms allowed an ordinary account to retain a separate
-        # execution/administration profile. The account-type policy now fails
-        # closed until the migration replaces that profile.
+    if user.get('role') == 'Viewer' and profile and profile not in VIEWER_PROFILES:
         return False
     if profile:
         permissions = RECOMMENDED_ROLE_PROFILES.get(profile, {})
@@ -307,6 +340,11 @@ def authorize_resource(
     role = user.get('role', '')
     if not _action_allowed(user, resource_type, action, conn=conn):
         return False
+    if resource_type in BUSINESS_RESOURCE_TYPES and is_business_profile_user(user):
+        # Business accounts carry no site/device scope rows.  Their object
+        # scope (ownership, current workflow step) is enforced inside the
+        # business services' SQL, so the profile grant is the whole check.
+        return True
     user_tenant = str(user.get('tenant_id') or '')
     effective_tenant_id = str(tenant_id) if tenant_id is not None and TENANT_ISOLATION_ENABLED else None
     system_admin = role == 'Administrator' and user.get('role_profile') == 'System Administrator'

@@ -82,6 +82,8 @@ const ConfigScheduleTab = lazy(() => import('../pages/ConfigScheduleTab'));
 const AccessCenterTab = lazy(() => import('../pages/AccessCenterTab'));
 const AccessFavoritesTab = lazy(() => import('../pages/AccessFavoritesTab'));
 const PAMAuditTab = lazy(() => import('../pages/PAMAuditTab'));
+const BusinessOwnershipPage = lazy(() => import('../pages/business/BusinessOwnershipPage'));
+const BusinessWorkbenchPage = lazy(() => import('../pages/business/BusinessRequests').then((m) => ({ default: m.BusinessWorkbench })));
 const AiCenterPage = lazy(() => import('../pages/ai/AiCenterPage'));
 
 
@@ -563,6 +565,8 @@ const AppMainContent: React.FC = () => {
     activeTab === 'storage' ||
     activeTab === 'storage-files' ||
     activeTab === 'email-settings' ||
+    activeTab === 'business-ownership' ||
+    activeTab === 'business-workbench' ||
     activeTab === 'monitoring-dashboards' ||
     activeTab === 'snmp-walk' ||
     activeTab === 'monitoring-reports' ||
@@ -1576,6 +1580,18 @@ const AppMainContent: React.FC = () => {
       {activeTab === 'email-settings' && (
         <Suspense fallback={lazyPanelFallback}>
           <NotificationChannelSettingsPage language={language} showToast={showToast} />
+        </Suspense>
+      )}
+
+      {activeTab === 'business-workbench' && (
+        <Suspense fallback={lazyPanelFallback}>
+          <div className="h-full overflow-auto px-6 py-5"><BusinessWorkbenchPage zh={language === 'zh'} allowCreate={false} /></div>
+        </Suspense>
+      )}
+
+      {activeTab === 'business-ownership' && currentUser?.role === 'Administrator' && (
+        <Suspense fallback={lazyPanelFallback}>
+          <BusinessOwnershipPage language={language} showToast={showToast} />
         </Suspense>
       )}
 

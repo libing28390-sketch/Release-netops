@@ -9,7 +9,7 @@ import { ActionButton, ActionIconButton } from '../components/ui/ActionIconButto
 import { SelectField } from '../components/ui/FormField';
 import type { TableExportData } from '../components/ui/TableExportMenu';
 import { fetchAllPaginatedItems } from '../utils/pagination';
-import { buildAuditExportData, getAuditExportHeaders } from './auditTableExport';
+import { buildAuditExportData, formatAuditSourceIp, getAuditExportHeaders } from './auditTableExport';
 
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
 
@@ -73,6 +73,8 @@ const AuditTab: React.FC<AuditTabProps> = ({
   /* ── summary / event_type translation ── */
   const eventTypeMap: Record<string, string> = {
     LOGIN_SUCCESS: '登录成功', LOGIN_FAILED: '登录失败', LOGOUT: '退出登录',
+    LOGIN_SUCCESS_MFA: '登录成功（MFA）', LOGIN_MFA_CHALLENGE: '密码通过，等待 MFA', LOGIN_MFA_FAILED: 'MFA 验证失败',
+    LOGIN_LOCKED: '登录被锁定', LOGIN_BLOCKED_INACTIVE: '停用账号登录被拒',
     USER_CREATE: '创建用户', USER_UPDATE: '更新用户', USER_DELETE: '删除用户',
     DEVICE_CREATE: '新增设备', DEVICE_UPDATE: '更新设备', DEVICE_DELETE: '删除设备',
     DIRECT_EXECUTION: '直接执行命令', COMMAND_EXECUTION: '命令执行',
@@ -241,6 +243,7 @@ const AuditTab: React.FC<AuditTabProps> = ({
                 <td className="px-6 py-4 text-xs text-[var(--ui-fg-muted)]">{fmtCategory(event.category)}</td>
                 <td className="px-6 py-4 text-xs">{event.target_name || (zh ? '未知' : 'Unknown')}</td>
                 <td className="px-6 py-4 text-xs text-[var(--ui-fg-muted)]">{event.actor_username || 'system'}</td>
+                <td className="px-6 py-4 text-xs font-mono text-[var(--ui-fg-muted)]">{formatAuditSourceIp(event, language)}</td>
                 <td className="px-6 py-4"><span data-export-primary className={`inline-flex w-fit px-2 py-1 rounded text-[10px] font-bold uppercase ${auditStatusBadgeClass(event.status)}`}>{fmtStatus(event.status)}</span></td>
                 <td className="px-6 py-4"><span className={`inline-flex w-fit px-2 py-1 rounded text-[10px] font-bold uppercase ${severityBadgeClass(event.severity)}`}>{fmtSeverity(event.severity)}</span></td>
                 <TableActionCell className="px-6 py-4">

@@ -2162,9 +2162,14 @@ class OutboundTargetPayload(BaseModel):
     id: Optional[str] = None
     target_name: str = Field(min_length=1, max_length=100)
     host: str = Field(min_length=1, max_length=253)
-    port: int = Field(default=443, ge=1, le=65535)
+    # ICMP targets have no port; the service validates 1..65535 for other types.
+    port: int = Field(default=443, ge=0, le=65535)
     probe_type: str = Field(default="TCP_CONNECT", max_length=32)
     group_name: str = Field(default="business", max_length=32)
+    purpose: Optional[Literal['platform_egress', 'customer_reachability', 'wan_path']] = None
+    customer_id: Optional[str] = Field(default=None, max_length=64)
+    service_id: Optional[str] = Field(default=None, max_length=64)
+    link_id: Optional[str] = Field(default=None, max_length=64)
     url: str = Field(default="", max_length=2048)
     expected_status_code: int = Field(default=200, ge=100, le=599)
     expected_keyword: str = Field(default="", max_length=128)
@@ -2432,6 +2437,46 @@ def get_monitoring_outbound_targets(user=require_role("Viewer")):
     from services.outbound_probe_service import list_outbound_targets
     items = list_outbound_targets(tenant_id=_monitoring_tenant_id(user))
     return {"items": items, "total": len(items)}
+
+
+class ProbeDestinationPolicyPayload(BaseModel):
+    network: str = Field(min_length=3, max_length=64)
+    purpose: Literal['platform_egress', 'customer_reachability', 'wan_path']
+    description: str = Field(default="", max_length=200)
+    expires_at: Optional[str] = Field(default=None, max_length=40)
+
+
+@router.get('/monitoring/probe-destination-policies')
+def get_probe_destination_policies(user=require_role("Administrator")):
+    from services.probe_policy_service import list_policies
+    return {"items": list_policies()}
+
+
+@router.post('/monitoring/probe-destination-policies', status_code=201)
+def create_probe_destination_policy(
+    request: Request,
+    payload: ProbeDestinationPolicyPayload = Body(...),
+    user=require_role("Administrator"),
+):
+    from services.probe_policy_service import create_policy
+    try:
+        item = create_policy(payload.model_dump(), approved_by=str(user.get("username") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_POLICY", "message": str(exc)}) from exc
+    _outbound_audit(request, user, "PROBE_POLICY_CREATE", f"Approved private probe destination {item['network']}",
+                    target_type="probe_destination_policy", target_id=item["id"], target_name=item["network"],
+                    after={key: item.get(key) for key in ("network", "purpose", "expires_at")})
+    return item
+
+
+@router.delete('/monitoring/probe-destination-policies/{policy_id}')
+def disable_probe_destination_policy(policy_id: str, request: Request, user=require_role("Administrator")):
+    from services.probe_policy_service import disable_policy
+    if not disable_policy(policy_id):
+        raise HTTPException(status_code=404, detail={"code": "POLICY_NOT_FOUND", "message": "Policy not found"})
+    _outbound_audit(request, user, "PROBE_POLICY_DISABLE", f"Disabled probe destination policy {policy_id}",
+                    target_type="probe_destination_policy", target_id=policy_id)
+    return {"success": True, "id": policy_id}
 
 
 @router.get('/monitoring/outbound-targets/{target_id}/history')

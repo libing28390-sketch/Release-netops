@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import type { SessionUser } from '../types';
 import { resetSystemInfoCache } from './useSystem';
 import { resetInventoryDeviceCache } from './useInventory';
+import { enterBusinessPortalIfNeeded } from '../domain/businessProfile';
 
 const SESSION_SNAPSHOT_KEY = 'netops_session_snapshot';
 
@@ -179,6 +180,7 @@ export const useAuth = ({
             retryIndex = 0;
             setCurrentUser(user);
             writeSessionSnapshot(user);
+            if (enterBusinessPortalIfNeeded(user)) return pollInterval;
             setIsAuthenticated(true);
             setAuthChecking(false);
             if (firstVerification) {
@@ -312,6 +314,7 @@ export const useAuth = ({
       const loggedInUser = data.user || { username: loginForm.username.trim() };
       setCurrentUser(loggedInUser);
       writeSessionSnapshot(loggedInUser);
+      if (enterBusinessPortalIfNeeded(loggedInUser)) return;
       setIsAuthenticated(true);
       setLoginForm((prev) => ({ ...prev, password: '' }));
       setCaptchaRequired(false);
@@ -377,6 +380,7 @@ export const useAuth = ({
       const mfaUser = data.user || { username: loginForm.username.trim() };
       setCurrentUser(mfaUser);
       writeSessionSnapshot(mfaUser);
+      if (enterBusinessPortalIfNeeded(mfaUser)) return;
       setIsAuthenticated(true);
       setLoginForm((prev) => ({ ...prev, password: '' }));
       setMfaRequired(false);

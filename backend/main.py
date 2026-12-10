@@ -52,6 +52,7 @@ from api.monitoring_storage import router as monitoring_storage_router
 from api.device_health import router as device_health_router
 from api.alerts import router as alerts_router
 from api.audit import router as audit_router
+from api.business_services import router as business_services_router
 from api.compliance import router as compliance_router
 from api.config_drift import router as config_drift_router
 from api.config_search import router as config_search_router
@@ -411,6 +412,20 @@ def _register_periodic_scheduler_jobs(schedule_cfg: dict) -> None:
         ),
         'cron', hour=2, minute=25, id='database_consistency_patrol', replace_existing=True,
         max_instances=1, coalesce=True,
+    )
+
+    from services.resource_check_service import expire_reservations as expire_business_reservations
+    scheduler.add_job(
+        synchronized_scheduler_job('business_reservation_expiry', expire_seconds=290)(expire_business_reservations),
+        'interval', minutes=5, id='business_reservation_expiry',
+        replace_existing=True, max_instances=1, coalesce=True,
+    )
+
+    from services.wan_service_path_projection import project_once as project_wan_service_evidence
+    scheduler.add_job(
+        synchronized_scheduler_job('wan_service_evidence_projection', expire_seconds=55)(project_wan_service_evidence),
+        'interval', minutes=1, id='wan_service_evidence_projection',
+        replace_existing=True, max_instances=1, coalesce=True,
     )
 
     from services.telemetry_service import record_device_telemetry_snapshot
@@ -1032,6 +1047,9 @@ app.include_router(pam_router,            prefix="/api")
 app.include_router(pam_web_router,        prefix="/api")
 app.include_router(remote_desktop_router, prefix="/api")
 app.include_router(audit_router,          prefix="/api")
+app.include_router(business_services_router, prefix="/api")
+from core.api_security import register_business_routes as _register_business_routes
+_register_business_routes(business_services_router)
 app.include_router(ai_router,             prefix="/api")
 # Versioned contract used by API clients; its prefix already contains /api/v1.
 app.include_router(ai_v1_chat_router)

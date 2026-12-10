@@ -31,6 +31,10 @@ export function getRouteContext(pathname: string): RouteContext {
   if (first === 'dashboard') {
     activeTab = 'dashboard';
   }
+  // Business operations work queue for staff who use the console
+  else if (first === 'business') {
+    activeTab = 'business-workbench';
+  }
   // 2. Real-time Monitoring (/monitor/...)
   else if (first === 'monitor') {
     if (second === 'overview') {
@@ -189,6 +193,8 @@ export function getRouteContext(pathname: string): RouteContext {
       activeTab = 'audit';
     } else if (second === 'users') {
       activeTab = 'users';
+    } else if (second === 'business') {
+      activeTab = 'business-ownership';
     } else if (second === 'credentials') {
       activeTab = 'credentials';
     } else if (second === 'storage') {

@@ -223,6 +223,11 @@ export interface AuditEvent {
   actor_username?: string;
   actor_role?: string;
   source_ip?: string;
+  ip_source?: 'direct' | 'trusted_proxy' | 'unknown' | null;
+  user_agent?: string | null;
+  request_id?: string;
+  tenant_id?: string | null;
+
   target_type?: string;
   target_id?: string;
   target_name?: string;

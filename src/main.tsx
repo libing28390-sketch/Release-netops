@@ -2,6 +2,8 @@ import React, { StrictMode } from 'react';
 import {createRoot} from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App.tsx';
+import BusinessPortal from './pages/business/BusinessPortal';
+import { readBusinessSession } from './domain/businessProfile';
 import './index.css';
 import { I18nProvider } from './i18n.tsx';
 
@@ -79,12 +81,15 @@ const savedThemeMode = localStorage.getItem('netops_theme_mode') as 'light' | 'd
 const initialResolvedTheme = savedThemeMode || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 document.documentElement.setAttribute('data-theme', initialResolvedTheme);
 
+// Sales / business accounts get a dedicated portal instead of the operations console.
+const businessSession = readBusinessSession();
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <RootErrorBoundary>
       <I18nProvider>
         <BrowserRouter>
-          <App />
+          {businessSession ? <BusinessPortal session={businessSession} /> : <App />}
         </BrowserRouter>
       </I18nProvider>
     </RootErrorBoundary>

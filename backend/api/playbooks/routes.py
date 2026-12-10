@@ -1944,6 +1944,11 @@ async def playbook_ws(websocket: WebSocket, execution_id: str):
     if not ws_user:
         await websocket.close(code=1008, reason="Invalid or expired session")
         return
+    from core.rbac import is_business_profile_user
+    if is_business_profile_user(ws_user):
+        # Sales / business accounts never get execution streams.
+        await websocket.close(code=1008, reason="Execution access denied")
+        return
 
     conn = get_db_connection()
     try:

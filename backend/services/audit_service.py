@@ -32,6 +32,24 @@ def redact_audit_value(value: Any, key: str = "") -> Any:
     return value
 
 
+_IP_SOURCES = {"direct", "trusted_proxy", "unknown"}
+
+# Columns returned by the list endpoint.  Details, before/after diffs and the
+# user agent are only returned by the single-event detail endpoint.
+_LIST_COLUMNS = (
+    "id, event_type, category, severity, status, actor_id, actor_username, actor_role, "
+    "source_ip, ip_source, target_type, target_id, target_name, summary, request_id, "
+    "tenant_id, created_at"
+)
+
+
+def _clean_text(value: Any, limit: int) -> str:
+    """Bound length and drop control characters before persistence."""
+    text = "" if value is None else str(value)
+    text = "".join(ch for ch in text if ch == "\t" or (ord(ch) >= 32 and ord(ch) != 127))
+    return text[:limit]
+
+
 def _json_dumps(value: Any) -> str:
     return json.dumps(redact_audit_value(value or {}), ensure_ascii=True, default=str)
 
@@ -58,6 +76,10 @@ def log_audit_event(
     before: dict[str, Any] | None = None,
     after: dict[str, Any] | None = None,
     details: dict[str, Any] | None = None,
+    tenant_id: str | None = None,
+    ip_source: str | None = None,
+    user_agent: str | None = None,
+    actor_original_id: str | None = None,
     conn=None,
 ) -> str:
     event_id = str(uuid.uuid4())
@@ -73,8 +95,9 @@ def log_audit_event(
                 actor_id, actor_username, actor_role, source_ip,
                 target_type, target_id, target_name,
                 device_id, job_id, execution_id, snapshot_id,
-                summary, details_json, request_id, before_json, after_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                summary, details_json, request_id, before_json, after_json, created_at,
+                tenant_id, ip_source, user_agent, actor_original_id, occurred_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             (
                 event_id,
@@ -93,11 +116,16 @@ def log_audit_event(
                 job_id,
                 execution_id,
                 snapshot_id,
-                summary,
+                _clean_text(summary, 1000),
                 _json_dumps(details),
                 request_id or "",
                 _json_dumps(before),
                 _json_dumps(after),
+                created_at,
+                (str(tenant_id).strip() or None) if tenant_id is not None else None,
+                ip_source if ip_source in _IP_SOURCES else ("direct" if source_ip else "unknown"),
+                _clean_text(user_agent, 256) or None,
+                str(actor_original_id) if actor_original_id else None,
                 created_at,
             ),
         )
@@ -109,6 +137,15 @@ def log_audit_event(
             conn.close()
 
 
+def _scope_clause(tenant_id: str | None, include_system: bool) -> tuple[str | None, list[Any]]:
+    """``tenant_id=None`` with include_system means unrestricted (global admin)."""
+    if tenant_id is None:
+        return (None, []) if include_system else ("tenant_id IS NULL", [])
+    if include_system:
+        return "(tenant_id = ? OR tenant_id IS NULL)", [tenant_id]
+    return "tenant_id = ?", [tenant_id]
+
+
 def list_audit_events(
     *,
     category: str | None = None,
@@ -116,21 +153,43 @@ def list_audit_events(
     status: str | None = None,
     time_range: str | None = None,
     search: str | None = None,
+    source_ip: str | None = None,
+    actor: str | None = None,
+    event_type: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    tenant_id: str | None = None,
+    include_system: bool = True,
 ) -> dict[str, Any]:
     where_clauses: list[str] = []
     params: list[Any] = []
 
+    scope_sql, scope_params = _scope_clause(tenant_id, include_system)
+    if scope_sql:
+        where_clauses.append(scope_sql)
+        params.extend(scope_params)
     if category and category != "all":
-        where_clauses.append("category = ?")
-        params.append(category)
+        # identity and auth are the same category; older rows use either.
+        if category in {"auth", "identity"}:
+            where_clauses.append("category IN ('auth', 'identity')")
+        else:
+            where_clauses.append("category = ?")
+            params.append(category)
     if severity and severity != "all":
         where_clauses.append("severity = ?")
         params.append(severity)
     if status and status != "all":
         where_clauses.append("status = ?")
         params.append(status)
+    if event_type and event_type.strip():
+        where_clauses.append("event_type = ?")
+        params.append(event_type.strip()[:64])
+    if actor and actor.strip():
+        where_clauses.append("actor_username = ?")
+        params.append(actor.strip()[:128])
+    if source_ip and source_ip.strip():
+        where_clauses.append("source_ip = ?")
+        params.append(source_ip.strip()[:64])
     if time_range and time_range != "all":
         _delta = {'24h': 1, '7d': 7, '30d': 30}.get(time_range)
         if _delta:
@@ -138,9 +197,11 @@ def list_audit_events(
             where_clauses.append("created_at >= ?")
             params.append(_cutoff)
     if search and search.strip():
-        q = f"%{search.strip()}%"
-        where_clauses.append("(summary LIKE ? OR target_name LIKE ? OR actor_username LIKE ? OR event_type LIKE ?)")
-        params.extend([q, q, q, q])
+        q = f"%{search.strip()[:200]}%"
+        where_clauses.append(
+            "(summary LIKE ? OR target_name LIKE ? OR actor_username LIKE ? OR event_type LIKE ? OR source_ip LIKE ?)"
+        )
+        params.extend([q, q, q, q, q])
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
     offset = (page - 1) * page_size
@@ -154,27 +215,15 @@ def list_audit_events(
 
         rows = conn.execute(
             f'''
-            SELECT * FROM audit_events
+            SELECT {_LIST_COLUMNS} FROM audit_events
             {where_sql}
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT ? OFFSET ?
             ''',
             tuple([*params, page_size, offset]),
         ).fetchall()
 
-        items = []
-        for row in rows:
-            item = dict(row)
-            try:
-                item["details"] = json.loads(item.get("details_json") or "{}")
-            except Exception:
-                item["details"] = {}
-            for json_field, output_field in (("before_json", "before"), ("after_json", "after")):
-                try:
-                    item[output_field] = json.loads(item.get(json_field) or "{}")
-                except Exception:
-                    item[output_field] = {}
-            items.append(item)
+        items = [dict(row) for row in rows]
 
         return {
             "items": items,
@@ -186,10 +235,17 @@ def list_audit_events(
         conn.close()
 
 
-def get_audit_event(event_id: str) -> dict[str, Any] | None:
+def get_audit_event(
+    event_id: str,
+    *,
+    tenant_id: str | None = None,
+    include_system: bool = True,
+) -> dict[str, Any] | None:
+    scope_sql, scope_params = _scope_clause(tenant_id, include_system)
+    where = "id = ?" + (f" AND {scope_sql}" if scope_sql else "")
     conn = get_db_connection()
     try:
-        row = conn.execute("SELECT * FROM audit_events WHERE id = ?", (event_id,)).fetchone()
+        row = conn.execute(f"SELECT * FROM audit_events WHERE {where}", (event_id, *scope_params)).fetchone()
         if not row:
             return None
         item = dict(row)

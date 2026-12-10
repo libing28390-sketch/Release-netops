@@ -9,6 +9,11 @@ export interface OutboundTarget {
   port: number;
   probe_type: OutboundProbeType | string;
   group_name: string;
+  /** platform_egress counts toward egress health; others are shown per target only. */
+  purpose?: 'platform_egress' | 'customer_reachability' | 'wan_path';
+  customer_id?: string | null;
+  service_id?: string | null;
+  link_id?: string | null;
   url?: string;
   expected_status_code?: number;
   expected_keyword?: string;
