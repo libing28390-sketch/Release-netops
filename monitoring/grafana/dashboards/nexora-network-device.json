@@ -675,20 +675,23 @@
               "job": true,
               "site_id": true,
               "tenant_id": true,
-              "asset_id": true
+              "asset_id": true,
+              "snmp_module": false
             },
             "indexByName": {
               "hostname": 0,
               "instance": 1,
-              "site_name": 2,
-              "vendor": 3,
-              "platform": 4,
-              "role": 5,
-              "Value": 6
+              "snmp_module": 2,
+              "site_name": 3,
+              "vendor": 4,
+              "platform": 5,
+              "role": 6,
+              "Value": 7
             },
             "renameByName": {
               "hostname": "设备名称",
               "instance": "采集目标",
+              "snmp_module": "采集模块",
               "site_name": "站点",
               "vendor": "厂商",
               "platform": "系统平台",
@@ -698,7 +701,7 @@
           }
         }
       ],
-      "description": "展示当前选中资产的基础身份信息和最近一次 SNMP scrape 结果；抓取成功不等于设备业务面可达。"
+      "description": "当前资产的身份信息与最近一次 SNMP scrape 结果，每个采集模块一行；抓取成功不等于设备业务面可达。"
     },
     {
       "id": 2,
@@ -842,7 +845,7 @@
       },
       "targets": [
         {
-          "expr": "topk(1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "expr": "topk(1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))))",
           "instant": true,
           "refId": "A",
           "legendFormat": "{{sensor_name}} · {{group}}"
@@ -909,7 +912,7 @@
       },
       "targets": [
         {
-          "expr": "topk(1, (nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "topk(1, (nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
           "instant": true,
           "refId": "A",
           "legendFormat": "{{sensor_name}} · {{group}}"
@@ -992,7 +995,7 @@
       },
       "targets": [
         {
-          "expr": "topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"})))) or on() topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group=~\"(?i).*(transceiver|optical).*\"}))))",
+          "expr": "topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"}))))) or on() topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group=~\"(?i).*(transceiver|optical).*\"})))))",
           "refId": "A",
           "instant": true,
           "legendFormat": "{{sensor_name}} · {{group}}"
@@ -1233,7 +1236,7 @@
       },
       "targets": [
         {
-          "expr": "topk(10, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "expr": "topk(10, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -1286,7 +1289,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -1339,7 +1342,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"}))))",
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"})))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -1392,7 +1395,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_fan_speed_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_fan_speed_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -1445,7 +1448,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_power_watts{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_power_watts{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -1498,7 +1501,7 @@
       },
       "targets": [
         {
-          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_optical_power_dbm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_optical_power_dbm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
           "legendFormat": "{{sensor_name}} · {{group}}",
           "refId": "A"
         }
@@ -2157,7 +2160,8 @@
                   "platform": true,
                   "sysName": true,
                   "nexora_interface_role": true,
-                  "ifDescr": true
+                  "ifDescr": true,
+                  "snmp_module": true
                 },
                 "indexByName": {
                   "site_name": 0,
@@ -2278,12 +2282,12 @@
           },
           "targets": [
             {
-              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
+              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
               "legendFormat": "{{hostname}} / {{ifName}} 入流量",
               "refId": "A"
             },
             {
-              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[5m])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
+              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
               "legendFormat": "{{hostname}} / {{ifName}} 出流量",
               "refId": "B"
             }
@@ -2339,7 +2343,7 @@
           },
           "targets": [
             {
-              "expr": "(nexora_hw_optical_power_dbm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))",
+              "expr": "(nexora_hw_optical_power_dbm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
               "format": "table",
               "instant": true,
               "refId": "A"

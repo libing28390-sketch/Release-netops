@@ -1253,11 +1253,28 @@ def _collect_hardware(lines: list[str], conn: Any, now: datetime) -> dict[str, A
           JOIN devices d ON d.id = c.device_id
           LEFT JOIN physical_assets pa ON pa.id = d.asset_id
          LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''))
-         WHERE c.discovery_version = ?
+         WHERE (
+                c.discovery_version = ?
+                -- Review #7: keep the previous version's capability rows until
+                -- this device completes a current-version discovery.
+                OR (
+                    NOT EXISTS (
+                        SELECT 1 FROM snmp_hardware_capabilities cv_cur
+                         WHERE cv_cur.device_id = c.device_id AND cv_cur.discovery_version = ?
+                           AND cv_cur.last_status IN ('success', 'partial', 'not_found')
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM snmp_hardware_sensors cv_sensor
+                         WHERE cv_sensor.device_id = c.device_id
+                           AND cv_sensor.metadata_json->>'collection_version' = ?
+                           AND cv_sensor.lifecycle_status <> 'retired'
+                    )
+                )
+           )
            AND c.source_type IN ('librenms_rule', 'librenms_os_rule', 'librenms_mib_rule', 'standard_mib_fallback')
          ORDER BY c.device_id, c.component_class, c.source_type
         """,
-        (DISCOVERY_VERSION,),
+        (DISCOVERY_VERSION, DISCOVERY_VERSION, DISCOVERY_VERSION),
     )
     timings["capability_query_ms"] = (time.perf_counter() - capability_query_started) * 1000
     if capability_rows is None:
@@ -1291,21 +1308,32 @@ def _collect_hardware(lines: list[str], conn: Any, now: datetime) -> dict[str, A
             "component_class": _row_value(row, "component_class", 9),
             "status": status,
             "coverage_complete": str(bool(_row_value(row, "coverage_complete", 11))).lower(),
-            "reason": str(_row_value(row, "reason", 14, "") or "")[:300],
+        }
+        # Review #16: free-text ``reason`` is no longer a label (unbounded
+        # cardinality, new series on every wording change). Counts and the
+        # success timestamp use only the stable identity so they stay one
+        # series across status changes; versions and reason_code live on the
+        # info metric.
+        identity_labels = {
+            key: value for key, value in labels.items()
+            if key not in {"status", "coverage_complete"}
+        }
+        info_labels = {
+            **labels,
             "reason_code": str(_row_value(row, "reason_code", 15, "") or ""),
             "rule_version": str(_row_value(row, "rule_version", 16, "") or ""),
             "discovery_version": str(_row_value(row, "discovery_version", 17, "") or ""),
             "artifact_version": str(_row_value(row, "artifact_version", 18, "") or ""),
         }
-        lines.append(_metric_line(capability_name, 1, labels))
+        lines.append(_metric_line(capability_name, 1, {**labels, "reason_code": info_labels["reason_code"]}))
         active_count = max(0, int(_numeric(_row_value(row, "active_sensor_count", 12, 0))))
         discovered_count = max(0, int(_numeric(_row_value(row, "last_discovered_count", 13, 0))))
-        lines.append(_metric_line(active_count_name, active_count, labels))
-        lines.append(_metric_line(discovered_count_name, discovered_count, labels))
-        lines.append(_metric_line(capability_info_name, 1, labels))
+        lines.append(_metric_line(active_count_name, active_count, identity_labels))
+        lines.append(_metric_line(discovered_count_name, discovered_count, identity_labels))
+        lines.append(_metric_line(capability_info_name, 1, info_labels))
         successful_at = _parse_utc(_row_value(row, "last_success_at", 19))
         if successful_at is not None:
-            lines.append(_metric_line(capability_success_name, successful_at.timestamp(), labels))
+            lines.append(_metric_line(capability_success_name, successful_at.timestamp(), identity_labels))
 
     render_error_name = "nexora_hw_sensor_render_errors"
     _append_header(lines, render_error_name, "Number of devices whose hardware metrics could not be rendered during this scrape.")

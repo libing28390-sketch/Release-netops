@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Final, Iterable, Mapping, Sequence
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 _DISCOVERY_STATUSES = {"success", "partial", "failed", "unsupported", "not_found"}
@@ -214,6 +217,9 @@ _AUXILIARY_FAMILY_HELP = {
     "nexora_hw_sensor_quality": "Current quality state for a hardware sensor.",
     _HARDWARE_EXPORT_CONTRACT.last_success_family: "Unix timestamp of the last valid hardware sample, exposed separately from current value quality.",
     "nexora_hw_sensor_stale_age_seconds": "Seconds since the last valid sample for a hardware sensor.",
+    # Review #16: the raw/described state lives on an info series so a state
+    # change does not start a new nexora_hw_component_state series.
+    "nexora_hw_component_state_info": "Current raw and described state of a hardware component sensor (value 1).",
 }
 _FAMILY_HELP: Final[Mapping[str, str]] = MappingProxyType({
     **_AUXILIARY_FAMILY_HELP,
@@ -443,6 +449,59 @@ def _get_sensor_key(row: Mapping[str, Any]) -> str:
     ))
 
 
+# Review #31: bound lock waits so a stuck writer surfaces as an error instead
+# of an indefinitely blocked collection loop.
+_HARDWARE_LOCK_TIMEOUT = "10s"
+_HARDWARE_STATEMENT_TIMEOUT = "120s"
+
+
+def _set_hardware_transaction_timeouts(conn) -> None:
+    conn.execute(f"SET LOCAL lock_timeout = '{_HARDWARE_LOCK_TIMEOUT}'")
+    conn.execute(f"SET LOCAL statement_timeout = '{_HARDWARE_STATEMENT_TIMEOUT}'")
+
+
+def collection_version_predicate(alias: str = "s") -> str:
+    """SQL predicate accepting the current collection version, or any version
+    for a device whose current-version discovery has not landed yet (review #7).
+
+    A device counts as rediscovered once it has a current-version capability
+    result (success/partial/not_found) or any non-retired current-version
+    sensor. Needs three parameters: the current version, three times.
+    """
+    if not alias:
+        raise ValueError("alias is required: an unqualified device_id would bind to the subquery")
+    prefix = f"{alias}."
+    return (
+        f"({prefix}metadata_json->>'collection_version' = ? OR ("
+        "NOT EXISTS (SELECT 1 FROM snmp_hardware_capabilities cv_cur "
+        f"WHERE cv_cur.device_id = {prefix}device_id AND cv_cur.discovery_version = ? "
+        "AND cv_cur.last_status IN ('success', 'partial', 'not_found')) "
+        "AND NOT EXISTS (SELECT 1 FROM snmp_hardware_sensors cv_sensor "
+        f"WHERE cv_sensor.device_id = {prefix}device_id "
+        "AND cv_sensor.metadata_json->>'collection_version' = ? "
+        "AND cv_sensor.lifecycle_status <> 'retired')))"
+    )
+
+
+def device_has_current_discovery(conn, device_id: str, discovery_version: str) -> bool:
+    """True once this device was rediscovered with the current version (review #7)."""
+    row = conn.execute(
+        """
+        SELECT 1 WHERE EXISTS (
+            SELECT 1 FROM snmp_hardware_capabilities
+             WHERE device_id = ? AND discovery_version = ?
+               AND last_status IN ('success', 'partial', 'not_found')
+        ) OR EXISTS (
+            SELECT 1 FROM snmp_hardware_sensors
+             WHERE device_id = ? AND metadata_json->>'collection_version' = ?
+               AND lifecycle_status <> 'retired'
+        )
+        """,
+        (device_id, discovery_version, device_id, discovery_version),
+    ).fetchone()
+    return row is not None
+
+
 def _active_count(conn, device_id: str, source_type: str, component_class: str) -> int:
     row = conn.execute(
         """
@@ -530,11 +589,24 @@ def _upsert_sensor(conn, *, device: Mapping[str, Any], sensor: Mapping[str, Any]
             END,
             group_name = EXCLUDED.group_name,
             rule_version = EXCLUDED.rule_version,
-            discovery_status = EXCLUDED.discovery_status,
+            -- Review #35: a discovery can run for minutes. When a sample newer
+            -- than this discovery's own read already updated presence, keep
+            -- that newer presence/enabled state instead of the older snapshot.
+            discovery_status = CASE
+                WHEN snmp_hardware_sensors.last_sample_at IS NOT NULL
+                 AND snmp_hardware_sensors.last_sample_at > COALESCE(EXCLUDED.last_sample_at, EXCLUDED.first_seen)
+                THEN snmp_hardware_sensors.discovery_status
+                ELSE EXCLUDED.discovery_status
+            END,
             lifecycle_status = 'active',
             missing_success_count = 0,
             last_missing_run_id = '',
-            enabled = EXCLUDED.enabled,
+            enabled = CASE
+                WHEN snmp_hardware_sensors.last_sample_at IS NOT NULL
+                 AND snmp_hardware_sensors.last_sample_at > COALESCE(EXCLUDED.last_sample_at, EXCLUDED.first_seen)
+                THEN snmp_hardware_sensors.enabled
+                ELSE EXCLUDED.enabled
+            END,
             last_value = CASE
                 WHEN EXCLUDED.last_sample_at IS NOT NULL
                      AND (snmp_hardware_sensors.last_sample_at IS NULL
@@ -688,6 +760,20 @@ def _update_sensor_sample_batch(conn, samples: Sequence[Mapping[str, Any]]) -> i
     """Update one bounded set of normalized sensor samples in PostgreSQL."""
     if not samples:
         return 0
+    # Review #31: lock the target rows in (device_id, sensor_key) order first;
+    # UPDATE ... FROM VALUES locks in plan order, which can deadlock with a
+    # concurrent discovery of the same device.
+    samples = sorted(samples, key=lambda item: (item["device_id"], item["sensor_key"]))
+    key_values_sql = ", ".join(["(?, ?)"] * len(samples))
+    conn.execute(
+        f"""
+        SELECT 1 FROM snmp_hardware_sensors
+         WHERE (device_id, sensor_key) IN (VALUES {key_values_sql})
+         ORDER BY device_id, sensor_key
+         FOR UPDATE
+        """,
+        tuple(value for sample in samples for value in (sample["device_id"], sample["sensor_key"])),
+    ).fetchall()
     # Explicitly type the numeric column: a chunk containing only NULL values
     # otherwise leaves PostgreSQL unable to infer the VALUES column type.
     values_sql = ", ".join(["(?, ?, CAST(? AS DOUBLE PRECISION), ?, ?, ?, ?)"] * len(samples))
@@ -762,6 +848,7 @@ def _retire_unseen_sensors(
           FROM snmp_hardware_sensors
          WHERE device_id = ? AND source_type = ? AND component_class = ?
            AND lifecycle_status <> 'retired'
+         ORDER BY sensor_key
          FOR UPDATE
         """,
         (device_id, source_type, component_class),
@@ -828,15 +915,24 @@ def _retire_unseen_sensors(
                 ),
             )
             continue
-        lifecycle_status = "retired" if missing_count >= 2 else "pending_retirement"
+        # Review #8: the first complete miss only marks pending_retirement and
+        # keeps sampling the sensor, so a one-off table gap cannot stop
+        # collection for a full discovery interval. A good sample returns it
+        # to active; a second complete miss retires and disables it.
+        retired = missing_count >= 2
         conn.execute(
             """
             UPDATE snmp_hardware_sensors
                SET missing_success_count = ?, last_missing_run_id = ?,
-                   lifecycle_status = ?, enabled = FALSE, updated_at = ?
+                   lifecycle_status = ?,
+                   enabled = CASE WHEN ? THEN FALSE ELSE enabled END,
+                   updated_at = ?
              WHERE device_id = ? AND sensor_key = ?
             """,
-            (missing_count, run_id, lifecycle_status, observed_at, device_id, sensor_key),
+            (
+                missing_count, run_id, "retired" if retired else "pending_retirement",
+                retired, observed_at, device_id, sensor_key,
+            ),
         )
 
 
@@ -868,41 +964,118 @@ def upsert_discovery_run(
     started = _timestamp(started_at, default=at)
     if started > at:
         raise HardwareInventoryError("started_at must not be later than observed_at")
-    results = [_normalize_category_result(result) for result in category_results]
-    if not results:
-        raise HardwareInventoryError("category_results must contain at least one result")
+    # Review #30: validate per source/category scope. A bad entry is dropped
+    # and reported instead of rolling back the whole device's discovery.
+    rejected: list[dict[str, Any]] = []
+
+    def _reject(kind: str, scope: tuple[str, str] | None, reason: str, sensor_key: str = "") -> None:
+        rejected.append({
+            "kind": kind,
+            "source_type": scope[0] if scope else "",
+            "component_class": scope[1] if scope else "",
+            "sensor_key": sensor_key,
+            "reason": reason[:300],
+        })
+
+    def _raw_scope(item: Any) -> tuple[str, str] | None:
+        if not isinstance(item, Mapping):
+            return None
+        source = str(item.get("source_type") or "").strip().lower()
+        category = str(item.get("component_class") or "").strip().lower()
+        return (source, category) if source and category else None
+
+    results: list[dict[str, Any]] = []
     result_by_scope: dict[tuple[str, str], dict[str, Any]] = {}
-    for result in results:
+    for raw_result in category_results:
+        try:
+            result = _normalize_category_result(raw_result)
+        except (HardwareInventoryError, TypeError, ValueError) as exc:
+            _reject("category_result", _raw_scope(raw_result), str(exc))
+            continue
         scope = (result["source_type"], result["component_class"])
         if scope in result_by_scope:
-            raise HardwareInventoryError("category_results contains a duplicate source/category scope")
+            _reject("category_result", scope, "duplicate source/category scope; first result kept")
+            continue
         result_by_scope[scope] = result
+        results.append(result)
+    if not results:
+        reasons = "; ".join(item["reason"] for item in rejected[:3])
+        raise HardwareInventoryError(
+            "category_results must contain at least one valid result" + (f" ({reasons})" if reasons else "")
+        )
 
-    normalized_sensors = [_normalize_sensor(sensor, at) for sensor in sensors]
+    degraded_scopes: set[tuple[str, str]] = set()
     sensor_by_scope: dict[tuple[str, str], list[dict[str, Any]]] = {}
     identities: set[tuple[str, str, str, str, str]] = set()
-    for sensor in normalized_sensors:
+    for raw_sensor in sensors:
+        try:
+            sensor = _normalize_sensor(raw_sensor, at)
+        except (HardwareInventoryError, TypeError, ValueError) as exc:
+            scope = _raw_scope(raw_sensor)
+            _reject("sensor", scope, str(exc))
+            if scope is not None:
+                # Its key is unknown, so a complete scope must not retire anything.
+                degraded_scopes.add(scope)
+            continue
         scope = (sensor["source_type"], sensor["component_class"])
         result = result_by_scope.get(scope)
         if result is None:
-            raise HardwareInventoryError("every sensor must have a matching category_results entry")
+            _reject("sensor", scope, "no matching category_results entry", sensor["sensor_key"])
+            continue
         if result["status"] not in {"success", "partial"}:
-            raise HardwareInventoryError("failed/unsupported/not_found scopes cannot contain sensors")
+            _reject("sensor", scope, f"scope status {result['status']} cannot contain sensors", sensor["sensor_key"])
+            continue
         identity = (
             sensor["source_type"], sensor["component_class"],
             sensor["measurement_type"], sensor["index_text"], sensor["series_variant"],
         )
         if identity in identities:
-            raise HardwareInventoryError("duplicate sensor identity in discovery input")
+            _reject("sensor", scope, "duplicate sensor identity; first sensor kept", sensor["sensor_key"])
+            continue
         identities.add(identity)
         sensor_by_scope.setdefault(scope, []).append(sensor)
 
+    for scope in degraded_scopes:
+        result = result_by_scope.get(scope)
+        if result is None or result["status"] not in {"success", "partial", "not_found"}:
+            continue
+        result["coverage_complete"] = False
+        if result["status"] in {"success", "not_found"}:
+            result["status"] = "partial" if sensor_by_scope.get(scope) else result["status"]
+        result["reason_code"] = result["reason_code"] or "sensor_validation_failed"
+        note = "some discovered sensors failed validation; retirement skipped"
+        result["reason"] = (f"{result['reason']}; {note}" if result["reason"] else note)[:1000]
+    if rejected:
+        logger.warning(
+            "Hardware discovery for device %s dropped %d invalid item(s): %s",
+            resolved_device_id,
+            len(rejected),
+            "; ".join(
+                f"{item['kind']} {item['source_type']}/{item['component_class']}: {item['reason']}"
+                for item in rejected[:5]
+            ),
+        )
+
+    _set_hardware_transaction_timeouts(conn)
+    # Review #31: do not hold an exclusive lock on the devices row (the
+    # reachability loop updates it). Serialize discoveries of one device with
+    # a transaction advisory lock, keep the row from being deleted with
+    # FOR KEY SHARE, and lock its existing sensors in sensor_key order, the
+    # same order the sample batch uses, so the two cannot deadlock.
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtext(?))",
+        (f"snmp_hardware_discovery:{resolved_device_id}",),
+    )
     device_row = conn.execute(
-        "SELECT id, tenant_id, asset_id FROM devices WHERE id = ? FOR UPDATE",
+        "SELECT id, tenant_id, asset_id FROM devices WHERE id = ? FOR KEY SHARE",
         (resolved_device_id,),
     ).fetchone()
     if device_row is None:
         raise HardwareInventoryError(f"device does not exist: {resolved_device_id}")
+    conn.execute(
+        "SELECT sensor_key FROM snmp_hardware_sensors WHERE device_id = ? ORDER BY sensor_key FOR UPDATE",
+        (resolved_device_id,),
+    ).fetchall()
     device = {
         "id": str(_row_value(device_row, "id", 0)),
         "tenant_id": _row_value(device_row, "tenant_id", 1),
@@ -953,7 +1126,7 @@ def upsert_discovery_run(
             continue
         accepted_scopes.add(scope)
         if result["status"] in {"success", "partial"}:
-            for sensor in discovered:
+            for sensor in sorted(discovered, key=lambda item: item["sensor_key"]):
                 if (
                     scope[1] == "wireless_access_point"
                     and sensor["measurement_type"] == "component_state"
@@ -1040,6 +1213,7 @@ def upsert_discovery_run(
         ],
         "replayed_scopes": replayed_scopes,
         "stale_scopes": stale_scopes,
+        "rejected": rejected,
         "results": [
             {
                 "source_type": result["source_type"],
@@ -1090,7 +1264,11 @@ def record_sensor_samples_batch(conn, samples: Iterable[Mapping[str, Any]]) -> i
     """
     updated_count = 0
     iterator = iter(samples)
+    timeouts_set = False
     while raw_chunk := list(islice(iterator, _SENSOR_SAMPLE_BATCH_SIZE)):
+        if not timeouts_set:
+            _set_hardware_transaction_timeouts(conn)
+            timeouts_set = True
         normalized_chunk: list[dict[str, Any]] = []
         for sample in raw_chunk:
             if not isinstance(sample, Mapping):
@@ -1220,8 +1398,8 @@ def list_presence_reprobe_sensors(
     ]
     version_clause = ""
     if collection_version:
-        version_clause = "AND metadata_json->>'collection_version' = ?"
-        params.append(collection_version)
+        version_clause = "AND " + collection_version_predicate("snmp_hardware_sensors")
+        params.extend((collection_version, collection_version, collection_version))
     rows = conn.execute(
         f"""
         SELECT * FROM snmp_hardware_sensors
@@ -1285,10 +1463,10 @@ def list_hardware_metric_rows(
           WHERE s.lifecycle_status <> 'retired'
             AND (s.enabled = TRUE OR s.lifecycle_status = 'pending_retirement')
            AND s.data_origin IN ('librenms_native', 'legacy_snmp')
-           {"AND s.metadata_json->>'collection_version' = ?" if collection_version else ""}
+           {"AND " + collection_version_predicate("s") if collection_version else ""}
          ORDER BY s.device_id, s.component_class, s.sensor_key
         """,
-        ((collection_version,) if collection_version else ()),
+        ((collection_version, collection_version, collection_version) if collection_version else ()),
     ).fetchall()
     if timings is not None:
         timings["sensor_query_ms"] = (time.perf_counter() - query_started) * 1000
@@ -1567,8 +1745,10 @@ def render_hardware_metrics(sensors: Sequence[Mapping[str, Any]], device_labels:
                     raw_state = sensor.get("last_raw_value")
                     state_description = _state_description(raw_state, sensor.get("states"))
                     if state_description:
-                        sample_labels["raw_state"] = _clean_text(raw_state, field="raw state", limit=64)
-                        sample_labels["state_description"] = state_description
+                        state_labels = dict(sample_labels)
+                        state_labels["raw_state"] = _clean_text(raw_state, field="raw state", limit=64)
+                        state_labels["state_description"] = state_description
+                        add("nexora_hw_component_state_info", state_labels, "1")
                         presence_value = _presence_metric_value(state_description)
                         if presence_value is not None:
                             add(_COMPONENT_PRESENT_CONTRACT.family, sample_labels, presence_value)
@@ -1588,6 +1768,8 @@ __all__ = [
     "build_sensor_key",
     "is_sensor_poll_and_export_allowed",
     "upsert_discovery_run",
+    "collection_version_predicate",
+    "device_has_current_discovery",
     "record_sensor_sample",
     "record_sensor_samples_batch",
     "mark_sensor_poll_success",

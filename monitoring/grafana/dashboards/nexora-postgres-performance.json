@@ -819,7 +819,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(pg_stat_statements_calls_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[5m]))",
+          "expr": "sum(rate(pg_stat_statements_calls_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[$__rate_interval]))",
           "legendFormat": "Calls / sec",
           "refId": "A"
         }
@@ -892,7 +892,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(pg_stat_statements_seconds_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[5m]))",
+          "expr": "sum(rate(pg_stat_statements_seconds_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[$__rate_interval]))",
           "legendFormat": "Execution seconds / sec",
           "refId": "A"
         }

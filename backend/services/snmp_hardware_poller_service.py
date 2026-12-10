@@ -16,6 +16,8 @@ from typing import Any, Mapping
 from database import get_db_connection
 from services.snmp_hardware_inventory_service import (
     build_sensor_key,
+    collection_version_predicate,
+    device_has_current_discovery,
     is_sensor_poll_and_export_allowed,
     list_hardware_sensors,
     list_presence_reprobe_sensors,
@@ -28,6 +30,7 @@ DISCOVERY_INTERVAL_SECONDS = 24 * 60 * 60
 WIRELESS_DISCOVERY_INTERVAL_SECONDS = 3 * 60
 PARTIAL_DISCOVERY_RETRY_SECONDS = 60 * 60
 FAILED_DISCOVERY_RETRY_SECONDS = 15 * 60
+WALK_TRUNCATED_REASON_CODE = "walk_truncated"
 SAMPLE_INTERVAL_SECONDS = 60
 PRESENCE_REPROBE_INTERVAL_SECONDS = 10 * 60
 LIVE_RULE_PROBE_BUDGET_SECONDS = 8.0
@@ -152,7 +155,7 @@ def _latest_discovery(device_id: str) -> dict[str, Any] | None:
     try:
         row = conn.execute(
             """
-            SELECT last_status, last_attempt_at, discovery_version
+            SELECT last_status, last_attempt_at, discovery_version, reason_code
               FROM snmp_hardware_capabilities
              WHERE device_id = ? AND source_type <> 'librenms_native'
                AND component_class <> 'wireless_access_point'
@@ -173,7 +176,7 @@ def _latest_discovery(device_id: str) -> dict[str, Any] | None:
             # cadence. Fall back to its AP snapshot to avoid a full scan per tick.
             row = conn.execute(
                 """
-                SELECT last_status, last_attempt_at, discovery_version
+                SELECT last_status, last_attempt_at, discovery_version, reason_code
                   FROM snmp_hardware_capabilities
                  WHERE device_id = ? AND source_type <> 'librenms_native'
                  ORDER BY last_attempt_at DESC,
@@ -202,12 +205,36 @@ def _discovery_due(device_id: str, now: datetime) -> bool:
     status = str(latest.get("last_status") or "").casefold()
     if status in {"failed", "unsupported"}:
         interval = FAILED_DISCOVERY_RETRY_SECONDS
+    elif status == "partial" and str(latest.get("reason_code") or "") == WALK_TRUNCATED_REASON_CODE:
+        # Review #36: a table cut off by the row cap stays cut off on retry;
+        # wait for the normal cycle (or a raised SNMP_HARDWARE_WALK_MAX_ROWS).
+        interval = DISCOVERY_INTERVAL_SECONDS
     elif status == "partial":
         interval = PARTIAL_DISCOVERY_RETRY_SECONDS
     else:
         interval = DISCOVERY_INTERVAL_SECONDS
     age = _seconds_since(latest.get("last_attempt_at"), now)
     return age is None or age >= interval
+
+
+def _tag_truncated_partials(category_results: list[dict[str, Any]], truncated_oids: list[str]) -> int:
+    """Mark partial categories of a discovery that hit the walk row cap (review #36)."""
+    if not truncated_oids:
+        return 0
+    tagged = 0
+    unique = sorted(set(truncated_oids))
+    note = (
+        f"{len(unique)} table(s) hit the walk row cap ({', '.join(unique[:3])}); "
+        "raise SNMP_HARDWARE_WALK_MAX_ROWS to collect all rows"
+    )
+    for result in category_results:
+        if str(result.get("status") or "").casefold() != "partial":
+            continue
+        result["reason_code"] = WALK_TRUNCATED_REASON_CODE
+        previous = str(result.get("reason") or "")
+        result["reason"] = (f"{previous}; {note}" if previous else note)[:1000]
+        tagged += 1
+    return tagged
 
 
 def _latest_wireless_discovery(device_id: str) -> dict[str, Any] | None:
@@ -264,13 +291,24 @@ def _load_active_sensors(device_id: str) -> list[dict[str, Any]]:
         rows = list_hardware_sensors(conn, device_id, include_retired=False)
         trust_by_provenance: dict[tuple[Any, ...], bool] = {}
         active_sensors: list[dict[str, Any]] = []
+        current_discovery_ready: bool | None = None
         for row in rows:
             if row.get("enabled") is False:
                 continue
             if not is_sensor_poll_and_export_allowed(row):
                 continue
             if (row.get("metadata") or {}).get("collection_version") != DISCOVERY_VERSION:
-                continue
+                # Review #7: keep sampling the previous plan until this
+                # device's current-version discovery has completed.
+                if current_discovery_ready is None:
+                    try:
+                        current_discovery_ready = device_has_current_discovery(conn, device_id, DISCOVERY_VERSION)
+                    except Exception as exc:
+                        # Unknown upgrade state: keep the strict current-version filter.
+                        logger.debug("Hardware discovery version lookup failed for %s (%s)", device_id, type(exc).__name__)
+                        current_discovery_ready = True
+                if current_discovery_ready:
+                    continue
 
             trust_key = hardware_sensor_trust_cache_key(row)
             trusted = trust_by_provenance.get(trust_key)
@@ -379,14 +417,60 @@ def _device_sensor_poll_state(device_id: str, now: datetime) -> tuple[bool, bool
                        )
                    )
                )
-               AND metadata_json->>'collection_version' = ?
-            """,
-            (cutoff, device_id, DISCOVERY_VERSION),
+               AND {version_predicate}
+            """.format(version_predicate=collection_version_predicate("snmp_hardware_sensors")),
+            (cutoff, device_id, DISCOVERY_VERSION, DISCOVERY_VERSION, DISCOVERY_VERSION),
         ).fetchone()
         values = _as_dict(row)
         return bool(values.get("has_active")), bool(values.get("has_due"))
     finally:
         conn.close()
+
+
+def _device_has_policy_due_sensor(device: Mapping[str, Any], now: datetime) -> bool:
+    """Review #10: re-check due sensors against the VRP/optical policy.
+
+    The aggregate SQL above is only a cheap pre-filter. The authoritative
+    policy lives in ``is_vrp_hardware_sensor_allowed`` (one Python definition);
+    a device whose only stale sensors are excluded by policy is not due.
+    """
+    from services.collection_plan_service import parse_collection_policy
+    from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
+    device_id = str(device.get("id") or "")
+    cutoff = now - timedelta(seconds=hardware_sample_interval_seconds())
+    optical_power = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power")
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT component_class, measurement_type, group_name,
+                   metadata_json->>'os_key' AS os_key
+              FROM snmp_hardware_sensors
+             WHERE device_id = ?
+               AND enabled IS TRUE
+               AND (last_sample_at IS NULL OR last_sample_at <= ?)
+               AND {version_predicate}
+            """.format(version_predicate=collection_version_predicate("snmp_hardware_sensors")),
+            (device_id, cutoff, DISCOVERY_VERSION, DISCOVERY_VERSION, DISCOVERY_VERSION),
+        ).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        # The aggregate pre-check said "due" but no due row is visible now
+        # (race or a different view): stay conservative and treat as due.
+        return True
+    for row in rows:
+        values = _as_dict(row)
+        sensor = {
+            "component_class": values.get("component_class"),
+            "measurement_type": values.get("measurement_type"),
+            "group_name": values.get("group_name"),
+            "metadata": {"os_key": values.get("os_key") or ""},
+        }
+        if is_vrp_hardware_sensor_allowed(sensor, platform=device.get("platform"), optical_power=optical_power):
+            return True
+    return False
 
 
 async def _read_system_identity(
@@ -412,22 +496,19 @@ async def _read_system_identity(
         ("sys_contact", SYS_CONTACT),
         ("sys_location", SYS_LOCATION),
     )
-    single_get_patched = (
-        getattr(snmp_service._snmp_get_many_versioned, "__module__", "") == "services.snmp_service"
-        and getattr(snmp_service._snmp_get_versioned, "__module__", "") != "services.snmp_service"
-    )
-    if not single_get_patched:
-        oids = [oid for _field, oid in fields]
-        try:
-            batch = await snmp_service._snmp_get_many_versioned(ip, community, oids, port, version)
-            if isinstance(batch, Mapping):
-                return {
-                    field: str(batch.get(oid) or "").strip()
-                    for field, oid in fields
-                }
-        except Exception as exc:
-            logger.debug("SNMP system identity multiget failed for %s (%s)", ip, type(exc).__name__)
-            return {field: "" for field, _oid in fields}
+    # Review #17: production code no longer inspects whether helpers are
+    # patched; tests mock the SNMP transport they exercise.
+    oids = [oid for _field, oid in fields]
+    try:
+        batch = await snmp_service._snmp_get_many_versioned(ip, community, oids, port, version)
+        if isinstance(batch, Mapping):
+            return {
+                field: str(batch.get(oid) or "").strip()
+                for field, oid in fields
+            }
+    except Exception as exc:
+        logger.debug("SNMP system identity multiget failed for %s (%s)", ip, type(exc).__name__)
+        return {field: "" for field, _oid in fields}
 
     values = await asyncio.gather(
         *(snmp_service._snmp_get_versioned(ip, community, oid, port, version) for _field, oid in fields),
@@ -518,17 +599,6 @@ async def _resolve_identity_and_rule_live(
     sys_location: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Resolve system identity and run bounded live SNMP identity probes when needed."""
-    if getattr(_resolve_identity_and_rule, "__module__", "") != __name__:
-        return await asyncio.to_thread(
-            _resolve_identity_and_rule,
-            device=device,
-            sys_object_id=sys_object_id,
-            sys_descr=sys_descr,
-            sys_name=sys_name,
-            sys_contact=sys_contact,
-            sys_location=sys_location,
-        )
-
     from services.snmp_discovery_service import _resolve_live_librenms_rule
 
     identity_probe = {
@@ -732,8 +802,10 @@ async def _discover_device(
         FOCUSED_OS_ADAPTER_KEYS,
         probe_librenms_hardware,
         probe_librenms_os_hardware,
+        start_walk_truncation_tracking,
     )
 
+    truncated_oids = start_walk_truncation_tracking()
     await asyncio.to_thread(ensure_rules_available)
     sys_identity = await _read_system_identity(ip, community, port, version)
     sys_name = sys_identity.get("sys_name", "")
@@ -858,15 +930,13 @@ async def _discover_device(
     from services import snmp_standard_hardware_service
 
     standard_probe = snmp_standard_hardware_service.probe_standard_mib_hardware
-    yaml_probe_mocked = getattr(probe_librenms_hardware, "__module__", "") != "services.snmp_hardware_probe_service"
-    std_probe_mocked = getattr(standard_probe, "__module__", "") != "services.snmp_standard_hardware_service"
     has_identity = bool(sys_object_id or sys_descr or sys_name)
     if (
         has_identity
         and str(identity.get("status") or "").casefold() != "conflict"
         and str(identity.get("reason_code") or "").casefold() != "ambiguous_librenms_rule"
-        and not probe_errors
-        and (not yaml_probe_mocked or std_probe_mocked)
+        # Review #4: an exception in another source must not disable the
+        # standard MIB fallback; it fills only categories still missing.
     ):
         try:
             standard_fallback = await standard_probe(
@@ -882,7 +952,15 @@ async def _discover_device(
             sensors.extend(standard_fallback.get("sensors") or [])
             category_results.extend(standard_fallback.get("category_results") or [])
         except Exception as exc:
-            logger.debug("Standard MIB hardware fallback failed for device %s (%s)", device.get("id"), type(exc).__name__)
+            logger.warning("Standard MIB hardware fallback failed for device %s (%s)", device.get("id"), type(exc).__name__)
+            category_results.append({
+                "source_type": "standard_mib_fallback",
+                "component_class": "hardware_inventory",
+                "status": "failed",
+                "coverage_complete": False,
+                "reason_code": "standard_mib_fallback_error",
+                "reason": f"Standard MIB hardware fallback failed: {type(exc).__name__}",
+            })
 
     from services.librenms_source_policy import is_trusted_hardware_sensor, verify_bundled_rule
     sensors = [sensor for sensor in sensors if is_trusted_hardware_sensor(sensor)]
@@ -911,6 +989,7 @@ async def _discover_device(
             ),
         })
 
+    _tag_truncated_partials(category_results, truncated_oids)
     if persist:
         outcome = await asyncio.to_thread(
             _persist_discovery,
@@ -1126,7 +1205,8 @@ async def inspect_librenms_hardware_rules(device_row: Any) -> dict[str, Any]:
     try:
         from services.vault_service import resolve_collector_credentials
 
-        credentials = resolve_collector_credentials(device).get("snmp") or {}
+        # Review #12: credential resolution may query the DB/Vault; keep it off the event loop.
+        credentials = (await asyncio.to_thread(resolve_collector_credentials, device)).get("snmp") or {}
     except Exception as exc:
         logger.warning("SNMP credential lookup failed for rule diagnostic %s (%s)", device_id, type(exc).__name__)
         return {"status": "credential_error", "reason_code": "snmp_credential_lookup_failed", "sensor_count": 0, "category_results": [], "sensors": []}
@@ -1195,6 +1275,14 @@ async def collect_device_hardware(
         except Exception as exc:
             logger.warning("SNMP hardware poll schedule lookup failed for device %s (%s)", device_id, type(exc).__name__)
             return {"status": "failed", "reason_code": "poll_schedule_lookup_failed", "discovery": None}
+        if has_active_sensors and has_due_sensors:
+            try:
+                has_due_sensors = await asyncio.to_thread(
+                    _device_has_policy_due_sensor, device, datetime.now(timezone.utc),
+                )
+            except Exception as exc:
+                # Unknown: keep the previous behavior (treat as due).
+                logger.debug("Hardware policy due re-check failed for %s (%s)", device_id, type(exc).__name__)
         if not has_active_sensors or not has_due_sensors:
             return {
                 "status": "idle",
@@ -1205,7 +1293,8 @@ async def collect_device_hardware(
     try:
         from services.vault_service import resolve_collector_credentials
 
-        credentials = resolve_collector_credentials(device).get("snmp") or {}
+        # Review #12: credential resolution may query the DB/Vault; keep it off the event loop.
+        credentials = (await asyncio.to_thread(resolve_collector_credentials, device)).get("snmp") or {}
     except Exception as exc:
         logger.warning("SNMP credential lookup failed for device %s (%s)", device_id, type(exc).__name__)
         return {"status": "failed", "reason_code": "credential_lookup_failed"}
@@ -1257,7 +1346,11 @@ async def collect_device_hardware(
                 wireless_only=wireless_only,
             )
     except Exception as exc:
-        logger.warning("SNMP hardware discovery failed for device %s (%s)", device_id, type(exc).__name__)
+        # Review #30: log the concrete reason, not only the exception type.
+        logger.warning(
+            "SNMP hardware discovery failed for device %s (%s: %s)",
+            device_id, type(exc).__name__, str(exc)[:300],
+        )
         discovery = {
             "status": "failed",
             "sensor_count": 0,
@@ -1300,13 +1393,30 @@ async def collect_device_hardware(
         }
 
     try:
+        from services.collection_plan_service import parse_collection_policy
+        from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
+        optical_power = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power")
+
+        def _policy_allowed(sensor: Mapping[str, Any]) -> bool:
+            return is_vrp_hardware_sensor_allowed(
+                sensor, platform=device.get("platform"), optical_power=optical_power,
+            )
+
         poll_now = datetime.now(timezone.utc)
-        sensors = await asyncio.to_thread(_load_active_sensors, device_id)
+        # Review #10: apply the VRP/optical-power policy BEFORE the due check.
+        # A sensor excluded by policy is never sampled, so its stale
+        # last_sample_at must not make the device due on every 10s tick.
+        sensors = [
+            sensor for sensor in await asyncio.to_thread(_load_active_sensors, device_id)
+            if _policy_allowed(sensor)
+        ]
         active_due = _poll_due(sensors, poll_now)
-        active_mocked = getattr(_load_active_sensors, "__module__", "") != __name__
-        reprobe_mocked = getattr(_load_due_presence_reprobe_sensors, "__module__", "") != __name__
+        # Review #17: no production branch depends on whether a function was
+        # replaced by a test; the re-probe lookup always runs and its failure
+        # is non-fatal.
         reprobe_sensors: list[dict[str, Any]] = []
-        if not active_mocked or reprobe_mocked:
+        if True:
             try:
                 reprobe_sensors = await asyncio.to_thread(
                     _load_due_presence_reprobe_sensors,
@@ -1330,16 +1440,7 @@ async def collect_device_hardware(
                 if key and key not in seen_keys and not _is_snapshot_only_sensor(item):
                     poll_targets.append(item)
                     seen_keys.add(key)
-        from services.collection_plan_service import parse_collection_policy
-        from services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
-
-        optical_power = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power")
-        poll_targets = [
-            sensor for sensor in poll_targets
-            if is_vrp_hardware_sensor_allowed(
-                sensor, platform=device.get("platform"), optical_power=optical_power,
-            )
-        ]
+        poll_targets = [sensor for sensor in poll_targets if _policy_allowed(sensor)]
         if poll_targets:
             from services.snmp_hardware_probe_service import poll_hardware_inventory
 

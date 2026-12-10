@@ -29,6 +29,20 @@ from services.collection_status_service import record_collection_result
 from services.vault_service import resolve_collector_credentials
 from services.collection_plan_service import should_collect
 from services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS, is_snmp_collection_enabled
+
+
+def _snmp_reachability_timeout_seconds() -> float:
+    """Short device timeout for the 15s reachability probe (review #1).
+
+    The 45s collection timeout would let one ACL-blocked device stall every
+    reachability round; SNMP is only positive evidence here and ICMP/TCP is
+    the fallback, so a short bound is safe.
+    """
+    try:
+        value = float(os.environ.get('SNMP_REACHABILITY_TIMEOUT_SECONDS', '3'))
+    except (TypeError, ValueError):
+        value = 3.0
+    return max(0.5, min(value, float(SNMP_COLLECTION_TIMEOUT_SECONDS)))
 from services import tag_service
 from services.alert_control_service import (
     AlertState,
@@ -58,15 +72,25 @@ _alert_state_batch_silence_candidates: ContextVar[list[dict[str, Any]] | None] =
 )
 
 
-def _db_quick(sql, params=(), fetch=False, fetchall=False, connection=None):
-    """Execute a quick DB operation with its own connection (no long locks)."""
+def _db_quick(sql, params=(), fetch=False, fetchall=False, connection=None, commit=False):
+    """Execute a quick DB operation with its own connection (no long locks).
+
+    ``commit=True`` commits a fetching statement (e.g. ``UPDATE ... RETURNING``)
+    when this helper owns the connection.
+    """
     owns_connection = connection is None
     conn = connection or get_db_connection()
     try:
         if fetchall:
-            return conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, params).fetchall()
+            if owns_connection and commit:
+                conn.commit()
+            return rows
         elif fetch:
-            return conn.execute(sql, params).fetchone()
+            row = conn.execute(sql, params).fetchone()
+            if owns_connection and commit:
+                conn.commit()
+            return row
         else:
             conn.execute(sql, params)
             if owns_connection:
@@ -74,6 +98,44 @@ def _db_quick(sql, params=(), fetch=False, fetchall=False, connection=None):
     finally:
         if owns_connection:
             conn.close()
+
+
+def _transition_device_status(device_id: Any, expected_status: Any, new_status: str) -> bool:
+    """Compare-and-set ``devices.status`` (review #34).
+
+    Only the writer that observed ``expected_status`` wins; a concurrent change
+    (another process, an API edit) makes this a no-op so alerts, tags and
+    target syncs are not emitted twice. Returns True when this call changed it.
+    """
+    row = _db_quick(
+        'UPDATE devices SET status = ? '
+        'WHERE id = ? AND status IS DISTINCT FROM ? AND status IS NOT DISTINCT FROM ? '
+        'RETURNING id',
+        (new_status, device_id, new_status, expected_status),
+        fetch=True,
+        commit=True,
+    )
+    return row is not None
+
+
+async def _record_reachability_internal_error(device_id: Any, exc: BaseException) -> None:
+    """Record an internal reachability error without touching device status (review #13)."""
+    try:
+        await asyncio.to_thread(
+            record_collection_result,
+            device_id,
+            'reachability',
+            status='failed',
+            source='nexora_internal',
+            error_code='internal_error',
+            error_message=type(exc).__name__,
+        )
+    except Exception as record_exc:
+        logger.debug(
+            '[Status Monitor] Could not record internal reachability error for %s (%s)',
+            device_id,
+            type(record_exc).__name__,
+        )
 
 
 def _persist_snmp_device_info(device_id: str, updates: Mapping[str, Any]) -> None:
@@ -176,6 +238,17 @@ def _sync_device_status_tag(device_id: str, status: str) -> None:
         conn.close()
 
 
+# Review #39: online and offline devices are both compiled into scrape targets.
+_TARGET_SET_STATUSES = frozenset({'online', 'offline'})
+
+
+def _status_change_needs_target_sync(previous_status: Any, new_status: Any) -> bool:
+    """Only a move into or out of the compiled status set changes the targets."""
+    def compiled(value: Any) -> bool:
+        return value is None or str(value).strip().lower() in _TARGET_SET_STATUSES
+    return compiled(previous_status) != compiled(new_status)
+
+
 def _schedule_monitoring_target_sync(device: dict | None = None) -> None:
     """Refresh targets after a relevant reachability change, coalescing probe bursts."""
     if device is not None:
@@ -245,16 +318,32 @@ def _create_alert_event(
     connection=None,
     source: str = 'network_monitor',
 ):
+    """Open one lifecycle per dedupe key (review #33).
+
+    Returns ``(alert_id, created_at_local)``. When another writer already holds
+    the open lifecycle (partial unique index from migration m0371), returns
+    ``(None, existing_created_at)`` and inserts nothing.
+    """
+    if connection is None:
+        raise ValueError('_create_alert_event requires the caller transaction connection')
     alert_id = str(uuid.uuid4())
     now_utc = _utc_now_iso()
     now_local = _local_now_str()
-    _db_quick('''
+    inserted = _db_quick('''
         INSERT INTO alert_events (
             id, dedupe_key, source, severity, title, message, device_id, interface_name,
             created_at, resolved_at, workflow_status, note, updated_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-    ''', (alert_id, dedupe_key, source, severity, title, message, device_id, interface_name, now_utc, workflow_status, note, now_utc), connection=connection)
+        ON CONFLICT (dedupe_key) WHERE resolved_at IS NULL DO NOTHING
+        RETURNING id
+    ''', (alert_id, dedupe_key, source, severity, title, message, device_id, interface_name, now_utc, workflow_status, note, now_utc), fetch=True, connection=connection)
+    if inserted is None:
+        existing = _db_quick(
+            "SELECT created_at FROM alert_events WHERE dedupe_key = ? AND resolved_at IS NULL ORDER BY created_at ASC LIMIT 1",
+            (dedupe_key,), fetch=True, connection=connection,
+        )
+        return None, (str(existing['created_at'] or '') if existing else None)
     return alert_id, now_local
 
 def _resolve_alert_event(dedupe_key: str, connection=None):
@@ -418,8 +507,39 @@ def _record_alert_activity(
             raise
         logger.debug("Alert activity table unavailable", exc_info=True)
 
+def _reconcile_open_alerts_cache() -> int:
+    """Review #33: realign the in-process open-alert cache with the database."""
+    rows = _db_quick(
+        "SELECT dedupe_key, created_at FROM alert_events WHERE resolved_at IS NULL", fetchall=True,
+    ) or []
+    db_open: dict[str, Any] = {}
+    for row in rows:
+        db_open[str(row["dedupe_key"])] = row["created_at"]
+    changed = 0
+    for dedupe_key in list(open_alerts):
+        if dedupe_key not in db_open:
+            open_alerts.pop(dedupe_key, None)
+            changed += 1
+    for dedupe_key, created_at in db_open.items():
+        if dedupe_key in open_alerts:
+            continue
+        try:
+            local = datetime.fromisoformat(str(created_at)).astimezone(_CST).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            local = str(created_at or '')
+        open_alerts[dedupe_key] = local
+        changed += 1
+    if changed:
+        logger.info("[Alert Cache] Reconciled %d open-alert cache entr(ies) with the database", changed)
+    return changed
+
+
 def _run_telemetry_maintenance():
     # Roll up raw 5s telemetry to 1-minute table and enforce retention windows.
+    try:
+        _reconcile_open_alerts_cache()
+    except Exception as exc:
+        logger.warning("[Alert Cache] Reconcile failed (%s)", type(exc).__name__)
     now = datetime.now(timezone.utc)
     raw_cutoff = (now - timedelta(hours=max(1, settings.TELEMETRY_RAW_RETENTION_HOURS))).replace(microsecond=0).isoformat()
     rollup_cutoff = (now - timedelta(days=max(1, settings.TELEMETRY_ROLLUP_RETENTION_DAYS))).replace(microsecond=0).isoformat()
@@ -817,6 +937,26 @@ def resolve_alert_rule(metric_type: str, *, device_row=None, ip_address: str = '
     if any(str(rule.get('scope_type') or '') == 'tag' for rule in rules):
         context['tag_ids'] = _get_alert_device_tag_ids(str(context['device_id'] or ''))
     return alert_rule_service.select_rule(rules, metric_type, context)
+
+_INTERFACE_UNSUPPORTED_LAST_RECORDED: dict[str, float] = {}
+
+
+def _interface_unsupported_record_due(device_id: str) -> bool:
+    """Review #18: ``INTERFACE_UNSUPPORTED_RECORD_INTERVAL_SECONDS`` (default 3600)."""
+    import time as _t
+
+    try:
+        interval = max(60.0, float(os.environ.get("INTERFACE_UNSUPPORTED_RECORD_INTERVAL_SECONDS", "3600")))
+    except (TypeError, ValueError):
+        interval = 3600.0
+    now = _t.monotonic()
+    key = str(device_id or "")
+    last = _INTERFACE_UNSUPPORTED_LAST_RECORDED.get(key)
+    if last is not None and now - last < interval:
+        return False
+    _INTERFACE_UNSUPPORTED_LAST_RECORDED[key] = now
+    return True
+
 
 def metric_type_from_dedupe_key(dedupe_key: str) -> str | None:
     if dedupe_key.startswith('cpu_high:'):
@@ -1474,6 +1614,7 @@ def set_alert_state(dedupe_key: str, is_active: bool, severity: str, title: str,
     previous_protocol_history = copy.deepcopy(protocol_transition_history.get(dedupe_key))
     previous_suppressed_until = protocol_notify_suppressed_until.get(dedupe_key)
     opened_at = None
+    alert_id = None
     resolved = False
     notification_queued = False
     try:
@@ -1500,15 +1641,21 @@ def set_alert_state(dedupe_key: str, is_active: bool, severity: str, title: str,
                 open_alerts[dedupe_key] = currently_open
             else:
                 open_alerts.pop(dedupe_key, None)
-        elif currently_open is None:
-            # Rehydrate the open projection and hysteresis from the same
-            # transaction that may create or resolve the lifecycle event.
+        else:
+            # Review #33: the process cache can drift (other processes, lost
+            # updates between threads). Always decide from the lifecycle row
+            # read in the same transaction; the cache only mirrors it.
+            cached_open = currently_open
             existing = _db_quick(
                 "SELECT created_at FROM alert_events WHERE dedupe_key = ? AND resolved_at IS NULL ORDER BY created_at ASC LIMIT 1",
                 (dedupe_key,), fetch=True, connection=connection,
             )
             if existing:
-                currently_open = str(existing['created_at'] or '')
+                currently_open = cached_open or str(existing['created_at'] or '')
+            else:
+                currently_open = None
+                if cached_open is not None:
+                    open_alerts.pop(dedupe_key, None)
 
         cached_state = alert_transition_states.get(dedupe_key)
         transition_state_row = copy.deepcopy(cached_state) if cached_state is not None else _load_alert_transition_state(
@@ -1589,6 +1736,11 @@ def set_alert_state(dedupe_key: str, is_active: bool, severity: str, title: str,
                 connection=connection,
                 source=source,
             )
+        if is_active and not currently_open and alert_id is None:
+            # A concurrent writer opened this lifecycle first: keep its event and
+            # do not record a second OPENED activity or notification.
+            currently_open = created_at or currently_open
+        elif is_active and not currently_open:
             _record_alert_activity(
                 alert_id,
                 'SUPPRESSED' if maintenance_window else 'SILENCED' if silence else 'OPENED',
@@ -1928,7 +2080,8 @@ async def _probe_device_reachability_snmp_first(
                         str(snmp_credentials.get('username') or ''),
                         SYS_UPTIME,
                         snmp_port,
-                        timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
+                        timeout=_snmp_reachability_timeout_seconds(),
+                        queue_timeout=_snmp_reachability_timeout_seconds(),
                         auth_password=str(snmp_credentials.get('auth_password') or ''),
                         auth_protocol=str(snmp_credentials.get('auth_protocol') or ''),
                         priv_password=str(snmp_credentials.get('priv_password') or ''),
@@ -1942,7 +2095,8 @@ async def _probe_device_reachability_snmp_first(
                         str(snmp_credentials.get('community') or ''),
                         SYS_UPTIME,
                         snmp_port,
-                        timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
+                        timeout=_snmp_reachability_timeout_seconds(),
+                        queue_timeout=_snmp_reachability_timeout_seconds(),
                         version=snmp_version,
                     )
                 if probe_value is not None:
@@ -2002,22 +2156,17 @@ async def _process_device_raw(device, cycle_tick: int):
         collect_info = _should_collect(cycle_tick, poll_profile['info'])
         collect_protocol = _should_collect(cycle_tick, poll_profile['protocol'])
 
-        def mark_offline_and_clear_cache():
-            # Keep UI consistent with real reachability: when a device is offline,
-            # discard last SNMP snapshot so stale interface rows are not shown.
-            _db_quick('''
-                UPDATE devices
-                SET status = ?
-                WHERE id = ?
-            ''', ('offline', dev_id))
-            _sync_device_status_tag(dev_id, 'offline')
+        def clear_offline_cache():
             prev_intf_octets.pop(dev_id, None)
             prev_intf_config_hash.pop(dev_id, None)
+            prev_intf_config_hash.pop(str(dev_id), None)
 
+        # Review #6: the 15s reachability loop (process_device_fast) is the only
+        # writer of devices.status. This 60s loop still checks reachability so
+        # SNMP availability is known for the snmp_unreachable alert, but it
+        # never flips status or raises reachability alerts itself.
         if not ip or ip == '0.0.0.0':
-            mark_offline_and_clear_cache()
-            if str(device.get('status') or '').lower() != 'offline':
-                _schedule_monitoring_target_sync(device)
+            clear_offline_cache()
             return
 
         # 1. SNMP reachability first; ICMP/management TCP are the fallback.
@@ -2025,33 +2174,23 @@ async def _process_device_raw(device, cycle_tick: int):
             reachable, probe_method, collector_credentials, _snmp_probe_attempted = (
                 await _probe_device_reachability_snmp_first(device)
             )
-            new_status = 'online' if reachable else 'offline'
+        except Exception as exc:
+            # Review #13: an internal error (limiter queue timeout, credential
+            # lookup) is not evidence that the device is down.
+            logger.warning(
+                "[B-Loop] Reachability check for %s failed internally (%s); skipping this cycle",
+                dev_label,
+                type(exc).__name__,
+            )
+            return
 
-            if device['status'] != new_status:
-                if new_status == 'offline':
-                    await _run_monitoring_sync_work(_set_protocol_alerts_for_device_offline, device, ip)
-                    mark_offline_and_clear_cache()
-                    await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=False)
-                else:
-                    _db_quick('UPDATE devices SET status = ? WHERE id = ?', (new_status, dev_id))
-                    _sync_device_status_tag(dev_id, new_status)
-                    await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=True)
-                logger.info(
-                    f"[Status Monitor] Device {ip} status changed to {new_status} via {probe_method}"
-                )
-                _schedule_monitoring_target_sync(device)
-        except Exception:
-            new_status = 'offline'
-            if device.get('status') != 'offline':
-                await _run_monitoring_sync_work(_set_protocol_alerts_for_device_offline, device, ip)
-                await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=False)
-                _schedule_monitoring_target_sync(device)
-            mark_offline_and_clear_cache()
-
-        # 2. SNMP Metrics Collection (only if online)
-        if new_status != 'online':
-            # Ensure stale telemetry is never shown for offline devices.
-            mark_offline_and_clear_cache()
+        # 2. SNMP Metrics Collection (only if reachable)
+        if not reachable:
+            clear_offline_cache()
+            logger.debug(
+                "[B-Loop] %s is unreachable; leaving the status transition to the reachability loop",
+                dev_label,
+            )
             return
 
         cpu_history = json.loads(device['cpu_history'] or '[]')
@@ -2221,7 +2360,8 @@ async def _process_device_raw(device, cycle_tick: int):
                 if dev_info.get('sys_contact'):
                     updates['sys_contact'] = dev_info['sys_contact']
                 if updates:
-                    _persist_snmp_device_info(dev_id, updates)
+                    # Review #12: keep synchronous DB writes off the event loop.
+                    await asyncio.to_thread(_persist_snmp_device_info, dev_id, updates)
             except Exception as info_err:
                 logger.debug(f"[SNMP] {ip} device info collection failed: {info_err}")
 
@@ -2230,7 +2370,10 @@ async def _process_device_raw(device, cycle_tick: int):
 
         # Interface telemetry has no executable pinned LibreNMS YAML rule yet.
         # Do not translate custom metric profiles into device OID requests.
-        if snmp_enabled and collect_intf:
+        # Interface time series come only from the snmp_exporter path.
+        # Review #18: the "unsupported" status does not change between rounds,
+        # so record it at most once per interval instead of every 60s round.
+        if snmp_enabled and collect_intf and _interface_unsupported_record_due(dev_id):
             await asyncio.to_thread(record_collection_result,
                 dev_id,
                 'snmp_interfaces',
@@ -2335,48 +2478,67 @@ async def _process_device_raw(device, cycle_tick: int):
 
 
 async def process_device_fast(device):
-    # Fast reachability probe (SNMP first, ICMP/management-port fallback)
+    """Fast reachability probe (SNMP first, ICMP/management-port fallback).
+
+    This 15s loop is the single writer of ``devices.status`` (review #6). Status
+    writes are compare-and-set (#34) and run off the event loop (#12). Internal
+    errors leave the status unchanged and return ``None`` (#13).
+    """
     device = _as_dict(device)
     ip = device['ip_address']
     dev_id = device['id']
-    
-    def mark_offline_and_clear_cache():
-        _db_quick("""
-            UPDATE devices
-            SET status = ?
-            WHERE id = ?
-        """, ('offline', dev_id))
-        _sync_device_status_tag(dev_id, 'offline')
+    previous_status = device.get('status')
+
+    async def mark_offline_and_clear_cache() -> bool:
+        changed = await asyncio.to_thread(_transition_device_status, dev_id, previous_status, 'offline')
+        if changed:
+            await asyncio.to_thread(_sync_device_status_tag, dev_id, 'offline')
         prev_intf_octets.pop(dev_id, None)
         prev_intf_config_hash.pop(str(dev_id), None)
+        return changed
 
     if not ip or ip == '0.0.0.0':
-        mark_offline_and_clear_cache()
-        if str(device.get('status') or '').lower() != 'offline':
-            _schedule_monitoring_target_sync(device)
-        await asyncio.to_thread(record_collection_result,
-            dev_id,
-            'reachability',
-            status='not_configured',
-            source='icmp_tcp',
-            error_code='management_ip_missing',
-            error_message='Management IP address is not configured',
-        )
+        try:
+            if await mark_offline_and_clear_cache() and _status_change_needs_target_sync(previous_status, 'offline'):
+                _schedule_monitoring_target_sync(device)
+            await asyncio.to_thread(record_collection_result,
+                dev_id,
+                'reachability',
+                status='not_configured',
+                source='icmp_tcp',
+                error_code='management_ip_missing',
+                error_message='Management IP address is not configured',
+            )
+        except Exception as exc:
+            logger.warning('[Status Monitor] Could not record missing management IP for %s (%s)', dev_id, type(exc).__name__)
+            return None
         return False
 
     try:
         reachable, probe_method, _collector_credentials, snmp_probe_attempted = (
             await _probe_device_reachability_snmp_first(device)
         )
-        new_status = 'online' if reachable else 'offline'
-        probe_source = 'snmp' if probe_method == 'snmp' else 'icmp_tcp'
-        probe_error_message = ''
-        if not reachable:
-            probe_error_message = (
-                'SNMP, ICMP, and management-port probes failed'
-                if snmp_probe_attempted else
-                'ICMP and management-port probes failed'
-            )
+    except Exception as exc:
+        # Review #13: limiter queue timeouts and similar internal errors are not
+        # evidence that the device is down; keep its current status.
+        logger.warning(
+            '[Status Monitor] Reachability probe for %s hit an internal error (%s); status left unchanged',
+            ip,
+            type(exc).__name__,
+        )
+        await _record_reachability_internal_error(dev_id, exc)
+        return None
+
+    new_status = 'online' if reachable else 'offline'
+    probe_source = 'snmp' if probe_method == 'snmp' else 'icmp_tcp'
+    probe_error_message = ''
+    if not reachable:
+        probe_error_message = (
+            'SNMP, ICMP, and management-port probes failed'
+            if snmp_probe_attempted else
+            'ICMP and management-port probes failed'
+        )
+    try:
         await asyncio.to_thread(record_collection_result,
             dev_id,
             'reachability',
@@ -2390,37 +2552,40 @@ async def process_device_fast(device):
                 'fallback_used': snmp_probe_attempted and probe_method != 'snmp',
             },
         )
-
-        if device['status'] != new_status:
-            if new_status == 'offline':
-                await _run_monitoring_sync_work(_set_protocol_alerts_for_device_offline, device, ip)
-                mark_offline_and_clear_cache()
-                await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=False)
-            else:
-                _db_quick('UPDATE devices SET status = ? WHERE id = ?', (new_status, dev_id))
-                _sync_device_status_tag(dev_id, new_status)
-                await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=True)
-            logger.info(
-                f"[Status Monitor] Device {ip} status changed to {new_status} via {probe_method}"
-            )
-            _schedule_monitoring_target_sync(device)
-        return bool(reachable)
     except Exception as exc:
-        await asyncio.to_thread(record_collection_result,
-            dev_id,
-            'reachability',
-            status='failed',
-            source='icmp_tcp',
-            error_code='probe_failed',
-            error_message=type(exc).__name__,
+        logger.warning('[Status Monitor] Could not record reachability result for %s (%s)', ip, type(exc).__name__)
+
+    try:
+        if previous_status != new_status:
+            if new_status == 'offline':
+                changed = await mark_offline_and_clear_cache()
+                if changed:
+                    await _run_monitoring_sync_work(_set_protocol_alerts_for_device_offline, device, ip)
+                    await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=False)
+            else:
+                changed = await asyncio.to_thread(_transition_device_status, dev_id, previous_status, new_status)
+                if changed:
+                    await asyncio.to_thread(_sync_device_status_tag, dev_id, new_status)
+                    await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=True)
+            if changed:
+                logger.info(
+                    f"[Status Monitor] Device {ip} status changed to {new_status} via {probe_method}"
+                )
+                if _status_change_needs_target_sync(previous_status, new_status):
+                    _schedule_monitoring_target_sync(device)
+            else:
+                logger.debug(
+                    '[Status Monitor] Device %s status was already changed by another writer; skipping transition side effects',
+                    ip,
+                )
+    except Exception as exc:
+        # Review #13: a failed status or alert write must not flip the device.
+        logger.warning(
+            '[Status Monitor] Status transition for %s failed internally (%s); will retry next cycle',
+            ip,
+            type(exc).__name__,
         )
-        new_status = 'offline'
-        if device.get('status') != 'offline':
-            await _run_monitoring_sync_work(_set_protocol_alerts_for_device_offline, device, ip)
-            await _run_monitoring_sync_work(_set_device_reachability_alert, device, ip, reachable=False)
-            _schedule_monitoring_target_sync(device)
-        mark_offline_and_clear_cache()
-        return False
+    return bool(reachable)
 
 async def process_device_slow(device, cycle_tick: int = 0):
     """Run a low-frequency pass using the device role poll profile.

@@ -30,6 +30,7 @@ from collectors.telemetry.normalizer import (
     TelemetryPayloadError,
     _timestamp_ms as _telemetry_timestamp_ms,
     normalize_message,
+    path_filters_match,
 )
 from collectors.telemetry.wire import (
     ProtobufWireError,
@@ -55,6 +56,24 @@ _MAX_GRPC_MESSAGE_BYTES = 4 * 1024 * 1024
 _MAX_GLOBAL_FRAGMENT_BYTES = 32 * 1024 * 1024
 _MAX_GLOBAL_SERIES = 25_000
 _MAX_GLOBAL_SAMPLE_RATE = 5_000.0
+# Review #20: series not seen for this long are forgotten so churn (AP
+# roaming, interface rebuilds, label changes) cannot fill the series budget.
+_SERIES_TTL_MIN_SECONDS = 600.0
+_SERIES_TTL_INTERVAL_MULTIPLIER = 10
+_SERIES_SWEEP_INTERVAL_SECONDS = 30.0
+_SERIES_FORCED_SWEEP_MIN_GAP_SECONDS = 1.0
+
+
+def _series_ttl_seconds(interval_seconds: Any) -> float:
+    try:
+        configured = float(os.environ.get("TELEMETRY_SERIES_TTL_SECONDS", "") or _SERIES_TTL_MIN_SECONDS)
+    except (TypeError, ValueError):
+        configured = _SERIES_TTL_MIN_SECONDS
+    try:
+        interval = max(1.0, float(interval_seconds or 5))
+    except (TypeError, ValueError):
+        interval = 5.0
+    return max(60.0, configured, interval * _SERIES_TTL_INTERVAL_MULTIPLIER)
 
 
 def _prometheus_label_value(value: Any) -> str:
@@ -118,6 +137,31 @@ def _get_http_client() -> httpx.AsyncClient:
             trust_env=False,
         )
     return _HTTP_CLIENT
+
+
+_VOLATILE_IDENTITY_LABELS = frozenset({"quality", "unit", "value_type", "source_path"})
+_LABEL_PAIR = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"')
+
+
+def _stable_series_identity(identity: str) -> str:
+    """Review #21: metric name + labels without descriptive attributes."""
+    name, _, rest = identity.partition("{")
+    if not rest:
+        return identity
+    pairs = [
+        (key, value) for key, value in _LABEL_PAIR.findall(rest)
+        if key not in _VOLATILE_IDENTITY_LABELS
+    ]
+    return name + "{" + ",".join(f'{key}="{value}"' for key, value in sorted(pairs)) + "}"
+
+
+def _clock_rewind_reset_ms() -> int:
+    """Review #24: ``TELEMETRY_CLOCK_REWIND_RESET_SECONDS`` (default 30)."""
+    try:
+        seconds = float(os.environ.get("TELEMETRY_CLOCK_REWIND_RESET_SECONDS", "30"))
+    except (TypeError, ValueError):
+        seconds = 30.0
+    return int(max(1.0, seconds) * 1000)
 
 
 async def _close_http_client() -> None:
@@ -351,6 +395,16 @@ class ReceiverState:
         self.last_counter_value_by_series: dict[str, float] = {}
         self.counter_offset_by_series: dict[str, float] = {}
         self.counter_bits_by_subscription: dict[str, dict[str, int]] = {}
+        # Review #20: series lifecycle (fingerprint -> expiry / owning subscriptions).
+        self.series_expires_at: dict[str, float] = {}
+        self.series_owners: dict[str, set[str]] = {}
+        self.series_evicted_total = 0
+        self.series_limited_total = 0
+        self.skipped_bad_frames = 0  # review #22
+        self.remote_write_retries = 0  # review #22
+        self.clock_rewind_resets = 0  # review #24
+        self._last_series_sweep = time.monotonic()
+        self._last_forced_series_sweep = 0.0
         self.global_sample_tokens = _MAX_GLOBAL_SAMPLE_RATE * 2
         self.global_sample_tokens_updated = time.monotonic()
         self.subscription_sample_buckets: dict[str, dict[str, float]] = {}
@@ -427,6 +481,38 @@ class ReceiverState:
             self.last_error_code = "CONFIG_INVALID"
             logger.error("Telemetry receiver configuration could not be loaded")
 
+    def _forget_series(self, fingerprint: str) -> None:
+        for owner in self.series_owners.pop(fingerprint, set()):
+            owned = self.series_by_subscription.get(owner)
+            if owned is not None:
+                owned.discard(fingerprint)
+                owner_stats = self.subscription_stats.get(owner)
+                if owner_stats is not None:
+                    owner_stats["active_series"] = len(owned)
+        self.global_series.discard(fingerprint)
+        self.series_expires_at.pop(fingerprint, None)
+        self.latest_timestamp_by_series.pop(fingerprint, None)
+        self.last_counter_value_by_series.pop(fingerprint, None)
+        self.counter_offset_by_series.pop(fingerprint, None)
+
+    def evict_expired_series(self, *, now: float | None = None, force: bool = False) -> int:
+        """Forget series whose TTL expired (review #20). Returns the evicted count."""
+        current = time.monotonic() if now is None else now
+        if force:
+            if current - self._last_forced_series_sweep < _SERIES_FORCED_SWEEP_MIN_GAP_SECONDS:
+                return 0
+            self._last_forced_series_sweep = current
+        elif current - self._last_series_sweep < _SERIES_SWEEP_INTERVAL_SECONDS:
+            return 0
+        self._last_series_sweep = current
+        expired = [fp for fp, expires_at in self.series_expires_at.items() if expires_at <= current]
+        for fingerprint in expired:
+            self._forget_series(fingerprint)
+        if expired:
+            self.series_evicted_total += len(expired)
+            logger.info("Telemetry receiver evicted %d idle series (active=%d)", len(expired), len(self.global_series))
+        return len(expired)
+
     def accept_samples(self, subscription: dict[str, Any], samples: list[str]) -> list[str]:
         subscription_id = str(subscription.get("id") or "")
         if not subscription_id:
@@ -481,18 +567,38 @@ class ReceiverState:
         out_of_order_samples = 0
         now_ms = int(time.time() * 1000)
         counter_metrics = self.counter_bits_by_subscription.get(subscription_id, {})
+        self.evict_expired_series(now=now)
+        series_ttl = _series_ttl_seconds(subscription.get("interval_seconds"))
         for line in samples:
             identity, raw_value_text, timestamp_text = line.rsplit(" ", 2)
             timestamp_ms = int(timestamp_text)
             raw_value = float(raw_value_text)
-            fingerprint = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            # Review #21: quality/unit/value_type/source_path describe a series
+            # but are not its identity; keep them out of the receiver's
+            # fingerprint so a mapping change does not create a second series
+            # in the budget, TTL, ordering and counter-wrap state.
+            fingerprint = hashlib.sha256(_stable_series_identity(identity).encode("utf-8")).hexdigest()
             is_new = fingerprint not in fingerprints
             previous_timestamp = self.latest_timestamp_by_series.get(fingerprint)
             # Allow equal-timestamp updates (e.g. second-precision or packed frames);
             # drop only strictly older samples.
             if previous_timestamp is not None and timestamp_ms < previous_timestamp:
-                out_of_order_samples += 1
-                continue
+                rewind_ms = previous_timestamp - timestamp_ms
+                if rewind_ms >= _clock_rewind_reset_ms():
+                    # Review #24: a large backwards step is a device clock
+                    # correction, not reordering. Reset this series' baseline
+                    # instead of silently dropping data until time catches up.
+                    self.latest_timestamp_by_series.pop(fingerprint, None)
+                    self.last_counter_value_by_series.pop(fingerprint, None)
+                    self.clock_rewind_resets += 1
+                    stats["clock_rewind_resets"] = int(stats.get("clock_rewind_resets") or 0) + 1
+                    logger.warning(
+                        "Telemetry series clock moved back %.1fs for subscription %s; baseline reset",
+                        rewind_ms / 1000.0, subscription_id,
+                    )
+                else:
+                    out_of_order_samples += 1
+                    continue
             is_rate_limited = self.global_sample_tokens < 1 or (
                 reserved_rate > 0 and bucket["tokens"] < 1
             )
@@ -500,8 +606,12 @@ class ReceiverState:
                 rate_limited_samples += 1
                 continue
             if is_new and (len(fingerprints) >= limit or len(self.global_series) >= max_series):
-                series_limited += 1
-                continue
+                # Budget full: drop idle series first, then re-check.
+                if self.evict_expired_series(now=now, force=True):
+                    is_new = fingerprint not in fingerprints
+                if is_new and (len(fingerprints) >= limit or len(self.global_series) >= max_series):
+                    series_limited += 1
+                    continue
             self.global_sample_tokens -= 1
             if reserved_rate > 0:
                 bucket["tokens"] -= 1
@@ -523,6 +633,12 @@ class ReceiverState:
             if is_new:
                 fingerprints.add(fingerprint)
                 self.global_series.add(fingerprint)
+            self.series_owners.setdefault(fingerprint, set()).add(subscription_id)
+            self.series_expires_at[fingerprint] = max(
+                self.series_expires_at.get(fingerprint, 0.0), now + series_ttl,
+            )
+        if series_limited:
+            self.series_limited_total += series_limited
         dropped = rate_limited_samples + series_limited + out_of_order_samples
         if dropped:
             stats["dropped_samples"] += dropped
@@ -584,12 +700,14 @@ class ReceiverState:
             self.subscription_stats.pop(stale_id, None)
             self.subscription_sample_buckets.pop(stale_id, None)
             fingerprints = self.series_by_subscription.pop(stale_id, set())
-            self.global_series.difference_update(fingerprints)
             for fingerprint in fingerprints:
-                self.latest_timestamp_by_series.pop(fingerprint, None)
-                self.last_counter_value_by_series.pop(fingerprint, None)
-                self.counter_offset_by_series.pop(fingerprint, None)
+                owners = self.series_owners.get(fingerprint)
+                if owners is not None:
+                    owners.discard(stale_id)
+                if not owners:
+                    self._forget_series(fingerprint)
             self.counter_bits_by_subscription.pop(stale_id, None)
+        self.evict_expired_series(now=now)
         return rows
 
     def prometheus_subscription_metrics(self, *, now_mono: float | None = None) -> list[str]:
@@ -675,7 +793,35 @@ class ReceiverState:
                 f"# TYPE {metric_name} gauge",
                 *samples,
             ))
+        rows.extend(self.prometheus_series_budget_metrics())
         return rows
+
+    def prometheus_series_budget_metrics(self) -> list[str]:
+        """Review #20: expose the receiver's series budget for dashboards and alerts."""
+        limit = max(1, int(self.limits.get("series") or _MAX_GLOBAL_SERIES))
+        return [
+            "# HELP nexora_telemetry_receiver_active_series Series currently tracked by the telemetry receiver.",
+            "# TYPE nexora_telemetry_receiver_active_series gauge",
+            f"nexora_telemetry_receiver_active_series {len(self.global_series)}",
+            "# HELP nexora_telemetry_receiver_series_limit Configured global series budget of the telemetry receiver.",
+            "# TYPE nexora_telemetry_receiver_series_limit gauge",
+            f"nexora_telemetry_receiver_series_limit {limit}",
+            "# HELP nexora_telemetry_receiver_series_evicted_total Idle series evicted after their TTL.",
+            "# TYPE nexora_telemetry_receiver_series_evicted_total counter",
+            f"nexora_telemetry_receiver_series_evicted_total {self.series_evicted_total}",
+            "# HELP nexora_telemetry_receiver_skipped_bad_frames_total Undecodable frames skipped without closing the stream.",
+            "# TYPE nexora_telemetry_receiver_skipped_bad_frames_total counter",
+            f"nexora_telemetry_receiver_skipped_bad_frames_total {self.skipped_bad_frames}",
+            "# HELP nexora_telemetry_receiver_remote_write_retries_total Remote-write retries that later succeeded.",
+            "# TYPE nexora_telemetry_receiver_remote_write_retries_total counter",
+            f"nexora_telemetry_receiver_remote_write_retries_total {self.remote_write_retries}",
+            "# HELP nexora_telemetry_receiver_clock_rewind_resets_total Series baselines reset after a device clock moved back.",
+            "# TYPE nexora_telemetry_receiver_clock_rewind_resets_total counter",
+            f"nexora_telemetry_receiver_clock_rewind_resets_total {self.clock_rewind_resets}",
+            "# HELP nexora_telemetry_receiver_series_limited_samples_total Samples dropped because the series budget was full.",
+            "# TYPE nexora_telemetry_receiver_series_limited_samples_total counter",
+            f"nexora_telemetry_receiver_series_limited_samples_total {self.series_limited_total}",
+        ]
 
 
 STATE = ReceiverState()
@@ -743,6 +889,47 @@ def _resolve_source(context: grpc.aio.ServicerContext, vendor: str, protocol: st
     return None
 
 
+def _max_bad_frames_per_stream() -> int:
+    """Review #22: ``TELEMETRY_MAX_BAD_FRAMES_PER_STREAM`` (default 50)."""
+    try:
+        return max(0, int(os.environ.get("TELEMETRY_MAX_BAD_FRAMES_PER_STREAM", "50")))
+    except (TypeError, ValueError):
+        return 50
+
+
+_REMOTE_WRITE_RETRY_DELAYS = (0.2, 0.5, 1.0)
+
+
+async def _post_with_retry(client, url: str, content: bytes):
+    """Review #22: retry transient remote-write failures before giving up."""
+    last_exc: Exception | None = None
+    for attempt, delay in enumerate((0.0,) + _REMOTE_WRITE_RETRY_DELAYS):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            response = await client.post(
+                url,
+                content=content,
+                headers={"Content-Type": "text/plain; version=0.0.4"},
+            )
+            status = int(getattr(response, "status_code", 200) or 200)
+            if status >= 500 or status == 429:
+                response.raise_for_status()
+            response.raise_for_status()
+            if attempt:
+                STATE.remote_write_retries += attempt
+            return response
+        except httpx.HTTPStatusError as exc:
+            status = int(getattr(exc.response, "status_code", 0) or 0)
+            if status and status < 500 and status != 429:
+                raise  # a 4xx will not succeed on retry
+            last_exc = exc
+        except httpx.TransportError as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
+
+
 async def _forward(samples: list[str]) -> None:
     if not samples:
         return
@@ -754,12 +941,7 @@ async def _forward(samples: list[str]) -> None:
         for line in samples[offset:offset + _MAX_BATCH_SAMPLES]:
             encoded_size = len(line.encode("utf-8")) + 1
             if batch and size + encoded_size > _MAX_BATCH_BYTES:
-                response = await client.post(
-                    url,
-                    content=("\n".join(batch) + "\n").encode("utf-8"),
-                    headers={"Content-Type": "text/plain; version=0.0.4"},
-                )
-                response.raise_for_status()
+                await _post_with_retry(client, url, ("\n".join(batch) + "\n").encode("utf-8"))
                 STATE.forwarded_samples += len(batch)
                 batch, size = [], 0
             if encoded_size > _MAX_BATCH_BYTES:
@@ -767,23 +949,17 @@ async def _forward(samples: list[str]) -> None:
             batch.append(line)
             size += encoded_size
         if batch:
-            response = await client.post(
-                url,
-                content=("\n".join(batch) + "\n").encode("utf-8"),
-                headers={"Content-Type": "text/plain; version=0.0.4"},
-            )
-            response.raise_for_status()
+            await _post_with_retry(client, url, ("\n".join(batch) + "\n").encode("utf-8"))
             STATE.forwarded_samples += len(batch)
 
 
 def _source_subscriptions(source: dict[str, Any], path: str) -> list[dict[str, Any]]:
     matched: list[dict[str, Any]] = []
-    norm_path = str(path or "").strip().strip("/").casefold()
     for subscription in source.get("subscriptions", []):
         if not isinstance(subscription, dict) or not subscription.get("enabled", False):
             continue
-        path_filters = subscription.get("path_filters") or []
-        if path_filters and not any(str(item).strip().strip("/").casefold() == norm_path for item in path_filters):
+        # Review #43: shared rule with the control plane and normalizer.
+        if not path_filters_match(subscription.get("path_filters") or [], path):
             continue
         matched.append(subscription)
     return matched
@@ -925,6 +1101,7 @@ async def _push_runtime_status() -> None:
 
 
 async def _huawei_data_publish(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
+    bad_frames = 0  # review #22: per-stream count of skipped bad frames
     try:
         async for request in request_iterator:
             req_id = 0
@@ -980,7 +1157,13 @@ async def _huawei_data_publish(request_iterator: AsyncIterator[bytes], context: 
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
                 status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
-                await context.abort(status_code, "invalid telemetry payload")
+                # Review #22: skip one bad frame instead of dropping the whole stream;
+                # abort only when a stream keeps sending undecodable frames.
+                bad_frames += 1
+                STATE.skipped_bad_frames += 1
+                if bad_frames > _max_bad_frames_per_stream():
+                    await context.abort(status_code, "invalid telemetry payload")
+                logger.warning("Telemetry receiver skipped an undecodable frame (stream total=%d)", bad_frames)
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"
@@ -992,6 +1175,7 @@ async def _huawei_data_publish(request_iterator: AsyncIterator[bytes], context: 
 
 
 async def _h3c_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
+    bad_frames = 0  # review #22: per-stream count of skipped bad frames
     try:
         async for request in request_iterator:
             try:
@@ -1013,7 +1197,13 @@ async def _h3c_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
                 status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
-                await context.abort(status_code, "invalid H3C telemetry payload")
+                # Review #22: skip one bad frame instead of dropping the whole stream;
+                # abort only when a stream keeps sending undecodable frames.
+                bad_frames += 1
+                STATE.skipped_bad_frames += 1
+                if bad_frames > _max_bad_frames_per_stream():
+                    await context.abort(status_code, "invalid H3C telemetry payload")
+                logger.warning("Telemetry receiver skipped an undecodable frame (stream total=%d)", bad_frames)
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"
@@ -1026,6 +1216,7 @@ async def _h3c_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio
 
 async def _h3c_v3_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
     fragments: dict[int, tuple[float, int, bytearray]] = {}
+    bad_frames = 0  # review #22: per-stream count of skipped bad frames
     try:
         async for request in request_iterator:
             try:
@@ -1085,7 +1276,13 @@ async def _h3c_v3_dialout(request_iterator: AsyncIterator[bytes], context: grpc.
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
                 status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
-                await context.abort(status_code, "invalid H3C three-layer JSON payload")
+                # Review #22: skip one bad frame instead of dropping the whole stream;
+                # abort only when a stream keeps sending undecodable frames.
+                bad_frames += 1
+                STATE.skipped_bad_frames += 1
+                if bad_frames > _max_bad_frames_per_stream():
+                    await context.abort(status_code, "invalid H3C three-layer JSON payload")
+                logger.warning("Telemetry receiver skipped an undecodable frame (stream total=%d)", bad_frames)
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"
@@ -1149,6 +1346,7 @@ def _align_samples_to_source_row_timestamps(
 
 
 async def _cisco_mdt_dialout(request_iterator: AsyncIterator[bytes], context: grpc.aio.ServicerContext):
+    bad_frames = 0  # review #22: per-stream count of skipped bad frames
     try:
         async for request in request_iterator:
             req_id = 0
@@ -1187,7 +1385,13 @@ async def _cisco_mdt_dialout(request_iterator: AsyncIterator[bytes], context: gr
                 STATE.rejected_messages += 1
                 STATE.last_error_code = "PAYLOAD_INVALID"
                 status_code = grpc.StatusCode.INVALID_ARGUMENT if grpc is not None else "INVALID_ARGUMENT"
-                await context.abort(status_code, "invalid Cisco MDT telemetry payload")
+                # Review #22: skip one bad frame instead of dropping the whole stream;
+                # abort only when a stream keeps sending undecodable frames.
+                bad_frames += 1
+                STATE.skipped_bad_frames += 1
+                if bad_frames > _max_bad_frames_per_stream():
+                    await context.abort(status_code, "invalid Cisco MDT telemetry payload")
+                logger.warning("Telemetry receiver skipped an undecodable frame (stream total=%d)", bad_frames)
             except httpx.HTTPError:
                 STATE.write_failures += 1
                 STATE.last_error_code = "REMOTE_WRITE_FAILED"

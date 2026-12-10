@@ -364,7 +364,7 @@
       },
       "targets": [
         {
-          "expr": "avg(100 - (avg by (hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[5m])) * 100))",
+          "expr": "avg(100 - (avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[5m])) * 100))",
           "refId": "A",
           "instant": true
         }
@@ -755,22 +755,22 @@
       },
       "targets": [
         {
-          "expr": "100 - (avg by (hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[5m])) * 100)",
+          "expr": "100 - (avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[$__rate_interval])) * 100)",
           "legendFormat": "{{site_name}} / {{hostname}} 整机 CPU 利用率 (%)",
           "refId": "A"
         },
         {
-          "expr": "avg by (hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"user\"}[5m])) * 100",
+          "expr": "avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"user\"}[$__rate_interval])) * 100",
           "legendFormat": "{{site_name}} / {{hostname}} 用户态 (user %)",
           "refId": "B"
         },
         {
-          "expr": "avg by (hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"system\"}[5m])) * 100",
+          "expr": "avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"system\"}[$__rate_interval])) * 100",
           "legendFormat": "{{site_name}} / {{hostname}} 系统态 (system %)",
           "refId": "C"
         },
         {
-          "expr": "avg by (hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"iowait\"}[5m])) * 100",
+          "expr": "avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"iowait\"}[$__rate_interval])) * 100",
           "legendFormat": "{{site_name}} / {{hostname}} I/O等待 (iowait %)",
           "refId": "D"
         }
@@ -1069,7 +1069,7 @@
           "refId": "C"
         },
         {
-          "expr": "count by (hostname) (node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"})",
+          "expr": "count by (site_name, hostname) (node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"})",
           "legendFormat": "{{site_name}} / {{hostname}} 逻辑 CPU 核心数 (阈值参考)",
           "refId": "D"
         }
@@ -1161,12 +1161,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (hostname, device) (rate(node_disk_read_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[5m]))",
+          "expr": "sum by (site_name, hostname, device) (rate(node_disk_read_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[$__rate_interval]))",
           "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 读吞吐",
           "refId": "A"
         },
         {
-          "expr": "sum by (hostname, device) (rate(node_disk_written_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[5m]))",
+          "expr": "sum by (site_name, hostname, device) (rate(node_disk_written_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[$__rate_interval]))",
           "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 写吞吐",
           "refId": "B"
         }
@@ -1895,12 +1895,12 @@
           },
           "targets": [
             {
-              "expr": "sum by (hostname, device) (rate(node_network_receive_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[5m]) * 8)",
+              "expr": "sum by (site_name, hostname, device) (rate(node_network_receive_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[$__rate_interval]) * 8)",
               "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 接收 (bps)",
               "refId": "A"
             },
             {
-              "expr": "sum by (hostname, device) (rate(node_network_transmit_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[5m]) * 8)",
+              "expr": "sum by (site_name, hostname, device) (rate(node_network_transmit_bytes_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[$__rate_interval]) * 8)",
               "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 发送 (bps)",
               "refId": "B"
             }

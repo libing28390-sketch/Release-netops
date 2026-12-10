@@ -146,7 +146,13 @@ def test_renderer_stays_within_victoriametrics_cap_with_full_wireless_metadata()
     assert len(_labels(nonwireless_info_line)) == 27
     assert any(line.startswith("nexora_hw_sensor_quality{") for line in metric_lines)
     assert any(line.startswith("nexora_hw_sensor_last_success_timestamp_seconds{") for line in metric_lines)
-    assert {"ap_id", "ap_name", "ap_model", "ap_ip", "ap_mac", "raw_state", "state_description"} <= _labels(ap_state_line)
+    assert {"ap_id", "ap_name", "ap_model", "ap_ip", "ap_mac"} <= _labels(ap_state_line)
+    assert not {"raw_state", "state_description"} & _labels(ap_state_line)
+    ap_state_info_line = next(
+        line for line in metric_lines
+        if line.startswith("nexora_hw_component_state_info{") and 'sensor_key="ap-state"' in line
+    )
+    assert {"ap_id", "ap_name", "raw_state", "state_description"} <= _labels(ap_state_info_line)
 
 
 def test_renderer_keeps_dashboard_wireless_labels_and_authoritative_identity() -> None:

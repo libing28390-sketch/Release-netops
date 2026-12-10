@@ -477,27 +477,27 @@
       },
       "targets": [
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"} @ ${__to:date:seconds} < 150))",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"}) < 150))",
           "legendFormat": "Z → A · A 端入向",
           "refId": "AIN"
         },
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"} @ ${__to:date:seconds} < 150))",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"}) < 150))",
           "legendFormat": "A → Z · A 端出向",
           "refId": "AOUT"
         },
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"} @ ${__to:date:seconds} < 150))",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"}) < 150))",
           "legendFormat": "A → Z · Z 端入向",
           "refId": "ZIN"
         },
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"} @ ${__to:date:seconds} < 150))",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"}) < 150))",
           "legendFormat": "Z → A · Z 端出向",
           "refId": "ZOUT"
         }
       ],
-      "description": "按所选时间范围结束时的绑定显示接口入出方向。共享端口显示端口合计流量。"
+      "description": "每个时间点按当时的端口绑定取流量。共享端口显示端口合计流量。"
     },
     {
       "id": 60,

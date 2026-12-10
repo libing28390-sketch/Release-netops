@@ -101,8 +101,14 @@ def test_component_state_exports_raw_description_and_explicit_presence():
     text = render_hardware_metrics([state], {"asset_id": "asset-1", "device_id": "device-1"})
 
     assert 'nexora_hw_component_state{' in text
-    assert 'raw_state="3"' in text
-    assert 'state_description="not-install"' in text
+    # Review #16: state text moved to the info series; the value series keeps
+    # a stable label set across state changes.
+    state_info_line = next(line for line in text.splitlines() if line.startswith("nexora_hw_component_state_info{"))
+    assert 'raw_state="3"' in state_info_line
+    assert 'state_description="not-install"' in state_info_line
+    assert state_info_line.endswith(" 1")
+    state_line = next(line for line in text.splitlines() if line.startswith("nexora_hw_component_state{"))
+    assert "raw_state=" not in state_line and "state_description=" not in state_line
     assert 'rule_version="librenms-commit-1"' in text
     info_line = next(line for line in text.splitlines() if line.startswith("nexora_hw_sensor_info{"))
     assert 'ap_name="AP_12"' in info_line
@@ -116,7 +122,7 @@ def test_component_state_exports_raw_description_and_explicit_presence():
     )
     assert 'nexora_hw_component_present{' in text
     presence_line = next(line for line in text.splitlines() if line.startswith("nexora_hw_component_present{"))
-    assert 'state_description="not-install"' in presence_line
+    assert "state_description=" not in presence_line
     assert presence_line.endswith(" 0")
 
 

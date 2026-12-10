@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import AssetManagementTab from './index';
@@ -470,6 +470,122 @@ describe('AssetManagementTab request states', () => {
     await screen.findByText(/Import done:/);
     expect(screen.getByRole('alert').textContent).toMatch(expected);
     expect(screen.getByRole('alert').textContent).not.toContain('generic row failure');
+  });
+
+  describe('background import job polling', () => {
+    const importJobUrl = '/api/assets/import-jobs/batch-28';
+
+    const mockImportWithJob = (importResult: Record<string, unknown>, jobResponses: Response[]) => {
+      let assetListCalls = 0;
+      vi.mocked(fetch).mockImplementation(async input => {
+        const url = String(input);
+        if (url.startsWith('/api/assets?')) {
+          assetListCalls += 1;
+          return response({ items: [], total: 0 });
+        }
+        if (url === '/api/assets/summary') return assetSummary(0, 0);
+        if (url === '/api/cmdb/sites') return response({ data: [] });
+        if (url === '/api/racks') return response({ success: true, data: [] });
+        if (url === '/api/tags/definitions') return response({ data: [] });
+        if (url === '/api/assets/import?detailed=true') return response(importResult);
+        if (url === importJobUrl) return jobResponses.shift() ?? response({ batch_id: 'batch-28', status: 'running', total: 2, processed: 1 });
+        return response({});
+      });
+      return { assetListCalls: () => assetListCalls };
+    };
+
+    const importJobCalls = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).startsWith('/api/assets/import-jobs/'));
+
+    const startImport = async () => {
+      renderAssetPage();
+      await screen.findByText('No asset records');
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fireEvent.change(document.querySelector('input[type="file"]')!, {
+        target: { files: [new File(['workbook'], 'assets.xlsx')] },
+      });
+      await screen.findByText(/Import done:/);
+    };
+
+    const advancePoll = async () => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('polls the import job, shows progress and refreshes the list when it completes', async () => {
+      const tracker = mockImportWithJob(
+        { created: 1, skipped: 0, failed: 0, enrichment_pending: true, batch_id: 'batch-28', import_job: { batch_id: 'batch-28', status: 'pending' }, results: [{ row: 1, status: 'created' }] },
+        [
+          response({ batch_id: 'batch-28', status: 'running', total: 2, processed: 1, succeeded: 1, failed: 0, summary: {}, error: null }),
+          response({ batch_id: 'batch-28', status: 'completed', total: 2, processed: 2, succeeded: 2, failed: 0, summary: { platform_bound: 2 }, error: null }),
+        ],
+      );
+      await startImport();
+
+      expect(screen.getByTestId('asset-import-job-progress')).toBeTruthy();
+      expect(importJobCalls()).toHaveLength(0);
+
+      await advancePoll();
+      await waitFor(() => expect(screen.getByTestId('asset-import-job-progress').textContent).toContain('Background identification 1/2'));
+    expect(screen.getByTestId('asset-import-job-progress').textContent).toContain('(50%)');
+    expect(screen.getByTestId('asset-import-job-percent').getAttribute('aria-valuenow')).toBe('50');
+      expect(importJobCalls()).toHaveLength(1);
+
+      const listCallsBeforeCompletion = tracker.assetListCalls();
+      await advancePoll();
+      await screen.findByText('Background identification completed: 2 succeeded, 0 failed');
+      await waitFor(() => expect(tracker.assetListCalls()).toBeGreaterThan(listCallsBeforeCompletion));
+      expect(screen.queryByTestId('asset-import-job-progress')).toBeNull();
+
+      await advancePoll();
+      await advancePoll();
+      expect(importJobCalls()).toHaveLength(2);
+    });
+
+    it('warns and refreshes the list when the import job fails', async () => {
+      const tracker = mockImportWithJob(
+        { created: 1, skipped: 0, failed: 0, enrichment_pending: true, batch_id: 'batch-28', import_job: { batch_id: 'batch-28', status: 'pending' }, results: [{ row: 1, status: 'created' }] },
+        [response({ batch_id: 'batch-28', status: 'failed', total: 2, processed: 1, succeeded: 1, failed: 1, summary: {}, error: 'SNMP worker crashed' })],
+      );
+      await startImport();
+      const listCallsBeforeFailure = tracker.assetListCalls();
+
+      await advancePoll();
+      await screen.findByText(/Background identification failed: 1\/2 processed, 1 succeeded, 1 failed/);
+      expect(screen.getByRole('alert').textContent).toContain('SNMP worker crashed');
+      await waitFor(() => expect(tracker.assetListCalls()).toBeGreaterThan(listCallsBeforeFailure));
+      expect(screen.queryByTestId('asset-import-job-progress')).toBeNull();
+    });
+
+    it('stops polling when the import job no longer exists', async () => {
+      mockImportWithJob(
+        { created: 1, skipped: 0, failed: 0, enrichment_pending: true, batch_id: 'batch-28', import_job: null, results: [{ row: 1, status: 'created' }] },
+        [response({ detail: 'not found' }, 404)],
+      );
+      await startImport();
+
+      await advancePoll();
+      await screen.findByText(/background identification job was not found/i);
+      await advancePoll();
+      await advancePoll();
+      expect(importJobCalls()).toHaveLength(1);
+    });
+
+    it('keeps the legacy behaviour and does not poll when the backend returns no batch id', async () => {
+      mockImportWithJob(
+        { created: 1, skipped: 0, failed: 0, enrichment_pending: true, results: [{ row: 1, status: 'created' }] },
+        [],
+      );
+      await startImport();
+
+      expect(screen.queryByTestId('asset-import-job-progress')).toBeNull();
+      await advancePoll();
+      await advancePoll();
+      await advancePoll();
+      expect(importJobCalls()).toHaveLength(0);
+    });
   });
 
   it('sends one batch-delete request for the selected assets', async () => {

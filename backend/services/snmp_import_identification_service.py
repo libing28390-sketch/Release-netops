@@ -158,6 +158,7 @@ def _persist_import_identity_discovery(
     identity_source: str,
     identity_reason: str,
     model_source: str,
+    identity_differences: list[dict[str, str]] | None = None,
 ) -> None:
     """Keep secret-free identity evidence; observed_at tracks the last non-empty raw identity."""
     updated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -169,6 +170,8 @@ def _persist_import_identity_discovery(
             "identity_source": identity_source,
             "identity_reason": identity_reason,
             "hardware_model_source": model_source or "unknown",
+            # Review #34: operator values that were kept although SNMP saw otherwise.
+            "differences": list(identity_differences or []),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -221,12 +224,56 @@ def _persist_import_identity_discovery(
     )
 
 
+def _probe_settings_from_collector(device: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Map ``resolve_collector_credentials`` output to the probe settings shape."""
+    from services.vault_service import resolve_collector_credentials
+
+    try:
+        snmp = (resolve_collector_credentials(dict(device)) or {}).get("snmp") or {}
+    except Exception as exc:
+        logger.warning("Vault SNMP credential lookup failed for import probe (%s)", type(exc).__name__)
+        return None, "credential_missing"
+    port = int(snmp.get("port") or device.get("snmp_port") or 161)
+    server = str(snmp.get("server") or device.get("snmp_server") or "").strip()
+    version = str(snmp.get("version") or "2c").strip().casefold()
+    if version == "3":
+        if snmp.get("configuration_error"):
+            return None, "credential_incomplete"
+        level = str(snmp.get("security_level") or "authPriv").strip().casefold()
+        auth_method = _SNMPV3_AUTH_METHODS.get(str(snmp.get("auth_protocol") or "SHA").strip().casefold())
+        priv_method = _SNMPV3_PRIV_METHODS.get(str(snmp.get("priv_protocol") or "AES").strip().casefold())
+        if level != "noauthnopriv" and not auth_method:
+            return None, "snmpv3_auth_unsupported"
+        if level == "authpriv" and not priv_method:
+            return None, "snmpv3_priv_unsupported"
+        return {
+            "version": "3",
+            "username": str(snmp.get("username") or ""),
+            "auth_password": str(snmp.get("auth_password") or ""),
+            "auth_method": auth_method if level != "noauthnopriv" else "",
+            "priv_password": str(snmp.get("priv_password") or ""),
+            "priv_method": priv_method if level == "authpriv" else "",
+            "context_name": str(snmp.get("context_name") or ""),
+            "security_level": level,
+            "server": server,
+            "port": port,
+        }, ""
+    community = str(snmp.get("community") or "")
+    if not community:
+        return None, "missing_credentials"
+    return {"version": "2c", "community": community, "server": server, "port": port}, ""
+
+
 def _resolve_probe_settings(
     conn: Any,
     device: Mapping[str, Any],
     configured: bool,
 ) -> tuple[dict[str, Any] | None, str]:
     """Load decrypted probe credentials only for the duration of the probe."""
+    if str(device.get("credential_source") or "local").strip().casefold() == "vault":
+        # Review #27: Vault-backed devices use the same resolver as background
+        # collection; the local credentials table does not hold their secrets.
+        return _probe_settings_from_collector(device)
     if not configured:
         return None, "missing_credentials"
 
@@ -314,62 +361,21 @@ def _snmp_auth_from_settings(settings: Mapping[str, Any]) -> tuple[str | dict[st
 
 async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]:
     from services import snmp_service
-    from services.snmp_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 
     fields = tuple(IDENTITY_OIDS.items())
     port = int(settings.get("port") or 161)
-    is_v3 = str(settings.get("version") or "").strip().lower() in {"3", "v3", "snmpv3"}
-    single_get_patched = (
-        getattr(snmp_service._snmp_get_many_versioned, "__module__", "") == "services.snmp_service"
-        and (
-            (is_v3 and getattr(snmp_service._snmp_get_v3, "__module__", "") != "services.snmp_service")
-            or (not is_v3 and getattr(snmp_service._snmp_get, "__module__", "") != "services.snmp_service")
-        )
-    )
-
     identity: dict[str, str] = {}
-    if not single_get_patched:
-        snmp_auth, snmp_version = _snmp_auth_from_settings(settings)
-        oids = [oid for _field, oid in fields]
-        try:
-            batch = await snmp_service._snmp_get_many_versioned(ip, snmp_auth, oids, port, snmp_version)
-            for field, oid in fields:
-                value = batch.get(oid) if isinstance(batch, Mapping) else None
-                if value is not None:
-                    identity[field] = str(value).strip()
-            return identity
-        except Exception as exc:
-            identity["_probe_error"] = type(exc).__name__
-            return identity
-
-    if is_v3:
-        getter = lambda oid: snmp_service._snmp_get_v3(
-            ip,
-            str(settings.get("username") or ""),
-            oid,
-            port,
-            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
-            auth_password=str(settings.get("auth_password") or ""),
-            auth_protocol=str(settings.get("auth_method") or ""),
-            priv_password=str(settings.get("priv_password") or ""),
-            priv_protocol=str(settings.get("priv_method") or ""),
-            context_name=str(settings.get("context_name") or ""),
-            security_level=str(settings.get("security_level") or ""),
-        )
-    else:
-        getter = lambda oid: snmp_service._snmp_get(
-            ip,
-            str(settings.get("community") or ""),
-            oid,
-            port,
-            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
-        )
-    values = await asyncio.gather(*(getter(oid) for _field, oid in fields), return_exceptions=True)
-    probe_errors = [value for value in values if isinstance(value, BaseException)]
-    if probe_errors:
-        identity["_probe_error"] = type(probe_errors[0]).__name__
-    for (field, _oid), value in zip(fields, values):
-        if not isinstance(value, BaseException) and value is not None:
+    # Review #17: always use the production multi-get; tests mock it.
+    snmp_auth, snmp_version = _snmp_auth_from_settings(settings)
+    oids = [oid for _field, oid in fields]
+    try:
+        batch = await snmp_service._snmp_get_many_versioned(ip, snmp_auth, oids, port, snmp_version)
+    except Exception as exc:
+        identity["_probe_error"] = type(exc).__name__
+        return identity
+    for field, oid in fields:
+        value = batch.get(oid) if isinstance(batch, Mapping) else None
+        if value is not None:
             identity[field] = str(value).strip()
     return identity
 
@@ -689,7 +695,11 @@ async def _identify_imported_device_core(
         )
 
     raw_sys_name = str(observed.get("sys_name") or "").strip()
-    hostname_sync = await asyncio.to_thread(_sync_hostname_from_sys_name, item, raw_sys_name) if raw_sys_name else {
+    # Review #25: sysName is written back only after the SNMP identity has been
+    # checked against the declared asset. A vendor conflict or ambiguous rule
+    # may mean the management IP answers for a different device, so the CMDB
+    # hostname must not be overwritten before that decision.
+    missing_hostname_sync = {
         "status": "failed",
         "hostname": "",
         "error": (
@@ -698,6 +708,16 @@ async def _identify_imported_device_core(
             else "设备未返回 SNMP sysName.0"
         ),
     }
+    hostname_sync: dict[str, Any] = (
+        {"status": "skipped", "hostname": "", "error": "设备身份未确认，未写回主机名"}
+        if raw_sys_name else dict(missing_hostname_sync)
+    )
+
+    async def _write_confirmed_hostname() -> dict[str, Any]:
+        if not raw_sys_name:
+            return dict(missing_hostname_sync)
+        return await asyncio.to_thread(_sync_hostname_from_sys_name, item, raw_sys_name)
+
     if not any(observed.get(field) for field in IDENTITY_OIDS):
         return result(
             item,
@@ -728,10 +748,6 @@ async def _identify_imported_device_core(
         "sys_contact": observed.get("sys_contact", ""),
         "sys_location": observed.get("sys_location", ""),
     }
-    resolve_rule_patched = (
-        getattr(resolve_rule, "__module__", "") != "services.librenms_rule_service"
-        and getattr(_resolve_live_librenms_rule, "__module__", "") == "services.snmp_discovery_service"
-    )
 
     def _load_import_rule_plan():
         conn = get_db_connection()
@@ -745,7 +761,7 @@ async def _identify_imported_device_core(
 
     try:
         initial_rule, has_live_plan = await asyncio.to_thread(_load_import_rule_plan)
-        live_probe_attempted = bool(has_live_plan and not resolve_rule_patched)
+        live_probe_attempted = bool(has_live_plan)
         live_rule: dict[str, Any] | None = None
         if live_probe_attempted:
             snmp_auth, snmp_version = _snmp_auth_from_settings(settings or {})
@@ -839,6 +855,9 @@ async def _identify_imported_device_core(
                     "platform_binding_message": "SNMP 识别厂商与导入信息冲突，未自动绑定平台 Profile",
                 } if auto_bind_platform else {}),
             )
+        # No vendor conflict and no ambiguous rule: the device answering on
+        # this IP is consistent with the asset, so sysName may be written back.
+        hostname_sync = await _write_confirmed_hostname()
         if identity_status != "identified" or not detected_vendor:
             return result(
                 item,
@@ -894,25 +913,55 @@ async def _identify_imported_device_core(
         conn = get_db_connection()
         try:
             detected_version = str(identity.get("software_version") or "").strip()
-            # The importer may fill a default platform before the first probe. Use
-            # the explicit input snapshot to distinguish that default from a
-            # platform the operator deliberately selected.
-            next_vendor = str(device.get("vendor") or detected_vendor)
-            next_platform = str(device.get("platform") or detected_platform)
-            if not declared_platform:
-                next_platform = detected_platform
-            current_device_row = conn.execute(
-                "SELECT model, version FROM devices WHERE id = ?",
-                (device_id,),
-            ).fetchone()
+            # Review #34: the probe above can take seconds. Lock the rows and
+            # decide from their current values, not from the snapshot read
+            # before the probe, so concurrent operator edits are never lost.
+            conn.execute("SET LOCAL lock_timeout = '5s'")
+            # Review #47: lock physical_assets BEFORE devices, the same order as
+            # the chassis-serial sync (asset_chassis_serial_service), so a manual
+            # SN sync and a repeated import of one device cannot deadlock.
             current_asset_model = ""
+            current_asset_identity = None
             asset_id = str(device.get("asset_id") or "").strip()
             if asset_id:
                 current_asset_row = conn.execute(
-                    "SELECT model FROM physical_assets WHERE id = ?",
+                    "SELECT model FROM physical_assets WHERE id = ? FOR UPDATE",
                     (asset_id,),
                 ).fetchone()
                 current_asset_model = str((current_asset_row or {}).get("model") or "").strip()
+                current_asset_identity = conn.execute(
+                    "SELECT vendor, platform FROM physical_assets WHERE id = ?",
+                    (asset_id,),
+                ).fetchone()
+            current_device_row = conn.execute(
+                "SELECT model, version FROM devices WHERE id = ? FOR UPDATE",
+                (device_id,),
+            ).fetchone()
+            locked_identity = conn.execute(
+                "SELECT vendor, platform FROM devices WHERE id = ?",
+                (device_id,),
+            ).fetchone()
+            snapshot_vendor = str(device.get("vendor") or "").strip()
+            snapshot_platform = str(device.get("platform") or "").strip()
+            current_vendor = (
+                str((locked_identity or {}).get("vendor") or "").strip()
+                if locked_identity is not None else snapshot_vendor
+            )
+            current_platform = (
+                str((locked_identity or {}).get("platform") or "").strip()
+                if locked_identity is not None else snapshot_platform
+            )
+            platform_changed_during_probe = current_platform != snapshot_platform
+            # Existing values win; SNMP only fills blanks.
+            next_vendor = current_vendor or detected_vendor
+            # The importer may fill a default platform before the first probe. Use
+            # the explicit input snapshot to distinguish that default from a
+            # platform the operator deliberately selected. A platform edited
+            # while this probe ran is an operator choice as well.
+            if platform_changed_during_probe or declared_platform:
+                next_platform = current_platform or detected_platform
+            else:
+                next_platform = detected_platform
             current_device_model = str((current_device_row or {}).get("model") or "").strip()
             next_model = _select_import_model(
                 declared_model=declared_model,
@@ -930,10 +979,83 @@ async def _identify_imported_device_core(
                 "UPDATE devices SET vendor = ?, platform = ?, model = ?, version = ? WHERE id = ?",
                 (next_vendor, next_platform, next_model, next_version, device_id),
             )
+
+            identity_differences: list[dict[str, str]] = []
+
+            def _same(field: str, left: str, right: str) -> bool:
+                left, right = str(left or "").strip(), str(right or "").strip()
+                if field == "vendor":
+                    try:
+                        left, right = canonical_vendor(left) or left, canonical_vendor(right) or right
+                    except Exception:
+                        pass
+                elif field == "model":
+                    left = normalize_model_name(detected_vendor, left)
+                    right = normalize_model_name(detected_vendor, right)
+                return left.casefold() == right.casefold()
+
+            chassis_observed = normalize_model_name(detected_vendor, chassis_model) if chassis_model else ""
+            for field, kept, snmp_value in (
+                ("vendor", next_vendor, detected_vendor),
+                ("platform", next_platform, detected_platform),
+                ("model", next_model, chassis_observed),
+            ):
+                if kept and snmp_value and not _same(field, kept, snmp_value):
+                    identity_differences.append({
+                        "table": "devices",
+                        "field": field,
+                        "kept": str(kept),
+                        "snmp_detected": str(snmp_value),
+                        "reason": "existing_value_kept",
+                    })
+
             if asset_id:
-                conn.execute(
-                    "UPDATE physical_assets SET vendor = ?, platform = ?, model = ? WHERE id = ?",
-                    (next_vendor, next_platform, next_model, asset_id),
+                # The asset row is edited on its own page. Copy a device value
+                # only into a blank asset field, or one that still mirrors the
+                # previous device value; otherwise keep the asset's own value.
+                device_before = {
+                    "vendor": current_vendor,
+                    "platform": current_platform,
+                    "model": current_device_model,
+                }
+                device_after = {"vendor": next_vendor, "platform": next_platform, "model": next_model}
+                asset_current = {"model": current_asset_model}
+                if current_asset_identity is not None:
+                    asset_current["vendor"] = str((current_asset_identity or {}).get("vendor") or "").strip()
+                    asset_current["platform"] = str((current_asset_identity or {}).get("platform") or "").strip()
+                asset_updates: dict[str, str] = {}
+                for field in ("vendor", "platform", "model"):
+                    target = device_after[field]
+                    if field not in asset_current:
+                        asset_updates[field] = target  # unknown current value: legacy behavior
+                        continue
+                    existing = asset_current[field]
+                    if (
+                        not existing
+                        or _same(field, existing, device_before[field])
+                        or _same(field, existing, target)
+                    ):
+                        asset_updates[field] = target
+                    else:
+                        identity_differences.append({
+                            "table": "physical_assets",
+                            "field": field,
+                            "kept": existing,
+                            "device_value": str(target),
+                            "reason": "asset_value_kept",
+                        })
+                if asset_updates:
+                    assignments = ", ".join(f"{field} = ?" for field in asset_updates)
+                    conn.execute(
+                        f"UPDATE physical_assets SET {assignments} WHERE id = ?",
+                        (*asset_updates.values(), asset_id),
+                    )
+            if identity_differences:
+                logger.info(
+                    "Asset import SNMP identity kept %d existing value(s) for device %s: %s",
+                    len(identity_differences),
+                    device_id,
+                    ", ".join(f"{item['table']}.{item['field']}" for item in identity_differences),
                 )
 
             observed_sysdescr_key = legacy_description
@@ -965,16 +1087,20 @@ async def _identify_imported_device_core(
                 identity_source=str(identity.get("source") or ""),
                 identity_reason=identity_reason,
                 model_source=selected_model_source,
+                identity_differences=identity_differences,
             )
 
             conn.commit()
             platform_binding = {}
             if auto_bind_platform:
+                # Review #29: bind against the platform actually stored on the
+                # device (a kept manual platform wins over the detected one),
+                # so the binding cannot disagree with the inventory row.
                 platform_binding = _auto_bind_imported_platform(
                     device=device,
                     device_id=device_id,
-                    vendor=detected_vendor,
-                    platform=detected_platform,
+                    vendor=next_vendor or detected_vendor,
+                    platform=next_platform or detected_platform,
                     observed_version=detected_version,
                     user=user,
                 )
@@ -989,6 +1115,7 @@ async def _identify_imported_device_core(
                 synced_model=next_model,
                 model_source=selected_model_source,
                 identity_source=str(identity.get("source") or ""),
+                identity_differences=identity_differences,
                 **platform_binding,
             )
         except Exception as exc:
@@ -1006,6 +1133,17 @@ async def _identify_imported_device_core(
     return await asyncio.to_thread(_persist_identity_snapshot)
 
 
+_SERIAL_SYNC_BLOCKED_STATUSES = frozenset({
+    "collection_disabled",
+    "device_missing",
+    "identity_conflict",
+    "rule_ambiguous",
+    "probe_failed",
+    "identification_failed",
+    "unidentified",
+})
+
+
 async def _sync_import_chassis_serials(
     item: Mapping[str, Any],
     identity_result: dict[str, Any],
@@ -1017,7 +1155,11 @@ async def _sync_import_chassis_serials(
         "message": "仅在网络设备已关联资产且 SNMP 采集启用时同步整机 SN",
     }
     identity_result["serial_sync"] = serial_sync
-    if identity_result.get("status") in {"collection_disabled", "identity_conflict", "device_missing"}:
+    if identity_result.get("status") in _SERIAL_SYNC_BLOCKED_STATUSES:
+        # Review #26: chassis SNs are asset identity data. Only write them when
+        # the SNMP identity was confirmed (or this is an existing-asset refresh).
+        if identity_result.get("status") not in {"collection_disabled", "device_missing"}:
+            serial_sync["message"] = "设备身份未确认（识别失败、冲突或规则不唯一），未读取整机 SN"
         return identity_result
 
     device_id = str(item.get("device_id") or "").strip()

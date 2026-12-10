@@ -194,7 +194,7 @@
       },
       "targets": [
         {
-          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"} == 1)",
+          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"} == 1)",
           "refId": "A",
           "instant": true
         }
@@ -281,7 +281,7 @@
       },
       "targets": [
         {
-          "expr": "sum(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"} == bool 0)",
+          "expr": "sum(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"} == bool 0)",
           "refId": "A",
           "instant": true
         }
@@ -364,7 +364,7 @@
       },
       "targets": [
         {
-          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"})",
           "refId": "A",
           "instant": true
         }
@@ -454,7 +454,7 @@
       },
       "targets": [
         {
-          "expr": "max(scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "max(scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"})",
           "refId": "A",
           "instant": true
         }
@@ -623,7 +623,7 @@
       },
       "targets": [
         {
-          "expr": "avg(scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "avg(scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"})",
           "refId": "A",
           "instant": true
         }
@@ -693,7 +693,7 @@
       },
       "targets": [
         {
-          "expr": "max by (job) (up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"})",
+          "expr": "max by (job) (up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"})",
           "legendFormat": "{{job}}",
           "refId": "A"
         }
@@ -751,7 +751,7 @@
       },
       "targets": [
         {
-          "expr": "scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"}",
+          "expr": "scrape_duration_seconds{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"}",
           "legendFormat": "{{job}}",
           "refId": "A"
         }
@@ -837,7 +837,7 @@
       },
       "targets": [
         {
-          "expr": "up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor\"}",
+          "expr": "up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"}",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -1218,7 +1218,7 @@
       },
       "targets": [
         {
-          "expr": "sum(vm_free_disk_space_bytes)",
+          "expr": "sum(vm_free_disk_space_bytes{job=\"platform_victoriametrics\"})",
           "refId": "A",
           "instant": true
         }
@@ -1300,7 +1300,7 @@
       },
       "targets": [
         {
-          "expr": "sum(vm_data_size_bytes)",
+          "expr": "sum(vm_data_size_bytes{job=\"platform_victoriametrics\"})",
           "refId": "A",
           "instant": true
         }
@@ -1445,7 +1445,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name!=\"\"}[5m])) * 100",
+          "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name!=\"\"}[$__rate_interval])) * 100",
           "legendFormat": "{{name}}",
           "refId": "A"
         }
@@ -1594,12 +1594,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (name) (rate(container_fs_reads_bytes_total{name!=\"\"}[5m]))",
+          "expr": "sum by (name) (rate(container_fs_reads_bytes_total{name!=\"\"}[$__rate_interval]))",
           "legendFormat": "{{name}} read",
           "refId": "A"
         },
         {
-          "expr": "sum by (name) (rate(container_fs_writes_bytes_total{name!=\"\"}[5m]))",
+          "expr": "sum by (name) (rate(container_fs_writes_bytes_total{name!=\"\"}[$__rate_interval]))",
           "legendFormat": "{{name}} write",
           "refId": "B"
         }

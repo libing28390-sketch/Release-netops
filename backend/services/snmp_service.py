@@ -1076,18 +1076,26 @@ async def _snmp_get(
     port: int = 161,
     timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
     version: str = '2c',
+    queue_timeout: Optional[float] = None,
 ) -> Optional[str]:
-    """GET one OID via puresnmp using v1, v2c, or a resolved v3 profile."""
+    """GET one OID via puresnmp using v1, v2c, or a resolved v3 profile.
+
+    ``timeout`` bounds the device request only and starts once a limiter
+    permit is held; queueing is bounded by ``queue_timeout`` (or the limiter
+    default) and is not reported as a device timeout (review #2).
+    """
+    limiter_kwargs = {'timeout': queue_timeout} if queue_timeout is not None else {}
+
     async def _request_with_limiter():
-        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+        async with get_network_access_limiter().async_snmp(device=ip, port=port, **limiter_kwargs):
             version_key = _normalize_snmp_version(version)
             from puresnmp import PyWrapper
 
             client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version_key))
-            return await client.get(oid)
+            return await asyncio.wait_for(client.get(oid), timeout=timeout)
 
     try:
-        result = await asyncio.wait_for(_request_with_limiter(), timeout=timeout)
+        result = await _request_with_limiter()
         if result is None:
             return None
         v = _val_to_str(result)
@@ -1113,10 +1121,16 @@ async def _snmp_get_v3(
     priv_protocol: str = '',
     context_name: str = '',
     security_level: str = '',
+    queue_timeout: Optional[float] = None,
 ) -> Optional[str]:
-    """GET one OID using an explicitly configured SNMPv3 security profile."""
+    """GET one OID using an explicitly configured SNMPv3 security profile.
+
+    The device ``timeout`` starts after the limiter permit is held (review #2).
+    """
+    limiter_kwargs = {'timeout': queue_timeout} if queue_timeout is not None else {}
+
     async def _request_with_limiter():
-        async with get_network_access_limiter().async_snmp(device=ip, port=port):
+        async with get_network_access_limiter().async_snmp(device=ip, port=port, **limiter_kwargs):
             from puresnmp import PyWrapper
 
             profile = {
@@ -1129,10 +1143,10 @@ async def _snmp_get_v3(
                 'context_name': context_name,
             }
             client = PyWrapper(_build_versioned_snmp_client(ip, profile, port, '3'))
-            return await client.get(oid)
+            return await asyncio.wait_for(client.get(oid), timeout=timeout)
 
     try:
-        result = await asyncio.wait_for(_request_with_limiter(), timeout=timeout)
+        result = await _request_with_limiter()
         if result is None:
             return None
         value = _val_to_str(result)
@@ -1623,22 +1637,29 @@ async def _snmp_get_many_versioned(
     results: dict[str, Optional[str]] = {oid: None for oid in requested}
     failed_oids: set[str] = set()
     semaphore = asyncio.Semaphore(4)
-    deadline = asyncio.get_running_loop().time() + SNMP_COLLECTION_TIMEOUT_SECONDS
+    # Review #2: the shared device budget starts when the first limiter permit
+    # is held, so queueing behind the global SNMP limiter is not counted as a
+    # device timeout. Queue wait itself remains bounded by the limiter.
+    budget: dict[str, float] = {}
 
     async def read_batch(batch: list[str]) -> None:
         split = False
         async def _request_batch():
             async with semaphore:
                 async with get_network_access_limiter().async_snmp(device=ip, port=port):
+                    loop = asyncio.get_running_loop()
+                    deadline = budget.setdefault('deadline', loop.time() + SNMP_COLLECTION_TIMEOUT_SECONDS)
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError('SNMP batch GET device budget exhausted')
                     client = PyWrapper(_build_versioned_snmp_client(ip, community, port, version))
-                    return await client.multiget(batch)
+                    return await asyncio.wait_for(client.multiget(batch), timeout=remaining)
 
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
+        if 'deadline' in budget and budget['deadline'] <= asyncio.get_running_loop().time():
             failed_oids.update(batch)
             return
         try:
-            values = await asyncio.wait_for(_request_batch(), timeout=remaining)
+            values = await _request_batch()
             if len(values) != len(batch):
                 raise ValueError('Unexpected SNMP GET response length')
             for oid, value in zip(batch, values):

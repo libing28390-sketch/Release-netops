@@ -182,11 +182,12 @@
       },
       "targets": [
         {
-          "expr": "count(count by (instance) (up{job=\"network_snmp\"} == 1)) or on() ((count(up{job=\"network_snmp\"}) > 0) * 0)",
+          "expr": "count(count by (instance, snmp_module) (up{job=\"network_snmp\"} == 1)) or on() ((count(up{job=\"network_snmp\"}) > 0) * 0)",
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "按采集目标计数：每台设备的每个 SNMP 模块各算一个。"
     },
     {
       "id": 2,
@@ -268,11 +269,12 @@
       },
       "targets": [
         {
-          "expr": "count(count by (instance) (up{job=\"network_snmp\"} == 0)) or on() ((count(up{job=\"network_snmp\"}) > 0) * 0)",
+          "expr": "count(count by (instance, snmp_module) (up{job=\"network_snmp\"} == 0)) or on() ((count(up{job=\"network_snmp\"}) > 0) * 0)",
           "refId": "A",
           "instant": true
         }
-      ]
+      ],
+      "description": "按采集目标计数：每台设备的每个 SNMP 模块各算一个。"
     },
     {
       "id": 3,
@@ -511,7 +513,7 @@
       "targets": [
         {
           "expr": "scrape_duration_seconds{job=\"network_snmp\"}",
-          "legendFormat": "{{site_name}} / {{hostname}}",
+          "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}",
           "refId": "A"
         }
       ]
@@ -568,7 +570,7 @@
       "targets": [
         {
           "expr": "scrape_samples_scraped{job=\"network_snmp\"}",
-          "legendFormat": "{{site_name}} / {{hostname}}",
+          "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}",
           "refId": "A"
         }
       ]
@@ -1164,7 +1166,8 @@
               "site_id": true,
               "platform": true,
               "sysName": true,
-              "nexora_interface_role": true
+              "nexora_interface_role": true,
+              "snmp_module": false
             },
             "indexByName": {
               "site_name": 0,
@@ -1178,7 +1181,8 @@
               "utilization_warn_pct": 8,
               "utilization_high_pct": 9,
               "utilization_critical_pct": 10,
-              "Value": 11
+              "Value": 11,
+              "snmp_module": 3
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1193,7 +1197,8 @@
               "utilization_warn_pct": "预警阈值 (%)",
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
-              "Value": "探测状态"
+              "Value": "探测状态",
+              "snmp_module": "采集模块"
             }
           }
         }
@@ -1788,7 +1793,8 @@
               "site_id": true,
               "platform": true,
               "sysName": true,
-              "nexora_interface_role": true
+              "nexora_interface_role": true,
+              "snmp_module": false
             },
             "indexByName": {
               "site_name": 0,
@@ -1802,7 +1808,8 @@
               "utilization_warn_pct": 8,
               "utilization_high_pct": 9,
               "utilization_critical_pct": 10,
-              "Value": 11
+              "Value": 11,
+              "snmp_module": 3
             },
             "renameByName": {
               "sysName": "设备名称",
@@ -1817,7 +1824,8 @@
               "utilization_warn_pct": "预警阈值 (%)",
               "utilization_high_pct": "高位阈值 (%)",
               "utilization_critical_pct": "严重阈值 (%)",
-              "Value": "采集耗时 (秒)"
+              "Value": "采集耗时 (秒)",
+              "snmp_module": "采集模块"
             }
           }
         }

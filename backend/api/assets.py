@@ -144,6 +144,19 @@ _CONNECTIVITY_RATE_WINDOW_SECONDS = max(
     10.0, min(float(os.environ.get('ASSET_VERIFY_RATE_WINDOW_SECONDS', '60')), 600.0)
 )
 _CONNECTIVITY_SEMAPHORE = threading.BoundedSemaphore(_CONNECTIVITY_MAX_CONCURRENT)
+
+
+def _import_model_probe_concurrency() -> int:
+    """Review #28: concurrent ENTITY-MIB model walks during import.
+
+    ``ASSET_IMPORT_MODEL_PROBE_CONCURRENCY`` (default 4, was a global 1). Each
+    walk targets a different device, so a global single slot only made a
+    200-device import take tens of minutes.
+    """
+    try:
+        return max(1, min(16, int(os.environ.get("ASSET_IMPORT_MODEL_PROBE_CONCURRENCY", "4"))))
+    except (TypeError, ValueError):
+        return 4
 _CONNECTIVITY_RATE_LOCK = threading.Lock()
 _CONNECTIVITY_RATE_BUCKETS: dict[str, deque[float]] = {}
 
@@ -3303,6 +3316,40 @@ def download_asset_import_template(_user=require_role('Operator')):
     )
 
 
+def _asset_import_job_visible(conn, user, row: dict) -> bool:
+    """Tenant/scope check for an import job row (review #28).
+
+    Direct service-level calls (no resolved session dictionary) keep the
+    legacy unfiltered behavior used by the other asset helpers.
+    """
+    if not isinstance(user, dict):
+        return True
+    scope = rack_scope_service.allowed_resource_scope(conn, user, 'asset', 'view')
+    if scope.tenant_id and str(row.get('tenant_id') or '') != str(scope.tenant_id):
+        return False
+    if scope.site_ids is not None or scope.device_group_ids is not None:
+        # Jobs are not bound to a site; site/device-group restricted callers
+        # may only follow the jobs they started themselves.
+        owner = str(row.get('created_by') or '')
+        return bool(owner) and owner == str(user.get('username') or user.get('id') or '')
+    return True
+
+
+@router.get('/assets/import-jobs/{batch_id}')
+def get_asset_import_job(batch_id: str, _user=require_role("Viewer")):
+    """Progress/result of an import's background enrichment job (review #28)."""
+    from services import asset_import_job_service
+
+    conn = get_db_connection()
+    try:
+        row = asset_import_job_service.get_job(batch_id, conn=conn)
+        if not row or not _asset_import_job_visible(conn, _user, row):
+            raise HTTPException(status_code=404, detail='Import job not found')
+        return asset_import_job_service.serialize_job(row)
+    finally:
+        conn.close()
+
+
 @router.get('/assets/{asset_id}')
 def get_asset(asset_id: str, _user=require_role("Viewer")):
     """Single asset row (same fields as list items) for rack drawer / cross-module detail."""
@@ -3735,6 +3782,7 @@ def create_asset(
             details={'asset_type': body.asset_type, 'source': 'api'},
         )
         conn.commit()
+        import_job_batch_id = None
         if body.asset_type == 'network_device' and device_id:
             enrichment_item = {
                 'device_id': device_id,
@@ -3760,10 +3808,12 @@ def create_asset(
                 'power_watts': body.power_watts,
             }
             if background_tasks is not None:
+                import_job_batch_id = _create_import_job(_user, prefix='asset-create', total=1)
                 background_tasks.add_task(
                     _finish_manual_network_asset_enrichment,
                     enrichment_item,
                     _user,
+                    import_job_batch_id,
                 )
             else:
                 _finish_manual_network_asset_enrichment(enrichment_item, _user)
@@ -3778,6 +3828,7 @@ def create_asset(
                 and device_id
                 and background_tasks is not None
             ),
+            **_import_job_response_fields(import_job_batch_id),
         }
     finally:
         conn.close()
@@ -4410,9 +4461,82 @@ def _trigger_asset_monitoring_sync() -> None:
         pass
 
 
-def _finish_manual_network_asset_enrichment(item: dict, actor) -> None:
+# ── Import background job tracking (review #28) ─────────────────────
+
+_IMPORT_ENROLLMENT_OK_STATUSES = frozenset({
+    'added_and_bound',
+    'profile_updated_and_bound',
+    'found_after_retry_and_bound',
+    'profile_updated_after_retry_and_bound',
+    'local_snmp',
+})
+
+
+def _create_import_job(
+    user,
+    batch_id: str | None = None,
+    *,
+    prefix: str = 'asset-import',
+    total: int = 0,
+) -> str | None:
+    """Persist a ``pending`` enrichment job; returns None instead of raising."""
+    try:
+        from services import asset_import_job_service
+
+        job_id = batch_id or asset_import_job_service.new_batch_id(prefix)
+        tenant_id = tenant_id_for_write(user=user if isinstance(user, dict) else None)
+        created_by = (
+            str(user.get('username') or user.get('id') or '') if isinstance(user, dict) else ''
+        )
+        if asset_import_job_service.create_job(
+            job_id, tenant_id=tenant_id, created_by=created_by or None, total=total,
+        ):
+            return job_id
+    except Exception:  # noqa: BLE001
+        logger.warning('Asset import job could not be created', exc_info=True)
+    return None
+
+
+def _import_job_response_fields(job_batch_id: str | None) -> dict:
+    if not job_batch_id:
+        return {'batch_id': None, 'import_job': None}
+    return {'batch_id': job_batch_id, 'import_job': {'batch_id': job_batch_id, 'status': 'pending'}}
+
+
+def _import_identity_result_ok(item: dict, output) -> bool:
+    if isinstance(output, BaseException) or not isinstance(output, dict):
+        return False
+    status = str(output.get('status') or '')
+    if item.get('refresh_existing'):
+        return bool(status) and 'fail' not in status
+    return bool(output.get('detected_vendor')) or status == 'identified'
+
+
+def _finish_manual_network_asset_enrichment(item: dict, actor, job_batch_id: str | None = None) -> None:
     """Run the same post-commit network-device enrichment used by imports."""
     import asyncio
+
+    progress = None
+    outcome: dict = {'created': 1}
+    if job_batch_id:
+        try:
+            from services.asset_import_job_service import ImportJobProgress
+
+            progress = ImportJobProgress(job_batch_id)
+            progress.expect(item.get('device_id'), 'enrollment')
+            progress.expect(item.get('device_id'), 'identification')
+            progress.start()
+        except Exception:  # noqa: BLE001
+            logger.warning('Asset import job %s could not start', job_batch_id, exc_info=True)
+            progress = None
+
+    def _record(stage: str, ok: bool) -> None:
+        if progress is None:
+            return
+        try:
+            progress.record(item.get('device_id'), stage, ok)
+        except Exception:  # noqa: BLE001
+            logger.debug('Asset import job progress update failed', exc_info=True)
 
     async def _enrich_device() -> None:
         try:
@@ -4424,12 +4548,28 @@ def _finish_manual_network_asset_enrichment(item: dict, actor) -> None:
                 item['device_id'],
                 str(result.get('status') or 'unknown'),
             )
+            enrollment_status = str(result.get('status') or 'api_failed')
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 'Manual asset LibreNMS enrollment failed for device %s (%s)',
                 item['device_id'],
                 type(exc).__name__,
             )
+            enrollment_status = 'api_failed'
+            result = {'message': f'LibreNMS 纳管异常（{type(exc).__name__}）'}
+        enrollment_ok = enrollment_status in _IMPORT_ENROLLMENT_OK_STATUSES
+        outcome['librenms_enrollment'] = {
+            'total': 1,
+            'succeeded': int(enrollment_ok and enrollment_status != 'local_snmp'),
+            'local_snmp': int(enrollment_status == 'local_snmp'),
+            'failed': int(not enrollment_ok),
+            'failed_items': [] if enrollment_ok else [{
+                **{key: item.get(key) for key in ('device_id', 'hostname', 'ip')},
+                'status': enrollment_status,
+                'message': str((result or {}).get('message') or ''),
+            }],
+        }
+        _record('enrollment', enrollment_ok)
 
         try:
             from services.snmp_import_identification_service import identify_imported_device
@@ -4448,6 +4588,32 @@ def _finish_manual_network_asset_enrichment(item: dict, actor) -> None:
                 item['device_id'],
                 type(exc).__name__,
             )
+            result = {'status': 'identification_failed', 'message': 'SNMP 身份识别失败，资产已保存'}
+        if not isinstance(result, dict):
+            result = {'status': 'identification_failed', 'message': 'SNMP 身份识别未返回结果'}
+        identity_ok = _import_identity_result_ok(item, result)
+        hostname_result = result.get('hostname_sync')
+        if isinstance(hostname_result, dict):
+            hostname_ok = hostname_result.get('status') != 'failed'
+            outcome['hostname_sync'] = {
+                'total': 1,
+                'succeeded': int(hostname_ok),
+                'failed': int(not hostname_ok),
+                'failed_items': [] if hostname_ok else [{
+                    **{key: item.get(key) for key in ('device_id', 'ip')},
+                    'error': hostname_result.get('error') or '',
+                }],
+            }
+        outcome['snmp_identification'] = {
+            'total': 1,
+            'identified': int(identity_ok),
+            'unresolved': int(not identity_ok),
+            'items': [{
+                **{key: item.get(key) for key in ('device_id', 'hostname', 'ip')},
+                **{key: value for key, value in result.items() if key not in {'hostname_sync', 'rack_sync'}},
+            }],
+        }
+        _record('identification', identity_ok)
 
     try:
         asyncio.run(_enrich_device())
@@ -4457,8 +4623,21 @@ def _finish_manual_network_asset_enrichment(item: dict, actor) -> None:
             item.get('device_id') or '',
             type(exc).__name__,
         )
+        if progress is not None:
+            try:
+                progress.fail(exc)
+            except Exception:  # noqa: BLE001
+                logger.warning('Asset import job %s failure could not be saved', job_batch_id, exc_info=True)
+            progress = None
     finally:
         _trigger_asset_monitoring_sync()
+    if progress is not None:
+        try:
+            from services.asset_import_job_service import summarize_import_response
+
+            progress.finish(summarize_import_response(outcome, progress.counts(final=True)))
+        except Exception:  # noqa: BLE001
+            logger.warning('Asset import job %s result could not be saved', job_batch_id, exc_info=True)
 
 
 @router.post('/assets/batch-delete')
@@ -4660,7 +4839,7 @@ def batch_snmp_sync_assets(
 
         async def _identify_selected_devices() -> list[dict]:
             identity_semaphore = asyncio.Semaphore(min(5, len(targets)))
-            model_semaphore = asyncio.Semaphore(1)
+            model_semaphore = asyncio.Semaphore(_import_model_probe_concurrency())  # review #28
             return await asyncio.gather(
                 *(
                     _identify_one(item, identity_semaphore, model_semaphore)
@@ -4928,6 +5107,7 @@ def import_assets(
         pending_librenms_enrollment: list[dict] = []
         pending_snmp_identification: list[dict] = []
         pending_telemetry_imports: list[dict] = []
+        import_job_progress = None  # review #28: set when a background job is queued
 
         def _eligible_snmp_identification_items(imported_device_ids: set[str]) -> list[dict]:
             unique_items: dict[str, dict] = {}
@@ -5645,6 +5825,25 @@ def import_assets(
                 item for item in pending_hostname_sync
                 if str(item.get('device_id') or '') not in identified_device_ids
             ]
+            if import_job_progress is not None:
+                try:
+                    for item in pending_librenms_enrollment:
+                        import_job_progress.expect(item.get('device_id'), 'enrollment')
+                    for item in pending_hostname_sync:
+                        import_job_progress.expect(item.get('device_id'), 'hostname')
+                    for item in pending_snmp_identification:
+                        import_job_progress.expect(item.get('device_id'), 'identification')
+                    import_job_progress.start()
+                except Exception:  # noqa: BLE001
+                    logger.warning('Asset import job %s could not start', batch_id, exc_info=True)
+
+            def _record_job_stage(device_id, stage: str, ok: bool) -> None:
+                if import_job_progress is None:
+                    return
+                try:
+                    import_job_progress.record(device_id, stage, ok)
+                except Exception:  # noqa: BLE001
+                    logger.debug('Asset import job progress update failed', exc_info=True)
 
             librenms_enrollment_results: list[dict] = []
             if pending_librenms_enrollment:
@@ -5705,6 +5904,12 @@ def import_assets(
                         })
                     else:
                         librenms_enrollment_results.append(output)
+                for enrollment_result in librenms_enrollment_results:
+                    _record_job_stage(
+                        enrollment_result.get('device_id'),
+                        'enrollment',
+                        str(enrollment_result.get('status') or '') in _IMPORT_ENROLLMENT_OK_STATUSES,
+                    )
 
                 enrollment_by_row: dict[int, dict] = {}
                 for enrollment_result in librenms_enrollment_results:
@@ -5859,6 +6064,10 @@ def import_assets(
                         })
                     else:
                         hostname_sync_results.append(output)
+                for hostname_result in hostname_sync_results:
+                    _record_job_stage(
+                        hostname_result.get('device_id'), 'hostname', hostname_result.get('status') == 'synced',
+                    )
 
             snmp_identification_results: list[dict] = []
             if pending_snmp_identification:
@@ -5867,9 +6076,9 @@ def import_assets(
 
                 async def _identify_all_imported_devices() -> list:
                     semaphore = _aio.Semaphore(min(5, len(pending_snmp_identification)))
-                    model_semaphore = _aio.Semaphore(1)
+                    model_semaphore = _aio.Semaphore(_import_model_probe_concurrency())  # review #28
 
-                    async def _identify(item: dict):
+                    async def _identify_untracked(item: dict):
                         if item.get('refresh_existing'):
                             from services.snmp_import_identification_service import sync_imported_device_chassis_serials
                             return await sync_imported_device_chassis_serials(
@@ -5882,6 +6091,17 @@ def import_assets(
                             user=_user if isinstance(_user, dict) else None,
                             auto_bind_platform=True,
                         )
+
+                    async def _identify(item: dict):
+                        try:
+                            output = await _identify_untracked(item)
+                        except Exception:
+                            _record_job_stage(item.get('device_id'), 'identification', False)
+                            raise
+                        _record_job_stage(
+                            item.get('device_id'), 'identification', _import_identity_result_ok(item, output),
+                        )
+                        return output
 
                     return await _aio.gather(
                         *(_identify(item) for item in pending_snmp_identification),
@@ -6046,9 +6266,26 @@ def import_assets(
         if background_tasks is not None and (has_pending_network_work or created > 0):
             def _run_import_post_commit_safely() -> None:
                 try:
-                    _finish_import_post_commit()
-                except Exception:
+                    background_response = _finish_import_post_commit()
+                except Exception as exc:
                     logger.exception('Asset import post-commit enrichment failed for batch %s', batch_id)
+                    if import_job_progress is not None:
+                        try:
+                            import_job_progress.fail(exc)
+                        except Exception:  # noqa: BLE001
+                            logger.warning('Asset import job %s failure could not be saved', batch_id, exc_info=True)
+                    return
+                if import_job_progress is not None:
+                    try:
+                        from services.asset_import_job_service import summarize_import_response
+
+                        import_job_progress.finish(
+                            summarize_import_response(
+                                background_response, import_job_progress.counts(final=True),
+                            )
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.warning('Asset import job %s result could not be saved', batch_id, exc_info=True)
 
             background_tasks.add_task(_run_import_post_commit_safely)
             pending_hostname_ids = {str(item.get("device_id") or "") for item in pending_hostname_sync}
@@ -6086,11 +6323,28 @@ def import_assets(
             pending_hostname_count = len(pending_hostname_ids - {""})
             pending_enrollment_items = list(pending_enrollment_by_device.values())
             pending_snmp_items = list(pending_snmp_by_device.values())
+            enrichment_pending = bool(pending_hostname_count or pending_enrollment_items or pending_snmp_items)
+            import_job_batch_id = None
+            if enrichment_pending:
+                # The task only runs after this response is sent, so the job
+                # row and tracker exist before the background work starts.
+                # total = number of devices queued for background identification.
+                pending_job_device_ids = (
+                    pending_hostname_ids | set(pending_enrollment_by_device) | set(pending_snmp_by_device)
+                ) - {''}
+                import_job_batch_id = _create_import_job(_user, batch_id, total=len(pending_job_device_ids))
+                if import_job_batch_id:
+                    try:
+                        from services.asset_import_job_service import ImportJobProgress
+
+                        import_job_progress = ImportJobProgress(import_job_batch_id)
+                    except Exception:  # noqa: BLE001
+                        logger.warning('Asset import job tracker unavailable for batch %s', batch_id, exc_info=True)
             response = {
                 "created": created,
                 "skipped": skipped,
                 "skipped_items": skipped_items,
-                "enrichment_pending": bool(pending_hostname_count or pending_enrollment_items or pending_snmp_items),
+                "enrichment_pending": enrichment_pending,
                 "hostname_sync": {"total": pending_hostname_count, "succeeded": 0, "failed": 0, "pending": pending_hostname_count, "failed_items": []},
                 "librenms_enrollment": {"total": len(pending_enrollment_items), "succeeded": 0, "local_snmp": 0, "failed": 0, "pending": len(pending_enrollment_items), "failed_items": [], "items": [{"device_id": item.get("device_id"), "row": item.get("row"), "hostname": item.get("hostname") or "", "ip": item.get("ip") or "", "status": "pending"} for item in pending_enrollment_items]},
                 "snmp_identification": {"total": len(pending_snmp_items), "identified": 0, "unresolved": 0, "pending": len(pending_snmp_items), "items": [{"device_id": item.get("device_id"), "row": item.get("row"), "asset_tag": item.get("asset_tag") or "", "hostname": item.get("hostname") or "", "ip": item.get("ip") or "", "status": "pending", "message": "SNMP 识别将在后台继续"} for item in pending_snmp_items]},
@@ -6101,8 +6355,10 @@ def import_assets(
                     "items": telemetry_setup_results,
                 },
             }
+            response.update(_import_job_response_fields(import_job_batch_id))
         else:
             response = _finish_import_post_commit()
+            response.update(_import_job_response_fields(None))
 
         if detailed or atomic:
             response.update({

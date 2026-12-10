@@ -6503,7 +6503,7 @@
           "type": "row"
         },
         "12": {
-          "title": "AP 无线单元（BSS）客户端 Top 20",
+          "title": "AP 射频（Radio）客户端 Top 20",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -12176,11 +12176,11 @@
           }
         },
         "11": {
-          "title": "接口错包与丢包计数 (Errors & Discards)",
+          "title": "接口错包与丢包速率 (pps)",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
-              "unit": "short",
+              "unit": "pps",
               "noValue": "暂无错包/丢包告警",
               "custom": {
                 "drawStyle": "bars",
@@ -12282,11 +12282,11 @@
           }
         },
         "16": {
-          "title": "QoS 队列拥塞丢包与 PFC 暂停帧",
+          "title": "QoS 队列拥塞丢包与 PFC 暂停帧速率 (pps)",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
-              "unit": "short",
+              "unit": "pps",
               "noValue": "暂无拥塞丢包/PFC 暂停帧",
               "custom": {
                 "drawStyle": "bars",

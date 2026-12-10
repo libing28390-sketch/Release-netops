@@ -44,6 +44,7 @@ from services.monitoring_export_service import (
 from services.monitoring_compiler import (
     CompileError,
     build_assignments,
+    build_assignments_isolated,
     compile_artifact,
     duration_seconds,
     opaque_auth_alias,
@@ -1609,7 +1610,7 @@ def preview_monitoring_plan(plan_id: str, _user=require_role("Viewer")):
                        COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), CASE WHEN SUBSTR(COALESCE(d.site, ''), 1, 5) = 'site-' THEN '' ELSE COALESCE(d.site, '') END, '') AS site_name
                 FROM devices d
                 LEFT JOIN sites s ON (s.id = d.site_id OR s.id = d.site OR s.site_code = d.site OR s.site_name = d.site)
-                WHERE (d.status IS NULL OR LOWER(d.status) = 'online')
+                WHERE (d.status IS NULL OR LOWER(d.status) IN ('online', 'offline'))
             """
             monitoring_scope = _asset_scope(conn, _user)
             scope_sql, device_params = _device_scope_filter(monitoring_scope, "d")
@@ -2111,6 +2112,67 @@ def preview_device_assignments(device_id: str, _user=require_role("Viewer")):
         conn.close()
 
 
+def _apply_resolved_snmpv3(item: dict[str, Any], snmp: Mapping[str, Any]) -> None:
+    """Overlay a resolved (Vault-aware) SNMPv3 profile onto a compiler credential."""
+    for target, source in (
+        ("username", "username"),
+        ("security_level", "security_level"),
+        ("auth_protocol", "auth_protocol"),
+        ("auth_password", "auth_password"),
+        ("priv_protocol", "priv_protocol"),
+        ("priv_password", "priv_password"),
+        ("context_name", "context_name"),
+    ):
+        value = snmp.get(source)
+        if value not in (None, ""):
+            item[target] = str(value)
+    if item.get("auth_password"):
+        item["password"] = item["auth_password"]
+
+
+def _sync_compile_skip_alerts(collector_id: str, skipped_devices: list[dict[str, str]]) -> None:
+    """Review #38: raise one alert per skipped device and close resolved ones."""
+    try:
+        from services.background_monitor_service import _db_quick, set_alert_state
+    except Exception:
+        return
+    prefix = f"collector_target_skipped:{collector_id}:"
+    current: dict[str, dict[str, str]] = {}
+    for item in skipped_devices or []:
+        device_key = str(item.get("device_id") or item.get("asset_id") or item.get("hostname") or "").strip()
+        if device_key:
+            current[prefix + device_key] = item
+    for dedupe_key, item in current.items():
+        try:
+            label = item.get("hostname") or item.get("asset_id") or item.get("device_id")
+            set_alert_state(
+                dedupe_key, True, "major", "Collector Target Skipped",
+                f"{label} 的采集配置无效，已从采集器 {collector_id} 的下发目标中跳过：{str(item.get('error') or '')[:300]}",
+                str(item.get("device_id") or ""), status="active", source="monitoring_compiler",
+            )
+        except Exception as exc:
+            logger.warning("[CollectorCompile] Could not raise skipped-target alert %s (%s)", dedupe_key, type(exc).__name__)
+    try:
+        open_rows = _db_quick(
+            "SELECT dedupe_key, device_id FROM alert_events WHERE resolved_at IS NULL AND dedupe_key LIKE ?",
+            (prefix + "%",), fetchall=True,
+        ) or []
+    except Exception:
+        open_rows = []
+    for row in open_rows:
+        dedupe_key = str(row["dedupe_key"] or "")
+        if not dedupe_key.startswith(prefix) or dedupe_key in current:
+            continue
+        try:
+            set_alert_state(
+                dedupe_key, False, "major", "Collector Target Skipped",
+                f"采集器 {collector_id} 已重新为该设备生成采集目标",
+                str(row["device_id"] or ""), status="resolved", notify=False, source="monitoring_compiler",
+            )
+        except Exception as exc:
+            logger.warning("[CollectorCompile] Could not resolve skipped-target alert %s (%s)", dedupe_key, type(exc).__name__)
+
+
 def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileInputs:
     del user  # Collector inputs are bounded by collector scope, never a single caller's RackScope.
     collector_row = conn.execute(
@@ -2128,8 +2190,10 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
         FROM devices d
         LEFT JOIN snmp_metric_profiles profile ON profile.id = d.snmp_metric_profile_id
         LEFT JOIN sites s ON (s.id = d.site_id OR s.id = d.site OR s.site_code = d.site OR s.site_name = d.site)
-        WHERE d.status IS NULL OR LOWER(d.status) = 'online'
+        WHERE d.status IS NULL OR LOWER(d.status) IN ('online', 'offline')
     """
+    # Review #39: offline devices keep their scrape targets (they report up=0),
+    # so an online/offline flip no longer forces a full recompile + reload.
     devices = [_dict(row) for row in conn.execute(device_sql).fetchall()]
 
     servers: list[dict[str, Any]] = []
@@ -2156,7 +2220,7 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
             FROM devices d
             LEFT JOIN sites s ON (s.id = d.site_id OR s.id = d.site OR s.site_code = d.site OR s.site_name = d.site)
             WHERE (d.role = 'server' OR LOWER(COALESCE(d.device_category, '')) LIKE ? OR LOWER(COALESCE(d.platform, '')) IN ('linux', 'ubuntu', 'centos', 'debian', 'redhat', 'windows', 'windows_server'))
-              AND (d.status IS NULL OR LOWER(d.status) = 'online' OR LOWER(d.status) = 'active')
+              AND (d.status IS NULL OR LOWER(d.status) IN ('online', 'offline', 'active'))
               {device_scope_clause}
         """.format(
             physical_scope_clause=physical_scope_clause,
@@ -2183,7 +2247,7 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
                i.utilization_critical_pct
         FROM interfaces i
         JOIN devices d ON d.id = i.device_id
-        WHERE (d.status IS NULL OR LOWER(d.status) = 'online')
+        WHERE (d.status IS NULL OR LOWER(d.status) IN ('online', 'offline'))
     """
     interface_params: tuple[Any, ...] = ()
     if not is_primary_collector and collector_site_id:
@@ -2274,11 +2338,31 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
         # device-local communities directly when a credential binding exists.
         try:
             resolved = resolve_collector_credentials(device)
+            resolved_snmp = resolved.get("snmp") or {}
+            # Review #41: scrape the same SNMP endpoint the hardware poller and
+            # reachability probe use (credential snmp_server, else device IP).
+            resolved_server = str(resolved_snmp.get("server") or "").strip()
+            if resolved_server:
+                device["snmp_target_address"] = resolved_server
+            resolved_is_v3 = (
+                str(resolved_snmp.get("version") or "").strip() == "3"
+                and bool(resolved_snmp.get("configured"))
+            )
             # SNMP credentials are independent from SSH credentials. Never
             # fall back to the device's management credential here.
             credential_id = str(device.get("snmp_credential_id") or "")
-            resolved_community = str((resolved.get("snmp") or {}).get("community") or "")
-            if not credential_id and resolved_community:
+            resolved_community = str(resolved_snmp.get("community") or "")
+            if not credential_id and resolved_is_v3:
+                # Review #42: a Vault/device-local SNMPv3 profile without a
+                # credential-center binding gets an opaque inline credential.
+                asset_key = str(device.get("asset_id") or device.get("id") or "")
+                credential_id = f"inline-snmpv3-{opaque_auth_alias(asset_key)}"
+                device["snmp_credential_id"] = credential_id
+                inline_v3 = {"id": credential_id, "credential_type": "snmpv3", "community": ""}
+                _apply_resolved_snmpv3(inline_v3, resolved_snmp)
+                credentials.append(inline_v3)
+                aliases[credential_id] = opaque_auth_alias(credential_id)
+            elif not credential_id and resolved_community:
                 # Legacy/device-local SNMP Community is a valid alternative to
                 # a credential-center binding. Keep it ephemeral and opaque so
                 # the plaintext secret never enters assignments or the DB.
@@ -2295,6 +2379,10 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
                 for item in credentials:
                     if str(item.get("id") or "") == credential_id:
                         item["community"] = resolved_community or str(item.get("community") or "")
+                        if resolved_is_v3:
+                            # Review #42: SNMPv3 secrets come from the same
+                            # Vault-aware resolver as v2c communities.
+                            _apply_resolved_snmpv3(item, resolved_snmp)
                         break
             explicit_alias = str(device.get("auth_alias") or "")
             auth_alias = str(explicit_alias or aliases.get(credential_id) or "")
@@ -2462,8 +2550,11 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
         collector_enabled = _collector_is_enabled(collector_item.get("enabled"))
         is_primary_local = _is_primary_local_collector(collector_item)
         inputs = _coerce_compile_inputs(_load_compile_inputs(conn, collector_id, _user))
+        skipped_devices: list[dict[str, str]] = []
         if collector_enabled:
-            assignments = build_assignments(
+            # Review #38: a single bad device is skipped and reported instead
+            # of failing the whole collector compile.
+            assignments, skipped_devices = build_assignments_isolated(
                 inputs.snmp_devices,
                 inputs.plans,
                 inputs.modules,
@@ -2471,6 +2562,14 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
                 inputs.collectors,
                 credential_aliases=inputs.credential_aliases,
             )
+            if skipped_devices:
+                logger.warning(
+                    "[CollectorCompile] Skipped %d device(s) with invalid collection settings for collector %s (examples: %s)",
+                    len(skipped_devices),
+                    collector_id,
+                    ", ".join(f"{item['asset_id'] or item['hostname']}={item['error']}" for item in skipped_devices[:5]),
+                )
+            _sync_compile_skip_alerts(collector_id, skipped_devices)
         elif is_primary_local:
             # A disabled primary local collector compiles to an empty target set.
             # Publishing this artifact removes old scrape targets from shared runtime.
@@ -2543,6 +2642,7 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
                 "manifest": existing_manifest,
                 "artifact_path": latest_same["artifact_path"] or "",
                 "already_applied": already_applied,
+                "skipped_devices": skipped_devices,
             }
         artifact = compile_artifact(
             assignments,
@@ -2588,8 +2688,8 @@ def compile_collector(collector_id: str, body: CompileRequest | None = None, _us
             latest_version=version,
         )
         compile_succeeded = True
-        _audit(_user, "MONITORING_CONFIG_COMPILED", f"Compiled monitoring config {collector_id} v{version}", target_type="monitoring_config", target_id=f"{collector_id}:{version}", details={"collector_id": collector_id, "config_version": version, "assignment_count": len(assignments), "duration_ms": round((time.perf_counter() - compile_started) * 1000, 2), "status": "COMPILED"})
-        return {"status": "COMPILED", "collector_id": collector_id, "config_version": version, "assignment_count": len(assignments), "manifest": manifest, "artifact_path": artifact.get("artifact_path")}
+        _audit(_user, "MONITORING_CONFIG_COMPILED", f"Compiled monitoring config {collector_id} v{version}", target_type="monitoring_config", target_id=f"{collector_id}:{version}", details={"collector_id": collector_id, "config_version": version, "assignment_count": len(assignments), "duration_ms": round((time.perf_counter() - compile_started) * 1000, 2), "status": "COMPILED", "skipped_device_count": len(skipped_devices)})
+        return {"status": "COMPILED", "collector_id": collector_id, "config_version": version, "assignment_count": len(assignments), "manifest": manifest, "artifact_path": artifact.get("artifact_path"), "skipped_devices": skipped_devices}
     except HTTPException:
         raise
     except CompileError as exc:

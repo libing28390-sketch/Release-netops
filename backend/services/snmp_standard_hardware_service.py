@@ -274,6 +274,9 @@ async def probe_standard_mib_hardware(
         if isinstance(sensor, Mapping)
         and str(sensor.get("quality") or sensor.get("last_quality") or "").casefold() == "good"
     }
+    # Review #9: remember which classes other sources already cover in this
+    # run, so the fallback can report them and retire its own stale sensors.
+    covered_by_other_sources = set(covered_classes)
     vendor_norm = str(identity.get("vendor") or "").strip().casefold()
     is_cisco = vendor_norm == "cisco"
 
@@ -665,6 +668,24 @@ async def probe_standard_mib_hardware(
                 reason_code="standard_entity_sensor_rfc3433",
                 reason=f"ENTITY-SENSOR-MIB (RFC 3433) returned {count} {cls} sensor(s).",
             ))
+
+    # Review #9: for every class this fallback considers but skipped because
+    # another source covers it, emit a complete not_found result for the
+    # fallback scope. Persistence then retires fallback sensors left over from
+    # earlier runs (after the usual two complete misses) instead of keeping a
+    # duplicate series forever.
+    considered_classes = {"processor", "memory_pool"} | rfc_env_classes
+    if is_cisco:
+        considered_classes |= cisco_env_classes
+    reported_classes = {str(item.get("component_class") or "") for item in category_results}
+    for cls in sorted((covered_by_other_sources & considered_classes) - reported_classes):
+        category_results.append(_category_result(
+            cls,
+            status="not_found",
+            complete=True,
+            reason_code="covered_by_other_source",
+            reason=f"{cls} is already covered by a higher-priority source; standard MIB fallback not used.",
+        ))
 
     return {
         "sensors": sensors,

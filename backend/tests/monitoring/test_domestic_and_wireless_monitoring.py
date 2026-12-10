@@ -217,14 +217,12 @@ def test_dashboards_suite_completeness():
     assert optical_table["fieldConfig"]["overrides"][0]["properties"][0] == {
         "id": "unit", "value": "dBm"
     }
-    assert all("ifName=~\"$interface\"" in target["expr"] for target in optical_table["targets"])
-    assert all("job=\"network_snmp\"" in target["expr"] for target in optical_trend["targets"])
-    assert all("hwEntityOptical" not in target["expr"] for target in optical_trend["targets"])
+    # Review P1 #51: vendor snmp_exporter optical modules are no longer
+    # compiled; both panels read native hardware inventory optical power.
     optical_queries = " ".join(target["expr"] for target in optical_table["targets"] + optical_trend["targets"])
-    assert "!= 21474836.47" in optical_queries  # H3C invalid power sentinel, converted to dBm.
-    assert "!= -100" in optical_queries  # Ruijie invalid power sentinel.
-    assert "!= 0" in optical_queries  # Juniper's unsupported zero-power reading.
-    assert "hwEntityOptical" not in optical_queries  # Huawei's mixed encoding stays out of exporter dBm panels.
+    assert "nexora_hw_optical_power_dbm" in optical_queries
+    assert "hostname=~\"${device:regex}\"" in optical_queries  # review #66: regex-escaped
+    assert "hh3cTransceiver" not in optical_queries and "hwEntityOptical" not in optical_queries
     assert "实测光功率" in optical_table["description"]
     assert "阈值因模块而异" in optical_table["description"]
 
@@ -305,7 +303,7 @@ def test_wireless_dashboard_uses_hardware_inventory_job_and_joins_by_device():
         "AP 当前状态明细",
         "AP 关联终端 Top 20",
         "Radio 利用率 Top 10",
-        "AP 无线单元（BSS）客户端 Top 20",
+        "AP 射频（Radio）客户端 Top 20",
         "SSID 客户端 Top 20",
     ):
         expression = query(title)
@@ -318,7 +316,7 @@ def test_wireless_dashboard_uses_hardware_inventory_job_and_joins_by_device():
     assert 'vendor=~"$vendor"' in query("AP 当前状态明细")
     assert 'component_class="wireless_access_point"' in query("AP 当前状态明细")
     assert 'sensor_class="utilization"' in query("Radio 利用率 Top 10")
-    assert 'vendor=~"$vendor"' in query("AP 无线单元（BSS）客户端 Top 20")
+    assert 'vendor=~"$vendor"' in query("AP 射频（Radio）客户端 Top 20")
     ssid_query = query("SSID 客户端 Top 20")
     assert 'vendor=~"$vendor"' in ssid_query
     assert 'component_class="wireless_ssid"' in ssid_query

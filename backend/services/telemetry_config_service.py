@@ -2178,9 +2178,16 @@ def create_subscription(
             raise TelemetryServiceError("TELEMETRY_INTERVAL_TOO_SHORT", "Interval is shorter than the documented minimum for this profile or metric")
         if interval < 5:
             raise TelemetryServiceError("TELEMETRY_INTERVAL_TOO_SHORT", "Initial collection interval must be at least five seconds")
-        paths = set(payload.path_filters or [])
-        available_paths = {str(item.get("source_path") or "") for item in mappings}
-        if paths - available_paths:
+        from collectors.telemetry.normalizer import mapping_allowed_by_path_filters
+
+        # Review #43: a filter is valid when it matches a template mapping under
+        # the receiver's matching rule (case, slashes, predicates, a|b).
+        paths = [str(item) for item in (payload.path_filters or [])]
+        unverified = [
+            path for path in paths
+            if not any(isinstance(item, dict) and mapping_allowed_by_path_filters(item, [path]) for item in mappings)
+        ]
+        if unverified:
             raise TelemetryServiceError("TELEMETRY_PATH_UNVERIFIED", "Subscription includes a path absent from its template")
         estimated_series = int(template.get("estimated_series") or 0)
         if estimated_series <= 0:
@@ -2622,7 +2629,9 @@ def record_receiver_status(collector_id: str, items: list[dict[str, Any]]) -> di
             sample_rate = max(0.0, min(float(item.get("sample_rate") or 0), SAMPLES_PER_SECOND_LIMIT))
             dropped = max(0, int(item.get("dropped_samples") or 0))
             error_code = str(item.get("error_code") or "")[:120]
-            last_received = item.get("last_received_at") or now
+            # Review #45: a subscription that never received data reports None;
+            # do not fabricate "just now" (it contradicted the NO_DATA state).
+            last_received = item.get("last_received_at") or None
             last_valid = item.get("last_valid_at")
             clock_skew_ms = item.get("clock_skew_ms")
             if clock_skew_ms is not None:
@@ -2636,7 +2645,7 @@ def record_receiver_status(collector_id: str, items: list[dict[str, Any]]) -> di
             cursor = conn.execute(
                 """UPDATE telemetry_subscription_runtime r
                       SET connection_state = ?, data_state = ?,
-                          last_received_at = ?, last_valid_at = ?, active_series = ?,
+                          last_received_at = COALESCE(?, r.last_received_at), last_valid_at = ?, active_series = ?,
                           sample_rate = ?, dropped_samples = ?, clock_skew_ms = ?,
                           error_code = ?, owner_id = ?, updated_at = ?
                      FROM telemetry_subscriptions s
@@ -2748,9 +2757,12 @@ def _receiver_config(conn, collector_id: str) -> dict[str, Any]:
             source["certificate_ids"].append("sha256:" + fingerprint)
         mappings = _json_value(row.get("metric_mappings"), [])
         path_filters = _json_value(row.get("path_filters"), [])
+        from collectors.telemetry.normalizer import mapping_allowed_by_path_filters
+
+        # Review #43: same path matching as the receiver and normalizer.
         allowed_mappings = [
             item for item in mappings
-            if not path_filters or str(item.get("source_path") or "") in path_filters
+            if isinstance(item, dict) and mapping_allowed_by_path_filters(item, path_filters)
         ]
         source["subscriptions"].append({
             "id": str(row["subscription_id"]),
@@ -2900,6 +2912,18 @@ def _parse_iso_utc(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+_PUBLISH_RETRY_BASE_SECONDS = 30
+_PUBLISH_RETRY_MAX_BACKOFF_SECONDS = 1800
+
+
+def _publish_retry_max_attempts() -> int:
+    """Review #46: ``TELEMETRY_PUBLISH_RETRY_MAX_ATTEMPTS`` (default 6)."""
+    try:
+        return max(1, int(os.environ.get("TELEMETRY_PUBLISH_RETRY_MAX_ATTEMPTS", "6")))
+    except (TypeError, ValueError):
+        return 6
+
+
 def recover_pending_publish_jobs(
     *,
     stale_running_seconds: int = 120,
@@ -2941,6 +2965,35 @@ def recover_pending_publish_jobs(
                     )
                     requeued_any = True
                     candidates.append(job_id)
+        # Review #46: retry FAILED jobs with exponential backoff and a cap on
+        # attempts, unless a newer job for the same collector already succeeded
+        # (each publish regenerates the collector's whole receiver config).
+        failed_rows = conn.execute(
+            """SELECT j.id, j.attempt, j.updated_at
+                 FROM telemetry_config_jobs j
+                WHERE j.state = 'FAILED'
+                  AND COALESCE(j.attempt, 0) < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM telemetry_config_jobs newer
+                       WHERE newer.collector_id = j.collector_id
+                         AND newer.state = 'SUCCEEDED'
+                         AND newer.created_at > j.created_at
+                  )
+                ORDER BY j.created_at ASC
+                LIMIT ?""",
+            (_publish_retry_max_attempts(), max(1, int(limit))),
+        ).fetchall()
+        now_dt = datetime.now(timezone.utc)
+        for raw in failed_rows:
+            item = _dict(raw)
+            job_id = str(item.get("id") or "")
+            if not job_id or job_id in candidates:
+                continue
+            attempt = max(1, int(item.get("attempt") or 1))
+            backoff = min(_PUBLISH_RETRY_MAX_BACKOFF_SECONDS, _PUBLISH_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+            updated_dt = _parse_iso_utc(item.get("updated_at"))
+            if updated_dt is None or (now_dt - updated_dt).total_seconds() >= backoff:
+                candidates.append(job_id)
         if requeued_any:
             conn.commit()
     except Exception:
@@ -3022,11 +3075,17 @@ def _pb_cisco_telemetry_gpbkv(
     now_ms: int,
     rows: list[dict[str, Any]],
 ) -> bytes:
+    # Field numbers follow Cisco telemetry.proto (review #44): node_id_str=1,
+    # subscription_id_str=3, encoding_path=6, collection_id=8,
+    # collection_start_time=9, msg_timestamp=10, data_gpbkv=11,
+    # collection_end_time=13.
     buf = bytearray()
     buf.extend(_pb_field_bytes(1, hostname.encode("utf-8")))
-    buf.extend(_pb_field_bytes(2, b"nexora-sim"))
-    buf.extend(_pb_field_bytes(3, encoding_path.encode("utf-8")))
-    buf.extend(_pb_field_varint(6, now_ms))
+    buf.extend(_pb_field_bytes(3, b"nexora-sim"))
+    buf.extend(_pb_field_bytes(6, encoding_path.encode("utf-8")))
+    buf.extend(_pb_field_varint(8, 1))
+    buf.extend(_pb_field_varint(9, now_ms))
+    buf.extend(_pb_field_varint(10, now_ms))
     for row in rows:
         entry_fields = bytearray()
         row_ts = int(row.get("timestamp") or now_ms)
@@ -3036,6 +3095,7 @@ def _pb_cisco_telemetry_gpbkv(
         if isinstance(row.get("content"), dict):
             entry_fields.extend(_pb_field_bytes(15, _pb_cisco_kv_field("content", row["content"])))
         buf.extend(_pb_field_bytes(11, bytes(entry_fields)))
+    buf.extend(_pb_field_varint(13, now_ms))
     return bytes(buf)
 
 
@@ -3419,9 +3479,11 @@ def simulate_subscription_push(subscription_id: str, user: dict[str, Any]) -> di
     adapter_key = str(row.get("adapter_key") or row.get("profile_key") or "").casefold()
     mappings = _json_value(row.get("metric_mappings"), [])
     path_filters = _json_value(row.get("path_filters"), [])
+    from collectors.telemetry.normalizer import mapping_allowed_by_path_filters
+
     allowed_mappings = [
         item for item in mappings
-        if isinstance(item, dict) and (not path_filters or str(item.get("source_path") or "") in path_filters)
+        if isinstance(item, dict) and mapping_allowed_by_path_filters(item, path_filters)
     ]
     paths = list(dict.fromkeys(str(item.get("source_path") or "").strip() for item in allowed_mappings if item.get("source_path")))
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)

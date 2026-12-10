@@ -314,9 +314,12 @@ def test_b_loop_offloads_snapshot_and_maintenance_after_twelve_successful_cycles
             db_release.set()
 
             await _wait_for_thread_event(maintenance_entered, timeout=2, sleep=real_sleep)
-            assert maintenance_calls == [(11, 13)]
-            assert len(db_calls) == 13
-            assert [tick for tick in slow_cycle_ticks] == list(range(13))
+            # Review #3: a single device failure (cycle 0) is isolated and no
+            # longer aborts the round, so that round still counts toward the
+            # 12-round maintenance cadence.
+            assert maintenance_calls == [(11, 12)]
+            assert len(db_calls) == 12
+            assert [tick for tick in slow_cycle_ticks] == list(range(12))
             assert maintenance_thread_ids[0] != loop_thread_id
             assert not cleanup_thread_ids
             assert len(sync_lldp_thread_ids) == 11

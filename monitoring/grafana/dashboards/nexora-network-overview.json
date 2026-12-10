@@ -709,12 +709,12 @@
       },
       "targets": [
         {
-          "expr": "sum((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))) * 8",
+          "expr": "sum((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval]))) * 8",
           "legendFormat": "入流量",
           "refId": "A"
         },
         {
-          "expr": "sum((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))) * 8",
+          "expr": "sum((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval]))) * 8",
           "legendFormat": "出流量",
           "refId": "B"
         }
@@ -2351,7 +2351,7 @@
       },
       "targets": [
         {
-          "expr": "topk(10, (nexora_hw_memory_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, role, platform) (nexora_hw_sensor_info{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))))",
+          "expr": "topk(10, (nexora_hw_memory_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, role, platform) (nexora_hw_sensor_info{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"})))))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -3026,7 +3026,7 @@
       },
       "targets": [
         {
-          "expr": "topk(10, (nexora_hw_temperature_celsius{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id) (max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, role, platform) (nexora_hw_sensor_info{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))))",
+          "expr": "topk(10, (nexora_hw_temperature_celsius{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"} * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, role, platform) (nexora_hw_sensor_info{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"})))))",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -3701,7 +3701,8 @@
               "site_id": true,
               "platform": true,
               "sysName": true,
-              "nexora_interface_role": true
+              "nexora_interface_role": true,
+              "snmp_module": true
             },
             "indexByName": {
               "site_name": 0,
@@ -3823,12 +3824,12 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(ifInErrors{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) + sum(rate(ifOutErrors{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))",
+          "expr": "sum(rate(ifInErrors{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval])) + sum(rate(ifOutErrors{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval]))",
           "legendFormat": "错误包/秒",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(ifInDiscards{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m])) + sum(rate(ifOutDiscards{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[5m]))",
+          "expr": "sum(rate(ifInDiscards{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval])) + sum(rate(ifOutDiscards{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}[$__rate_interval]))",
           "legendFormat": "丢弃包/秒",
           "refId": "B"
         }
@@ -4484,7 +4485,8 @@
                   "site_id": true,
                   "platform": true,
                   "sysName": true,
-                  "nexora_interface_role": true
+                  "nexora_interface_role": true,
+                  "snmp_module": true
                 },
                 "indexByName": {
                   "site_name": 0,

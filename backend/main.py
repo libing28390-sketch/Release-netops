@@ -190,6 +190,16 @@ async def lifespan(app: FastAPI):
     except OSError:
         logger.warning("Telemetry receiver status token could not be initialized")
     load_persisted_security_policy()
+    # Asset-import enrichment runs in in-process background tasks; any job a
+    # previous process left pending/running can no longer finish (review #28).
+    try:
+        from services.asset_import_job_service import mark_interrupted_jobs
+
+        interrupted_import_jobs = mark_interrupted_jobs()
+        if interrupted_import_jobs:
+            logger.warning("Marked %d stale asset import job(s) as interrupted", interrupted_import_jobs)
+    except Exception as e:
+        logger.warning(f"Asset import job recovery skipped: {e}")
     try:
         seed_data()
         logger.info("Database seeding successfully checked/completed.")

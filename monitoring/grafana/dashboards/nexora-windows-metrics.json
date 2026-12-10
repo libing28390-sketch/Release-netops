@@ -282,7 +282,7 @@
       },
       "targets": [
         {
-          "expr": "avg(100 - (avg by (hostname) (rate(windows_cpu_time_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[5m])) * 100))",
+          "expr": "avg(100 - (avg by (site_name, hostname) (rate(windows_cpu_time_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[5m])) * 100))",
           "refId": "A",
           "instant": true
         }
@@ -370,7 +370,7 @@
       },
       "targets": [
         {
-          "expr": "avg((1 - (windows_os_physical_memory_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} / windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"})) * 100)",
+          "expr": "avg((1 - ((windows_memory_physical_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_os_physical_memory_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}) / (windows_memory_physical_total_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}))) * 100)",
           "refId": "A",
           "instant": true
         }
@@ -538,7 +538,7 @@
       },
       "targets": [
         {
-          "expr": "100 - (avg by (hostname) (rate(windows_cpu_time_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[5m])) * 100)",
+          "expr": "100 - (avg by (site_name, hostname) (rate(windows_cpu_time_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"idle\"}[$__rate_interval])) * 100)",
           "legendFormat": "{{site_name}} / {{hostname}} CPU 利用率 (%)",
           "refId": "A"
         }
@@ -656,12 +656,12 @@
       },
       "targets": [
         {
-          "expr": "windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} - windows_os_physical_memory_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "expr": "(windows_memory_physical_total_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}) - (windows_memory_physical_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_os_physical_memory_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"})",
           "legendFormat": "{{site_name}} / {{hostname}} 物理内存已用",
           "refId": "A"
         },
         {
-          "expr": "windows_os_physical_memory_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "expr": "(windows_memory_physical_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_os_physical_memory_free_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"})",
           "legendFormat": "{{site_name}} / {{hostname}} 可用物理内存",
           "refId": "B"
         },
@@ -671,7 +671,7 @@
           "refId": "C"
         },
         {
-          "expr": "windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "expr": "(windows_memory_physical_total_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"})",
           "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)",
           "refId": "D"
         }
@@ -1510,12 +1510,12 @@
           },
           "targets": [
             {
-              "expr": "sum by (hostname, nic) (rate(windows_net_bytes_received_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}[5m]) * 8)",
+              "expr": "sum by (site_name, hostname, nic) (rate(windows_net_bytes_received_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}[$__rate_interval]) * 8)",
               "legendFormat": "{{site_name}} / {{hostname}} - {{nic}} 接收",
               "refId": "A"
             },
             {
-              "expr": "sum by (hostname, nic) (rate(windows_net_bytes_sent_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}[5m]) * 8)",
+              "expr": "sum by (site_name, hostname, nic) (rate(windows_net_bytes_sent_total{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"}[$__rate_interval]) * 8)",
               "legendFormat": "{{site_name}} / {{hostname}} - {{nic}} 发送",
               "refId": "B"
             }
@@ -2074,7 +2074,7 @@
           },
           "targets": [
             {
-              "expr": "windows_service_state{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",state!=\"running\"} == 1",
+              "expr": "windows_service_state{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",state!=\"running\",name=~\"$key_services\"} == 1",
               "format": "table",
               "instant": true,
               "refId": "A"
@@ -2707,7 +2707,7 @@
           },
           "targets": [
             {
-              "expr": "windows_service_state{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",state=\"running\"} == 1",
+              "expr": "windows_service_state{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\",state=\"running\",name=~\"$key_services\"} == 1",
               "format": "table",
               "instant": true,
               "refId": "A"
@@ -2834,6 +2834,27 @@
         "refresh": 1,
         "type": "query",
         "regex": "/.*hostname=\"([^\"]+)\".*/"
+      },
+      {
+        "type": "textbox",
+        "name": "key_services",
+        "label": "关键服务（正则）",
+        "query": "(?i)(w32time|eventlog|dnscache|dhcp|lanmanserver|lanmanworkstation|winrm|termservice|w3svc|mssqlserver|sqlserveragent|mssql\\$.*|sqlagent\\$.*|ntds|dns|kdc|netlogon|sshd)",
+        "current": {
+          "selected": false,
+          "text": "(?i)(w32time|eventlog|dnscache|dhcp|lanmanserver|lanmanworkstation|winrm|termservice|w3svc|mssqlserver|sqlserveragent|mssql\\$.*|sqlagent\\$.*|ntds|dns|kdc|netlogon|sshd)",
+          "value": "(?i)(w32time|eventlog|dnscache|dhcp|lanmanserver|lanmanworkstation|winrm|termservice|w3svc|mssqlserver|sqlserveragent|mssql\\$.*|sqlagent\\$.*|ntds|dns|kdc|netlogon|sshd)"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "(?i)(w32time|eventlog|dnscache|dhcp|lanmanserver|lanmanworkstation|winrm|termservice|w3svc|mssqlserver|sqlserveragent|mssql\\$.*|sqlagent\\$.*|ntds|dns|kdc|netlogon|sshd)",
+            "value": "(?i)(w32time|eventlog|dnscache|dhcp|lanmanserver|lanmanworkstation|winrm|termservice|w3svc|mssqlserver|sqlserveragent|mssql\\$.*|sqlagent\\$.*|ntds|dns|kdc|netlogon|sshd)"
+          }
+        ],
+        "hide": 0,
+        "skipUrlSync": false,
+        "description": "按 windows_exporter 的服务名匹配，留空格式请用 .*"
       }
     ]
   },

@@ -397,7 +397,7 @@ async def _read_vendor_model(
     return ""
 
 
-async def read_chassis_model(ip: str, settings: Mapping[str, Any]) -> str:
+async def read_chassis_model(ip: str, settings: Mapping[str, Any], vendor: str = "") -> str:
     """Read the standard ENTITY-MIB chassis model; return empty on uncertainty."""
     profile = _probe_profile(settings)
     if profile is None:
@@ -409,7 +409,10 @@ async def read_chassis_model(ip: str, settings: Mapping[str, Any]) -> str:
 
     from services.snmp_discovery_service import normalize_model_name, normalize_vendor
 
-    return normalize_model_name(normalize_vendor(chassis_model), chassis_model)
+    # Review #48: normalize with the device's real vendor. Guessing the vendor
+    # from the model string made vendor-prefix rules silently not apply.
+    resolved_vendor = normalize_vendor(vendor) if str(vendor or "").strip() else normalize_vendor(chassis_model)
+    return normalize_model_name(resolved_vendor, chassis_model)
 
 
 async def read_device_model(

@@ -10,6 +10,41 @@ from database import get_db_connection
 from schemas.web import WebAccessProfileInput
 
 
+# Review #17: production identity reads always use the multi-get.  Older tests
+# here fake single-OID getters, so route the multi-get through whatever
+# single getter the test installed (tests that fake the multi-get override this).
+@pytest.fixture(autouse=True)
+def _route_multiget_through_single_getters(monkeypatch):
+    import asyncio as _asyncio
+    from collections.abc import Mapping as _Mapping
+
+    from services import snmp_service as _snmp_service
+
+    async def _multi_get(ip, auth, oids, port, version="2c", **_kwargs):
+        is_v3 = isinstance(auth, _Mapping) or str(version).lower() in {"3", "v3", "snmpv3"}
+
+        async def _one(oid):
+            if is_v3:
+                settings = dict(auth) if isinstance(auth, _Mapping) else {}
+                return await _snmp_service._snmp_get_v3(
+                    ip, str(settings.get("username") or ""), oid, port,
+                    auth_password=settings.get("auth_password") or "",
+                    auth_protocol=settings.get("auth_protocol") or settings.get("auth_method") or "",
+                    priv_password=settings.get("priv_password") or "",
+                    priv_protocol=settings.get("priv_protocol") or settings.get("priv_method") or "",
+                )
+            return await _snmp_service._snmp_get(ip, auth, oid, port)
+
+        values = await _asyncio.gather(*(_one(oid) for oid in oids), return_exceptions=True)
+        errors = [value for value in values if isinstance(value, BaseException)]
+        if errors and len(errors) == len(values):
+            raise errors[0]
+        return {oid: value for oid, value in zip(oids, values) if not isinstance(value, BaseException) and value is not None}
+
+    monkeypatch.setattr(_snmp_service, "_snmp_get_many_versioned", _multi_get)
+
+
+
 @pytest.fixture(autouse=True)
 def isolate_identity_tests_from_optional_chassis_network_io(monkeypatch):
     # These existing cases exercise hostname/model/credential handling. The
@@ -323,7 +358,8 @@ def test_batch_import_auto_identifies_device_and_binds_matching_platform_profile
     assert item["platform_binding_message"]
     assert len(identity_reads) == 6 * len(identification_service.IDENTITY_OIDS)
     assert len(set(identity_reads)) == len(identity_reads)
-    assert max_active_model_probes == 1
+    # Review #28: model walks run per device, bounded by the import model concurrency.
+    assert 1 <= max_active_model_probes <= 4
     assert all(
         result_item["synced_model"] == "S5130-28S-HI"
         for result_item in identified["items"]

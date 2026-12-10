@@ -17,13 +17,14 @@ message MdtDialoutArgs {
 
 // Reference inner telemetry.Telemetry / telemetry.TelemetryField wire layout
 // decoded by backend/collectors/telemetry/wire.py (decode_cisco_telemetry_gpbkv):
+// Field numbers match Cisco's published telemetry.proto (review #19):
 //   Telemetry:
-//     1: string node_id_str
-//     2: string subscription_id_str
-//     3: string encoding_path
-//     4: uint64 collection_id
-//     5: uint64 collection_start_time
-//     6: uint64 msg_timestamp
+//     1: string node_id_str          (oneof node_id)
+//     3: string subscription_id_str  (oneof subscription)
+//     6: string encoding_path
+//     8: uint64 collection_id
+//     9: uint64 collection_start_time
+//    10: uint64 msg_timestamp
 //    11: repeated TelemetryField data_gpbkv
 //    12: TelemetryGPBTable data_gpb
 //    13: uint64 collection_end_time

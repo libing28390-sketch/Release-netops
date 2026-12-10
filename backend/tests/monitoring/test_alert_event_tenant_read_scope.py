@@ -55,8 +55,10 @@ def test_alert_list_summary_and_details_ignore_legacy_tenant_in_single_org(isola
             "INSERT INTO devices (id, hostname, ip_address, site, tenant_id) VALUES (?, ?, ?, ?, ?)",
             (device_b, "tenant-b-edge", "192.0.2.11", "Tenant B Site", tenant_b),
         )
-        _insert_alert(conn, alert_id=alert_a, device_id=device_a, title="Tenant A CPU", dedupe_key="shared-dedupe")
-        _insert_alert(conn, alert_id=alert_b, device_id=device_b, title="Tenant B CPU", dedupe_key="shared-dedupe")
+        # Production dedupe keys embed the device id (e.g. "cpu:summary:<device>"),
+        # and at most one open alert may exist per key (migration m0371).
+        _insert_alert(conn, alert_id=alert_a, device_id=device_a, title="Tenant A CPU", dedupe_key=f"cpu:summary:{device_a}")
+        _insert_alert(conn, alert_id=alert_b, device_id=device_b, title="Tenant B CPU", dedupe_key=f"cpu:summary:{device_b}")
         conn.execute(
             """
             INSERT INTO alert_events (

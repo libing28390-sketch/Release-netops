@@ -645,7 +645,8 @@
         {
           "expr": "(((sum(nexora_alert_delivery_attempts_24h{status=\"succeeded\"}) / sum(nexora_alert_delivery_attempts_24h{status=~\"succeeded|retrying|failed\"})) and (sum(nexora_alert_delivery_attempts_24h{status=~\"succeeded|retrying|failed\"}) > 0)) or (vector(-1) and on() (count(nexora_alert_delivery_attempts_24h{status=~\"succeeded|retrying|failed\"}) > 0)))",
           "refId": "A",
-          "instant": true
+          "instant": true,
+          "range": false
         }
       ],
       "description": "近 24 小时已完成发送的通知中成功触达的比例，衡量告警通道可靠性。"
@@ -978,47 +979,65 @@
         {
           "expr": "sum(nexora_alert_open_events{severity=\"critical\"})",
           "legendFormat": "严重",
-          "refId": "A"
+          "refId": "A",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"major\"})",
           "legendFormat": "主要",
-          "refId": "B"
+          "refId": "B",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"warning\"})",
           "legendFormat": "警告",
-          "refId": "C"
+          "refId": "C",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"minor\"})",
           "legendFormat": "次要",
-          "refId": "D"
+          "refId": "D",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"high\"})",
           "legendFormat": "高",
-          "refId": "E"
+          "refId": "E",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"medium\"})",
           "legendFormat": "中",
-          "refId": "F"
+          "refId": "F",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"low\"})",
           "legendFormat": "低",
-          "refId": "G"
+          "refId": "G",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"info\"})",
           "legendFormat": "提示",
-          "refId": "H"
+          "refId": "H",
+          "instant": true,
+          "range": false
         },
         {
           "expr": "sum(nexora_alert_open_events{severity=\"unknown\"})",
           "legendFormat": "未知",
-          "refId": "I"
+          "refId": "I",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1327,7 +1346,9 @@
         {
           "expr": "sum by (status) (nexora_alert_outbox_items)",
           "legendFormat": "{{status}}",
-          "refId": "A"
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
       ]
     },

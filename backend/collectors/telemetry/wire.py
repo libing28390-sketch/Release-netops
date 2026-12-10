@@ -886,24 +886,47 @@ def _decode_cisco_telemetry_field(data: bytes, depth: int = 0) -> tuple[str, int
 
 
 def decode_cisco_telemetry_gpbkv(data: bytes) -> dict[str, Any]:
-    """Decode Cisco self-describing ``telemetry.Telemetry`` (encode-kvgpb) to a canonical dict."""
+    """Decode Cisco self-describing ``telemetry.Telemetry`` (encode-kvgpb) to a canonical dict.
+
+    Field numbers follow Cisco's published ``telemetry.proto``
+    (bigmuddy-network-telemetry-proto)::
+
+        string node_id_str          = 1;   (oneof node_id)
+        string subscription_id_str  = 3;   (oneof subscription)
+        string encoding_path        = 6;
+        uint64 collection_id        = 8;
+        uint64 collection_start_time= 9;
+        uint64 msg_timestamp        = 10;
+        repeated TelemetryField data_gpbkv = 11;
+        uint64 collection_end_time  = 13;
+
+    Review #19: the previous decoder read subscription=2, encoding_path=3 and
+    msg_timestamp=6, so every real IOS-XR/XE/NX-OS kvGPB message was rejected
+    as "missing encoding_path".
+    """
     node_id = ""
     subscription_id = ""
     encoding_path = ""
     msg_timestamp: int | None = None
+    collection_start_time: int | None = None
     kv_entries: list[bytes] = []
 
     for wf in fields(data):
         if wf.number == 1 and wf.wire_type == 2:
             node_id = _decode_utf8(bytes(wf.value)).strip()
-        elif wf.number == 2 and wf.wire_type == 2:
-            subscription_id = _decode_utf8(bytes(wf.value)).strip()
         elif wf.number == 3 and wf.wire_type == 2:
+            subscription_id = _decode_utf8(bytes(wf.value)).strip()
+        elif wf.number == 6 and wf.wire_type == 2:
             encoding_path = _decode_utf8(bytes(wf.value)).strip()
-        elif wf.number == 6 and wf.wire_type == 0:
+        elif wf.number == 9 and wf.wire_type == 0:
+            collection_start_time = int(wf.value)
+        elif wf.number == 10 and wf.wire_type == 0:
             msg_timestamp = int(wf.value)
         elif wf.number == 11 and wf.wire_type == 2:
             kv_entries.append(bytes(wf.value))
+
+    if msg_timestamp is None:
+        msg_timestamp = collection_start_time
 
     if not encoding_path:
         raise ProtobufWireError("Cisco telemetry.Telemetry message is missing encoding_path")

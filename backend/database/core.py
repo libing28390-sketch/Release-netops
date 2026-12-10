@@ -71,6 +71,69 @@ _POOL_MIN_SIZE = max(1, min(
 _PG_OVERFLOW_MAX = max(0, int(os.environ.get('DB_POOL_OVERFLOW_MAX', '4')))
 _PG_ACQUIRE_TIMEOUT = max(0.1, float(os.environ.get('DB_POOL_ACQUIRE_TIMEOUT_SECONDS', '10')))
 
+# Review #32: background collection loops share this pool with web requests.
+# Cap how many pooled connections background work may hold at once so web
+# requests always keep a reserve. 0 disables the cap.
+import contextvars as _contextvars
+
+_DEFAULT_BACKGROUND_MAX = max(1, _POOL_SIZE - max(4, _POOL_SIZE // 4))
+_BACKGROUND_MAX_CONNECTIONS = max(0, int(
+    os.environ.get('DB_BACKGROUND_MAX_CONNECTIONS', '').strip() or _DEFAULT_BACKGROUND_MAX
+))
+# Background work is latency tolerant: queue longer instead of failing fast.
+_BACKGROUND_ACQUIRE_TIMEOUT = max(0.1, float(
+    os.environ.get('DB_BACKGROUND_ACQUIRE_TIMEOUT_SECONDS', '').strip() or 30
+))
+_DB_POOL_PURPOSE: _contextvars.ContextVar[str] = _contextvars.ContextVar(
+    'nexora_db_pool_purpose', default='web',
+)
+_background_db_permits = (
+    threading.BoundedSemaphore(_BACKGROUND_MAX_CONNECTIONS)
+    if _BACKGROUND_MAX_CONNECTIONS > 0 else None
+)
+_background_db_active = 0
+_background_db_active_lock = threading.Lock()
+
+
+def mark_background_db_context() -> None:
+    """Mark the current context (task and threads started from it) as background."""
+    _DB_POOL_PURPOSE.set('background')
+
+
+def get_background_db_budget_snapshot() -> dict:
+    with _background_db_active_lock:
+        active = _background_db_active
+    return {
+        'max_connections': _BACKGROUND_MAX_CONNECTIONS,
+        'active_connections': active,
+        'acquire_timeout_seconds': _BACKGROUND_ACQUIRE_TIMEOUT,
+    }
+
+
+def _acquire_background_db_permit() -> bool:
+    """Return True when a background permit was taken (caller must release)."""
+    global _background_db_active
+    if _background_db_permits is None or _DB_POOL_PURPOSE.get() != 'background':
+        return False
+    if not _background_db_permits.acquire(timeout=_BACKGROUND_ACQUIRE_TIMEOUT):
+        raise psycopg2.pool.PoolError(
+            "Background DB connection budget exhausted; waited %.1fs (max=%d)"
+            % (_BACKGROUND_ACQUIRE_TIMEOUT, _BACKGROUND_MAX_CONNECTIONS)
+        )
+    with _background_db_active_lock:
+        _background_db_active += 1
+    return True
+
+
+def _release_background_db_permit() -> None:
+    global _background_db_active
+    with _background_db_active_lock:
+        _background_db_active = max(0, _background_db_active - 1)
+    try:
+        _background_db_permits.release()
+    except (ValueError, AttributeError):
+        pass
+
 _PG_TRANSACTION_METRICS_LOCK = threading.Lock()
 _PG_TRANSACTION_METRICS = {
     operation: {
@@ -344,11 +407,12 @@ if _USE_PG:
             self._conn.autocommit = value
 
     class _PgPooledConnection:
-        __slots__ = ('_conn', '_raw', '_overflow')
-        def __init__(self, wrapped, raw, overflow=False):
+        __slots__ = ('_conn', '_raw', '_overflow', '_background_permit')
+        def __init__(self, wrapped, raw, overflow=False, background_permit=False):
             self._conn = wrapped
             self._raw = raw
             self._overflow = overflow
+            self._background_permit = background_permit
 
         def close(self):
             raw = self._raw
@@ -356,6 +420,9 @@ if _USE_PG:
                 return
             self._raw = None
             self._conn = None
+            if self._background_permit:
+                self._background_permit = False
+                _release_background_db_permit()
             healthy = True
             try:
                 raw.rollback()
@@ -413,6 +480,16 @@ if _USE_PG:
 
 def _make_raw_connection():
     _ensure_pg_pool()
+    background_permit = _acquire_background_db_permit()
+    try:
+        return _make_pooled_connection(background_permit)
+    except BaseException:
+        if background_permit:
+            _release_background_db_permit()
+        raise
+
+
+def _make_pooled_connection(background_permit: bool):
     pg_kwargs = dict(
             keepalives=1, keepalives_idle=30,
             keepalives_interval=10, keepalives_count=5,
@@ -465,7 +542,7 @@ def _make_raw_connection():
             if overflow:
                 _release_pg_overflow()
         raw, overflow = acquire_connection()
-    return _PgPooledConnection(_PgRawConnection(raw), raw, overflow)
+    return _PgPooledConnection(_PgRawConnection(raw), raw, overflow, background_permit)
 
 
 def _utc_now_iso():

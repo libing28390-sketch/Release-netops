@@ -88,6 +88,16 @@ class ExecutionOrchestrator:
 def get_orchestrator() -> ExecutionOrchestrator:
     return ExecutionOrchestrator()
 
+def _mark_background_db_context() -> None:
+    """Route this task's DB connections through the background budget (review #32)."""
+    try:
+        from database.core import mark_background_db_context
+
+        mark_background_db_context()
+    except Exception:
+        pass
+
+
 class TelemetryOrchestrator:
     """
     A/B Dual Loops Telemetry Scheduler
@@ -95,6 +105,12 @@ class TelemetryOrchestrator:
     _instance = None
     OFFLINE_FAST_PROBE_BASE_SECONDS = 60
     OFFLINE_FAST_PROBE_MAX_SECONDS = 300
+    # Review #5: one process at a time runs the collection loops.
+    LOOPS_LEASE_NAME = "telemetry_orchestrator_loops"
+
+    @staticmethod
+    def _clock() -> float:
+        return time.monotonic()
     
     def __new__(cls, *args, **kwargs):
         if not cls._instance:
@@ -108,6 +124,8 @@ class TelemetryOrchestrator:
         self.snmp_hardware_loop_task = None
         self.snmp_hardware_discovery_loop_task = None
         self.telemetry_control_loop_task = None
+        self.leader_task = None
+        self._loops_lease = None
         self._offline_fast_probe_next_at = {}
         self._offline_fast_probe_failures = {}
         self.initialized = True
@@ -146,11 +164,15 @@ class TelemetryOrchestrator:
         self._offline_fast_probe_next_at[normalized_id] = now + delay
 
     async def a_loop(self):
-        """A-Loop: 高频任务 (15s) - Ping 探活及接口状态 (ifOperStatus) 检测"""
+        """A-Loop: 高频任务 (15s) - 设备可达性探活（TCP/ICMP + SNMP sysUpTime）。
+
+        不采集接口：接口状态与流量只来自 snmp_exporter 链路（review #18）。
+        """
         from services.background_monitor_service import process_device_fast, _as_dict, _db_quick
         import asyncio
         import sys
 
+        _mark_background_db_context()
         logger.info("[Orchestrator] Starting A-Loop (High-Frequency)")
         monitor_concurrency = 20 if sys.platform != 'win32' else 2
         sem = asyncio.Semaphore(monitor_concurrency)
@@ -177,13 +199,21 @@ class TelemetryOrchestrator:
                 }
                 async def bounded_fast(d):
                     device_id = str(d.get("id") or "")
-                    if not self._should_probe_fast_device(d):
-                        return
-                    async with sem:
-                        reachable = await process_device_fast(d)
-                    self._record_fast_probe_completed(device_id, reachable=bool(reachable))
+                    try:
+                        if not self._should_probe_fast_device(d):
+                            return
+                        async with sem:
+                            reachable = await process_device_fast(d)
+                        # Review #13: None means an internal error, not a probe result.
+                        if reachable is not None:
+                            self._record_fast_probe_completed(device_id, reachable=bool(reachable))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        # Review #3: one device must never abort the round.
+                        logger.warning("[Orchestrator A-Loop] Device %s probe failed (%s)", device_id, type(exc).__name__)
 
-                await asyncio.gather(*(bounded_fast(d) for d in devices))
+                await asyncio.gather(*(bounded_fast(d) for d in devices), return_exceptions=True)
             except Exception as e:
                 logger.error(f"[Orchestrator A-Loop] Error: {e}")
             await asyncio.sleep(15)
@@ -200,6 +230,7 @@ class TelemetryOrchestrator:
         import asyncio
         import sys
 
+        _mark_background_db_context()
         logger.info("[Orchestrator] Starting B-Loop (Low-Frequency)")
         monitor_concurrency = 20 if sys.platform != 'win32' else 2
         sem = asyncio.Semaphore(monitor_concurrency)
@@ -219,10 +250,17 @@ class TelemetryOrchestrator:
                 current_slow_cycle = slow_cycle_tick
                 slow_cycle_tick += 1
                 async def bounded_slow(d):
-                    async with sem:
-                        await process_device_slow(d, cycle_tick=current_slow_cycle)
+                    try:
+                        async with sem:
+                            await process_device_slow(d, cycle_tick=current_slow_cycle)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        # Review #3: keep LLDP sync and SSH pool cleanup running.
+                        device_id = d.get("id") if isinstance(d, dict) else "unknown"
+                        logger.warning("[Orchestrator B-Loop] Device %s collection failed (%s)", device_id, type(exc).__name__)
 
-                await asyncio.gather(*(bounded_slow(d) for d in devices))
+                await asyncio.gather(*(bounded_slow(d) for d in devices), return_exceptions=True)
 
                 maintenance_counter += 1
                 if maintenance_counter >= 12: # Run ~every 12 mins
@@ -249,21 +287,55 @@ class TelemetryOrchestrator:
     async def _run_snmp_hardware_loop(self, *, discovery_only: bool):
         import asyncio
 
+        _mark_background_db_context()
         operation = "discovery" if discovery_only else "sampling"
         logger.info("[Orchestrator] Starting LibreNMS-rule SNMP %s loop", operation)
-        concurrency = asyncio.Semaphore(2 if discovery_only else 4)
+        import os as _os
+
+        base_concurrency = 2
+        if not discovery_only:
+            # Review #14: configurable sampling concurrency (default 8, was 4).
+            try:
+                base_concurrency = max(1, int(_os.environ.get("SNMP_HARDWARE_SAMPLING_CONCURRENCY", "8")))
+            except (TypeError, ValueError):
+                base_concurrency = 8
+        upgrade_concurrency = base_concurrency
+        if discovery_only:
+            import os
+            try:
+                # Review #7: rediscover faster while devices still run on a
+                # previous collection version.
+                upgrade_concurrency = max(
+                    base_concurrency,
+                    int(os.environ.get("SNMP_HARDWARE_DISCOVERY_UPGRADE_CONCURRENCY", "4")),
+                )
+            except (TypeError, ValueError):
+                upgrade_concurrency = 4
         tick_seconds = 60 if discovery_only else 10
         loop = asyncio.get_running_loop()
+        # Review #14: per-device tasks outlive a tick. A slow device keeps its
+        # own task running while every other device is still scheduled on the
+        # next tick, instead of the whole round waiting for the slowest one.
+        inflight: dict[str, asyncio.Task] = {}
+        sampling_semaphore = asyncio.Semaphore(base_concurrency)
         while True:
             cycle_started = loop.time()
             try:
                 from services.background_monitor_service import _db_quick
-                from services.snmp_hardware_poller_service import collect_device_hardware
+                from services.snmp_hardware_poller_service import DISCOVERY_VERSION, collect_device_hardware
 
+                upgrade_column = ""
+                if discovery_only:
+                    version_literal = str(DISCOVERY_VERSION).replace("'", "''")
+                    upgrade_column = (
+                        ", NOT EXISTS (SELECT 1 FROM snmp_hardware_capabilities AS cap "
+                        f"WHERE cap.device_id = d.id AND cap.discovery_version = '{version_literal}') "
+                        "AS discovery_upgrade_pending"
+                    )
                 devices = await asyncio.to_thread(
                     _db_quick,
-                    """
-                    SELECT d.*, COALESCE(pa.asset_type, '') AS asset_type
+                    f"""
+                    SELECT d.*, COALESCE(pa.asset_type, '') AS asset_type{upgrade_column}
                       FROM devices AS d
                       LEFT JOIN physical_assets AS pa ON pa.id = d.asset_id
                      WHERE d.status = 'online'
@@ -271,6 +343,19 @@ class TelemetryOrchestrator:
                      ORDER BY d.id
                     """,
                     fetchall=True,
+                )
+                def _upgrade_flag(device) -> bool:
+                    # Rows may be dicts or psycopg2 DictRow objects.
+                    try:
+                        return bool(device["discovery_upgrade_pending"])
+                    except (KeyError, IndexError, TypeError):
+                        return False
+
+                upgrade_pending = discovery_only and any(_upgrade_flag(device) for device in devices or [])
+                concurrency = (
+                    asyncio.Semaphore(upgrade_concurrency if upgrade_pending else base_concurrency)
+                    if discovery_only
+                    else sampling_semaphore
                 )
 
                 async def collect_one(device):
@@ -291,8 +376,34 @@ class TelemetryOrchestrator:
                             )
                             return {"status": "failed"}
 
-                await asyncio.gather(*(collect_one(device) for device in devices or []))
+                if discovery_only:
+                    await asyncio.gather(*(collect_one(device) for device in devices or []))
+                else:
+                    for key in [key for key, task in inflight.items() if task.done()]:
+                        inflight.pop(key, None)
+                    still_running = 0
+                    for device in devices or []:
+                        try:
+                            key = str(device["id"])
+                        except (KeyError, IndexError, TypeError):
+                            key = str(id(device))
+                        if key in inflight:
+                            still_running += 1
+                            continue
+                        inflight[key] = asyncio.create_task(collect_one(device))
+                    if still_running:
+                        logger.info(
+                            "LibreNMS-rule SNMP sampling: %d device(s) still running from an earlier tick; not rescheduled",
+                            still_running,
+                        )
+                    if inflight:
+                        # Give this tick's tasks the rest of the tick to finish;
+                        # unfinished ones keep running into the next tick.
+                        remaining = max(0.1, tick_seconds - (loop.time() - cycle_started))
+                        await asyncio.wait(list(inflight.values()), timeout=remaining)
             except asyncio.CancelledError:
+                for task in inflight.values():
+                    task.cancel()
                 raise
             except Exception as exc:
                 logger.warning("LibreNMS-rule SNMP %s cycle failed: %s", operation, type(exc).__name__)
@@ -301,7 +412,100 @@ class TelemetryOrchestrator:
             # cannot block a device's otherwise healthy sampling schedule.
             await asyncio.sleep(max(0.1, tick_seconds - (loop.time() - cycle_started)))
 
+    @staticmethod
+    def _loops_lease_required() -> bool:
+        import os
+        value = os.environ.get("TELEMETRY_LOOPS_REQUIRE_LEASE", "1").strip().lower()
+        return value not in ("0", "false", "no", "off")
+
+    @staticmethod
+    def _loops_lease_seconds() -> int:
+        import os
+        try:
+            value = int(os.environ.get("TELEMETRY_LOOPS_LEASE_SECONDS", "90"))
+        except (TypeError, ValueError):
+            value = 90
+        return max(15, value)
+
     def start_loops(self):
+        """Start the collection loops once a cross-process lease is held (review #5).
+
+        Every process with RUN_SCHEDULER=1 calls this. Only the lease holder
+        runs the loops; the others stay on standby and take over when the
+        holder's lease expires. TELEMETRY_LOOPS_REQUIRE_LEASE=0 restores the
+        old unconditional start (single-process development only).
+        """
+        import asyncio
+        if not self._loops_lease_required():
+            self._start_worker_loops()
+            return
+        if self.leader_task is None or self.leader_task.done():
+            self.leader_task = asyncio.create_task(self._leader_loop())
+
+    async def _leader_loop(self):
+        import asyncio
+        from core.scheduler_lock import acquire_scheduler_lock
+
+        lease_seconds = self._loops_lease_seconds()
+        renew_every = max(5.0, lease_seconds / 3.0)
+        # Stop our loops a little before the lease can expire so a successor
+        # never overlaps with us.
+        safety_margin = min(10.0, lease_seconds / 6.0)
+        standby_logged = False
+        while True:
+            lease = None
+            try:
+                lease = await asyncio.to_thread(acquire_scheduler_lock, self.LOOPS_LEASE_NAME, lease_seconds)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("[Orchestrator] Collection loop lease acquire failed (%s)", type(exc).__name__)
+            if lease is None:
+                if not standby_logged:
+                    logger.warning(
+                        "[Orchestrator] Collection loops are running in another process (lease %s); "
+                        "this process stays on standby. Check RUN_SCHEDULER/WORKERS if this is unexpected.",
+                        self.LOOPS_LEASE_NAME,
+                    )
+                    standby_logged = True
+                await asyncio.sleep(renew_every)
+                continue
+
+            standby_logged = False
+            self._loops_lease = lease
+            last_renewed = self._clock()
+            logger.info("[Orchestrator] Acquired collection loop lease; starting loops")
+            self._start_worker_loops()
+            try:
+                while True:
+                    # Never sleep past the point where we must have given up the
+                    # lease, otherwise a failed renewal could overlap a successor.
+                    deadline = last_renewed + lease_seconds - safety_margin
+                    await asyncio.sleep(min(renew_every, max(0.5, deadline - self._clock())))
+                    renewed = False
+                    try:
+                        renewed = await asyncio.to_thread(lease.heartbeat)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("[Orchestrator] Collection loop lease renewal error (%s)", type(exc).__name__)
+                    if renewed:
+                        last_renewed = self._clock()
+                        continue
+                    # A transient DB error must not stop collection while the
+                    # lease is still ours; give up only before it can expire.
+                    if self._clock() - last_renewed >= lease_seconds - safety_margin:
+                        logger.error("[Orchestrator] Lost collection loop lease; stopping loops")
+                        break
+            finally:
+                self._stop_worker_loops()
+                self._loops_lease = None
+                try:
+                    await asyncio.to_thread(lease.release)
+                except Exception:
+                    pass
+
+    def _start_worker_loops(self):
         import asyncio
         if not self.a_loop_task:
             self.a_loop_task = asyncio.create_task(self.a_loop())
@@ -314,7 +518,7 @@ class TelemetryOrchestrator:
         if not self.telemetry_control_loop_task:
             self.telemetry_control_loop_task = asyncio.create_task(self.telemetry_control_loop())
 
-    def stop_loops(self):
+    def _stop_worker_loops(self):
         if self.a_loop_task:
             self.a_loop_task.cancel()
             self.a_loop_task = None
@@ -330,6 +534,21 @@ class TelemetryOrchestrator:
         if self.telemetry_control_loop_task:
             self.telemetry_control_loop_task.cancel()
             self.telemetry_control_loop_task = None
+
+    def stop_loops(self):
+        if self.leader_task:
+            self.leader_task.cancel()
+            self.leader_task = None
+        self._stop_worker_loops()
+        lease = self._loops_lease
+        self._loops_lease = None
+        if lease is not None:
+            # Release promptly so a standby process can take over without
+            # waiting for the lease to expire.
+            try:
+                lease.release()
+            except Exception:
+                pass
 
     async def _run_telemetry_control_cycle(self) -> Dict[str, Any]:
         """Run one Telemetry job-recovery and alert-evaluation pass off the event loop."""
@@ -357,6 +576,7 @@ class TelemetryOrchestrator:
         """Recover stranded Telemetry publish jobs on boot and evaluate Telemetry alerts periodically."""
         import asyncio
 
+        _mark_background_db_context()
         logger.info("[Orchestrator] Starting Telemetry control loop (job recovery + alert evaluation)")
         while True:
             try:

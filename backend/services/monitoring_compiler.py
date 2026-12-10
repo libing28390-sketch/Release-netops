@@ -826,7 +826,10 @@ def build_assignments(
         if not is_snmp_collection_enabled(device):
             continue
         asset_id = str(device.get("asset_id") or device.get("id") or "").strip()
-        target = str(device.get("ip_address") or device.get("management_address") or "").strip()
+        # Review #41: prefer the resolved credential SNMP endpoint.
+        target = str(
+            device.get("snmp_target_address") or device.get("ip_address") or device.get("management_address") or ""
+        ).strip()
         if not asset_id or not target:
             continue
         plan_result = _plan_for_device(device, plan_map)
@@ -953,6 +956,67 @@ def build_assignments(
             seen[key] = assignment
             result.append(assignment)
     return [item.as_dict() for item in result]
+
+
+def build_assignments_isolated(
+    devices: Iterable[Mapping[str, Any]],
+    plans: Iterable[Mapping[str, Any]],
+    modules: Iterable[Mapping[str, Any]],
+    variants: Iterable[Mapping[str, Any]],
+    collectors: Iterable[Mapping[str, Any]],
+    *,
+    credential_aliases: Mapping[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Review #38: isolate per-device compile/validation errors.
+
+    One device with a missing credential or an invalid timeout must not make
+    the whole collector compile fail with 422. Each device is compiled on its
+    own first; rejected devices are reported and left out, then the accepted
+    devices are compiled together so cross-device checks still apply.
+    When devices were rejected and nothing valid remains, the compile still
+    fails so an all-bad input cannot publish an empty target set.
+    """
+    device_rows = list(devices)
+    plan_rows = list(plans)
+    module_rows = list(modules)
+    variant_rows = list(variants)
+    collector_rows = list(collectors)
+
+    def _identity(device_value: Any) -> dict[str, str]:
+        device = _row(device_value)
+        return {
+            "asset_id": str(device.get("asset_id") or device.get("id") or ""),
+            "hostname": str(device.get("hostname") or device.get("ip_address") or ""),
+            "device_id": str(device.get("id") or ""),
+        }
+
+    def _compile(rows: list[Any]) -> list[dict[str, Any]]:
+        return build_assignments(
+            rows, plan_rows, module_rows, variant_rows, collector_rows,
+            credential_aliases=credential_aliases,
+        )
+
+    accepted: list[Any] = []
+    rejected: list[dict[str, str]] = []
+    for device_value in device_rows:
+        try:
+            device_assignments = _compile([device_value])
+        except CompileError as exc:
+            rejected.append({**_identity(device_value), "error": str(exc)})
+            continue
+        device_errors = validate_assignments(device_assignments)
+        if device_errors:
+            rejected.append({**_identity(device_value), "error": ";".join(device_errors)})
+            continue
+        accepted.append(device_value)
+
+    if rejected and not accepted:
+        raise CompileError(
+            "ALL_DEVICES_REJECTED: " + "; ".join(
+                f"{item['asset_id'] or item['hostname']}={item['error']}" for item in rejected[:5]
+            )
+        )
+    return _compile(accepted), rejected
 
 
 def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collector_id: str | None = None) -> list[dict[str, Any]]:
@@ -1209,6 +1273,10 @@ def render_vmagent_config(
                 {"source_labels": ["nexora_vendor"], "target_label": "vendor"},
                 {"source_labels": ["nexora_platform"], "target_label": "platform"},
                 {"source_labels": ["nexora_role"], "target_label": "role"},
+                # Review #49: one device has several targets (system/interface
+                # modules). Keep the module as a visible label so the targets
+                # do not collapse into identical label sets after labeldrop.
+                {"source_labels": ["nexora_module"], "target_label": "snmp_module"},
                 {"action": "labeldrop", "regex": "nexora_auth|nexora_.*"},
                 {"target_label": "__address__", "replacement": "snmp-exporter:9116"},
             ],

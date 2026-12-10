@@ -295,9 +295,13 @@ def test_device_sensor_poll_state_uses_current_version_and_sample_cutoff(monkeyp
     assert poller._device_sensor_poll_state("device-1", now) == (True, False)
     assert "metadata_json->>'collection_version' = ?" in connection.query
     assert "BOOL_OR(last_sample_at IS NULL OR last_sample_at <= ?)" in connection.query
+    # Review #7: the current version is passed for the version gate and the
+    # two "not yet rediscovered" checks.
     assert connection.params == (
         now - timedelta(seconds=60),
         "device-1",
+        poller.DISCOVERY_VERSION,
+        poller.DISCOVERY_VERSION,
         poller.DISCOVERY_VERSION,
     )
     assert connection.closed is True
@@ -797,8 +801,10 @@ def test_device_sensor_poll_state_excludes_snapshot_only_inventory(monkeypatch) 
 
         def execute(self, query, params):
             self.query = query
-            assert len(params) == 3
-            assert params[1:] == ("device-ap", poller.DISCOVERY_VERSION)
+            # Review #7: the version gate also accepts a previous version until
+            # the device is rediscovered, so the current version is passed 3x.
+            assert len(params) == 5
+            assert params[1:] == ("device-ap",) + (poller.DISCOVERY_VERSION,) * 3
             return Cursor(query)
 
         def close(self):

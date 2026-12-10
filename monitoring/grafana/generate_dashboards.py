@@ -402,7 +402,7 @@ def interface_speed_bps_expr(selector):
 INTERFACE_UTILIZATION_CAPACITY_DESCRIPTION = (
     "VLAN 三层接口的利用率表示它占共享承载聚合口有效容量的比例。"
     "分母取 SNMP 确认同时收发的成员速率之和。"
-    "24h 峰值、P95 和覆盖率使用相同的一分钟采样网格。覆盖率是有效利用率点占该窗口全部采样点的比例。"
+    "24h 峰值、P95 和覆盖率使用相同的五分钟采样网格（与 5 分钟速率窗口一致）。覆盖率是有效利用率点占该窗口全部采样点的比例。"
 )
 INTERFACE_CAPACITY_TABLE_DESCRIPTION = (
     "分母行显示用于计算利用率的带宽。成员行逐口显示 SNMP 采到的速率和转发状态，"
@@ -447,7 +447,28 @@ def interface_utilization_expr(rate, capacity):
     return f"(({rate} * 8) / on({INTERFACE_JOIN_LABELS}) group_left {denominator} * 100)"
 
 
-def interface_capacity_table_queries(selector, join, labels, speed, current):
+INTERFACE_UTILIZATION_HISTORY_STEP = "5m"
+
+
+def interface_utilization_history_expr(in_rate, out_rate, speed):
+    """Join-free per-interface utilization used inside 24h subqueries.
+
+    Review #50: the 24h peak/P95/coverage rows used to evaluate the full
+    ``current`` expression (profile join, admin/oper state joins and SVI
+    carrier capacity) 1440 times per query. The history expression keeps only
+    rate / capacity keyed by the interface identity; the display labels and
+    the admin/oper filter are applied once, outside the subquery.
+    """
+    in_util = interface_utilization_expr(in_rate, speed)
+    out_util = interface_utilization_expr(out_rate, speed)
+    return (
+        f"max by ({INTERFACE_JOIN_LABELS}) ("
+        f'label_replace({in_util}, "direction", "in", "", "") or '
+        f'label_replace({out_util}, "direction", "out", "", ""))'
+    )
+
+
+def interface_capacity_table_queries(selector, join, labels, speed, current, history=None):
     """Keep unavailable rows in tables, outside utilization stats and rankings."""
     interface = INTERFACE_JOIN_LABELS
     reason_identity = "tenant_id, asset_id, ifIndex, ifName"
@@ -482,15 +503,28 @@ def interface_capacity_table_queries(selector, join, labels, speed, current):
     display_current = (
         f"(({current}) or on({interface}) {missing_capacity} or on({interface}) {missing_traffic})"
     )
-    samples = f"({current})[24h:1m]"
+    if history is None:
+        step = "1m"
+        samples = f"({current})[24h:{step}]"
+
+        def labelled(expr):
+            return expr
+    else:
+        step = INTERFACE_UTILIZATION_HISTORY_STEP
+        samples = f"({history})[24h:{step}]"
+
+        def labelled(expr):
+            # Borrow display labels and the admin/oper filter from the
+            # inventory rows; values come from the join-free history.
+            return f"((({inventory}) * 0) + on({interface}) group_left() ({expr}))"
     coverage = (
-        f"((100 * count_over_time({samples}) / scalar(count_over_time((vector(1))[24h:1m])))"
+        f"({labelled(f'100 * count_over_time({samples}) / scalar(count_over_time((vector(1))[24h:{step}]))')}"
         f" or on({interface}) (({inventory}) * 0))"
     )
     stats = (
         (display_current, "当前利用率"),
-        (f"max_over_time({samples})", "24h峰值利用率"),
-        (f"quantile_over_time(0.95, {samples})", "24h P95利用率"),
+        (labelled(f"max_over_time({samples})"), "24h峰值利用率"),
+        (labelled(f"quantile_over_time(0.95, {samples})"), "24h P95利用率"),
         (coverage, "24h 有效样本覆盖率"),
     )
     rows = " or ".join(
@@ -738,6 +772,7 @@ def clean_organize_transformation(
     interface_description_label="ifDescr",
     keep_asset_id=False,
     extra_excludes=None,
+    show_snmp_module=False,
 ):
     description_index = interface_description_label
     renames = {
@@ -771,6 +806,10 @@ def clean_organize_transformation(
         "utilization_critical_pct": 10,
         "Value": 11,
     }
+    if show_snmp_module:
+        # #49: one device has one scrape target per SNMP module.
+        renames["snmp_module"] = "采集模块"
+        index_by_name["snmp_module"] = 3
     if extra_indices:
         index_by_name.update(extra_indices)
     excludes = {
@@ -794,6 +833,8 @@ def clean_organize_transformation(
         "sysName": True,
         "nexora_interface_role": True,
     }
+    if show_snmp_module:
+        excludes["snmp_module"] = False
     if extra_excludes:
         excludes.update(extra_excludes)
     result = [
@@ -1288,9 +1329,11 @@ def build_overview_dashboard():
     )
 
     def hardware_metric(metric):
+        # Review #59: keep exactly one info series per sensor_key so a
+        # renamed sensor cannot cause many-to-many matching errors.
         info = (
-            f"max by ({hardware_info_labels}) "
-            f"(nexora_hw_sensor_info{{{hardware_sel}}})"
+            f"topk by (tenant_id, asset_id, sensor_key) (1, max by ({hardware_info_labels}) "
+            f"(nexora_hw_sensor_info{{{hardware_sel}}}))"
         )
         return (
             f"({metric}{{{hardware_sel}}} "
@@ -1549,9 +1592,10 @@ def build_device_dashboard():
     )
 
     def sensor_info(extra_filters=""):
+        # Review #59: one info series per sensor_key.
         return (
-            f"max by ({info_labels}) "
-            f"(nexora_hw_sensor_info{{{info_filters}{extra_filters}}})"
+            f"topk by (tenant_id, asset_id, sensor_key) (1, max by ({info_labels}) "
+            f"(nexora_hw_sensor_info{{{info_filters}{extra_filters}}}))"
         )
 
     def hardware_metric(metric, extra_info_filters=""):
@@ -1565,8 +1609,8 @@ def build_device_dashboard():
     def hardware_summary_metric(metric, extra_info_filters="", *, with_label=True):
         if with_label:
             info = (
-                "max by (tenant_id, asset_id, sensor_key, sensor_name, group) "
-                f"(nexora_hw_sensor_info{{{info_filters}{extra_info_filters}}})"
+                "topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) "
+                f"(nexora_hw_sensor_info{{{info_filters}{extra_info_filters}}}))"
             )
             return (
                 f"({metric}{{asset_id=\"$asset_id\",asset_id!=\"\"}} "
@@ -1707,13 +1751,14 @@ def build_device_dashboard():
                     "site_id": True,
                     "tenant_id": True,
                     "asset_id": True,
+                    "snmp_module": False,
                 },
                 "indexByName": {
-                    "hostname": 0, "instance": 1, "site_name": 2,
-                    "vendor": 3, "platform": 4, "role": 5, "Value": 6,
+                    "hostname": 0, "instance": 1, "snmp_module": 2, "site_name": 3,
+                    "vendor": 4, "platform": 5, "role": 6, "Value": 7,
                 },
                 "renameByName": {
-                    "hostname": "设备名称", "instance": "采集目标",
+                    "hostname": "设备名称", "instance": "采集目标", "snmp_module": "采集模块",
                     "site_name": "站点", "vendor": "厂商", "platform": "系统平台",
                     "role": "角色", "Value": "SNMP 抓取",
                 },
@@ -1864,8 +1909,19 @@ def build_device_dashboard():
         "group", "index", "component_class",
     ]
     component_state_value_labels = f"{component_state_identity}, raw_state, state_description"
+    # Review #16: raw_state/state_description come from the info series.
+    component_state_info = (
+        "max by (tenant_id, asset_id, sensor_key, raw_state, state_description) "
+        '(nexora_hw_component_state_info{asset_id="$asset_id",asset_id!=""})'
+    )
+    component_state_described = (
+        f"(max by ({component_state_value_labels}) "
+        f"({component_state} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) "
+        f"{component_state_info}) "
+        f"or on({component_state_identity}) max by ({component_state_identity}) ({component_state}))"
+    )
     component_presence_expr = (
-        f"(max by ({component_state_value_labels}) ({component_present}) "
+        f"(max by ({component_state_identity}) ({component_present}) "
         f"or on({component_state_identity}) "
         f"(max by ({component_state_identity}) ({component_state}) * 0 - 1))"
     )
@@ -1887,7 +1943,7 @@ def build_device_dashboard():
         8,
         targets=[
             {
-                "expr": f"max by ({component_state_value_labels}) ({component_state})",
+                "expr": component_state_described,
                 "format": "table", "instant": True, "refId": "A",
             },
             {
@@ -2164,12 +2220,27 @@ def build_wireless_dashboard():
     device_labels = WIRELESS_DEVICE_LABELS
     # Prefer collected per-AP state rows for AP totals and status counts.
     ap_state_selector = f'{wireless_inventory_sel},component_class="wireless_access_point"'
-    ap_state_rows = f"nexora_hw_component_state{{{ap_state_selector}}}"
-    ap_state_online_rows = f'nexora_hw_component_state{{{ap_state_selector},state_description=~"^(associated|run|online)$"}}'
-    ap_state_offline_rows = f'nexora_hw_component_state{{{ap_state_selector},state_description=~"^(deassociated|idle|down|disconnected|not_reported)$"}}'
-    ap_state_transition_rows = f'nexora_hw_component_state{{{ap_state_selector},state_description=~"^(join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$"}}'
-    ap_state_unknown_rows = f'nexora_hw_component_state{{{ap_state_selector},state_description=~"^(unknown|unclassified)$"}}'
-    ap_state_known_rows = f'nexora_hw_component_state{{{ap_state_selector},state_description=~"^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$"}}'
+    # Review #16: AP state text is carried by nexora_hw_component_state_info.
+    def ap_state_with(state_regex: str | None = None) -> str:
+        state_filter = f',state_description=~"{state_regex}"' if state_regex else ""
+        joined = (
+            f"(nexora_hw_component_state{{{ap_state_selector}}} "
+            "* on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) "
+            f"nexora_hw_component_state_info{{{ap_state_selector}{state_filter}}})"
+        )
+        if state_regex:
+            return joined
+        return (
+            f"({joined} or on(tenant_id, asset_id, sensor_key) "
+            f"nexora_hw_component_state{{{ap_state_selector}}})"
+        )
+
+    ap_state_rows = ap_state_with()
+    ap_state_online_rows = ap_state_with("^(associated|run|online)$")
+    ap_state_offline_rows = ap_state_with("^(deassociated|idle|down|disconnected|not_reported)$")
+    ap_state_transition_rows = ap_state_with("^(join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$")
+    ap_state_unknown_rows = ap_state_with("^(unknown|unclassified)$")
+    ap_state_known_rows = ap_state_with("^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$")
     ap_state_count = f"count by ({device_labels}) ({ap_state_rows})"
     ap_state_known_count = f"count by ({device_labels}) ({ap_state_known_rows})"
     ap_state_complete = (
@@ -2208,7 +2279,7 @@ def build_wireless_dashboard():
     ap_client_samples = f'nexora_wireless_sensor_value{{{wireless_inventory_sel},component_class="wireless_access_point",sensor_class="clients"}}'
     ap_client_rows = f"topk(20, max by ({ap_rank_labels}) ({ap_client_samples}))"
     ap_online_duration_samples = f'nexora_wireless_sensor_value{{{wireless_inventory_sel},component_class="wireless_access_point",sensor_class="ap-online-duration"}}'
-    ap_online_duration_online = f'nexora_hw_component_state{{{ap_state_selector},state_description=~"^(associated|run|online|active|present)$"}}'
+    ap_online_duration_online = ap_state_with("^(associated|run|online|active|present)$")
     ap_online_duration_rows = (
         f"topk(20, (max by ({ap_rank_labels}) ({ap_online_duration_samples}) / 86400) "
         f"and on(device_id,ap_mac) ({ap_online_duration_online}))"
@@ -2230,7 +2301,8 @@ def build_wireless_dashboard():
         f'count({radio_utilization_rows} >= 75) or on() '
         f'((count({radio_utilization_rows}) > 0) * 0)'
     )
-    bss_client_rows = f'topk(20, nexora_wireless_sensor_value{{{wireless_inventory_sel},component_class="wireless_bss",sensor_class="clients"}})'
+    # Review #56: the backend never emits wireless_bss; radio rows carry clients.
+    bss_client_rows = f'topk(20, nexora_wireless_sensor_value{{{wireless_inventory_sel},component_class="wireless_radio",sensor_class="clients"}})'
     ssid_client_rows = f"topk(20, {wireless_ssid_clients_by_device(wireless_inventory_sel)})"
 
     panels = [
@@ -2311,7 +2383,7 @@ def build_wireless_dashboard():
         ),
         row_panel(903, "SSID / BSS 客户端明细", 39),
         table_panel(
-            12, "AP 无线单元（BSS）客户端 Top 20",
+            12, "AP 射频（Radio）客户端 Top 20",
             bss_client_rows,
             0, 40, 12, 8, unit="short",
             transformations=clean_organize_transformation(
@@ -2441,8 +2513,14 @@ def build_interface_dashboard():
         return f"max by ({profile_labels}) ({tagged})"
 
     current_util = max_across_directions(f"{util_in} {if_join}", f"{util_out} {if_join}")
+    history_util = interface_utilization_history_expr(
+        counter_rate_expr("ifHCInOctets", "ifInOctets", if_metric_filter),
+        counter_rate_expr("ifHCOutOctets", "ifOutOctets", if_metric_filter),
+        speed_bps,
+    )
     capacity_bps, capacity_rows = interface_capacity_table_queries(
         if_metric_filter, if_join, profile_labels, speed_bps, current_util,
+        history=history_util,
     )
     quality_rows = (
         f'label_replace(({error_pct}), "quality_type", "错误包百分比", "", "") or '
@@ -2662,11 +2740,11 @@ def build_interface_dashboard():
 
 # 4a. Interface detail drill-down dashboard
 def build_interface_detail_dashboard():
-    base_sel = f'{NETWORK_JOB},site_name=~"$site",vendor=~"$vendor",role=~"$role",hostname=~"$device"'
+    base_sel = f'{NETWORK_JOB},site_name=~"$site",vendor=~"$vendor",role=~"$role",hostname=~"${{device:regex}}"'
     # Raw SNMP samples no longer carry mutable profile labels. Filter interface
     # identity on the raw series and apply role/profile filtering on ifName via
     # the metadata join below.
-    sel = f'{base_sel},ifName=~"$interface"'
+    sel = f'{base_sel},ifName=~"${{interface:regex}}"'
     profile_sel = f'{sel},interface_role=~"$interface_role"'
     in_rate = counter_rate_expr("ifHCInOctets", "ifInOctets", sel)
     out_rate = counter_rate_expr("ifHCOutOctets", "ifOutOctets", sel)
@@ -2686,7 +2764,8 @@ def build_interface_detail_dashboard():
     interface_detail_labels = labels
     deduplicate_interface_series = lambda expression: f"max by ({interface_detail_labels}) ({expression})"
     current = f"max by ({labels}) (label_replace({util_in} {join}, \"direction\", \"in\", \"\", \"\") or label_replace({util_out} {join}, \"direction\", \"out\", \"\", \"\"))"
-    capacity_bps, capacity_rows = interface_capacity_table_queries(sel, join, labels, speed, current)
+    history = interface_utilization_history_expr(in_rate, out_rate, speed)
+    capacity_bps, capacity_rows = interface_capacity_table_queries(sel, join, labels, speed, current, history=history)
     packets_by_type = " or ".join(
         f'label_replace(({expr}), "packet_type", "{name}", "", "")'
         for expr, name in (
@@ -2703,7 +2782,7 @@ def build_interface_detail_dashboard():
     )
     observed_changes_24h = deduplicate_interface_series(f"changes(ifOperStatus{{{sel}}}[24h]) {join}")
     observed_changes_7d = deduplicate_interface_series(f"changes(ifOperStatus{{{sel}}}[7d]) {join}")
-    uptime_sel = f'{NETWORK_JOB},site_name=~"$site",vendor=~"$vendor",role=~"$role",hostname=~"$device"'
+    uptime_sel = f'{NETWORK_JOB},site_name=~"$site",vendor=~"$vendor",role=~"$role",hostname=~"${{device:regex}}"'
     last_change_age_raw = (
         f"((({_current_sys_uptime_ticks(uptime_sel)} "
         f"- on(tenant_id, asset_id, instance) group_right(ifIndex, ifName, ifAlias) ifLastChange{{{sel}}}) "
@@ -2729,52 +2808,19 @@ def build_interface_detail_dashboard():
         },
     }]
 
-    # These vendor OIDs share a confirmed dBm scale and an ifIndex/ifName
-    # lookup. Keep Huawei's mixed µW/dBm encoding out of this normalized view;
-    # its dedicated SNMP action converts that encoding before returning data.
-    optical_labels = (
-        "tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, "
-        f"{INTERFACE_PROFILE_LABELS}"
+    # Review #51: snmp_exporter vendor optical modules are no longer compiled
+    # (m0279 retired the custom profiles). Use the native hardware inventory
+    # series, scoped to the selected device; the sensor name carries the port.
+    optical_identity = "tenant_id, asset_id, sensor_key, sensor_name, group, hostname, site_name, vendor"
+    optical_info = (
+        f"topk by (tenant_id, asset_id, sensor_key) (1, max by ({optical_identity}) "
+        f'(nexora_hw_sensor_info{{{HARDWARE_INVENTORY_JOB},asset_id!="",hostname=~"${{device:regex}}",site_name=~"$site"}}))'
     )
-    optical_sel = sel
-
-    def optical_direction_query(metric_names: tuple[str, ...], invalid_values: dict[str, str]) -> str:
-        # snmp_exporter emits raw invalid sentinels as numeric samples. Filter
-        # each vendor metric before aggregation so a sentinel cannot win max()
-        # or distort the dBm trend. Huawei stays excluded because its power
-        # encoding is mixed and cannot share this normalized exporter view.
-        expressions = []
-        for metric_name in metric_names:
-            selector = f'{metric_name}{{{optical_sel}}}'
-            invalid = invalid_values.get(metric_name)
-            if invalid is not None:
-                selector = f'({selector} != {invalid})'
-            expressions.append(f'max by ({optical_labels}) (({selector}) {join})')
-        return " or ".join(expressions)
-
-    optical_rx = optical_direction_query((
-        "hh3cTransceiverCurRXPowerDbm",
-        "ruijieFiberRXpowerDbm",
-        "jnxDomCurrentRxLaserPowerDbm",
-        "zteAnOpticalIfRxPwrCurrDbm",
-    ), {
-        "hh3cTransceiverCurRXPowerDbm": "21474836.47",
-        "ruijieFiberRXpowerDbm": "-100",
-        "jnxDomCurrentRxLaserPowerDbm": "0",
-    })
-    optical_tx = optical_direction_query((
-        "hh3cTransceiverCurTXPowerDbm",
-        "ruijieFiberTXpowerDbm",
-        "jnxDomCurrentTxLaserOutputPowerDbm",
-        "zteAnOpticalIfTxPwrCurrDbm",
-    ), {
-        "hh3cTransceiverCurTXPowerDbm": "21474836.47",
-        "ruijieFiberTXpowerDbm": "-100",
-        "jnxDomCurrentTxLaserOutputPowerDbm": "0",
-    })
     optical_power = (
-        f'label_replace(({optical_rx}), "direction", "接收", "", "") or '
-        f'label_replace(({optical_tx}), "direction", "发送", "", "")'
+        f"max by ({optical_identity}) ("
+        f"nexora_hw_optical_power_dbm{{{HARDWARE_INVENTORY_JOB},asset_id!=\"\"}}"
+        " * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, hostname, site_name, vendor) "
+        f"{optical_info})"
     )
 
     panels = [
@@ -2876,20 +2922,16 @@ def build_interface_detail_dashboard():
             unit="dBm", value_col_name="光功率 (dBm)",
             transformations=[{
                 "id": "organize", "options": {
-                    "excludeByName": {"Time": True, "__name__": True, "ifIndex": True, "instance": True, "role": True, "ifDescr": True},
-                    "indexByName": {"site_name": 0, "hostname": 1, "vendor": 2, "ifName": 3, "ifAlias": 4, "direction": 5, "Value": 6},
-                    "renameByName": {"site_name": "站点", "hostname": "设备名称", "vendor": "厂商", "ifName": "接口", "ifAlias": "接口描述", "direction": "方向", "Value": "光功率 (dBm)"},
+                    "excludeByName": {"Time": True, "__name__": True, "tenant_id": True, "asset_id": True, "sensor_key": True},
+                    "indexByName": {"site_name": 0, "hostname": 1, "vendor": 2, "sensor_name": 3, "group": 4, "Value": 5},
+                    "renameByName": {"site_name": "站点", "hostname": "设备名称", "vendor": "厂商", "sensor_name": "光模块传感器", "group": "分组", "Value": "光功率 (dBm)"},
                 },
             }],
-            description="显示实测光功率；告警阈值因模块而异。",
+            description="所选设备硬件采集的实测光功率，传感器名含端口；阈值因模块而异。",
         ),
         timeseries_panel(19, "接收 / 发送光功率趋势", [
-            {"expr": optical_rx, "legendFormat": "{{hostname}} / {{ifName}} 接收", "refId": "A"},
-            {"expr": optical_tx, "legendFormat": "{{hostname}} / {{ifName}} 发送", "refId": "B"},
-        ], 0, 65, 24, 8, unit="dBm", color_overrides=[
-            timeseries_color_override("byRegexp", ".*接收$", INBOUND_COLOR),
-            timeseries_color_override("byRegexp", ".*发送$", OUTBOUND_COLOR),
-        ]),
+            {"expr": optical_power, "legendFormat": "{{hostname}} / {{sensor_name}}", "refId": "A"},
+        ], 0, 65, 24, 8, unit="dBm"),
     ]
     panels = normalize_summary_cards(panels)
     return {
@@ -2914,24 +2956,24 @@ def build_interface_detail_dashboard():
 # 5. Monitoring Engine Health Dashboard
 def build_health_dashboard():
     panels = [
-        stat_panel(1, "SNMP 在线目标", f"count(count by (instance) (up{{{NETWORK_JOB}}} == 1)) or on() ((count(up{{{NETWORK_JOB}}}) > 0) * 0)", 0, 0, 6, 4),
-        stat_panel(2, "SNMP 失败目标", f"count(count by (instance) (up{{{NETWORK_JOB}}} == 0)) or on() ((count(up{{{NETWORK_JOB}}}) > 0) * 0)", 6, 0, 6, 4, thresholds=[{"color": NEUTRAL_COLOR, "value": None}, {"color": CRITICAL_COLOR, "value": 1}]),
+        stat_panel(1, "SNMP 在线目标", f"count(count by (instance, snmp_module) (up{{{NETWORK_JOB}}} == 1)) or on() ((count(up{{{NETWORK_JOB}}}) > 0) * 0)", 0, 0, 6, 4, description="按采集目标计数：每台设备的每个 SNMP 模块各算一个。"),
+        stat_panel(2, "SNMP 失败目标", f"count(count by (instance, snmp_module) (up{{{NETWORK_JOB}}} == 0)) or on() ((count(up{{{NETWORK_JOB}}}) > 0) * 0)", 6, 0, 6, 4, description="按采集目标计数：每台设备的每个 SNMP 模块各算一个。", thresholds=[{"color": NEUTRAL_COLOR, "value": None}, {"color": CRITICAL_COLOR, "value": 1}]),
         stat_panel(3, "平均 SNMP 采集耗时", f"avg(scrape_duration_seconds{{{NETWORK_JOB}}})", 12, 0, 6, 4, unit="s"),
         stat_panel(4, "最大 SNMP 采集耗时", f"max(scrape_duration_seconds{{{NETWORK_JOB}}})", 18, 0, 6, 4, unit="s", thresholds=[{"color": NEUTRAL_COLOR, "value": None}, {"color": WARNING_COLOR, "value": 5}, {"color": CRITICAL_COLOR, "value": 15}]),
         timeseries_panel(5, "各设备 SNMP 采集耗时趋势 (秒)", [
-            {"expr": f"scrape_duration_seconds{{{NETWORK_JOB}}}", "legendFormat": "{{site_name}} / {{hostname}}", "refId": "A"}
+            {"expr": f"scrape_duration_seconds{{{NETWORK_JOB}}}", "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}", "refId": "A"}
         ], 0, 4, 12, 8, unit="s", legend_display_mode="list", legend_calcs=[]),
         timeseries_panel(6, "抓取样本量趋势 (Samples Scraped)", [
-            {"expr": f"scrape_samples_scraped{{{NETWORK_JOB}}}", "legendFormat": "{{site_name}} / {{hostname}}", "refId": "A"}
+            {"expr": f"scrape_samples_scraped{{{NETWORK_JOB}}}", "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}", "refId": "A"}
         ], 12, 4, 12, 8, unit="short", legend_display_mode="list", legend_calcs=[]),
         table_panel(
             7, "采集失败设备清单 (Target Scrape Failure)", f"up{{{NETWORK_JOB}}} == 0", 0, 12, 12, 8,
-            transformations=clean_organize_transformation("探测状态")
+            transformations=clean_organize_transformation("探测状态", show_snmp_module=True)
         ),
         table_panel(
             8, "采集最慢目标排行 Top 10", f"topk(10, scrape_duration_seconds{{{NETWORK_JOB}}})", 12, 12, 12, 8, unit="s",
             value_col_name="采集耗时 (秒)",
-            transformations=clean_organize_transformation("采集耗时 (秒)")
+            transformations=clean_organize_transformation("采集耗时 (秒)", show_snmp_module=True)
         )
     ]
 
@@ -2978,9 +3020,25 @@ def build_outbound_dashboard():
         sel,
         if_join,
     )
-    speed_bps = interface_speed_bps_expr(sel)
-    util_in = f'(({in_rate} * 8) / {speed_bps} * 100)'
-    util_out = f'(({out_rate} * 8) / {speed_bps} * 100)'
+    # Review #55: same capacity rule as the 04/09 interface dashboards (SVI
+    # carrier bandwidth, saturated ifSpeed excluded), and the WAN contract
+    # utilization wins where a dedicated A endpoint is configured.
+    speed_bps = interface_utilization_capacity_bps_expr(sel)
+    snmp_util_in = interface_utilization_expr(in_rate, speed_bps)
+    snmp_util_out = interface_utilization_expr(out_rate, speed_bps)
+
+    def contract_first(snmp_util: str, direction: str) -> str:
+        contract = (
+            "max by (tenant_id, asset_id, ifIndex) "
+            f'(nexora_wan_endpoint_contract_utilization_percent{{direction="{direction}"}})'
+        )
+        return (
+            f"(({snmp_util} * 0 + on(tenant_id, asset_id, ifIndex) group_left {contract})"
+            f" or {snmp_util})"
+        )
+
+    util_in = contract_first(snmp_util_in, "download")
+    util_out = contract_first(snmp_util_out, "upload")
     oldest_sample_age = (
         f"max(time() - max_over_time((timestamp(ifName{{{profile_sel}}}))[6h:1m]))"
     )
@@ -2992,8 +3050,8 @@ def build_outbound_dashboard():
     panels = [
         stat_panel(1, "出口总入向实时带宽 (Inbound)", f"sum({in_rate} {if_join}) * 8", 0, 0, 4, 4, unit="bps", color=INBOUND_COLOR),
         stat_panel(2, "出口总出向实时带宽 (Outbound)", f"sum({out_rate} {if_join}) * 8", 4, 0, 4, 4, unit="bps", color=OUTBOUND_COLOR),
-        stat_panel(3, "出口最高入向利用率", f"max({util_in} {if_join})", 8, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="需要流量样本及有效 ifHighSpeed / ifSpeed 容量数据；容量缺失时显示暂无采集数据，不代表 0%。"),
-        stat_panel(4, "出口最高出向利用率", f"max({util_out} {if_join})", 12, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="需要流量样本及有效 ifHighSpeed / ifSpeed 容量数据；容量缺失时显示暂无采集数据，不代表 0%。"),
+        stat_panel(3, "出口最高入向利用率", f"max({util_in} {if_join})", 8, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="优先专线合同带宽利用率，否则按接口有效容量计算；容量缺失时显示暂无采集数据。"),
+        stat_panel(4, "出口最高出向利用率", f"max({util_out} {if_join})", 12, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="优先专线合同带宽利用率，否则按接口有效容量计算；容量缺失时显示暂无采集数据。"),
         stat_panel(5, "出口链路错误与丢弃总速率", f"sum({error_rate} + {discard_rate})", 16, 0, 4, 4, unit="pps", thresholds=[
             {"color": NEUTRAL_COLOR, "value": None}, {"color": WARNING_COLOR, "value": 10}, {"color": CRITICAL_COLOR, "value": 100}
         ]),
@@ -3003,7 +3061,7 @@ def build_outbound_dashboard():
             {"color": WARNING_COLOR, "value": 120},
             {"color": CRITICAL_COLOR, "value": 300},
         ], description="在最近 6 小时内查找所选接口的最新 ifName 采样；显示所选接口中最旧样本的年龄。无样本时保持暂无采集数据。"),
-        stat_panel(16, "可计算利用率的接口数", utilization_capacity_interfaces, 12, 4, 12, 3, unit="none", color=NEUTRAL_COLOR, description="统计当前运行且具有 ifHighSpeed 或 ifSpeed 容量样本的所选接口。若为 0，利用率面板不会用零值代替缺失容量。"),
+        stat_panel(16, "可计算利用率的接口数", utilization_capacity_interfaces, 12, 4, 12, 3, unit="none", color=NEUTRAL_COLOR, description="有有效容量（含 VLAN 承载带宽）的所选接口数；为 0 时利用率不显示。"),
         timeseries_panel(7, "出口设备入向流量趋势 (Inbound bps)", [
             {"expr": f"sum by (tenant_id, asset_id, hostname, site_name) ({in_rate} * 8 {if_join})", "legendFormat": "{{site_name}} / {{hostname}} 入向", "refId": "A"}
         ], 0, 9, 12, 8, unit="bps", color_overrides=[
@@ -3120,7 +3178,7 @@ def build_linux_dashboard():
     panels = [
         stat_panel(1, "受纳管 Linux 主机数", f'count(count by (hostname) (up{{{srv_sel}}}))', 0, 0, 4, 4, unit="none"),
         stat_panel(2, "系统平均运行时长", f'avg(time() - node_boot_time_seconds{{{srv_sel}}})', 4, 0, 4, 4, unit="dtdhms", graph_mode="none"),
-        stat_panel(3, "平均 CPU 使用率", f'avg(100 - (avg by (hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="idle"}}[5m])) * 100))', 8, 0, 4, 4, unit="percent", thresholds=[
+        stat_panel(3, "平均 CPU 使用率", f'avg(100 - (avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="idle"}}[5m])) * 100))', 8, 0, 4, 4, unit="percent", thresholds=[
             {"color": HEALTHY_COLOR, "value": None},
             {"color": WARNING_COLOR, "value": 70},
             {"color": CRITICAL_COLOR, "value": 85}
@@ -3138,10 +3196,10 @@ def build_linux_dashboard():
         ]),
 
         timeseries_panel(7, "CPU 各状态利用率走势 (%)", [
-            {"expr": f'100 - (avg by (hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="idle"}}[5m])) * 100)', "legendFormat": "{{site_name}} / {{hostname}} 整机 CPU 利用率 (%)", "refId": "A"},
-            {"expr": f'avg by (hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="user"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 用户态 (user %)", "refId": "B"},
-            {"expr": f'avg by (hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="system"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 系统态 (system %)", "refId": "C"},
-            {"expr": f'avg by (hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="iowait"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} I/O等待 (iowait %)", "refId": "D"}
+            {"expr": f'100 - (avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="idle"}}[5m])) * 100)', "legendFormat": "{{site_name}} / {{hostname}} 整机 CPU 利用率 (%)", "refId": "A"},
+            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="user"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 用户态 (user %)", "refId": "B"},
+            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="system"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 系统态 (system %)", "refId": "C"},
+            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="iowait"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} I/O等待 (iowait %)", "refId": "D"}
         ], 0, 4, 12, 8, unit="percent", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
 
         timeseries_panel(8, "物理内存与 Swap 分布走势", [
@@ -3156,12 +3214,12 @@ def build_linux_dashboard():
             {"expr": f'node_load1{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 1分钟负载 (Load1)", "refId": "A"},
             {"expr": f'node_load5{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 5分钟负载 (Load5)", "refId": "B"},
             {"expr": f'node_load15{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 15分钟负载 (Load15)", "refId": "C"},
-            {"expr": f'count by (hostname) (node_cpu_seconds_total{{{srv_sel},mode="idle"}})', "legendFormat": "{{site_name}} / {{hostname}} 逻辑 CPU 核心数 (阈值参考)", "refId": "D"}
+            {"expr": f'count by (site_name, hostname) (node_cpu_seconds_total{{{srv_sel},mode="idle"}})', "legendFormat": "{{site_name}} / {{hostname}} 逻辑 CPU 核心数 (阈值参考)", "refId": "D"}
         ], 0, 12, 12, 8, unit="short", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
 
         timeseries_panel(10, "磁盘读写吞吐速率 (Bytes/s)", [
-            {"expr": f'sum by (hostname, device) (rate(node_disk_read_bytes_total{{{srv_sel},device!~"loop.*|ram.*"}}[5m]))', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 读吞吐", "refId": "A"},
-            {"expr": f'sum by (hostname, device) (rate(node_disk_written_bytes_total{{{srv_sel},device!~"loop.*|ram.*"}}[5m]))', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 写吞吐", "refId": "B"}
+            {"expr": f'sum by (site_name, hostname, device) (rate(node_disk_read_bytes_total{{{srv_sel},device!~"loop.*|ram.*"}}[5m]))', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 读吞吐", "refId": "A"},
+            {"expr": f'sum by (site_name, hostname, device) (rate(node_disk_written_bytes_total{{{srv_sel},device!~"loop.*|ram.*"}}[5m]))', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 写吞吐", "refId": "B"}
         ], 12, 12, 12, 8, unit="Bps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
 
         table_panel(
@@ -3173,8 +3231,8 @@ def build_linux_dashboard():
         ),
 
         timeseries_panel(12, "服务器网卡流量走势 (bps)", [
-            {"expr": f'sum by (hostname, device) (rate(node_network_receive_bytes_total{{{srv_sel},device!~"lo|docker.*|veth.*|br-.*"}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 接收 (bps)", "refId": "A"},
-            {"expr": f'sum by (hostname, device) (rate(node_network_transmit_bytes_total{{{srv_sel},device!~"lo|docker.*|veth.*|br-.*"}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 发送 (bps)", "refId": "B"}
+            {"expr": f'sum by (site_name, hostname, device) (rate(node_network_receive_bytes_total{{{srv_sel},device!~"lo|docker.*|veth.*|br-.*"}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 接收 (bps)", "refId": "A"},
+            {"expr": f'sum by (site_name, hostname, device) (rate(node_network_transmit_bytes_total{{{srv_sel},device!~"lo|docker.*|veth.*|br-.*"}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 发送 (bps)", "refId": "B"}
         ], 12, 20, 12, 8, unit="bps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[], color_overrides=[
             timeseries_color_override("byRegexp", ".*接收.*", INBOUND_COLOR),
             timeseries_color_override("byRegexp", ".*发送.*", OUTBOUND_COLOR),
@@ -3232,16 +3290,37 @@ def build_linux_dashboard():
         "version": DASHBOARD_VERSION
     }
 
+WINDOWS_KEY_SERVICES_DEFAULT = (
+    "(?i)(w32time|eventlog|dnscache|dhcp|lanmanserver|lanmanworkstation|winrm|termservice|"
+    "w3svc|mssqlserver|sqlserveragent|mssql\\$.*|sqlagent\\$.*|ntds|dns|kdc|netlogon|sshd)"
+)
+
+
+def make_windows_key_services_variable():
+    """Review #63: only list services the operator marks as key (regex textbox)."""
+    return {
+        "type": "textbox",
+        "name": "key_services",
+        "label": "关键服务（正则）",
+        "query": WINDOWS_KEY_SERVICES_DEFAULT,
+        "current": {"selected": False, "text": WINDOWS_KEY_SERVICES_DEFAULT, "value": WINDOWS_KEY_SERVICES_DEFAULT},
+        "options": [{"selected": True, "text": WINDOWS_KEY_SERVICES_DEFAULT, "value": WINDOWS_KEY_SERVICES_DEFAULT}],
+        "hide": 0,
+        "skipUrlSync": False,
+        "description": "按 windows_exporter 的服务名匹配，留空格式请用 .*",
+    }
+
+
 def build_windows_dashboard():
     srv_sel = 'job="windows_servers",site_name=~"$site",hostname=~"$device"'
     panels = [
         stat_panel(1, "受纳管 Windows 主机数", f'count(count by (hostname) (up{{{srv_sel}}}))', 0, 0, 6, 4, unit="none"),
-        stat_panel(2, "平均 CPU 使用率", f'avg(100 - (avg by (hostname) (rate(windows_cpu_time_total{{{srv_sel},mode="idle"}}[5m])) * 100))', 6, 0, 6, 4, unit="percent", thresholds=[
+        stat_panel(2, "平均 CPU 使用率", f'avg(100 - (avg by (site_name, hostname) (rate(windows_cpu_time_total{{{srv_sel},mode="idle"}}[5m])) * 100))', 6, 0, 6, 4, unit="percent", thresholds=[
             {"color": HEALTHY_COLOR, "value": None},
             {"color": WARNING_COLOR, "value": 70},
             {"color": CRITICAL_COLOR, "value": 85}
         ]),
-        stat_panel(3, "平均物理内存使用率", f'avg((1 - (windows_os_physical_memory_free_bytes{{{srv_sel}}} / windows_cs_physical_memory_bytes{{{srv_sel}}})) * 100)', 12, 0, 6, 4, unit="percent", thresholds=[
+        stat_panel(3, "平均物理内存使用率", f'avg((1 - ((windows_memory_physical_free_bytes{{{srv_sel}}} or windows_os_physical_memory_free_bytes{{{srv_sel}}}) / (windows_memory_physical_total_bytes{{{srv_sel}}} or windows_cs_physical_memory_bytes{{{srv_sel}}}))) * 100)', 12, 0, 6, 4, unit="percent", thresholds=[
             {"color": HEALTHY_COLOR, "value": None},
             {"color": WARNING_COLOR, "value": 80},
             {"color": CRITICAL_COLOR, "value": 90}
@@ -3249,13 +3328,13 @@ def build_windows_dashboard():
         stat_panel(4, "远程桌面活跃会话", f'sum(windows_terminal_services_active_sessions{{{srv_sel}}})', 18, 0, 6, 4, unit="none"),
 
         timeseries_panel(5, "CPU 占用率走势 (%)", [
-            {"expr": f'100 - (avg by (hostname) (rate(windows_cpu_time_total{{{srv_sel},mode="idle"}}[5m])) * 100)', "legendFormat": "{{site_name}} / {{hostname}} CPU 利用率 (%)", "refId": "A"}
+            {"expr": f'100 - (avg by (site_name, hostname) (rate(windows_cpu_time_total{{{srv_sel},mode="idle"}}[5m])) * 100)', "legendFormat": "{{site_name}} / {{hostname}} CPU 利用率 (%)", "refId": "A"}
         ], 0, 4, 12, 8, unit="percent"),
         timeseries_panel(6, "物理内存分配与提交走势", [
-            {"expr": f'windows_cs_physical_memory_bytes{{{srv_sel}}} - windows_os_physical_memory_free_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 物理内存已用", "refId": "A"},
-            {"expr": f'windows_os_physical_memory_free_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 可用物理内存", "refId": "B"},
+            {"expr": f'(windows_memory_physical_total_bytes{{{srv_sel}}} or windows_cs_physical_memory_bytes{{{srv_sel}}}) - (windows_memory_physical_free_bytes{{{srv_sel}}} or windows_os_physical_memory_free_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 物理内存已用", "refId": "A"},
+            {"expr": f'(windows_memory_physical_free_bytes{{{srv_sel}}} or windows_os_physical_memory_free_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 可用物理内存", "refId": "B"},
             {"expr": f'windows_memory_committed_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 已提交虚拟内存", "refId": "C"},
-            {"expr": f'windows_cs_physical_memory_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)", "refId": "D"}
+            {"expr": f'(windows_memory_physical_total_bytes{{{srv_sel}}} or windows_cs_physical_memory_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)", "refId": "D"}
         ], 12, 4, 12, 8, unit="bytes"),
 
         table_panel(
@@ -3271,21 +3350,21 @@ def build_windows_dashboard():
         ], 12, 12, 12, 8, unit="short"),
 
         timeseries_panel(9, "网卡收发流量走势 (bps)", [
-            {"expr": f'sum by (hostname, nic) (rate(windows_net_bytes_received_total{{{srv_sel}}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{nic}} 接收", "refId": "A"},
-            {"expr": f'sum by (hostname, nic) (rate(windows_net_bytes_sent_total{{{srv_sel}}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{nic}} 发送", "refId": "B"}
+            {"expr": f'sum by (site_name, hostname, nic) (rate(windows_net_bytes_received_total{{{srv_sel}}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{nic}} 接收", "refId": "A"},
+            {"expr": f'sum by (site_name, hostname, nic) (rate(windows_net_bytes_sent_total{{{srv_sel}}}[5m]) * 8)', "legendFormat": "{{site_name}} / {{hostname}} - {{nic}} 发送", "refId": "B"}
         ], 0, 20, 12, 8, unit="bps", color_overrides=[
             timeseries_color_override("byRegexp", ".*接收.*", INBOUND_COLOR),
             timeseries_color_override("byRegexp", ".*发送.*", OUTBOUND_COLOR),
         ]),
         table_panel(
             10, "系统关键服务运行状态",
-            f'windows_service_state{{{srv_sel},state="running"}} == 1',
+            f'windows_service_state{{{srv_sel},state="running",name=~"$key_services"}} == 1',
             0, 28, 24, 8, unit="none",
             transformations=clean_organize_transformation("服务状态", {"name": "服务名"})
         ),
         table_panel(
             11, "非运行关键服务",
-            f'windows_service_state{{{srv_sel},state!="running"}} == 1',
+            f'windows_service_state{{{srv_sel},state!="running",name=~"$key_services"}} == 1',
             12, 20, 12, 8, unit="none",
             transformations=clean_organize_transformation("服务状态", {"name": "服务名", "state": "服务状态"})
         )
@@ -3323,6 +3402,7 @@ def build_windows_dashboard():
                     'query_result(count by (hostname) (up{job="windows_servers",site_name=~"$site"}))',
                     regex='/.*hostname="([^"]+)".*/',
                 ),
+                make_windows_key_services_variable(),
             ]
         },
         "time": {"from": "now-6h", "to": "now"},
@@ -3337,7 +3417,7 @@ def build_windows_dashboard():
 def build_platform_health_dashboard():
     platform_selector = (
         'job=~"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|'
-        'platform_snmp_exporter|platform_grafana|platform_cadvisor"'
+        'platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter"'
     )
     platform_up = f"up{{{platform_selector}}}"
     up_value_mappings = [
@@ -3574,7 +3654,7 @@ def build_platform_health_dashboard():
         stat_panel(
             13,
             "VictoriaMetrics 存储可用空间",
-            "sum(vm_free_disk_space_bytes)",
+            'sum(vm_free_disk_space_bytes{job="platform_victoriametrics"})',
             12,
             20,
             4,
@@ -3585,7 +3665,7 @@ def build_platform_health_dashboard():
         stat_panel(
             14,
             "VictoriaMetrics 已用数据量",
-            "sum(vm_data_size_bytes)",
+            'sum(vm_data_size_bytes{job="platform_victoriametrics"})',
             16,
             20,
             4,
@@ -4521,12 +4601,17 @@ def build_outbound_probe_quality_dashboard():
 
 
 def build_wan_circuits_dashboard():
-    def circuit_endpoint(metric, side, matcher=""):
-        # Resolve the endpoints at the end of the selected range so existing historical
-        # port samples remain usable while the new catalog starts collecting.
-        end_time = "${__to:date:seconds}"
-        binding = f'nexora_wan_circuit_binding_timestamp_seconds{{circuit_id=${{circuit:doublequote}},side="{side}"}} @ {end_time}'
+    def circuit_endpoint(metric, side, matcher="", historical=False):
         selector = f"{metric}{{{matcher}}}" if matcher else metric
+        binding_metric = f'nexora_wan_circuit_binding_timestamp_seconds{{circuit_id=${{circuit:doublequote}},side="{side}"}}'
+        if historical:
+            # Review #67: a history panel joins every point with the binding
+            # that was valid at that point, so a port swap does not rewrite
+            # the circuit's past with the new port's traffic.
+            return f"({selector} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - {binding_metric}) < 150))"
+        # Current-state panels resolve the binding at the end of the range.
+        end_time = "${__to:date:seconds}"
+        binding = f"{binding_metric} @ {end_time}"
         return f"({selector} and on (tenant_id,asset_id,interface_id,ifIndex) ({end_time} - {binding} < 150))"
     port_states = [{"type": "value", "options": {
         "0": {"text": "DOWN", "color": CRITICAL_COLOR},
@@ -4540,14 +4625,14 @@ def build_wan_circuits_dashboard():
         timeseries_panel(
             37, "专线双向接口流量",
             [
-                {"expr": circuit_endpoint("nexora_wan_endpoint_port_bps", side, f'direction="{direction}"'),
+                {"expr": circuit_endpoint("nexora_wan_endpoint_port_bps", side, f'direction="{direction}"', historical=True),
                  "legendFormat": f'{"A → Z" if (side, direction) in (("A", "out"), ("Z", "in")) else "Z → A"} · {side} 端{label}',
                  "refId": f"{side}{direction.upper()}"}
                 for side in ("A", "Z")
                 for direction, label in (("in", "入向"), ("out", "出向"))
             ],
             0, 4, 24, 8, unit="bps",
-            description="按所选时间范围结束时的绑定显示接口入出方向。共享端口显示端口合计流量。",
+            description="每个时间点按当时的端口绑定取流量。共享端口显示端口合计流量。",
         ),
     ]
     sample_age = stat_panel(
@@ -5207,7 +5292,7 @@ NOC_V3_PANEL_DESCRIPTIONS = {
     ("nexora-network-overview", 14): "仅列出近 24 小时内状态变动且当前仍 Down 的启用接口，长期稳定 Down 的接口不在此列；点击接口可直接下钻。",
     ("nexora-network-overview", 15): "展示各设备最高核心 CPU 利用率 Top10，点击设备名可一键下钻单设备硬件详情。",
     # 02 设备详情
-    ("nexora-network-device", 1): "展示当前选中资产的基础身份信息和最近一次 SNMP scrape 结果；抓取成功不等于设备业务面可达。",
+    ("nexora-network-device", 1): "当前资产的身份信息与最近一次 SNMP scrape 结果，每个采集模块一行；抓取成功不等于设备业务面可达。",
     ("nexora-network-device", 6): "当前检测到告警或故障的硬件部件总数；一切正常时显示 0。",
     ("nexora-network-device", 7): "暂无法判定健康状态的硬件部件数；全部识别正常时显示 0。",
     ("nexora-network-device", 14): "分内存池展示已用空间、总容量与实时使用率，便于排查单板内存泄漏。",
@@ -5506,6 +5591,126 @@ def apply_dashboard_navigation_defaults(dashboards, navigation):
         time_config["to"] = "now"
 
 
+def hide_snmp_module_table_columns(dashboards):
+    """#49: snmp_module distinguishes per-module scrape targets; hide it in tables unless a panel opts in."""
+    for _, dashboard in dashboards:
+        for panel in iter_panels(dashboard.get("panels")):
+            if panel.get("type") != "table":
+                continue
+            expressions = " ".join(str(target.get("expr") or "") for target in panel.get("targets") or [])
+            if NETWORK_JOB not in expressions:
+                continue
+            for transformation in panel.get("transformations") or []:
+                if transformation.get("id") != "organize":
+                    continue
+                options = transformation.setdefault("options", {})
+                excluded = options.get("excludeByName")
+                if not isinstance(excluded, dict):
+                    excluded = {}
+                    options["excludeByName"] = excluded
+                excluded.setdefault("snmp_module", True)
+
+
+_RATE_FUNCTION_RE = re.compile(r"(?<![A-Za-z0-9_:])(rate|irate|increase)\(")
+_FIXED_RATE_WINDOW_RE = re.compile(r"\[(?:1|2|5)m\]\s*$")
+
+
+def rate_window_to_rate_interval(expr: str) -> str:
+    """Review #57: use $__rate_interval for fixed 1m/2m/5m rate windows.
+
+    A fixed [5m] window samples only the last five minutes of each step, so a
+    7-day or 30-day trend misses peaks between points. Only the window that
+    closes a rate()/irate()/increase() call is rewritten; subquery steps such
+    as [24h:5m] and other range functions are left alone.
+    """
+    if not expr or "[" not in expr:
+        return expr
+    replacements: list[tuple[int, int]] = []
+    for match in _RATE_FUNCTION_RE.finditer(expr):
+        depth = 0
+        position = match.end() - 1
+        end = None
+        for index in range(position, len(expr)):
+            char = expr[index]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+        if end is None:
+            continue
+        inner = expr[match.end():end]
+        window = _FIXED_RATE_WINDOW_RE.search(inner)
+        if window is None:
+            continue
+        start = match.end() + window.start()
+        stop = match.end() + window.end()
+        replacements.append((start, stop))
+    for start, stop in sorted(replacements, reverse=True):
+        expr = expr[:start] + "[$__rate_interval]" + expr[stop:]
+    return expr
+
+
+def apply_rate_interval_to_trend_panels(dashboards):
+    """Rewrite fixed rate windows in time-series panels only (review #57)."""
+    for _, dashboard in dashboards:
+        for panel in iter_panels(dashboard.get("panels")):
+            if panel.get("type") != "timeseries":
+                continue
+            for target in panel.get("targets") or []:
+                expr = target.get("expr")
+                if isinstance(expr, str):
+                    target["expr"] = rate_window_to_rate_interval(expr)
+
+
+INSTANT_QUERY_DASHBOARD_UIDS = frozenset({
+    "nexora-alert-operations",
+    "nexora-outbound-probe-quality",
+    "nexora-telemetry-realtime",
+})
+
+
+def apply_instant_queries_to_single_value_panels(dashboards):
+    """Review #65: single-value panels without a sparkline use instant queries.
+
+    Range queries there cost extra and, when data stops, keep showing an old
+    value through lastNotNull. Panels whose query depends on the range
+    (``$__range``/``$__interval``) or that draw a sparkline are left alone.
+    """
+    for _, dashboard in dashboards:
+        if dashboard.get("uid") not in INSTANT_QUERY_DASHBOARD_UIDS:
+            continue
+        for panel in iter_panels(dashboard.get("panels")):
+            panel_type = panel.get("type")
+            if panel_type not in {"stat", "gauge", "piechart", "bargauge"}:
+                continue
+            if panel_type == "stat" and ((panel.get("options") or {}).get("graphMode") or "none") != "none":
+                continue
+            for target in panel.get("targets") or []:
+                expr = str(target.get("expr") or "")
+                if "$__range" in expr or "$__interval" in expr or "$__rate_interval" in expr:
+                    continue
+                target["instant"] = True
+                target["range"] = False
+
+
+def apply_outbound_interface_defaults(dashboards):
+    """Review #66: the outbound dashboard opens on WAN/Internet ports instead of blank."""
+    for _, dashboard in dashboards:
+        if dashboard.get("uid") != "nexora-network-outbound":
+            continue
+        for variable in (dashboard.get("templating") or {}).get("list") or []:
+            if variable.get("name") == "interface_role":
+                variable["multi"] = True
+                variable["current"] = {"selected": True, "text": ["wan", "internet"], "value": ["wan", "internet"]}
+            elif variable.get("name") == "interface":
+                variable["includeAll"] = True
+                variable["allValue"] = ".*"
+                variable["current"] = {"selected": True, "text": ["All"], "value": ["$__all"]}
+
+
 def apply_device_role_value_mappings(dashboards):
     """Translate device-role values only in Grafana table display fields."""
     mapping_options = DEVICE_ROLE_VALUE_MAPPINGS[0]["options"]
@@ -5645,7 +5850,11 @@ def build_dashboard_catalog(frontend_navigation=None):
         dashboards,
         frontend_navigation or build_frontend_dashboard_navigation(),
     )
+    hide_snmp_module_table_columns(dashboards)
+    apply_rate_interval_to_trend_panels(dashboards)
     apply_device_role_value_mappings(dashboards)
+    apply_instant_queries_to_single_value_panels(dashboards)
+    apply_outbound_interface_defaults(dashboards)
     return dashboards
 
 
@@ -5767,6 +5976,17 @@ def build_telemetry_dashboard():
         raise ValueError("Telemetry dashboard source has an unexpected UID")
     dashboard["id"] = None
     dashboard["version"] = DASHBOARD_VERSION
+    # Review #58: count series by their core identity; quality/unit/value_type
+    # labels must not make one series count several times.
+    for panel in iter_panels(dashboard.get("panels")):
+        for target in panel.get("targets") or []:
+            expr = target.get("expr")
+            if isinstance(expr, str) and expr.startswith("count(last_over_time({__name__=~\"nexora_telemetry_.*\""):
+                inner = expr[len("count("):-1]
+                target["expr"] = (
+                    "count(count without (quality, unit, value_type, source_path) "
+                    f"({inner}))"
+                )
     return dashboard
 
 

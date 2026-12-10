@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 _sync_lock = threading.Lock()
 _debounce_timer: threading.Timer | None = None
 _timer_lock = threading.Lock()
+# Review #40: a steady stream of triggers must not postpone the sync forever.
+_debounce_pending_since: float | None = None
+DEBOUNCE_MAX_WAIT_SECONDS = 60.0
 
 
 def sync_all_monitoring_collectors(user: Any = None) -> dict[str, Any]:
@@ -88,6 +91,9 @@ def sync_all_monitoring_collectors(user: Any = None) -> dict[str, Any]:
 
 
 def _debounced_worker() -> None:
+    global _debounce_pending_since
+    with _timer_lock:
+        _debounce_pending_since = None
     try:
         result = sync_all_monitoring_collectors()
         if result.get("status") == "SKIPPED" and result.get("reason") == "in_progress":
@@ -109,11 +115,17 @@ def trigger_async_monitoring_sync(delay_seconds: float = 2.0) -> None:
     if os.environ.get("ENVIRONMENT") == "test" or "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules:
         return
 
-    global _debounce_timer
+    global _debounce_timer, _debounce_pending_since
     with _timer_lock:
+        now = time.monotonic()
+        if _debounce_pending_since is None:
+            _debounce_pending_since = now
+        # Never push the run past the first pending trigger + max wait.
+        remaining_budget = max(0.0, _debounce_pending_since + DEBOUNCE_MAX_WAIT_SECONDS - now)
+        delay = max(0.0, min(float(delay_seconds), remaining_budget))
         if _debounce_timer is not None:
             _debounce_timer.cancel()
-        _debounce_timer = threading.Timer(delay_seconds, _debounced_worker)
+        _debounce_timer = threading.Timer(delay, _debounced_worker)
         _debounce_timer.daemon = True
         _debounce_timer.start()
-        logger.debug(f"[CollectorAutoSync] Scheduled debounced sync in {delay_seconds}s")
+        logger.debug(f"[CollectorAutoSync] Scheduled debounced sync in {delay:.1f}s")

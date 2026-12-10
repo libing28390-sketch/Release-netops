@@ -25,6 +25,29 @@ _OPTICAL_TEMP_TEXT_RE = re.compile(
 _ALERT_METRIC_COMPONENT_CLASSES = frozenset({"processor", "memory_pool", "temperature"})
 
 
+def _alert_on_removed_components() -> bool:
+    """Review #15: ``HARDWARE_ALERT_ON_COMPONENT_REMOVED`` (default on)."""
+    import os
+
+    return os.environ.get("HARDWARE_ALERT_ON_COMPONENT_REMOVED", "1").strip().casefold() not in {
+        "0", "false", "no", "off",
+    }
+
+
+def _is_removed_redundant_component(sensor: Mapping[str, Any]) -> bool:
+    """A fan/PSU that was sampled as present before and is now not_present.
+
+    Slots that were empty since the first discovery never had a good sample
+    (``last_success`` is NULL) and stay silent, so this does not turn empty
+    bays into alerts; only a component that disappeared does.
+    """
+    return (
+        str(sensor.get("discovery_status") or "").casefold() == "not_present"
+        and str(sensor.get("lifecycle_status") or "").casefold() == "active"
+        and sensor.get("last_success") not in (None, "")
+    )
+
+
 def _is_optical_transceiver_temperature(sensor: Mapping[str, Any]) -> bool:
     """Exclude optical transceiver/SFP/DOM temperatures from chassis temp alerts."""
     metadata = sensor.get("metadata") if isinstance(sensor.get("metadata"), Mapping) else {}
@@ -76,8 +99,13 @@ def summarize_hardware_component_statuses(
     *,
     now: datetime | None = None,
     include_metrics: bool = False,
+    accept_previous_versions: bool = False,
 ) -> dict[str, str | float | None]:
     """Return the worst fresh trusted component states and peak alert metrics.
+
+    ``accept_previous_versions`` keeps sensors from an older collection
+    version usable while the device has not finished a current-version
+    discovery (review #7).
 
     LibreNMS component-state mappings use 0=ok, 1=warning, 2=failed,
     3=unknown. Unknown or absent samples stay None so callers do not infer
@@ -113,6 +141,17 @@ def summarize_hardware_component_statuses(
             continue
         metadata = sensor.get("metadata") if isinstance(sensor.get("metadata"), Mapping) else {}
         if (
+            component_class in by_component
+            and _is_removed_redundant_component(sensor)
+            and (accept_previous_versions or str(metadata.get("collection_version") or "") == DISCOVERY_VERSION)
+            and _alert_on_removed_components()
+            and is_trusted_hardware_sensor(sensor)
+        ):
+            # Review #15: a removed redundant PSU/fan degrades the component
+            # status to warning instead of being silently ignored.
+            by_component[component_class].append("warning")
+            continue
+        if (
             not bool(sensor.get("enabled"))
             or str(sensor.get("lifecycle_status") or "").casefold() != "active"
             or (
@@ -120,7 +159,10 @@ def summarize_hardware_component_statuses(
                 and str(sensor.get("discovery_status")).casefold() != "present"
             )
             or str(sensor.get("last_quality") or "").casefold() != "good"
-            or str(metadata.get("collection_version") or "") != DISCOVERY_VERSION
+            or (
+                not accept_previous_versions
+                and str(metadata.get("collection_version") or "") != DISCOVERY_VERSION
+            )
             or not is_trusted_hardware_sensor(sensor)
         ):
             continue
@@ -178,8 +220,13 @@ def current_hardware_component_statuses(
         else ("fan_state", "power_supply_state")
     )
     try:
-        from services.snmp_hardware_inventory_service import list_hardware_sensors
+        from services.snmp_hardware_inventory_service import device_has_current_discovery, list_hardware_sensors
+        from services.snmp_hardware_poller_service import DISCOVERY_VERSION
 
+        try:
+            accept_previous_versions = not device_has_current_discovery(conn, str(device_id), DISCOVERY_VERSION)
+        except Exception:
+            accept_previous_versions = False
         sensors = [
             sensor
             for component_class in classes
@@ -190,7 +237,11 @@ def current_hardware_component_statuses(
                 include_retired=False,
             )
         ]
-        return summarize_hardware_component_statuses(sensors, include_metrics=include_metrics)
+        return summarize_hardware_component_statuses(
+            sensors,
+            include_metrics=include_metrics,
+            accept_previous_versions=accept_previous_versions,
+        )
     except Exception as exc:
         logger.debug(
             "Unable to read fresh trusted hardware component status for %s (%s)",

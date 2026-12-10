@@ -20,6 +20,7 @@ import PageHero from '../../components/PageHero';
 import TagFilterDropdown from '../../components/TagFilterDropdown';
 import { ColumnSettingsButton, ListSearchInput, ListToolbar } from '../../components/ui/TableListControls';
 import { ApiError, apiRequest, authHeaders } from '../../api/http';
+import { fetchAssetImportJob, getAssetImportJobBatchId, type AssetImportJob } from '../../api/assetImportJobs';
 import { useSystem } from '../../hooks/useSystem';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -112,6 +113,23 @@ type AssetLoadIssue = {
   message: string;
   permissionDenied: boolean;
 };
+
+// Background enrichment job polling after an asset import (review item #28).
+const IMPORT_JOB_POLL_INTERVAL_MS = 3_000;
+const IMPORT_JOB_POLL_TIMEOUT_MS = 10 * 60_000;
+const IMPORT_JOB_MAX_CONSECUTIVE_ERRORS = 3;
+
+type ImportJobProgress = {
+  batchId: string;
+  status: string;
+  processed: number;
+  total: number;
+};
+
+const formatImportJobSummaryDetails = (summary: Record<string, unknown>): string[] => Object.entries(summary)
+  .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).trim() !== '')
+  .slice(0, 8)
+  .map(([key, value]) => `${key}: ${String(value)}`);
 
 const getAssetLoadIssue = (error: unknown, language: string, resource: string): AssetLoadIssue => {
   const status = error instanceof ApiError ? error.status : null;
@@ -485,6 +503,13 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
   const importPollRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const snmpEnrichmentRefreshRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const snmpEnrichmentRefreshActiveRef = React.useRef(false);
+  const [importJobProgress, setImportJobProgress] = useState<ImportJobProgress | null>(null);
+  const importJobPercent = importJobProgress && importJobProgress.total > 0
+    ? Math.max(0, Math.min(100, Math.round((importJobProgress.processed / importJobProgress.total) * 100)))
+    : 0;
+  const importJobPollRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const importJobPollTokenRef = React.useRef(0);
+  const importJobRefreshRef = React.useRef<() => Promise<unknown>>(async () => undefined);
   const rotationPollRef = React.useRef<any>(null);
   const batchTakeoverPollRef = React.useRef<any>(null);
 
@@ -531,6 +556,9 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
     if (importPollRef.current) clearTimeout(importPollRef.current);
     if (snmpEnrichmentRefreshRef.current) clearTimeout(snmpEnrichmentRefreshRef.current);
     snmpEnrichmentRefreshActiveRef.current = false;
+    importJobPollTokenRef.current += 1;
+    if (importJobPollRef.current) clearTimeout(importJobPollRef.current);
+    importJobPollRef.current = null;
     if (rotationPollRef.current) clearInterval(rotationPollRef.current);
     if (batchTakeoverPollRef.current) clearInterval(batchTakeoverPollRef.current);
   }, []);
@@ -599,6 +627,114 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
       if (!silent && requestSequence === assetFetchSequenceRef.current) setLoading(false);
     }
   }, [buildAssetParams, language, page, pageSize, zh]);
+
+  useEffect(() => {
+    importJobRefreshRef.current = () => Promise.all([fetchAssets({ silent: true }), fetchSummary()]);
+  }, [fetchAssets, fetchSummary]);
+
+  const stopImportJobPolling = useCallback(() => {
+    importJobPollTokenRef.current += 1;
+    if (importJobPollRef.current) clearTimeout(importJobPollRef.current);
+    importJobPollRef.current = null;
+    setImportJobProgress(null);
+  }, []);
+
+  const startImportJobPolling = useCallback((batchId: string) => {
+    stopImportJobPolling();
+    const token = importJobPollTokenRef.current;
+    const startedAt = Date.now();
+    let consecutiveErrors = 0;
+    const isActive = () => token === importJobPollTokenRef.current;
+    const finish = () => {
+      importJobPollTokenRef.current += 1;
+      if (importJobPollRef.current) clearTimeout(importJobPollRef.current);
+      importJobPollRef.current = null;
+      setImportJobProgress(null);
+    };
+    const refreshList = () => { void importJobRefreshRef.current().catch(() => undefined); };
+    const schedule = () => {
+      if (!isActive()) return;
+      importJobPollRef.current = setTimeout(() => {
+        importJobPollRef.current = null;
+        void poll();
+      }, IMPORT_JOB_POLL_INTERVAL_MS);
+    };
+    const poll = async () => {
+      if (!isActive()) return;
+      if (Date.now() - startedAt >= IMPORT_JOB_POLL_TIMEOUT_MS) {
+        finish();
+        setFeedbackMsg({
+          type: 'info',
+          text: zh
+            ? '后台识别仍在进行，已停止自动跟踪，可稍后刷新资产列表查看结果'
+            : 'Background identification is still running; automatic tracking stopped. Refresh the asset list later to view the results.',
+        });
+        return;
+      }
+      let job: AssetImportJob;
+      try {
+        job = await fetchAssetImportJob(batchId);
+      } catch (error) {
+        if (!isActive()) return;
+        if (error instanceof ApiError && error.status === 404) {
+          finish();
+          refreshList();
+          setFeedbackMsg({
+            type: 'warning',
+            text: zh
+              ? '未找到后台识别任务，已停止跟踪并刷新资产列表'
+              : 'The background identification job was not found; tracking stopped and the asset list was refreshed.',
+          });
+          return;
+        }
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= IMPORT_JOB_MAX_CONSECUTIVE_ERRORS) {
+          finish();
+          setFeedbackMsg({
+            type: 'warning',
+            text: zh
+              ? '无法获取后台识别进度，已停止跟踪，可稍后刷新资产列表查看结果'
+              : 'Unable to read background identification progress; tracking stopped. Refresh the asset list later to view the results.',
+          });
+          return;
+        }
+        schedule();
+        return;
+      }
+      if (!isActive()) return;
+      consecutiveErrors = 0;
+      const summaryDetails = formatImportJobSummaryDetails(job.summary);
+      if (job.status === 'completed') {
+        finish();
+        refreshList();
+        setFeedbackMsg({
+          type: job.failed > 0 ? 'warning' : 'success',
+          text: zh
+            ? `后台识别完成：成功 ${job.succeeded} 台，失败 ${job.failed} 台`
+            : `Background identification completed: ${job.succeeded} succeeded, ${job.failed} failed`,
+          details: summaryDetails.length > 0 ? summaryDetails : undefined,
+        });
+        return;
+      }
+      if (job.status === 'failed' || job.status === 'interrupted') {
+        finish();
+        refreshList();
+        const details = [...(job.error ? [job.error] : []), ...summaryDetails].slice(0, 8);
+        setFeedbackMsg({
+          type: 'warning',
+          text: zh
+            ? `后台识别${job.status === 'interrupted' ? '已中断' : '失败'}：已处理 ${job.processed}/${job.total}，成功 ${job.succeeded} 台，失败 ${job.failed} 台`
+            : `Background identification ${job.status === 'interrupted' ? 'was interrupted' : 'failed'}: ${job.processed}/${job.total} processed, ${job.succeeded} succeeded, ${job.failed} failed`,
+          details: details.length > 0 ? details : undefined,
+        });
+        return;
+      }
+      setImportJobProgress({ batchId, status: job.status, processed: job.processed, total: job.total });
+      schedule();
+    };
+    setImportJobProgress({ batchId, status: 'pending', processed: 0, total: 0 });
+    schedule();
+  }, [stopImportJobPolling, zh]);
 
   const exportAssetData = useCallback(async () => {
     const allAssets = await fetchAllAssetPages(async (requestedPage, requestedPageSize) => {
@@ -1345,6 +1481,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
     // Keep failures visible above the validation dialog and page content.
     setShowValidationModal(false);
     if (importInProgressRef.current) return;
+    // A new import supersedes any background job still being tracked.
+    stopImportJobPolling();
     snmpEnrichmentRefreshActiveRef.current = false;
     if (snmpEnrichmentRefreshRef.current) clearTimeout(snmpEnrichmentRefreshRef.current);
     snmpEnrichmentRefreshRef.current = null;
@@ -1359,6 +1497,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
     });
     let shouldRefreshAfterSnmpEnrichment = false;
     let pendingSnmpEnrichmentCount = 0;
+    let importJobBatchId: string | null = null;
     const scheduleImportListRefresh = () => {
       if (!importInProgressRef.current) return;
       importPollRef.current = setTimeout(() => {
@@ -1536,6 +1675,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
             : `; Telemetry registered ${Number(telemetrySummary.registered || 0)}, failed ${Number(telemetrySummary.failed || 0)}`)
           : '';
       const enrichmentPending = Boolean(res.enrichment_pending);
+      // Newer backends return a batch id for the background enrichment job; older ones do not.
+      importJobBatchId = getAssetImportJobBatchId(res);
       const pendingEnrichmentSummary = serialRefreshRows.length > 0
         ? (zh
           ? '；重复资产正在使用已登记的 SNMP 配置重新采集整机 SN，列表会在采集期间自动刷新'
@@ -1544,6 +1685,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
           ? (zh
             ? '；SNMP 身份和序列号正在后台采集，资产列表会自动刷新'
             : '; SNMP identity and chassis serials are collecting in the background; the asset list will refresh automatically')
+        : enrichmentPending && importJobBatchId
+          ? (zh
+            ? '；设备名称、SNMP 身份和平台绑定正在后台识别，完成后资产列表会自动刷新'
+            : '; device names, SNMP identity, and platform binding are being identified in the background; the asset list will refresh when finished')
         : enrichmentPending && missingSnmpRows.length === 0
           ? (zh
             ? '；设备名称、SNMP 身份和平台绑定将在后台继续处理，稍后刷新网络设备页查看'
@@ -1565,6 +1710,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
       setImportInProgress(false);
       // A failed detailed import may already have committed earlier rows.
       await Promise.all([fetchAssets({ silent: true }), fetchSummary(), fetchAllRacks()]);
+      if (importJobBatchId) startImportJobPolling(importJobBatchId);
       if (shouldRefreshAfterSnmpEnrichment) {
         // The import response can arrive before its post-response SNMP task finishes.
         snmpEnrichmentRefreshActiveRef.current = true;
@@ -2342,6 +2488,36 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, setAc
           <div role="alert" className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${sitesError.permissionDenied ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-rose-200 bg-rose-50 text-rose-800'}`}>
             <span>{sitesError.message}</span>
             <button type="button" onClick={() => { void fetchSites(); }} className="rounded-lg border border-current/20 px-3 py-1.5 font-semibold hover:bg-black/5">{zh ? '重试' : 'Retry'}</button>
+          </div>
+        )}
+        {importJobProgress && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="asset-import-job-progress"
+            className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
+          >
+            <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
+            <span className="font-semibold">
+              {importJobProgress.total > 0
+                ? (zh
+                  ? `后台识别中 ${importJobProgress.processed}/${importJobProgress.total}（${importJobPercent}%）`
+                  : `Background identification ${importJobProgress.processed}/${importJobProgress.total} (${importJobPercent}%)`)
+                : importJobProgress.status === 'pending'
+                  ? (zh ? '后台识别排队中…' : 'Background identification queued…')
+                  : (zh ? '后台识别中…' : 'Background identification in progress…')}
+            </span>
+            {importJobProgress.total > 0 && (
+              <div className="h-1.5 min-w-[120px] flex-1 overflow-hidden rounded-full bg-sky-100 dark:bg-sky-900" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={importJobPercent} data-testid="asset-import-job-percent">
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-[width] duration-300"
+                  style={{ width: `${importJobPercent}%` }}
+                />
+              </div>
+            )}
+            <span className="text-[11px] opacity-80">
+              {zh ? '完成后资产列表将自动刷新，可继续其它操作' : 'The asset list refreshes automatically when finished; you can keep working.'}
+            </span>
           </div>
         )}
 

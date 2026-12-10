@@ -38,6 +38,9 @@ def _panels_by_id(dashboard):
 
 
 def _prometheus_selectors(expression):
+    # ${var:format} (review #66 regex-escaped variables) is a Grafana
+    # interpolation, not a PromQL selector.
+    expression = re.sub(r"\$\{(\w+)(?::\w+)?\}", r"$\1", expression)
     return [
         (match.group("metric"), match.group("matchers"))
         for match in re.finditer(
@@ -74,10 +77,16 @@ def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
             "and on (tenant_id,asset_id,interface_id,ifIndex)",
             "@ ${__to:date:seconds}",
         )
+        history_selectors = (
+            "(time() - " + selectors[0] + ")",
+            "and on (tenant_id,asset_id,interface_id,ifIndex)",
+        )
         for direction in ("in", "out"):
             expression = targets[side + direction.upper()]
             assert expression.startswith("(nexora_wan_endpoint_port_bps{")
-            assert all(selector in expression for selector in selectors)
+            # Review #67: history joins the binding valid at each point.
+            assert all(selector in expression for selector in history_selectors)
+            assert "@ " not in expression
             assert f'direction="{direction}"' in expression
         status = panels[status_id]["targets"][0]["expr"]
         assert status.startswith("(nexora_wan_endpoint_port_up ")
@@ -148,7 +157,11 @@ def test_capacity_tables_explain_missing_values_and_show_24h_coverage(catalog):
         panels = _panels_by_id(catalog[uid][1])
         stats = panels[stats_id]["targets"][0]["expr"]
         assert "24h 有效样本覆盖率" in stats
-        assert "count_over_time((vector(1))[24h:1m])" in stats
+        # Review #50: 24h stats use a join-free utilization subquery on a 5m
+        # grid (matching the 5m rate window) instead of the full current
+        # expression on a 1m grid.
+        assert "count_over_time((vector(1))[24h:5m])" in stats
+        assert "[24h:1m]" not in stats
         assert "缺少流量样本" in stats
         capacity = panels[capacity_id]
         assert "nexora_svi_carrier_capacity_unavailable" in capacity["targets"][0]["expr"]
@@ -479,7 +492,7 @@ def test_platform_scrape_failure_stat_shows_zero_without_masking_missing_samples
 
     assert query == (
         'sum(up{job=~"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|'
-        'platform_snmp_exporter|platform_grafana|platform_cadvisor"} == bool 0)'
+        'platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter"} == bool 0)'
     )
     assert "vector(0)" not in query
     assert "无样本时仍显示暂无数据" in platform[2]["description"]
@@ -613,7 +626,8 @@ def test_overview_cpu_top10_keeps_cross_source_semantics_separate(catalog):
 
 @pytest.mark.parametrize(
     ("panel_id", "component_class", "expected_vendor_matchers"),
-    [(12, "wireless_bss", 1), (13, "wireless_ssid", 2)],
+    # Review P1 #56: panel 12 reads radio client rows (wireless_bss is never emitted).
+    [(12, "wireless_radio", 1), (13, "wireless_ssid", 2)],
 )
 def test_wireless_ssid_and_bss_queries_use_only_the_selected_vendor(
     catalog, panel_id, component_class, expected_vendor_matchers

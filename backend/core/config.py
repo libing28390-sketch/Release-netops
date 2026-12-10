@@ -93,7 +93,9 @@ class Settings(BaseSettings):
     # separate because SNMP is UDP polling rather than a login session.
     NETWORK_SSH_GLOBAL_CONCURRENCY: int = 20
     NETWORK_SSH_PER_DEVICE_CONCURRENCY: int = 1
-    NETWORK_SNMP_GLOBAL_CONCURRENCY: int = 30
+    # Review #2: peak demand of the collection loops is ~70 concurrent SNMP
+    # requests; 30 made healthy devices time out while queueing.
+    NETWORK_SNMP_GLOBAL_CONCURRENCY: int = 64
     NETWORK_SNMP_PER_DEVICE_CONCURRENCY: int = 4
     NETWORK_PROBE_GLOBAL_CONCURRENCY: int = 50
     NETWORK_PROBE_PER_DEVICE_CONCURRENCY: int = 4

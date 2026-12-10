@@ -279,7 +279,8 @@
         {
           "expr": "nexora_outbound_probe_availability_ratio{window=\"1h\"}",
           "refId": "A",
-          "instant": true
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -613,7 +614,8 @@
         {
           "expr": "nexora_outbound_probe_availability_ratio{window=\"24h\"}",
           "refId": "A",
-          "instant": true
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1075,7 +1077,9 @@
         {
           "expr": "nexora_outbound_probe_success_ratio_by_type{window=\"24h\"}",
           "legendFormat": "{{probe_type}}",
-          "refId": "A"
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -1221,7 +1225,8 @@
         {
           "expr": "nexora_outbound_probe_icmp_packet_loss_ratio{window=\"24h\"}",
           "refId": "A",
-          "instant": true
+          "instant": true,
+          "range": false
         }
       ]
     },

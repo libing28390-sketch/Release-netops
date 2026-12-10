@@ -42,7 +42,9 @@ class TelemetryPayloadError(ValueError):
 
 
 def _escape_label(value: Any) -> str:
-    return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')[:512]
+    # Review #22: truncate BEFORE escaping so the cut can never split an
+    # escape sequence and produce a line vmagent rejects.
+    return str(value)[:512].replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
 def _parse_numeric_value(value: Any) -> float | None:
@@ -81,6 +83,49 @@ def _source_path_matches(mapping: dict[str, Any], source_path: str) -> bool:
         return True
     actual = _normalize_sensor_path(source_path)
     return any(_normalize_sensor_path(candidate) == actual for candidate in candidates)
+
+
+def path_candidates(value: Any) -> list[str]:
+    """Split a configured path (``a|b``) or list of paths into normalized candidates."""
+    raw_items: list[str] = []
+    if isinstance(value, (list, tuple, set)):
+        raw_items = [str(item) for item in value]
+    elif value is not None:
+        raw_items = [str(value)]
+    normalized: list[str] = []
+    for item in raw_items:
+        for part in item.split("|"):
+            cleaned = _normalize_sensor_path(part)
+            if cleaned and cleaned not in normalized:
+                normalized.append(cleaned)
+    return normalized
+
+
+def path_filters_match(path_filters: Any, source_path: str) -> bool:
+    """Review #43: one rule for subscription path filters everywhere.
+
+    Empty filters match everything. Otherwise the received path matches when
+    it equals any filter after removing XPath predicates, outer slashes and
+    case; ``a|b`` filters list alternatives.
+    """
+    filters = path_candidates(path_filters)
+    if not filters:
+        return True
+    return _normalize_sensor_path(source_path) in filters
+
+
+def mapping_allowed_by_path_filters(mapping: dict[str, Any], path_filters: Any) -> bool:
+    """True when a metric mapping's source path(s) overlap the subscription filters."""
+    filters = path_candidates(path_filters)
+    if not filters:
+        return True
+    if not isinstance(mapping, dict):
+        return False
+    mapping_paths = path_candidates(mapping.get("source_path"))
+    extra = mapping.get("source_paths")
+    if isinstance(extra, (list, tuple)):
+        mapping_paths.extend(item for item in path_candidates(extra) if item not in mapping_paths)
+    return any(path in filters for path in mapping_paths)
 
 
 def _lookup_dict_key(mapping: dict[str, Any], token: str) -> tuple[bool, Any]:

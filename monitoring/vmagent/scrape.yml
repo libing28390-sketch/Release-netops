@@ -38,6 +38,9 @@ scrape_configs:
         target_label: platform
       - source_labels: [nexora_role]
         target_label: role
+      # Review #49: keep per-module targets distinct after labeldrop.
+      - source_labels: [nexora_module]
+        target_label: snmp_module
       - action: labeldrop
         regex: nexora_auth|nexora_.*
       - target_label: __address__

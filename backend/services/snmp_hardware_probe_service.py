@@ -63,6 +63,37 @@ class WalkResult:
     complete: bool
     reason: str = ""
     octet_values: dict[str, bytes] = field(default_factory=dict)
+    truncated: bool = False
+
+
+# Review #36: discoveries record truncated walks here so the poller can tag
+# the resulting partial categories and stop hourly retries that cannot help.
+import contextvars as _contextvars
+
+_WALK_TRUNCATIONS: _contextvars.ContextVar[list | None] = _contextvars.ContextVar(
+    "snmp_hardware_walk_truncations", default=None,
+)
+
+
+def start_walk_truncation_tracking() -> list[str]:
+    """Collect OIDs truncated by the row cap in the current discovery context."""
+    record: list[str] = []
+    _WALK_TRUNCATIONS.set(record)
+    return record
+
+
+def hardware_walk_max_rows() -> int:
+    """Review #36: per-column walk row cap, configurable for large chassis/WLCs.
+
+    ``SNMP_HARDWARE_WALK_MAX_ROWS`` (default 5000, bounded 500..50000).
+    """
+    import os
+
+    try:
+        value = int(os.environ.get("SNMP_HARDWARE_WALK_MAX_ROWS", "5000"))
+    except (TypeError, ValueError):
+        value = 5000
+    return max(500, min(value, 50000))
 
 
 def _clean_oid(value: Any) -> str:
@@ -245,8 +276,9 @@ async def _walk(
         else:
             from services.snmp_service import SNMP_COLLECTION_TIMEOUT_SECONDS, _snmp_walk
 
+            max_rows = hardware_walk_max_rows()
             rows = await _snmp_walk(
-                ip, community, oid, port, timeout=SNMP_COLLECTION_TIMEOUT_SECONDS, max_rows=2000,
+                ip, community, oid, port, timeout=SNMP_COLLECTION_TIMEOUT_SECONDS, max_rows=max_rows,
                 version=version, raise_on_error=True, preserve_octets=True,
             )
         octet_values = dict(getattr(rows, "octet_values", {}) or {})
@@ -256,7 +288,19 @@ async def _walk(
             normalized.append((suffix_text, str(raw)))
         # The walker caps row counts.  Reaching its cap cannot establish full
         # table coverage, so absence retirement stays disabled for this run.
-        return WalkResult(normalized, len(normalized) < 2000, octet_values=octet_values)
+        cap = hardware_walk_max_rows() if walk_func is None else 2000
+        truncated = len(normalized) >= cap
+        if truncated:
+            record = _WALK_TRUNCATIONS.get()
+            if record is not None:
+                record.append(oid)
+        if truncated and walk_func is None:
+            # Review #36: say explicitly why the table stays partial.
+            logger.warning(
+                "SNMP hardware walk of %s on %s hit the %d-row cap; rows beyond it are not collected "
+                "(raise SNMP_HARDWARE_WALK_MAX_ROWS)", oid, ip, cap,
+            )
+        return WalkResult(normalized, not truncated, octet_values=octet_values, truncated=truncated)
     except Exception as exc:
         partial = getattr(exc, "partial_results", []) or []
         return WalkResult(
@@ -3728,7 +3772,14 @@ async def poll_hardware_inventory(
             for base_oid, instance_oids in requested_by_base.items()
             if instance_oids
             and device_responded
-            and all(instance_oid in raw_instances for instance_oid in instance_oids)
+            # Review #11: the result mapping is pre-filled with every requested
+            # OID, so membership alone is always true. A column is complete only
+            # when no requested instance failed in transport (timeout/tooBig);
+            # a None value without a transport failure is a real absence.
+            and all(
+                instance_oid in raw_instances and instance_oid not in failed_oids
+                for instance_oid in instance_oids
+            )
         }
         # Aggregate LibreNMS wireless tables need a full walk on every poll;
         # their row set can change independently of the discovery snapshot.
