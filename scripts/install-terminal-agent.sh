@@ -15,7 +15,7 @@ fi
 VENV_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/nexora-terminal-agent/venv"
 "$PYTHON_BIN" -m venv "$VENV_DIR"
 PYTHON_BIN="$VENV_DIR/bin/python"
-"$PYTHON_BIN" -m pip install 'websockets>=15,<17'
+"$PYTHON_BIN" -m pip install 'websockets>=15,<17' 'python-socks==3.2.2'
 
 if [[ "${NEXORA_INSTALL_WEB_RUNTIME:-0}" == "1" ]]; then
   # Kept for backwards compatibility with older deployment commands.  The

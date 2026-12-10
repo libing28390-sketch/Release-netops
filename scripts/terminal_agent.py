@@ -39,7 +39,7 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 
-AGENT_VERSION = "1.3.3"
+AGENT_VERSION = "1.3.4"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 17890
 AUTOSTART_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -708,7 +708,10 @@ def _launch_client(client: str, executable: str, details: dict[str, Any]) -> Non
         args += ["-p", str(port), f"{user}@{host}"]
     elif client == "xshell":
         target = f"ssh://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}" if password else f"ssh://{quote(user, safe='')}@{host}:{port}"
-        args = [executable, "-newtab", f"SSH {host_key_alias or host}", "-url", target]
+        # Use the device identity in Xshell's connection URL so host keys are
+        # stored against the device rather than this session's random loopback port.
+        key_host = str(host_key_alias or host)
+        args = [executable, "-newtab", f"SSH {key_host}", "-url", target.replace(f"@{host}:{port}", f"@{key_host}")]
     elif client == "putty":
         args = [executable, "-ssh", f"{user}@{host}", "-P", str(port)]
         if password:

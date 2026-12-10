@@ -16,7 +16,7 @@ if (-not $python) {
     throw 'Python 3.10+ is required. Install Python, then rerun this script.'
 }
 
-& $python -m pip install 'websockets>=15,<17'
+& $python -m pip install 'websockets>=15,<17' 'python-socks==3.2.2'
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to install Terminal Agent SSH relay support (exit code $LASTEXITCODE)."
 }

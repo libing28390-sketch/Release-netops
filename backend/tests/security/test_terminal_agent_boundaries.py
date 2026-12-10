@@ -119,7 +119,7 @@ def test_xshell_requests_named_tab_and_preserves_the_connection_url(monkeypatch)
 
     assert launches == [[
         'Xshell.exe', '-newtab', 'SSH [192.0.2.10]:33226', '-url',
-        'ssh://operator:test%20%40pass@127.0.0.1:49152',
+        'ssh://operator:test%20%40pass@[192.0.2.10]:33226',
     ]]
 
 

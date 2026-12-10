@@ -48,7 +48,7 @@ jobs:
       - name: Build Windows Agent
         if: steps.release.outputs.build == 'true'
         run: |
-          python -m pip install PyInstaller==6.16.0 websockets==16.0
+          python -m pip install PyInstaller==6.16.0 websockets==16.0 python-socks==3.2.2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m PyInstaller --noconfirm --onefile --noconsole --name NexoraTerminalAgent scripts/terminal_agent.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

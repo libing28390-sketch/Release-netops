@@ -22,7 +22,7 @@ router = APIRouter(prefix="/system", tags=["System"])
 LOCAL_TERMINAL_TOKEN_TTL_SECONDS = 20 * 60
 LOCAL_TERMINAL_RELAY_PREFIX = "local-relay-"
 SSH_RELAY_CHUNK_SIZE = 64 * 1024
-WINDOWS_AGENT_VERSION = "1.3.3"
+WINDOWS_AGENT_VERSION = "1.3.4"
 LEGACY_WINDOWS_AGENT_URL = "https://github.com/libing28390-sketch/Release-netops/releases/latest/download/NexoraTerminalAgent.exe"
 DEFAULT_WINDOWS_AGENT_URL = (
     "https://github.com/libing28390-sketch/Release-netops/releases/download/"
