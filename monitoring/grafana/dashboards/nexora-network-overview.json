@@ -89,7 +89,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-network-overview"
     }
   ],
   "panels": [
@@ -187,7 +187,7 @@
           "instant": true
         }
       ],
-      "description": "当前 SNMP 抓取配置中的目标端点数，按 instance 去重；不代表 CMDB 全量纳管设备数。"
+      "description": "当前 SNMP 抓取配置中的目标端点数，按采集目标去重；不代表 CMDB 全量纳管设备数。"
     },
     {
       "id": 2,
@@ -353,7 +353,7 @@
           "instant": true
         }
       ],
-      "description": "最近一次成功 scrape 的 SNMP 目标数；不等同设备真实可达。"
+      "description": "最近一次成功抓取的 SNMP 目标数；不等同设备真实可达。"
     },
     {
       "id": 4,
@@ -651,7 +651,8 @@
             "fillOpacity": 24,
             "gradientMode": "opacity",
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": true,
+            "axisCenteredZero": true
           }
         },
         "overrides": [
@@ -816,7 +817,7 @@
     },
     {
       "id": 902,
-      "title": "资源覆盖与设备热点",
+      "title": "设备资源热点",
       "type": "row",
       "collapsed": false,
       "gridPos": {
@@ -826,254 +827,6 @@
         "y": 14
       },
       "panels": []
-    },
-    {
-      "id": 9,
-      "title": "CPU 指标覆盖设备数",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 3,
-        "w": 8,
-        "x": 0,
-        "y": 15
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#3B82F6",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "expr": "count(count by (asset_id) (nexora_hw_cpu_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
-          "refId": "A",
-          "instant": true
-        }
-      ]
-    },
-    {
-      "id": 10,
-      "title": "内存指标覆盖设备数",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 3,
-        "w": 8,
-        "x": 8,
-        "y": 15
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#22D3EE",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "expr": "count(count by (asset_id) (nexora_hw_memory_usage_percent{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
-          "refId": "A",
-          "instant": true
-        }
-      ],
-      "description": "已成功采集到内存指标的设备数；未覆盖设备可能是暂不支持对应采集规则。"
-    },
-    {
-      "id": 11,
-      "title": "温度指标覆盖设备数",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 3,
-        "w": 8,
-        "x": 16,
-        "y": 15
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#A78BFA",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "expr": "count(count by (asset_id) (nexora_hw_temperature_celsius{asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\"}))",
-          "refId": "A",
-          "instant": true
-        }
-      ],
-      "description": "已成功采集到温度传感器的设备数；不同机型安全温度区间存在差异，可下钻设备详情核查。"
     },
     {
       "id": 15,
@@ -1087,7 +840,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 18
+        "y": 15
       },
       "fieldConfig": {
         "defaults": {
@@ -1765,7 +1518,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 18
+        "y": 15
       },
       "fieldConfig": {
         "defaults": {
@@ -2440,7 +2193,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 18
+        "y": 15
       },
       "fieldConfig": {
         "defaults": {
@@ -3112,7 +2865,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 23
       },
       "panels": []
     },
@@ -3128,7 +2881,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 27
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
@@ -3750,7 +3503,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 27
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
@@ -3844,7 +3597,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 32
       },
       "panels": [
         {
@@ -4641,7 +4394,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "01 网络总览（Network Overview）",
+  "title": "01 网络总览",
   "description": "全网核心运行态势一屏总览：汇集 SNMP 抓取目标规模、总吞吐波形、无线终端规模及 CPU/内存/温度热点排行。点击排行中的设备名可直接下钻至单设备详情。",
   "uid": "nexora-network-overview",
   "version": 33

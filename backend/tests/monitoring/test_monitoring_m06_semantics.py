@@ -34,7 +34,7 @@ def test_interface_error_and_discard_rates_hide_zero_packet_denominator() -> Non
 def test_status_changes_are_not_mislabeled_as_flaps() -> None:
     catalog = _catalog()
 
-    for uid in ("nexora-network-interface", "nexora-interface-detail"):
+    for uid in ("nexora-interface-detail",):
         panel = _panels(catalog[uid])[12]
         assert "Flap" not in panel["title"]
         assert "采样观测到的接口状态变化" in panel["title"]

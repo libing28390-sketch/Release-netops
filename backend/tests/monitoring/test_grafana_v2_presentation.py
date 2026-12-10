@@ -162,10 +162,10 @@ def test_catalog_covers_the_complete_v2_dashboard_set(catalog):
     gauge_count = sum(panel.get("type") == "gauge" for panel in panels)
     piechart_count = sum(panel.get("type") == "piechart" for panel in panels)
     bargauge_count = sum(panel.get("type") == "bargauge" for panel in panels)
-    assert len(panels) == 294
-    assert row_count == 63
-    assert len(panels) - row_count == 231
-    assert stat_count == 88
+    assert len(panels) == 281
+    assert row_count == 64
+    assert len(panels) - row_count == 217
+    assert stat_count == 78
     assert gauge_count == 18
     assert piechart_count == 3
     assert bargauge_count == 5
@@ -203,16 +203,19 @@ def test_generated_catalog_uses_every_effective_source_field_config(
 
 def test_all_stat_panels_render_null_and_nan_as_gray_no_data(catalog):
     stat_panels = [
-        panel
-        for dashboard in catalog.values()
+        (uid, panel)
+        for uid, dashboard in catalog.items()
         for panel in iter_panels(dashboard.get("panels", []))
         if panel.get("type") == "stat"
     ]
-    assert len(stat_panels) == 88
+    assert len(stat_panels) == 78
 
-    for panel in stat_panels:
+    for uid, panel in stat_panels:
         defaults = panel.get("fieldConfig", {}).get("defaults", {})
-        assert defaults.get("noValue") == NO_DATA, panel.get("title")
+        # The WAN circuit detail stays empty until a circuit is picked, so its
+        # "no series" text says that; real null/NaN values keep the gray text.
+        expected = "未选线路或暂无采样" if uid == "nexora-wan-circuits" else NO_DATA
+        assert defaults.get("noValue") == expected, panel.get("title")
         _assert_gray_no_data_mappings(defaults.get("mappings", []))
 
 
@@ -300,7 +303,6 @@ def test_mapped_tables_use_text_colors_except_ap_state_and_have_no_duplicate_mat
 
 def test_cmdb_utilization_keeps_gradient_gauges_without_visual_alarm_bands(catalog):
     expected_colors = {
-        ("nexora-network-interface", 6): BLUE,
         ("nexora-network-interface", 7): CYAN,
         ("nexora-network-interface", 8): BLUE,
         ("nexora-interface-detail", 8): BLUE,
@@ -334,10 +336,10 @@ def test_detail_cmdb_threshold_state_remains_the_authoritative_status(catalog):
     panel = _panel(catalog, "nexora-interface-detail", 16)
     mappings, cell_options = _mapping_and_cell_mode(panel, "阈值状态")
     assert _value_mapping(mappings) == {
-        "0": {"text": "NORMAL", "color": GREEN},
-        "1": {"text": "WARNING", "color": AMBER},
-        "2": {"text": "HIGH", "color": ORANGE},
-        "3": {"text": "CRITICAL", "color": RED},
+        "0": {"text": "正常", "color": GREEN},
+        "1": {"text": "警告", "color": AMBER},
+        "2": {"text": "高", "color": ORANGE},
+        "3": {"text": "严重", "color": RED},
     }
     assert cell_options == {"type": "color-text"}
 
@@ -393,15 +395,19 @@ def _matching_status_colors(panel, state: str):
 
 def test_alert_delivery_and_outbox_use_their_real_state_enums(catalog):
     delivery = _panel(catalog, "nexora-alert-operations", 9)
+    # Exported enum values are shown in Chinese through label_replace in the query.
     expected_delivery_colors = {
-        "queued": AMBER,
-        "sending": AMBER,
-        "succeeded": GREEN,
-        "retrying": AMBER,
-        "failed": RED,
-        "skipped": BLUE,
-        "unknown": GRAY,
+        "排队中": AMBER,
+        "发送中": AMBER,
+        "成功": GREEN,
+        "重试中": AMBER,
+        "失败": RED,
+        "已跳过": BLUE,
+        "未知": GRAY,
     }
+    delivery_expr = delivery["targets"][0]["expr"]
+    for state in ("queued", "sending", "succeeded", "retrying", "failed", "skipped", "unknown"):
+        assert f'"status", "^{state}$")' in delivery_expr
     delivery_overrides = delivery.get("fieldConfig", {}).get("overrides", [])
     delivery_patterns = [
         item.get("matcher", {}).get("options", "")
@@ -420,11 +426,11 @@ def test_alert_delivery_and_outbox_use_their_real_state_enums(catalog):
 
     outbox = _panel(catalog, "nexora-alert-operations", 10)
     expected_outbox_colors = {
-        "pending": AMBER,
-        "processing": AMBER,
-        "succeeded": GREEN,
-        "failed": RED,
-        "unknown": GRAY,
+        "待处理": AMBER,
+        "处理中": AMBER,
+        "成功": GREEN,
+        "失败": RED,
+        "未知": GRAY,
     }
     outbox_overrides = outbox.get("fieldConfig", {}).get("overrides", [])
     by_name = {
@@ -494,32 +500,21 @@ def _organize_options(panel):
 
 
 def test_interface_flap_links_reference_fields_that_survive_organize(catalog):
-    panel = _panel(catalog, "nexora-network-interface", 12)
-    references = set(_link_field_references(panel))
-    assert references == {
-        "站点",
-        "vendor",
-        "role",
-        "设备名称",
-        "interface_role",
-        "接口全称",
-    }
-
-    organize = _organize_options(panel)
-    renamed_fields = organize.get("renameByName", {})
-    excluded_fields = organize.get("excludeByName", {})
-    assert {"站点", "设备名称", "接口全称"} <= set(renamed_fields.values())
-    assert not {"vendor", "role", "interface_role"} & set(renamed_fields)
-    assert not {"vendor", "role", "interface_role"} & {
-        name for name, excluded in excluded_fields.items() if excluded
-    }
-
-    query_labels = set()
-    for target in panel.get("targets", []):
-        query_labels.update(
-            re.findall(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:=~|!~|!=|=)\s*\"", target.get("expr", ""))
-        )
-    assert {"site_name", "vendor", "role", "hostname", "interface_role", "ifName"} <= query_labels
+    # 04 keeps the network-wide tables; each drills down to 09 through columns
+    # that must survive the organize transformation.
+    checked = 0
+    for panel in iter_panels(catalog["nexora-network-interface"].get("panels", [])):
+        references = set(_link_field_references(panel))
+        if not references:
+            continue
+        organize = _organize_options(panel)
+        renamed = set(organize.get("renameByName", {}).values())
+        excluded = {name for name, hidden in organize.get("excludeByName", {}).items() if hidden}
+        assert {"设备名称", "接口全称"} <= references, panel.get("title")
+        for reference in references:
+            assert reference in renamed or reference not in excluded, (panel.get("title"), reference)
+        checked += 1
+    assert checked >= 3
 
 
 @pytest.mark.parametrize(
@@ -548,8 +543,8 @@ def test_traffic_stat_direction_colors(catalog, uid, panel_id, color):
         ("nexora-network-device", 25, "byRegexp", ".*出流量$", BLUE),
         ("nexora-network-interface", 5, "byRegexp", ".*入向$", CYAN),
         ("nexora-network-interface", 5, "byRegexp", ".*出向$", BLUE),
-        ("nexora-interface-detail", 7, "byName", "入向带宽", CYAN),
-        ("nexora-interface-detail", 7, "byName", "出向带宽", BLUE),
+        ("nexora-interface-detail", 7, "byRegexp", ".*入向带宽$", CYAN),
+        ("nexora-interface-detail", 7, "byRegexp", ".*出向带宽$", BLUE),
         ("nexora-linux-metrics", 12, "byRegexp", ".*接收.*", CYAN),
         ("nexora-linux-metrics", 12, "byRegexp", ".*发送.*", BLUE),
         ("nexora-windows-metrics", 9, "byRegexp", ".*接收.*", CYAN),

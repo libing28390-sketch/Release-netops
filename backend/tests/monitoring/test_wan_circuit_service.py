@@ -241,6 +241,12 @@ def test_two_endpoint_samples_drive_detail_list_history_and_grafana(isolated_db)
         _collect_wan_circuit_catalog(catalog, conn)
         assert any('circuit_label="— 选择线路 —"' in row for row in catalog)
         assert any(f'circuit_id="{link_id}"' in row and 'circuit_label="Circuit A-Z · Circuit Site"' in row for row in catalog)
+        [catalog_row] = [row for row in catalog if f'circuit_id="{link_id}"' in row and "circuit_label=" in row]
+        assert 'site_name="Circuit Site"' in catalog_row and 'provider="Test ISP"' in catalog_row
+        assert 'health="正常"' in catalog_row and "service_type=" in catalog_row and "link_role=" in catalog_row
+        assert 'a_device="edge-circuit"' in catalog_row and 'z_interface="GigabitEthernet0/1"' in catalog_row
+        assert any(f'circuit_id="{link_id}"' in row and 'side="Z"' in row and 'device_name="edge-circuit"' in row
+                   and 'interface_name="GigabitEthernet0/1"' in row for row in catalog)
         assert any(f'circuit_id="{link_id}"' in row and 'ifIndex="7"' in row and 'side="A"' in row for row in catalog)
         assert any(f'circuit_id="{link_id}"' in row and 'ifIndex="8"' in row and 'side="Z"' in row for row in catalog)
 

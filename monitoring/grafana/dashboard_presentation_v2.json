@@ -146,8 +146,8 @@
             "uid": "nexora-postgres-performance",
             "title_zh": "13 PostgreSQL 数据库性能",
             "title_en": "13 PostgreSQL Database Performance",
-            "description_zh": "pg_stat_statements 采集状态、Top SQL 调用速率/执行耗时/Rows 与数据库级 Shared Buffer 命中率；按 Query ID 展示，不含 SQL 文本",
-            "description_en": "pg_stat_statements collection, Top SQL call rate/execution time/rows and database-level shared buffer hit rate; identified by Query ID without SQL text",
+            "description_zh": "语句统计采集状态、Top SQL 调用速率/执行耗时/Rows 与数据库级 共享缓冲区 命中率；按 查询 ID 展示，不含 SQL 文本",
+            "description_en": "pg_stat_statements collection, Top SQL call rate/execution time/rows and database-level shared buffer hit rate; identified by 查询 ID without SQL text",
             "icon": "HardDrive",
             "default_time_range": "1h"
           }
@@ -173,14 +173,14 @@
   },
   "dashboards": {
     "nexora-platform-health": {
-      "title": "10 监控平台健康（Monitoring Platform Health）",
+      "title": "10 监控平台健康",
       "panels": {
         "900": {
           "title": "监控端点概况",
           "type": "row"
         },
         "1": {
-          "title": "平台指标端点在线数",
+          "title": "平台指标端点（在线 / 失败 / 总数）",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -221,101 +221,52 @@
                 }
               ]
             },
-            "overrides": []
-          }
-        },
-        "2": {
-          "title": "平台指标端点失败数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "失败"
+                },
+                "properties": [
                   {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F43F5E",
-                    "value": 1
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#22C55E",
+                          "value": null
+                        },
+                        {
+                          "color": "#F43F5E",
+                          "value": 1
+                        }
+                      ]
+                    }
                   }
                 ]
               },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "总数"
                 },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "3": {
-          "title": "平台指标端点数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
+                "properties": [
                   {
-                    "color": "#3B82F6",
-                    "value": null
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#3B82F6",
+                          "value": null
+                        }
+                      ]
+                    }
                   }
                 ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
+              }
+            ]
           }
         },
         "4": {
@@ -576,11 +527,11 @@
           }
         },
         "902": {
-          "title": "存储与 Remote Write",
+          "title": "存储与远程写入",
           "type": "row"
         },
         "10": {
-          "title": "vmagent Remote Write 积压",
+          "title": "vmagent 远程写入积压",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -633,7 +584,7 @@
           }
         },
         "11": {
-          "title": "5m Remote Write 推送失败",
+          "title": "5 分钟远程写入推送失败",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -682,7 +633,7 @@
           }
         },
         "12": {
-          "title": "5m Remote Write 丢弃数据块",
+          "title": "5 分钟远程写入丢弃数据块",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -731,7 +682,7 @@
           }
         },
         "13": {
-          "title": "VictoriaMetrics 存储可用空间",
+          "title": "VictoriaMetrics 存储（可用 / 已用）",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -772,52 +723,28 @@
                 }
               ]
             },
-            "overrides": []
-          }
-        },
-        "14": {
-          "title": "VictoriaMetrics 已用数据量",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "bytes",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "已用数据"
+                },
+                "properties": [
                   {
-                    "color": "#A78BFA",
-                    "value": null
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#A78BFA",
+                          "value": null
+                        }
+                      ]
+                    }
                   }
                 ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
+              }
+            ]
           }
         },
         "15": {
@@ -932,14 +859,15 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": ".* read$"
+                  "options": ".* 读取$"
                 },
                 "properties": [
                   {
@@ -954,7 +882,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": ".* write$"
+                  "options": ".* 写入$"
                 },
                 "properties": [
                   {
@@ -1226,7 +1154,7 @@
       }
     },
     "nexora-network-device": {
-      "title": "02 网络设备详情 (Network Device Detail)",
+      "title": "02 网络设备详情",
       "panels": {
         "900": {
           "title": "设备身份与健康摘要",
@@ -1807,7 +1735,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -1881,7 +1810,7 @@
       }
     },
     "nexora-network-overview": {
-      "title": "01 网络总览（Network Overview）",
+      "title": "01 网络总览",
       "panels": {
         "900": {
           "title": "网络健康与规模",
@@ -2186,7 +2115,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -2282,143 +2212,8 @@
           }
         },
         "902": {
-          "title": "资源覆盖与设备热点",
+          "title": "设备资源热点",
           "type": "row"
-        },
-        "9": {
-          "title": "CPU 指标覆盖设备数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#3B82F6",
-                    "value": null
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "10": {
-          "title": "内存指标覆盖设备数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22D3EE",
-                    "value": null
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "11": {
-          "title": "温度指标覆盖设备数",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#A78BFA",
-                    "value": null
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
         },
         "15": {
           "title": "设备 CPU 使用率 Top10",
@@ -2933,7 +2728,7 @@
       }
     },
     "nexora-linux-metrics": {
-      "title": "07 Linux 服务器监控 (Linux Server Metrics)",
+      "title": "07 Linux 服务器监控",
       "panels": {
         "900": {
           "title": "Linux 主机概览",
@@ -3326,7 +3121,7 @@
           }
         },
         "8": {
-          "title": "物理内存与 Swap 分布走势",
+          "title": "物理内存与交换分区分布走势",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -3394,7 +3189,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": ".*Swap 已用量.*"
+                  "options": ".*交换分区已用量.*"
                 },
                 "properties": [
                   {
@@ -3429,7 +3224,7 @@
           "type": "row"
         },
         "9": {
-          "title": "系统平均负载走势 (Load1 / Load5 / Load15)",
+          "title": "系统平均负载走势（1 / 5 / 15 分钟）",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -3513,7 +3308,7 @@
           }
         },
         "10": {
-          "title": "磁盘读写吞吐速率 (Bytes/s)",
+          "title": "磁盘读写吞吐速率（字节/秒）",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -3529,7 +3324,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -3648,7 +3444,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -3807,7 +3604,7 @@
       }
     },
     "nexora-network-interface": {
-      "title": "04 接口流量与健康（Interface Traffic & Health）",
+      "title": "04 接口流量与健康",
       "panels": {
         "901": {
           "title": "实时流量与吞吐",
@@ -4028,7 +3825,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -4072,214 +3870,6 @@
         "902": {
           "title": "容量与利用率",
           "type": "row"
-        },
-        "6": {
-          "title": "当前 / 24h 峰值 / 24h P95 利用率",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "利用率 (%)"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "percent"
-                  },
-                  {
-                    "id": "min",
-                    "value": 0
-                  },
-                  {
-                    "id": "max",
-                    "value": 100
-                  },
-                  {
-                    "id": "custom.cellOptions",
-                    "value": {
-                      "type": "gauge",
-                      "mode": "gradient"
-                    }
-                  },
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#3B82F6"
-                    }
-                  },
-                  {
-                    "id": "thresholds",
-                    "value": {
-                      "mode": "absolute",
-                      "steps": [
-                        {
-                          "color": "#3B82F6",
-                          "value": null
-                        }
-                      ]
-                    }
-                  },
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "-1": {
-                            "text": "无数据"
-                          }
-                        }
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口全称"
-                },
-                "properties": [
-                  {
-                    "id": "links",
-                    "value": [
-                      {
-                        "title": "打开接口详情",
-                        "url": "/d/nexora-interface-detail/interface-detail?var-site=${__data.fields[\"站点\"]}&var-vendor=${__data.fields[\"厂商\"]}&var-role=${__data.fields[\"设备角色\"]}&var-device=${__data.fields[\"设备名称\"]}&var-interface_role=${__data.fields[\"接口用途\"]}&var-interface=${__data.fields[\"接口全称\"]}&from=${__from}&to=${__to}",
-                        "targetBlank": false
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口用途"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "unclassified": {
-                            "text": "用途待确认",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "16": {
-          "title": "利用率计算带宽",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "带宽 (bps)"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "bps"
-                  },
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "-1": {
-                            "text": "容量未知"
-                          }
-                        }
-                      },
-                      {
-                        "type": "value",
-                        "options": {
-                          "-2": {
-                            "text": "速率未知"
-                          }
-                        }
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口全称"
-                },
-                "properties": [
-                  {
-                    "id": "links",
-                    "value": [
-                      {
-                        "title": "打开接口详情",
-                        "url": "/d/nexora-interface-detail/interface-detail?var-site=${__data.fields[\"站点\"]}&var-vendor=${__data.fields[\"厂商\"]}&var-role=${__data.fields[\"角色\"]}&var-device=${__data.fields[\"设备名称\"]}&var-interface_role=${__data.fields[\"接口用途\"]}&var-interface=${__data.fields[\"接口全称\"]}&from=${__from}&to=${__to}",
-                        "targetBlank": false
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口用途"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "unclassified": {
-                            "text": "用途待确认",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-          }
         },
         "7": {
           "title": "入向利用率 Top20",
@@ -4756,236 +4346,9 @@
             ]
           }
         },
-        "11": {
-          "title": "入向 / 出向 / 单播 / 组播 / 广播 PPS",
-          "type": "timeseries",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "pps",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 24,
-                "gradientMode": "opacity",
-                "showPoints": "never",
-                "spanNulls": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": "入向 PPS"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#22D3EE"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": "出向 PPS"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#3B82F6"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": "单播 PPS"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#3B82F6"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": "组播 PPS"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#A78BFA"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byRegexp",
-                  "options": "广播 PPS"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "#F59E0B"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        },
         "904": {
-          "title": "状态与抖动",
+          "title": "接口状态",
           "type": "row"
-        },
-        "12": {
-          "title": "采样观测到的接口状态变化：24h / 7d",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口全称"
-                },
-                "properties": [
-                  {
-                    "id": "links",
-                    "value": [
-                      {
-                        "title": "打开接口详情",
-                        "url": "/d/nexora-interface-detail/interface-detail?var-site=${__data.fields[\"站点\"]}&var-vendor=${__data.fields[\"vendor\"]}&var-role=${__data.fields[\"role\"]}&var-device=${__data.fields[\"设备名称\"]}&var-interface_role=${__data.fields[\"interface_role\"]}&var-interface=${__data.fields[\"接口全称\"]}&from=${__from}&to=${__to}",
-                        "targetBlank": false
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "interface_role"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "unclassified": {
-                            "text": "用途待确认",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-          }
-        },
-        "13": {
-          "title": "距上次接口状态变化时间",
-          "type": "table",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "custom": {
-                "filterable": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "距上次变化 (秒)"
-                },
-                "properties": [
-                  {
-                    "id": "unit",
-                    "value": "s"
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口全称"
-                },
-                "properties": [
-                  {
-                    "id": "links",
-                    "value": [
-                      {
-                        "title": "打开接口详情",
-                        "url": "/d/nexora-interface-detail/interface-detail?var-site=${__data.fields[\"站点\"]}&var-vendor=${__data.fields[\"厂商\"]}&var-role=${__data.fields[\"角色\"]}&var-device=${__data.fields[\"设备名称\"]}&var-interface_role=${__data.fields[\"接口用途\"]}&var-interface=${__data.fields[\"接口全称\"]}&from=${__from}&to=${__to}",
-                        "targetBlank": false
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "接口用途"
-                },
-                "properties": [
-                  {
-                    "id": "mappings",
-                    "value": [
-                      {
-                        "type": "value",
-                        "options": {
-                          "unclassified": {
-                            "text": "用途待确认",
-                            "color": "#64748B"
-                          }
-                        }
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-          }
         },
         "14": {
           "title": "接口管理与运行状态",
@@ -5176,7 +4539,7 @@
       }
     },
     "nexora-windows-metrics": {
-      "title": "08 Windows 服务器监控 (Windows Server Metrics)",
+      "title": "08 Windows 服务器监控",
       "panels": {
         "900": {
           "title": "Windows 主机概览",
@@ -5649,7 +5012,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -5722,7 +5086,7 @@
                         "type": "value",
                         "options": {
                           "1": {
-                            "text": "NOT RUNNING",
+                            "text": "未运行",
                             "color": "#F43F5E"
                           }
                         }
@@ -5776,7 +5140,7 @@
                         "type": "value",
                         "options": {
                           "1": {
-                            "text": "RUNNING",
+                            "text": "运行中",
                             "color": "#22C55E"
                           }
                         }
@@ -5797,14 +5161,14 @@
       }
     },
     "nexora-network-wireless": {
-      "title": "03 无线专网监控 (Wireless AP & Clients)",
+      "title": "03 无线专网监控",
       "panels": {
         "904": {
           "title": "无线覆盖与终端概览",
           "type": "row"
         },
         "1": {
-          "title": "纳管 AP",
+          "title": "AP 纳管 / 在线 / 离线",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -5845,101 +5209,52 @@
                 }
               ]
             },
-            "overrides": []
-          }
-        },
-        "2": {
-          "title": "在线 AP",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "在线"
+                },
+                "properties": [
                   {
-                    "color": "#22C55E",
-                    "value": null
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#22C55E",
+                          "value": null
+                        }
+                      ]
+                    }
                   }
                 ]
               },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "离线"
                 },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
+                "properties": [
+                  {
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#22C55E",
+                          "value": null
+                        },
+                        {
+                          "color": "#F43F5E",
+                          "value": 1
+                        }
+                      ]
                     }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "3": {
-          "title": "离线 AP",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F43F5E",
-                    "value": 1
                   }
                 ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
+              }
+            ]
           }
         },
         "4": {
@@ -6638,61 +5953,8 @@
             ]
           }
         },
-        "14": {
-          "title": "离线 AC",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F59E0B",
-                    "value": 1
-                  },
-                  {
-                    "color": "#F43F5E",
-                    "value": 5
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
         "15": {
-          "title": "在线 AC",
+          "title": "AC 在线 / 离线",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -6733,7 +5995,36 @@
                 }
               ]
             },
-            "overrides": []
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "离线"
+                },
+                "properties": [
+                  {
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#22C55E",
+                          "value": null
+                        },
+                        {
+                          "color": "#F59E0B",
+                          "value": 1
+                        },
+                        {
+                          "color": "#F43F5E",
+                          "value": 5
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
           }
         },
         "17": {
@@ -6843,7 +6134,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -6950,7 +6242,7 @@
       }
     },
     "nexora-alert-operations": {
-      "title": "12 告警处置与通知效果（Alert Operations & Notification Effectiveness）",
+      "title": "12 告警处置与通知效果",
       "panels": {
         "900": {
           "title": "告警与通知概览",
@@ -6980,202 +6272,6 @@
                   {
                     "color": "#F43F5E",
                     "value": 5
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "2": {
-          "title": "严重 未关闭",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F43F5E",
-                    "value": 1
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "3": {
-          "title": "主要 未关闭",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F97316",
-                    "value": 1
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "4": {
-          "title": "警告 未关闭",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#F59E0B",
-                    "value": 1
-                  }
-                ]
-              },
-              "mappings": [
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "null",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                },
-                {
-                  "type": "special",
-                  "options": {
-                    "match": "nan",
-                    "result": {
-                      "text": "暂无采集数据",
-                      "color": "#64748B"
-                    }
-                  }
-                }
-              ]
-            },
-            "overrides": []
-          }
-        },
-        "5": {
-          "title": "次要 未关闭",
-          "type": "stat",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "noValue": "暂无采集数据",
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "#22C55E",
-                    "value": null
-                  },
-                  {
-                    "color": "#A78BFA",
-                    "value": 1
                   }
                 ]
               },
@@ -7532,7 +6628,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / queued$"
+                  "options": " / 排队中$"
                 },
                 "properties": [
                   {
@@ -7547,7 +6643,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / sending$"
+                  "options": " / 发送中$"
                 },
                 "properties": [
                   {
@@ -7562,7 +6658,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / succeeded$"
+                  "options": " / 成功$"
                 },
                 "properties": [
                   {
@@ -7577,7 +6673,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / retrying$"
+                  "options": " / 重试中$"
                 },
                 "properties": [
                   {
@@ -7592,7 +6688,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / failed$"
+                  "options": " / 失败$"
                 },
                 "properties": [
                   {
@@ -7607,7 +6703,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / skipped$"
+                  "options": " / 已跳过$"
                 },
                 "properties": [
                   {
@@ -7622,7 +6718,7 @@
               {
                 "matcher": {
                   "id": "byRegexp",
-                  "options": " / unknown$"
+                  "options": " / 未知$"
                 },
                 "properties": [
                   {
@@ -7638,7 +6734,7 @@
           }
         },
         "10": {
-          "title": "通知 Outbox 当前状态",
+          "title": "通知发件箱当前状态",
           "type": "piechart",
           "fieldConfig": {
             "defaults": {
@@ -7660,7 +6756,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "pending"
+                  "options": "待处理"
                 },
                 "properties": [
                   {
@@ -7675,7 +6771,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "processing"
+                  "options": "处理中"
                 },
                 "properties": [
                   {
@@ -7690,7 +6786,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "succeeded"
+                  "options": "成功"
                 },
                 "properties": [
                   {
@@ -7705,7 +6801,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "failed"
+                  "options": "失败"
                 },
                 "properties": [
                   {
@@ -7720,7 +6816,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "unknown"
+                  "options": "未知"
                 },
                 "properties": [
                   {
@@ -8150,7 +7246,7 @@
       }
     },
     "nexora-outbound-probe-quality": {
-      "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
+      "title": "11 WAN 链路健康与拨测质量",
       "panels": {
         "900": {
           "title": "1h / 24h 拨测概览",
@@ -8828,14 +7924,14 @@
       }
     },
     "nexora-network-outbound": {
-      "title": "06 互联网出口与 WAN（需选择出口接口） (Select WAN Interface)",
+      "title": "06 互联网出口与 WAN（需选择出口接口）",
       "panels": {
         "900": {
           "title": "出口接口概览",
           "type": "row"
         },
         "1": {
-          "title": "出口总入向实时带宽 (Inbound)",
+          "title": "出口总入向实时带宽",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -8880,7 +7976,7 @@
           }
         },
         "2": {
-          "title": "出口总出向实时带宽 (Outbound)",
+          "title": "出口总出向实时带宽",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -9127,7 +8223,7 @@
           "type": "row"
         },
         "7": {
-          "title": "出口设备入向流量趋势 (Inbound bps)",
+          "title": "出口设备入向流量趋势",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -9166,7 +8262,7 @@
           }
         },
         "8": {
-          "title": "出口设备出向流量趋势 (Outbound bps)",
+          "title": "出口设备出向流量趋势",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -9703,7 +8799,7 @@
       }
     },
     "nexora-interface-detail": {
-      "title": "09 接口详情（Interface Detail）",
+      "title": "09 接口详情",
       "panels": {
         "901": {
           "title": "实时状态与流量",
@@ -10020,14 +9116,15 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
               {
                 "matcher": {
-                  "id": "byName",
-                  "options": "入向带宽"
+                  "id": "byRegexp",
+                  "options": ".*入向带宽$"
                 },
                 "properties": [
                   {
@@ -10041,8 +9138,8 @@
               },
               {
                 "matcher": {
-                  "id": "byName",
-                  "options": "出向带宽"
+                  "id": "byRegexp",
+                  "options": ".*出向带宽$"
                 },
                 "properties": [
                   {
@@ -10078,14 +9175,15 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
               {
                 "matcher": {
-                  "id": "byName",
-                  "options": "入向利用率"
+                  "id": "byRegexp",
+                  "options": ".*入向利用率$"
                 },
                 "properties": [
                   {
@@ -10099,8 +9197,8 @@
               },
               {
                 "matcher": {
-                  "id": "byName",
-                  "options": "出向利用率"
+                  "id": "byRegexp",
+                  "options": ".*出向利用率$"
                 },
                 "properties": [
                   {
@@ -10847,19 +9945,19 @@
                         "type": "value",
                         "options": {
                           "0": {
-                            "text": "NORMAL",
+                            "text": "正常",
                             "color": "#22C55E"
                           },
                           "1": {
-                            "text": "WARNING",
+                            "text": "警告",
                             "color": "#F59E0B"
                           },
                           "2": {
-                            "text": "HIGH",
+                            "text": "高",
                             "color": "#F97316"
                           },
                           "3": {
-                            "text": "CRITICAL",
+                            "text": "严重",
                             "color": "#F43F5E"
                           }
                         }
@@ -11012,7 +10110,7 @@
       }
     },
     "nexora-monitoring-health": {
-      "title": "05 SNMP 采集健康 (SNMP Scrape Health)",
+      "title": "05 SNMP 采集健康",
       "panels": {
         "900": {
           "title": "SNMP 采集概览",
@@ -11238,7 +10336,7 @@
           }
         },
         "6": {
-          "title": "抓取样本量趋势 (Samples Scraped)",
+          "title": "抓取样本量趋势",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -11265,7 +10363,7 @@
           "type": "row"
         },
         "7": {
-          "title": "采集失败设备清单 (Target Scrape Failure)",
+          "title": "采集失败设备清单",
           "type": "table",
           "fieldConfig": {
             "defaults": {
@@ -11292,7 +10390,7 @@
                         "type": "value",
                         "options": {
                           "0": {
-                            "text": "FAILED",
+                            "text": "失败",
                             "color": "#F43F5E"
                           }
                         }
@@ -11366,18 +10464,157 @@
               }
             ]
           }
+        },
+        "903": {
+          "title": "硬件指标覆盖",
+          "type": "row"
+        },
+        "9": {
+          "title": "CPU 指标覆盖设备数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#3B82F6",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "10": {
+          "title": "内存指标覆盖设备数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#22D3EE",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "11": {
+          "title": "温度指标覆盖设备数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#A78BFA",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
         }
       }
     },
     "nexora-postgres-performance": {
-      "title": "13 PostgreSQL 数据库性能（PostgreSQL Database Performance）",
+      "title": "13 PostgreSQL 数据库性能",
       "panels": {
         "900": {
           "title": "采集健康与性能概览",
           "type": "row"
         },
         "1": {
-          "title": "Exporter 抓取状态",
+          "title": "数据库采集器抓取状态",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -11443,7 +10680,7 @@
           }
         },
         "2": {
-          "title": "pg_stat_statements 采集状态",
+          "title": "语句统计采集状态",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -11644,7 +10881,7 @@
           }
         },
         "6": {
-          "title": "Rows 速率",
+          "title": "行读写速率",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
@@ -11689,7 +10926,7 @@
           }
         },
         "7": {
-          "title": "数据库 Shared Buffer 命中率",
+          "title": "数据库共享缓冲区命中率",
           "type": "gauge",
           "fieldConfig": {
             "defaults": {
@@ -11763,7 +11000,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "Calls / sec"
+                  "options": "每秒调用次数"
                 },
                 "properties": [
                   {
@@ -11802,7 +11039,7 @@
               {
                 "matcher": {
                   "id": "byName",
-                  "options": "Execution seconds / sec"
+                  "options": "每秒执行耗时（秒）"
                 },
                 "properties": [
                   {
@@ -11818,7 +11055,7 @@
           }
         },
         "902": {
-          "title": "Top SQL（按 Query ID 汇总，不读取 SQL 文本）",
+          "title": "热点 SQL（按查询 ID 汇总，不读取 SQL 文本）",
           "type": "row"
         },
         "10": {
@@ -11873,7 +11110,7 @@
           "type": "row"
         },
         "12": {
-          "title": "pg_stat_statements 计数器说明",
+          "title": "语句统计计数器说明",
           "type": "text"
         }
       }
@@ -11882,7 +11119,7 @@
       "title": "14 Telemetry 实时遥测大盘",
       "panels": {
         "900": {
-          "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC Dial-out）",
+          "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC 主动上报）",
           "type": "row"
         },
         "1": {
@@ -12109,7 +11346,7 @@
           }
         },
         "8": {
-          "title": "风扇转速 (RPM) 与日志缓冲水位",
+          "title": "风扇转速（转/分） 与日志缓冲水位",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -12215,7 +11452,7 @@
           "type": "row"
         },
         "13": {
-          "title": "光模块接收光功率 RxPower (dBm)",
+          "title": "光模块接收光功率（dBm）",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -12236,7 +11473,7 @@
           }
         },
         "14": {
-          "title": "光模块发送光功率 TxPower (dBm)",
+          "title": "光模块发送光功率（dBm）",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -12261,7 +11498,7 @@
           "type": "row"
         },
         "15": {
-          "title": "数据中心 QoS 缓存与 PFC Headroom 水位 (Bytes)",
+          "title": "数据中心 QoS 缓存与 PFC 余量水位（字节）",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
@@ -12329,15 +11566,227 @@
       }
     },
     "nexora-wan-circuits": {
-      "title": "15 专线监控（WAN Circuits）",
+      "title": "15 专线监控",
       "panels": {
+        "44": {
+          "title": "线路总览",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "没有符合筛选条件的线路",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "circuit_id"
+                },
+                "properties": [
+                  {
+                    "id": "custom.hidden",
+                    "value": true
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "线路"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "查看这条线路",
+                        "url": "/d/nexora-wan-circuits/nexora-wan-circuits?var-circuit=${__data.fields[\"circuit_id\"]}&${site:queryparam}&${provider:queryparam}&${service_type:queryparam}&${link_role:queryparam}&${health:queryparam}&${keyword:queryparam}&from=${__from}&to=${__to}",
+                        "targetBlank": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "健康状态"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "正常": {
+                            "text": "正常",
+                            "color": "#22C55E"
+                          },
+                          "不可用": {
+                            "text": "不可用",
+                            "color": "#F43F5E"
+                          },
+                          "未知": {
+                            "text": "未知",
+                            "color": "#64748B"
+                          },
+                          "已停用": {
+                            "text": "已停用",
+                            "color": "#64748B"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "A 端状态"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "0": {
+                            "text": "DOWN",
+                            "color": "#F43F5E"
+                          },
+                          "1": {
+                            "text": "UP",
+                            "color": "#22C55E"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Z 端状态"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "0": {
+                            "text": "DOWN",
+                            "color": "#F43F5E"
+                          },
+                          "1": {
+                            "text": "UP",
+                            "color": "#22C55E"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "A 端入向"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bps"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "A 端出向"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bps"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "合同带宽利用率"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "往返时延"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "ms"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "采样距今"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "s"
+                  }
+                ]
+              }
+            ]
+          }
+        },
         "38": {
           "title": "A 端接口状态",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
               "unit": "",
-              "noValue": "暂无采集数据",
+              "noValue": "未选线路或暂无采样",
               "color": {
                 "mode": "thresholds"
               },
@@ -12395,7 +11844,7 @@
           "fieldConfig": {
             "defaults": {
               "unit": "",
-              "noValue": "暂无采集数据",
+              "noValue": "未选线路或暂无采样",
               "color": {
                 "mode": "thresholds"
               },
@@ -12448,12 +11897,12 @@
           }
         },
         "43": {
-          "title": "A/Z 接口样本年龄",
+          "title": "A/Z 端最近采样距今",
           "type": "stat",
           "fieldConfig": {
             "defaults": {
               "unit": "s",
-              "noValue": "暂无采集数据",
+              "noValue": "未选线路或暂无采样",
               "color": {
                 "mode": "thresholds"
               },
@@ -12516,7 +11965,7 @@
           "fieldConfig": {
             "defaults": {
               "unit": "bps",
-              "noValue": "暂无采集数据",
+              "noValue": "未选线路或暂无采样",
               "color": {
                 "mode": "palette-classic"
               },
@@ -12565,12 +12014,12 @@
           }
         },
         "60": {
-          "title": "RTT 与响应时延",
+          "title": "往返时延与响应时延",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
               "unit": "ms",
-              "noValue": "暂无采集数据",
+              "noValue": "未选线路或暂无采样",
               "color": {
                 "mode": "palette-classic"
               },
@@ -12604,12 +12053,12 @@
           }
         },
         "62": {
-          "title": "RTT 抖动",
+          "title": "往返时延抖动",
           "type": "timeseries",
           "fieldConfig": {
             "defaults": {
               "unit": "ms",
-              "noValue": "暂无采集数据",
+              "noValue": "未选线路或暂无采样",
               "color": {
                 "mode": "palette-classic"
               },

@@ -101,7 +101,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-platform-health"
     }
   ],
   "panels": [
@@ -120,7 +120,7 @@
     },
     {
       "id": 1,
-      "title": "平台指标端点在线数",
+      "title": "平台指标端点（在线 / 失败 / 总数）",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -128,7 +128,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 12,
         "x": 0,
         "y": 1
       },
@@ -171,7 +171,52 @@
             }
           ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#22C55E",
+                      "value": null
+                    },
+                    {
+                      "color": "#F43F5E",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "总数"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#3B82F6",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "colorMode": "background",
@@ -185,7 +230,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 13,
           "valueSize": 28
@@ -195,180 +240,24 @@
       "targets": [
         {
           "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"} == 1)",
+          "legendFormat": "在线",
           "refId": "A",
           "instant": true
-        }
-      ],
-      "description": "当前正常响应指标抓取的监控服务端点总数。"
-    },
-    {
-      "id": 2,
-      "title": "平台指标端点失败数",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 4,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#22C55E",
-                "value": null
-              },
-              {
-                "color": "#F43F5E",
-                "value": 1
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
         },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
         {
           "expr": "sum(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"} == bool 0)",
-          "refId": "A",
+          "legendFormat": "失败",
+          "refId": "B",
+          "instant": true
+        },
+        {
+          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"})",
+          "legendFormat": "总数",
+          "refId": "C",
           "instant": true
         }
       ],
-      "description": "当前采集失败的平台端点数量；0 表示全部正常，无样本时仍显示暂无数据。"
-    },
-    {
-      "id": 3,
-      "title": "平台指标端点数",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 8,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#3B82F6",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "expr": "count(up{job=~\"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter\"})",
-          "refId": "A",
-          "instant": true
-        }
-      ]
+      "description": "在线为可访问的监控端点（非容器数）；失败为 0 表示无失败，无样本时仍显示暂无数据。"
     },
     {
       "id": 4,
@@ -868,7 +757,7 @@
     },
     {
       "id": 902,
-      "title": "存储与 Remote Write",
+      "title": "存储与远程写入",
       "type": "row",
       "collapsed": false,
       "gridPos": {
@@ -881,7 +770,7 @@
     },
     {
       "id": 10,
-      "title": "vmagent Remote Write 积压",
+      "title": "vmagent 远程写入积压",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -972,7 +861,7 @@
     },
     {
       "id": 11,
-      "title": "5m Remote Write 推送失败",
+      "title": "5 分钟远程写入推送失败",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -1058,7 +947,7 @@
     },
     {
       "id": 12,
-      "title": "5m Remote Write 丢弃数据块",
+      "title": "5 分钟远程写入丢弃数据块",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -1144,7 +1033,7 @@
     },
     {
       "id": 13,
-      "title": "VictoriaMetrics 存储可用空间",
+      "title": "VictoriaMetrics 存储（可用 / 已用）",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -1152,7 +1041,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 8,
         "x": 12,
         "y": 23
       },
@@ -1195,7 +1084,28 @@
             }
           ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "已用数据"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#A78BFA",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "colorMode": "background",
@@ -1209,7 +1119,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 13,
           "valueSize": 28
@@ -1219,93 +1129,18 @@
       "targets": [
         {
           "expr": "sum(vm_free_disk_space_bytes{job=\"platform_victoriametrics\"})",
+          "legendFormat": "可用空间",
           "refId": "A",
           "instant": true
-        }
-      ]
-    },
-    {
-      "id": 14,
-      "title": "VictoriaMetrics 已用数据量",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 16,
-        "y": 23
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#A78BFA",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
         },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
         {
           "expr": "sum(vm_data_size_bytes{job=\"platform_victoriametrics\"})",
-          "refId": "A",
+          "legendFormat": "已用数据",
+          "refId": "B",
           "instant": true
         }
       ],
-      "description": "VictoriaMetrics 当前已占用的历史监控数据总容量。"
+      "description": "可用为磁盘剩余空间；已用为监控数据量，不代表磁盘使用率。"
     },
     {
       "id": 15,
@@ -1536,14 +1371,15 @@
             "fillOpacity": 24,
             "gradientMode": "opacity",
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": true,
+            "axisCenteredZero": true
           }
         },
         "overrides": [
           {
             "matcher": {
               "id": "byRegexp",
-              "options": ".* read$"
+              "options": ".* 读取$"
             },
             "properties": [
               {
@@ -1558,7 +1394,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": ".* write$"
+              "options": ".* 写入$"
             },
             "properties": [
               {
@@ -1595,12 +1431,12 @@
       "targets": [
         {
           "expr": "sum by (name) (rate(container_fs_reads_bytes_total{name!=\"\"}[$__rate_interval]))",
-          "legendFormat": "{{name}} read",
+          "legendFormat": "{{name}} 读取",
           "refId": "A"
         },
         {
           "expr": "sum by (name) (rate(container_fs_writes_bytes_total{name!=\"\"}[$__rate_interval]))",
-          "legendFormat": "{{name}} write",
+          "legendFormat": "{{name}} 写入",
           "refId": "B"
         }
       ]
@@ -2209,7 +2045,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "10 监控平台健康（Monitoring Platform Health）",
+  "title": "10 监控平台健康",
   "description": "Nexora 监控平台自身健康度看板：实时巡检采集端点可达性、数据写入队列、VictoriaMetrics 存储水位及核心容器资源占用。",
   "uid": "nexora-platform-health",
   "version": 33

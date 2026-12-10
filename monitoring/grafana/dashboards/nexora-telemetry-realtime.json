@@ -53,13 +53,13 @@
       "title": "返回 Telemetry 订阅管理",
       "tooltip": "在新标签页打开 Telemetry 采集管理页",
       "type": "link",
-      "url": "/monitor/telemetry-management/subscriptions"
+      "url": "../../../monitor/telemetry-management/subscriptions"
     }
   ],
   "panels": [
     {
       "id": 900,
-      "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC Dial-out）",
+      "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC 主动上报）",
       "type": "row",
       "collapsed": false,
       "gridPos": {
@@ -153,7 +153,7 @@
           "instant": true
         }
       ],
-      "description": "按 tenant/asset 去重，只计最近 3 个订阅周期内有有效 Telemetry 数据的资产；不受历史范围影响。"
+      "description": "按租户和资产去重，只计最近 3 个订阅周期内有有效 Telemetry 数据的资产；不受历史范围影响。"
     },
     {
       "id": 2,
@@ -438,17 +438,17 @@
         {
           "refId": "A",
           "expr": "nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} Slot-{{cpu_slot}} (H3C)"
+          "legendFormat": "{{hostname}} 槽位 {{cpu_slot}}（华三）"
         },
         {
           "refId": "B",
           "expr": "nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} CPU-{{cpu_position}} (Huawei)"
+          "legendFormat": "{{hostname}} CPU-{{cpu_position}}（华为）"
         },
         {
           "refId": "C",
           "expr": "nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} (Cisco)"
+          "legendFormat": "{{hostname}}（思科）"
         }
       ],
       "description": "华为、华三与思科设备秒级上报的 CPU 利用率实时波动曲线。"
@@ -506,17 +506,17 @@
         {
           "refId": "A",
           "expr": "nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} Slot-{{memory_slot}} (H3C)"
+          "legendFormat": "{{hostname}} 槽位 {{memory_slot}}（华三）"
         },
         {
           "refId": "B",
           "expr": "nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} Pos-{{memory_position}} (Huawei)"
+          "legendFormat": "{{hostname}} 位置 {{memory_position}}（华为）"
         },
         {
           "refId": "C",
           "expr": "nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} (Cisco)"
+          "legendFormat": "{{hostname}}（思科）"
         }
       ],
       "description": "华为、华三与思科设备秒级上报的内存占用实时走势。"
@@ -582,14 +582,14 @@
         {
           "refId": "C",
           "expr": "nexora_telemetry_cisco_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} · {{sensor_name}} (Cisco)"
+          "legendFormat": "{{hostname}} · {{sensor_name}}（思科）"
         }
       ],
       "description": "核心交换机与路由器各单板及芯片实时温度监测，辅助提前发现散热异常。"
     },
     {
       "id": 8,
-      "title": "风扇转速 (RPM) 与日志缓冲水位",
+      "title": "风扇转速（转/分） 与日志缓冲水位",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -638,15 +638,15 @@
         {
           "refId": "A",
           "expr": "nexora_telemetry_huawei_fan_speed_rpm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{fan_position}} RPM"
+          "legendFormat": "{{hostname}} {{fan_position}} 转速"
         },
         {
           "refId": "B",
           "expr": "nexora_telemetry_h3c_syslog_buffer_size{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} Syslog Buffer Entries"
+          "legendFormat": "{{hostname}} 日志缓冲条目"
         }
       ],
-      "description": "设备风扇实时转速（RPM）与系统日志缓冲水位趋势。"
+      "description": "设备风扇实时转速与系统日志缓冲水位趋势。"
     },
     {
       "id": 902,
@@ -712,17 +712,17 @@
         {
           "refId": "A",
           "expr": "rate(nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{hostname}} {{interface_name}} In (H3C)"
+          "legendFormat": "{{hostname}} {{interface_name}} 入向（华三）"
         },
         {
           "refId": "B",
           "expr": "rate(nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{hostname}} {{interface_name}} Rx (Huawei)"
+          "legendFormat": "{{hostname}} {{interface_name}} 接收（华为）"
         },
         {
           "refId": "C",
           "expr": "rate(nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{hostname}} {{interface_name}} In (Cisco)"
+          "legendFormat": "{{hostname}} {{interface_name}} 入向（思科）"
         }
       ],
       "description": "秒级捕捉接口入向微突发流量速率，比传统 SNMP 轮询更快发现拥塞。"
@@ -778,17 +778,17 @@
         {
           "refId": "A",
           "expr": "rate(nexora_telemetry_h3c_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{hostname}} {{interface_name}} Out (H3C)"
+          "legendFormat": "{{hostname}} {{interface_name}} 出向（华三）"
         },
         {
           "refId": "B",
           "expr": "rate(nexora_telemetry_huawei_interface_tx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{hostname}} {{interface_name}} Tx (Huawei)"
+          "legendFormat": "{{hostname}} {{interface_name}} 发送（华为）"
         },
         {
           "refId": "C",
           "expr": "rate(nexora_telemetry_cisco_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{hostname}} {{interface_name}} Out (Cisco)"
+          "legendFormat": "{{hostname}} {{interface_name}} 出向（思科）"
         }
       ],
       "description": "秒级捕捉接口出向实时流量速率与带宽波峰。"
@@ -847,32 +847,32 @@
         {
           "refId": "A",
           "expr": "rate(nexora_telemetry_h3c_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} InErrors"
+          "legendFormat": "{{hostname}} {{interface_name}} 入向错包"
         },
         {
           "refId": "B",
           "expr": "rate(nexora_telemetry_h3c_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} OutDiscards"
+          "legendFormat": "{{hostname}} {{interface_name}} 出向丢弃"
         },
         {
           "refId": "C",
           "expr": "rate(nexora_telemetry_huawei_interface_rx_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} RxErrors"
+          "legendFormat": "{{hostname}} {{interface_name}} 接收错包"
         },
         {
           "refId": "D",
           "expr": "rate(nexora_telemetry_huawei_interface_tx_drops{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} TxDrops"
+          "legendFormat": "{{hostname}} {{interface_name}} 发送丢包"
         },
         {
           "refId": "E",
           "expr": "rate(nexora_telemetry_cisco_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} InErrors (Cisco)"
+          "legendFormat": "{{hostname}} {{interface_name}} 入向错包（思科）"
         },
         {
           "refId": "F",
           "expr": "rate(nexora_telemetry_cisco_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} OutDiscards (Cisco)"
+          "legendFormat": "{{hostname}} {{interface_name}} 出向丢弃（思科）"
         }
       ],
       "description": "接口错包与丢包秒级脉冲柱状图，异常尖峰一目了然。"
@@ -926,7 +926,7 @@
     },
     {
       "id": 13,
-      "title": "光模块接收光功率 RxPower (dBm)",
+      "title": "光模块接收光功率（dBm）",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -975,19 +975,19 @@
         {
           "refId": "A",
           "expr": "nexora_telemetry_h3c_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{interface_name}} Rx"
+          "legendFormat": "{{hostname}} {{interface_name}} 接收"
         },
         {
           "refId": "B",
           "expr": "nexora_telemetry_huawei_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{port_position}} Rx"
+          "legendFormat": "{{hostname}} {{port_position}} 接收"
         }
       ],
-      "description": "光模块接收光功率（RxPower）实时趋势，持续低于 -14 dBm 请及时核查光路衰耗。"
+      "description": "光模块接收光功率实时趋势，持续低于 -14 dBm 请及时核查光路衰耗。"
     },
     {
       "id": 14,
-      "title": "光模块发送光功率 TxPower (dBm)",
+      "title": "光模块发送光功率（dBm）",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -1036,15 +1036,15 @@
         {
           "refId": "A",
           "expr": "nexora_telemetry_h3c_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{interface_name}} Tx"
+          "legendFormat": "{{hostname}} {{interface_name}} 发送"
         },
         {
           "refId": "B",
           "expr": "nexora_telemetry_huawei_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{port_position}} Tx"
+          "legendFormat": "{{hostname}} {{port_position}} 发送"
         }
       ],
-      "description": "光模块发送光功率（TxPower）实时趋势，监测光模块发射端健康度。"
+      "description": "光模块发送光功率实时趋势，监测光模块发射端健康度。"
     },
     {
       "id": 904,
@@ -1061,7 +1061,7 @@
     },
     {
       "id": 15,
-      "title": "数据中心 QoS 缓存与 PFC Headroom 水位 (Bytes)",
+      "title": "数据中心 QoS 缓存与 PFC 余量水位（字节）",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -1110,15 +1110,15 @@
         {
           "refId": "A",
           "expr": "nexora_telemetry_h3c_qos_buffer_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{interface_name}} Buffer"
+          "legendFormat": "{{hostname}} {{interface_name}} 缓存"
         },
         {
           "refId": "B",
           "expr": "nexora_telemetry_h3c_pfc_headroom_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
-          "legendFormat": "{{hostname}} {{interface_name}} PFC Headroom"
+          "legendFormat": "{{hostname}} {{interface_name}} PFC 余量"
         }
       ],
-      "description": "数据中心交换机端口队列缓存与 PFC Headroom 水位，用于提前预警无损网络拥塞。"
+      "description": "数据中心交换机端口队列缓存与 PFC 余量 水位，用于提前预警无损网络拥塞。"
     },
     {
       "id": 16,
@@ -1174,17 +1174,17 @@
         {
           "refId": "A",
           "expr": "rate(nexora_telemetry_h3c_qos_egress_drop_packets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} EgressDrop (H3C)"
+          "legendFormat": "{{hostname}} {{interface_name}} 出向丢包（华三）"
         },
         {
           "refId": "B",
           "expr": "rate(nexora_telemetry_huawei_qos_queue_discarded_packets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} QueueDrop (Huawei)"
+          "legendFormat": "{{hostname}} {{interface_name}} 队列丢包（华为）"
         },
         {
           "refId": "C",
           "expr": "rate(nexora_telemetry_huawei_pfc_rx_pause_frames{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
-          "legendFormat": "{{hostname}} {{interface_name}} PFC RxPause"
+          "legendFormat": "{{hostname}} {{interface_name}} PFC 接收暂停帧"
         }
       ],
       "description": "QoS 队列拥塞丢包与 PFC 暂停帧脉冲监测，快速定位微突发反压。"
@@ -1320,5 +1320,5 @@
   "title": "14 Telemetry 实时遥测大盘",
   "uid": "nexora-telemetry-realtime",
   "version": 33,
-  "description": "华为 VRP/V600、华三 Comware V7 与思科 IOS-XE/NX-OS/IOS-XR 秒级 gRPC Dial-out 主动遥测实时大盘：覆盖设备 CPU/内存仪表盘、单板温度与风扇、秒级接口流量及错包丢包、光模块 DDM 诊断、数据中心无损网络 QoS/PFC 缓存以及防火墙并发会话与无线 AP 规模。"
+  "description": "华为 VRP/V600、华三 Comware V7 与思科 IOS-XE/NX-OS/IOS-XR 秒级 gRPC 主动上报 主动遥测实时大盘：覆盖设备 CPU/内存仪表盘、单板温度与风扇、秒级接口流量及错包丢包、光模块 DDM 诊断、数据中心无损网络 QoS/PFC 缓存以及防火墙并发会话与无线 AP 规模。"
 }

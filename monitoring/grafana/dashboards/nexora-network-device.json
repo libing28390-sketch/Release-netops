@@ -89,7 +89,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-network-device"
     }
   ],
   "panels": [
@@ -659,7 +659,7 @@
       },
       "targets": [
         {
-          "expr": "up{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}",
+          "expr": "label_replace(label_replace(up{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}, \"snmp_module\", \"通用接口（IF-MIB）\", \"snmp_module\", \"generic_ifmib_interface_std\"), \"snmp_module\", \"通用系统（SNMPv2-MIB）\", \"snmp_module\", \"generic_system_std\")",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -701,7 +701,7 @@
           }
         }
       ],
-      "description": "当前资产的身份信息与最近一次 SNMP scrape 结果，每个采集模块一行；抓取成功不等于设备业务面可达。"
+      "description": "当前资产的身份信息与最近一次 SNMP 抓取结果，每个采集模块一行；抓取成功不等于设备业务面可达。"
     },
     {
       "id": 2,
@@ -2224,7 +2224,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -2578,7 +2579,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "02 网络设备详情 (Network Device Detail)",
+  "title": "02 网络设备详情",
   "uid": "nexora-network-device",
   "version": 33,
   "description": "单台网络设备深度体检视图：集中呈现最近一次 SNMP 抓取状态、CPU/内存仪表盘、单板温度、风扇电源、光模块光功率及端口实时流量。"

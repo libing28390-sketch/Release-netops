@@ -64,7 +64,7 @@ def test_all_generated_dashboards_validate_the_complete_panel_catalog(catalog):
         panel_count += len(panels)
         validate_dashboard(filename, dashboard)
 
-    assert panel_count == 294
+    assert panel_count == 281
 
 
 def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
@@ -74,12 +74,12 @@ def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
     for side, status_id in (("A", 38), ("Z", 39)):
         selectors = (
             'nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side="' + side + '"}',
-            "and on (tenant_id,asset_id,interface_id,ifIndex)",
+            "* on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name)",
             "@ ${__to:date:seconds}",
         )
         history_selectors = (
-            "(time() - " + selectors[0] + ")",
-            "and on (tenant_id,asset_id,interface_id,ifIndex)",
+            "((time() - " + selectors[0] + ") < 150)",
+            "* on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name)",
         )
         for direction in ("in", "out"):
             expression = targets[side + direction.upper()]
@@ -96,11 +96,11 @@ def test_wan_circuit_panels_select_both_endpoint_interfaces(catalog):
     assert not system["templating"]["list"]
     assert all("nexora_wan_" not in target.get("expr", "")
                for panel in _panels_by_id(system).values() for target in panel.get("targets", []))
-    assert set(panels) == {37, 38, 39, 43, 60, 62}
+    assert set(panels) == {37, 38, 39, 43, 44, 60, 62}
     assert all("nexora_outbound_probe" not in target.get("expr", "")
                for panel in panels.values() for target in panel.get("targets", []))
 
-    [variable] = dashboard["templating"]["list"]
+    variable = {item["name"]: item for item in dashboard["templating"]["list"]}["circuit"]
     assert variable["name"] == "circuit" and variable["type"] == "query" and variable["hide"] == 0
     assert "nexora_wan_circuit_catalog_timestamp_seconds" in variable["definition"]
     assert "(?<text>" in variable["regex"] and "(?<value>" in variable["regex"]
@@ -136,8 +136,8 @@ def test_interface_utilization_prefers_high_speed_and_rejects_saturated_legacy_s
 
 
 def test_interface_24h_p95_uses_pointwise_maximum_of_in_and_out(catalog):
+    # 04 lists interfaces network-wide; the per-interface capacity profile lives in 09.
     for uid, panel_id in (
-        ("nexora-network-interface", 6),
         ("nexora-interface-detail", 8),
     ):
         dashboard = catalog[uid][1]
@@ -151,7 +151,6 @@ def test_interface_24h_p95_uses_pointwise_maximum_of_in_and_out(catalog):
 
 def test_capacity_tables_explain_missing_values_and_show_24h_coverage(catalog):
     for uid, stats_id, capacity_id in (
-        ("nexora-network-interface", 6, 16),
         ("nexora-interface-detail", 8, 17),
     ):
         panels = _panels_by_id(catalog[uid][1])
@@ -185,8 +184,8 @@ def test_capacity_tables_explain_missing_values_and_show_24h_coverage(catalog):
 
 
 def test_dashboard_device_role_tables_map_english_roles_to_chinese(catalog):
-    dashboard = catalog["nexora-network-interface"][1]
-    panel = _panels_by_id(dashboard)[6]
+    dashboard = catalog["nexora-interface-detail"][1]
+    panel = _panels_by_id(dashboard)[8]
     role_override = next(
         override
         for override in panel["fieldConfig"]["overrides"]
@@ -488,19 +487,21 @@ def test_platform_container_last_seen_uses_epoch_milliseconds_for_grafana(catalo
 
 def test_platform_scrape_failure_stat_shows_zero_without_masking_missing_samples(catalog):
     platform = _panels_by_id(catalog["nexora-platform-health"][1])
-    query = platform[2]["targets"][0]["expr"]
+    endpoints = platform[1]
+    query = next(target["expr"] for target in endpoints["targets"] if target["legendFormat"] == "失败")
 
     assert query == (
         'sum(up{job=~"platform_api|platform_hardware_inventory|platform_victoriametrics|platform_vmagent|'
         'platform_snmp_exporter|platform_grafana|platform_cadvisor|platform_postgres_exporter"} == bool 0)'
     )
     assert "vector(0)" not in query
-    assert "无样本时仍显示暂无数据" in platform[2]["description"]
+    assert "无样本时仍显示暂无数据" in endpoints["description"]
+    assert [target["legendFormat"] for target in endpoints["targets"]] == ["在线", "失败", "总数"]
 
 
 def test_platform_health_failure_selector_includes_hardware_inventory(catalog):
     platform = _panels_by_id(catalog["nexora-platform-health"][1])
-    failure_query = platform[2]["targets"][0]["expr"]
+    failure_query = next(target["expr"] for target in platform[1]["targets"] if target["legendFormat"] == "失败")
 
     assert 'platform_hardware_inventory' in failure_query
 
@@ -590,14 +591,12 @@ def test_postgres_performance_uses_verified_metrics_and_bounded_queryid_topk(cat
 def test_overview_hardware_coverage_counts_native_samples_without_snmp_exporter_gate(
     catalog, panel_id, metric
 ):
-    overview = _panels_by_id(catalog["nexora-network-overview"][1])
-    query = overview[panel_id]["targets"][0]["expr"]
+    # Coverage cards moved from the 01 overview to 05 collection health.
+    assert panel_id not in _panels_by_id(catalog["nexora-network-overview"][1])
+    health = _panels_by_id(catalog["nexora-monitoring-health"][1])
+    query = health[panel_id]["targets"][0]["expr"]
 
-    assert query == (
-        f'count(count by (asset_id) ({metric}'
-        '{asset_id!="",site_name=~"$site",vendor=~"$vendor",'
-        'role=~"$role",hostname=~"$device"}))'
-    )
+    assert query == f'count(count by (asset_id) ({metric}{{asset_id!=""}}))'
     assert 'up{job="network_snmp"' not in query
     assert "vector(0)" not in query
 
@@ -705,7 +704,7 @@ def test_uptime_and_if_last_change_queries_cover_the_900_second_system_scrape(ca
     assert "time() - timestamp(last_over_time(sysUpTime{" in uptime_query
     assert re.search(r"\* 100\) < 4294967296\)+ / 100$", uptime_query)
 
-    for dashboard_name in ("nexora-network-interface", "nexora-interface-detail"):
+    for dashboard_name in ("nexora-interface-detail",):
         expressions = [
             target.get("expr", "")
             for panel in _panels_by_id(catalog[dashboard_name][1]).values()
@@ -720,3 +719,68 @@ def test_uptime_and_if_last_change_queries_cover_the_900_second_system_scrape(ca
             and "< 4294967296" in expr
             for expr in expressions
         )
+
+
+def test_wan_circuit_dashboard_opens_on_filtered_overview(catalog):
+    dashboard = catalog["nexora-wan-circuits"][1]
+    variables = dashboard["templating"]["list"]
+    assert [item["name"] for item in variables] == [
+        "site", "provider", "service_type", "link_role", "health", "keyword", "circuit",
+    ]
+    by_name = {item["name"]: item for item in variables}
+    # Each filter only offers values left by the filters before it.
+    assert 'site_name=~"$site"' in by_name["provider"]["definition"]
+    assert 'link_role=~"$link_role"' in by_name["health"]["definition"]
+    assert by_name["keyword"]["type"] == "textbox"
+    circuit_query = by_name["circuit"]["definition"]
+    assert 'circuit_id="__unset__"' in circuit_query and 'health=~"$health"' in circuit_query
+    assert '${keyword:regex}' in circuit_query
+
+    panels = _panels_by_id(dashboard)
+    overview = panels[44]
+    assert overview["type"] == "table" and overview["gridPos"]["y"] == 0
+    assert all(panels[pid]["gridPos"]["y"] >= overview["gridPos"]["h"] for pid in (37, 38, 39, 43, 60, 62))
+    exprs = {target["refId"]: target["expr"] for target in overview["targets"]}
+    assert all('site_name=~"$site"' in expr for expr in exprs.values())
+    assert all("group_right()" in exprs[ref] for ref in "BCDEFH")
+    assert overview["transformations"][0] == {"id": "joinByField", "options": {"byField": "circuit_id", "mode": "outer"}}
+    links = [prop for override in overview["fieldConfig"]["overrides"] if override["matcher"]["options"] == "线路"
+             for prop in override["properties"] if prop["id"] == "links"]
+    assert "var-circuit=${__data.fields[\"circuit_id\"]}" in links[0]["value"][0]["url"]
+    assert panels[38]["fieldConfig"]["defaults"]["noValue"] == "未选线路或暂无采样"
+    null_texts = {mapping["options"]["result"]["text"] for mapping in panels[38]["fieldConfig"]["defaults"]["mappings"]
+                  if mapping["type"] == "special"}
+    assert null_texts == {"暂无采集数据"}
+
+
+def test_wan_circuit_dashboard_names_both_endpoints_in_chinese(catalog):
+    dashboard = catalog["nexora-wan-circuits"][1]
+    panels = _panels_by_id(dashboard)
+    renames = panels[44]["transformations"][1]["options"]["renameByName"]
+    assert {renames[key] for key in ("a_device", "a_interface", "z_device", "z_interface")} == {
+        "A 端设备", "A 端接口", "Z 端设备", "Z 端接口",
+    }
+    for panel_id in (38, 39):
+        assert panels[panel_id]["targets"][0]["legendFormat"] == "{{device_name}} · {{interface_name}}"
+        texts = {option["text"] for mapping in panels[panel_id]["fieldConfig"]["defaults"]["mappings"]
+                 if mapping["type"] == "value" for option in mapping["options"].values()}
+        assert texts == {"UP", "DOWN"}
+    assert all("{{device_name}}" in target["legendFormat"] for target in panels[37]["targets"])
+    assert panels[60]["title"] == "往返时延与响应时延" and panels[62]["title"] == "往返时延抖动"
+    ascii_titles = [panel["title"] for panel in panels.values() if panel["title"].isascii()]
+    assert not ascii_titles
+
+
+def test_dashboard_links_to_nexora_escape_the_grafana_sub_path(catalog):
+    nexora_links = [
+        (uid, link) for uid, (_, dashboard) in catalog.items() for link in dashboard.get("links") or []
+        if "/grafana/" not in link["url"]
+    ]
+    assert nexora_links
+    for uid, link in nexora_links:
+        # A leading "/" would be prefixed with /grafana and open Grafana's 404 page.
+        assert link["url"].startswith("../../../monitor/"), (uid, link["title"])
+        assert link["targetBlank"] is True, (uid, link["title"])
+    circuits = {link["title"]: link["url"] for link in catalog["nexora-wan-circuits"][1]["links"]}
+    assert circuits["专线告警明细"] == "../../../monitor/outbound?view=alerts"
+    assert circuits["返回 Nexora 监控"] == "../../../monitor/dashboards?dashboard=nexora-wan-circuits"

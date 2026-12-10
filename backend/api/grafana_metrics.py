@@ -593,16 +593,57 @@ def _collect_wan_overview(lines: list[str], conn: Any) -> None:
     _collect_wan_circuit_catalog(lines, conn)
 
 
+WAN_SERVICE_TYPE_LABELS = {
+    "dia": "互联网专线", "broadband": "宽带", "mpls_l3vpn": "MPLS L3VPN", "mpls_l2vpn": "MPLS L2VPN",
+    "ethernet_private": "以太网专线", "cloud_private": "云专线", "dark_fiber": "裸光纤",
+    "other": "其他", "unknown": "待确认",
+}
+WAN_LINK_ROLE_LABELS = {"standalone": "单线", "primary": "主用", "backup": "备用", "load_balanced": "负载分担"}
+_WAN_HEALTH_LABELS = {"healthy": "正常", "unavailable": "不可用", "unknown": "未知"}
+
+
+def _catalog_label_value(value: Any) -> str:
+    text = re.sub(r'[\"\\\\\x00-\x1f]+', ' ', str(value or "")).strip()
+    return text or "未填写"
+
+
+def _endpoint_labels(ends: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """Name the device and interface on each side so the dashboard never shows a bare "A/Z 端"."""
+    labels = {}
+    for side in ("A", "Z"):
+        device, interface = ends.get(side, ("未配置", "未配置"))
+        labels[f"{side.lower()}_device"] = _catalog_label_value(device)
+        labels[f"{side.lower()}_interface"] = _catalog_label_value(interface)
+    return labels
+
+
+def _wan_circuit_health_labels(conn: Any) -> dict[str, str]:
+    """Current circuit health, computed the same way as the circuit list and overview."""
+    from services.wan_circuit_service import _CIRCUIT_HEALTH_JOIN
+
+    rows = _safe_query(conn, f"""
+        SELECT l.id AS circuit_id, health.effective_health
+          FROM wan_links l {_CIRCUIT_HEALTH_JOIN}
+         WHERE l.archived_at IS NULL AND l.enabled
+    """)
+    return {row["circuit_id"]: _WAN_HEALTH_LABELS.get(row["effective_health"], "未知") for row in rows or []}
+
+
 def _collect_wan_circuit_catalog(lines: list[str], conn: Any) -> None:
     """Publish circuit search metadata without duplicating interface measurements."""
     rows = _safe_query(conn, """
         SELECT l.id AS circuit_id, l.link_name, l.site_name, l.circuit_number, l.enabled, l.tenant_id,
-               e.side, COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id, i.id AS interface_id, i.if_index
+               l.provider, l.service_type, l.link_role,
+               e.side, e.endpoint_type, e.endpoint_name, dn.hostname AS device_name,
+               COALESCE(NULLIF(inm.name_display, ''), inm.interface_name) AS interface_name,
+               COALESCE(NULLIF(d.asset_id, ''), d.id) AS asset_id, i.id AS interface_id, i.if_index
           FROM wan_links l
           LEFT JOIN wan_link_endpoints e ON e.link_id = l.id AND e.tenant_id = l.tenant_id
-                 AND e.endpoint_type = 'managed'
           LEFT JOIN devices d ON d.id = e.device_id AND d.tenant_id = l.tenant_id AND d.snmp_collection_enabled
+                 AND e.endpoint_type = 'managed'
           LEFT JOIN interfaces i ON i.id = e.interface_id AND i.device_id = d.id AND i.if_index = e.if_index
+          LEFT JOIN devices dn ON dn.id = e.device_id AND dn.tenant_id = l.tenant_id
+          LEFT JOIN interfaces inm ON inm.id = e.interface_id
          WHERE l.archived_at IS NULL
          ORDER BY l.id, e.side
     """)
@@ -615,6 +656,9 @@ def _collect_wan_circuit_catalog(lines: list[str], conn: Any) -> None:
     observed_at = time.time()
     lines.append(_metric_line(catalog, observed_at, {"circuit_id": "__unset__", "circuit_label": "— 选择线路 —"}))
     labels_by_id: dict[str, str] = {}
+    meta_by_id: dict[str, dict[str, str]] = {}
+    endpoints_by_id: dict[str, dict[str, tuple[str, str]]] = {}
+    health_by_id = _wan_circuit_health_labels(conn)
     for row in rows:
         circuit_id = row["circuit_id"]
         if circuit_id not in labels_by_id:
@@ -623,15 +667,30 @@ def _collect_wan_circuit_catalog(lines: list[str], conn: Any) -> None:
                 parts.append("停用")
             display = re.sub(r'["\\\x00-\x1f]+', ' ', " · ".join(parts)).strip()
             labels_by_id[circuit_id] = display or circuit_id
+            # Search filters for the WAN circuits dashboard; one series per circuit.
+            meta_by_id[circuit_id] = {
+                "site_name": _catalog_label_value(row["site_name"]),
+                "provider": _catalog_label_value(row["provider"]),
+                "service_type": _catalog_label_value(WAN_SERVICE_TYPE_LABELS.get(row["service_type"], row["service_type"])),
+                "link_role": _catalog_label_value(WAN_LINK_ROLE_LABELS.get(row["link_role"], row["link_role"])),
+                "health": health_by_id.get(circuit_id, "未知") if row["enabled"] else "已停用",
+            }
+        if row["side"] in ("A", "Z"):
+            managed = row["endpoint_type"] == "managed"
+            device = row["device_name"] or row["endpoint_name"] or ("" if managed else "运营商侧")
+            interface = row["interface_name"] if managed else "未纳管"
+            endpoints_by_id.setdefault(circuit_id, {})[row["side"]] = (device, interface)
         if row["enabled"] and row["interface_id"] and row["asset_id"] and row["if_index"]:
             lines.append(_metric_line(binding, observed_at, {
                 "circuit_id": circuit_id, "side": row["side"], "tenant_id": row["tenant_id"],
                 "asset_id": row["asset_id"], "interface_id": row["interface_id"], "ifIndex": str(row["if_index"]),
+                "device_name": _catalog_label_value(row["device_name"]),
+                "interface_name": _catalog_label_value(row["interface_name"]),
             }))
     counts = Counter(labels_by_id.values())
     for circuit_id, display in labels_by_id.items():
         label = f"{display} · {circuit_id[-8:]}" if counts[display] > 1 else display
-        lines.append(_metric_line(catalog, observed_at, {"circuit_id": circuit_id, "circuit_label": label}))
+        lines.append(_metric_line(catalog, observed_at, {"circuit_id": circuit_id, "circuit_label": label, **meta_by_id[circuit_id], **_endpoint_labels(endpoints_by_id.get(circuit_id, {}))}))
 
 
 def _collect_wan_circuit_probe_quality(lines: list[str], conn: Any) -> None:

@@ -101,7 +101,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-postgres-performance"
     }
   ],
   "panels": [
@@ -120,7 +120,7 @@
     },
     {
       "id": 1,
-      "title": "Exporter 抓取状态",
+      "title": "数据库采集器抓取状态",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -220,11 +220,11 @@
           "instant": true
         }
       ],
-      "description": "数据库监控采集器（Exporter）当前在线连通状态。"
+      "description": "数据库监控采集器当前在线连通状态。"
     },
     {
       "id": 2,
-      "title": "pg_stat_statements 采集状态",
+      "title": "语句统计采集状态",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -577,7 +577,7 @@
     },
     {
       "id": 6,
-      "title": "Rows 速率",
+      "title": "行读写速率",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -660,7 +660,7 @@
     },
     {
       "id": 7,
-      "title": "数据库 Shared Buffer 命中率",
+      "title": "数据库共享缓冲区命中率",
       "type": "gauge",
       "datasource": {
         "type": "prometheus",
@@ -737,7 +737,7 @@
           "instant": true
         }
       ],
-      "description": "数据库 Shared Buffer 缓存命中率（通常建议 >95%），反映整体缓存效率，非单条 SQL 指标。"
+      "description": "数据库 共享缓冲区 缓存命中率（通常建议 >95%），反映整体缓存效率，非单条 SQL 指标。"
     },
     {
       "id": 901,
@@ -787,7 +787,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Calls / sec"
+              "options": "每秒调用次数"
             },
             "properties": [
               {
@@ -820,7 +820,7 @@
       "targets": [
         {
           "expr": "sum(rate(pg_stat_statements_calls_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[$__rate_interval]))",
-          "legendFormat": "Calls / sec",
+          "legendFormat": "每秒调用次数",
           "refId": "A"
         }
       ]
@@ -860,7 +860,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Execution seconds / sec"
+              "options": "每秒执行耗时（秒）"
             },
             "properties": [
               {
@@ -893,14 +893,14 @@
       "targets": [
         {
           "expr": "sum(rate(pg_stat_statements_seconds_total{job=\"platform_postgres_exporter\",datname=~\"$datname\",user=~\"$db_user\"}[$__rate_interval]))",
-          "legendFormat": "Execution seconds / sec",
+          "legendFormat": "每秒执行耗时（秒）",
           "refId": "A"
         }
       ]
     },
     {
       "id": 902,
-      "title": "Top SQL（按 Query ID 汇总，不读取 SQL 文本）",
+      "title": "热点 SQL（按查询 ID 汇总，不读取 SQL 文本）",
       "type": "row",
       "collapsed": false,
       "gridPos": {
@@ -973,13 +973,13 @@
             "renameByName": {
               "datname": "数据库",
               "user": "数据库用户",
-              "queryid": "Query ID",
+              "queryid": "查询 ID",
               "Value": "执行耗时速率（秒 / 秒）"
             }
           }
         }
       ],
-      "description": "按累计耗时速率排名的 Top10 热点 Query ID（已脱敏，不展示原始 SQL 文本）。"
+      "description": "按累计耗时速率排名的 Top10 热点 查询 ID（已脱敏，不展示原始 SQL 文本）。"
     },
     {
       "id": 11,
@@ -1056,13 +1056,13 @@
             "renameByName": {
               "datname": "数据库",
               "user": "数据库用户",
-              "queryid": "Query ID",
+              "queryid": "查询 ID",
               "Value": "平均执行耗时（毫秒）"
             }
           }
         }
       ],
-      "description": "按平均单次执行耗时排名的 Top10 最慢 Query ID，建议优先针对性优化索引。"
+      "description": "按平均单次执行耗时排名的 Top10 最慢 查询 ID，建议优先针对性优化索引。"
     },
     {
       "id": 903,
@@ -1078,7 +1078,7 @@
       "panels": [
         {
           "id": 12,
-          "title": "pg_stat_statements 计数器说明",
+          "title": "语句统计计数器说明",
           "type": "text",
           "gridPos": {
             "h": 4,
@@ -1159,8 +1159,8 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "13 PostgreSQL 数据库性能（PostgreSQL Database Performance）",
-  "description": "PostgreSQL 数据库核心性能透视：聚焦 SQL 调用速率、执行耗时、Shared Buffer 缓存命中率及慢查询 Query ID Top10 排行。",
+  "title": "13 PostgreSQL 数据库性能",
+  "description": "PostgreSQL 数据库核心性能透视：聚焦 SQL 调用速率、执行耗时、共享缓冲区 缓存命中率及慢查询 查询 ID Top10 排行。",
   "uid": "nexora-postgres-performance",
   "version": 33
 }

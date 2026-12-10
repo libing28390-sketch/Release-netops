@@ -183,9 +183,9 @@ def test_dashboards_suite_completeness():
     wireless_path = os.path.join(dashboard_dir, "nexora-network-wireless.json")
     with open(wireless_path, "r", encoding="utf-8") as f:
         wireless_dashboard = json.load(f)
-    for panel_id in range(1, 5):
+    for panel_id in (1, 4, 15):
         panel = next(panel for panel in _iter_panels(wireless_dashboard["panels"]) if panel["id"] == panel_id)
-        assert "or vector(0)" not in panel["targets"][0]["expr"]
+        assert all("or vector(0)" not in target["expr"] for target in panel["targets"])
     bss_panel = next(panel for panel in _iter_panels(wireless_dashboard["panels"]) if panel["id"] == 12)
     assert 'vendor=~"$vendor"' in bss_panel["targets"][0]["expr"]
     assert '(?i)' not in bss_panel["targets"][0]["expr"]
@@ -198,10 +198,10 @@ def test_dashboards_suite_completeness():
     assert 'vendor=~"$vendor"' in ap_wireless_client_panel["targets"][0]["expr"]
     assert ap_wireless_client_panel["title"] == "AP 关联终端 Top 20"
 
-    interface_dashboard_path = os.path.join(dashboard_dir, "nexora-network-interface.json")
+    interface_dashboard_path = os.path.join(dashboard_dir, "nexora-interface-detail.json")
     with open(interface_dashboard_path, "r", encoding="utf-8") as f:
         interface_dashboard = json.load(f)
-    utilization_panel = next(panel for panel in _iter_panels(interface_dashboard["panels"]) if panel["id"] == 6)
+    utilization_panel = next(panel for panel in _iter_panels(interface_dashboard["panels"]) if panel["id"] == 8)
     role_override = next(
         override
         for override in utilization_panel["fieldConfig"]["overrides"]
@@ -379,12 +379,15 @@ def test_wireless_dashboard_homepage_groups_actual_metrics_by_wireless_layer():
     dashboard = build_wireless_dashboard()
     panels = {panel["id"]: panel for panel in dashboard["panels"]}
 
-    for panel_id in (*range(1, 7), 14, 15):
+    # AC and AP online/offline counts share one card each instead of five narrow cards.
+    widths = {15: 6, 1: 9, 4: 3, 5: 3, 6: 3}
+    for panel_id, width in widths.items():
         panel = panels[panel_id]
         assert panel["type"] == "stat"
-        assert panel["gridPos"]["w"] == 3
+        assert panel["gridPos"]["w"] == width
         assert panel["gridPos"]["h"] == 4
         assert panel["fieldConfig"]["defaults"]["noValue"] == NO_VALUE_TEXT
+    assert not {2, 3, 14} & set(panels)
 
     summary_order = [
         panel["id"]
@@ -393,11 +396,12 @@ def test_wireless_dashboard_homepage_groups_actual_metrics_by_wireless_layer():
             key=lambda panel: panel["gridPos"]["x"],
         )
     ]
-    assert summary_order == [15, 14, 1, 2, 3, 4, 5, 6]
-    assert [panels[panel_id]["gridPos"]["x"] for panel_id in summary_order] == list(range(0, 24, 3))
+    assert summary_order == [15, 1, 4, 5, 6]
+    assert [panels[panel_id]["gridPos"]["x"] for panel_id in summary_order] == [0, 6, 15, 18, 21]
 
-    assert panels[15]["title"] == "在线 AC"
-    assert panels[14]["title"] == "离线 AC"
+    assert panels[15]["title"] == "AC 在线 / 离线"
+    assert [target["legendFormat"] for target in panels[15]["targets"]] == ["在线", "离线"]
+    assert panels[1]["title"] == "AP 纳管 / 在线 / 离线"
     assert "纳管 AC" not in [panel["title"] for panel in dashboard["panels"]]
     # Rule-based collection exposes aggregate client counts, not station identity rows.
     assert 16 not in panels
@@ -503,11 +507,16 @@ def test_wireless_and_interface_dashboards_share_reference_semantic_colors():
     assert wireless["refresh"] == "1m"
 
     assert wireless_panels[1]["fieldConfig"]["defaults"]["thresholds"]["steps"][0]["color"] == CLIENT_COLOR
-    assert wireless_panels[2]["fieldConfig"]["defaults"]["thresholds"]["steps"][0]["color"] == HEALTHY_COLOR
-    assert wireless_panels[3]["fieldConfig"]["defaults"]["thresholds"]["steps"] == [
+    ap_thresholds = {
+        override["matcher"]["options"]: override["properties"][0]["value"]["steps"]
+        for override in wireless_panels[1]["fieldConfig"]["overrides"]
+    }
+    assert ap_thresholds["在线"][0]["color"] == HEALTHY_COLOR
+    assert ap_thresholds["离线"] == [
         {"color": HEALTHY_COLOR, "value": None},
         {"color": CRITICAL_COLOR, "value": 1},
     ]
+    assert [target["legendFormat"] for target in wireless_panels[1]["targets"]] == ["纳管", "在线", "离线"]
     trend_colors = {
         override["matcher"]["options"]: override["properties"][0]["value"]["fixedColor"]
         for override in wireless_panels[7]["fieldConfig"]["overrides"]
@@ -582,9 +591,12 @@ def test_wireless_and_interface_dashboards_share_reference_semantic_colors():
     assert flow_colors[".*出向$"] == OUTBOUND_COLOR
     assert interface_panels[17]["fieldConfig"]["defaults"]["color"]["fixedColor"] == INBOUND_COLOR
     assert interface_panels[18]["fieldConfig"]["defaults"]["color"]["fixedColor"] == OUTBOUND_COLOR
+    capacity_profile = {
+        panel["id"]: panel for panel in _iter_panels(dashboards_by_uid["nexora-interface-detail"]["panels"])
+    }[8]
     interface_utilization_thresholds = next(
         prop["value"]["steps"]
-        for override in interface_panels[6]["fieldConfig"]["overrides"]
+        for override in capacity_profile["fieldConfig"]["overrides"]
         if override["matcher"] == {"id": "byName", "options": "利用率 (%)"}
         for prop in override["properties"]
         if prop["id"] == "thresholds"
@@ -599,8 +611,8 @@ def test_wireless_and_interface_dashboards_share_reference_semantic_colors():
         override["matcher"]["options"]: override["properties"][0]["value"]["fixedColor"]
         for override in detail_panels[7]["fieldConfig"]["overrides"]
     }
-    assert detail_flow_colors["入向带宽"] == INBOUND_COLOR
-    assert detail_flow_colors["出向带宽"] == OUTBOUND_COLOR
+    assert detail_flow_colors[".*入向带宽$"] == INBOUND_COLOR
+    assert detail_flow_colors[".*出向带宽$"] == OUTBOUND_COLOR
 
     overview = {
         panel["id"]: panel
@@ -626,8 +638,10 @@ def test_wireless_ap_counts_use_stable_inventory_and_offline_statuses():
     dashboard = build_wireless_dashboard()
     panels = {panel["title"]: panel for panel in dashboard["panels"]}
 
-    total_panel = panels["纳管 AP"]
-    total_expression = total_panel["targets"][0]["expr"]
+    ap_panel = panels["AP 纳管 / 在线 / 离线"]
+    ap_targets = {target["legendFormat"]: target["expr"] for target in ap_panel["targets"]}
+    total_panel = offline_panel = ap_panel
+    total_expression = ap_targets["纳管"]
     assert "count by (site_name,vendor,role,hostname)" in total_expression
     assert 'nexora_hw_component_state{' in total_expression
     assert 'component_class="wireless_access_point"' in total_expression
@@ -636,14 +650,13 @@ def test_wireless_ap_counts_use_stable_inventory_and_offline_statuses():
     assert "最近一次完整采集保留" in total_panel["description"]
     assert "单次缺行不会缩减总数" in total_panel["description"]
 
-    online_expression = panels["在线 AP"]["targets"][0]["expr"]
+    online_expression = ap_targets["在线"]
     assert 'state_description=~"^(associated|run|online)$"' in online_expression
     assert 'coverage_complete="true"' in online_expression
     assert 'sensor_class="ap-count"' in online_expression  # Actual aggregate fallback for platforms without a complete AP detail set.
     assert "unless on(site_name,vendor,role,hostname)" in online_expression
 
-    offline_panel = panels["离线 AP"]
-    offline_expression = offline_panel["targets"][0]["expr"]
+    offline_expression = ap_targets["离线"]
     assert 'state_description=~"^(deassociated|idle|down|disconnected|not_reported)$"' in offline_expression
     assert 'state_description=~"^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$"' in offline_expression
     assert 'coverage_complete="true"' in offline_expression
@@ -776,7 +789,9 @@ def test_all_grafana_dashboards_have_consistent_kpi_and_section_layout():
 
     assert by_uid["nexora-platform-health"][7]["fieldConfig"]["defaults"]["custom"]["lineInterpolation"] == "stepAfter"
     circuits = by_uid["nexora-wan-circuits"]
-    assert circuits[38]["gridPos"]["y"] == circuits[39]["gridPos"]["y"] == circuits[43]["gridPos"]["y"] == 0
+    # The filtered circuit overview sits on top; the selected circuit's status follows.
+    assert circuits[44]["gridPos"]["y"] == 0 and circuits[44]["type"] == "table"
+    assert circuits[38]["gridPos"]["y"] == circuits[39]["gridPos"]["y"] == circuits[43]["gridPos"]["y"] == circuits[44]["gridPos"]["h"]
     assert circuits[37]["gridPos"]["y"] < circuits[60]["gridPos"]["y"] == circuits[62]["gridPos"]["y"]
     assert by_uid["nexora-windows-metrics"][11]["gridPos"]["y"] == by_uid["nexora-windows-metrics"][9]["gridPos"]["y"]
     assert by_uid["nexora-windows-metrics"][11]["gridPos"]["x"] == 12

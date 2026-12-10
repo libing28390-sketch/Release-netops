@@ -177,8 +177,8 @@ export const GRAFANA_DASHBOARD_NAVIGATION = {
       "uid": "nexora-postgres-performance",
       "titleZh": "13 PostgreSQL 数据库性能",
       "titleEn": "13 PostgreSQL Database Performance",
-      "descZh": "pg_stat_statements 采集状态、Top SQL 调用速率/执行耗时/Rows 与数据库级 Shared Buffer 命中率；按 Query ID 展示，不含 SQL 文本",
-      "descEn": "pg_stat_statements collection, Top SQL call rate/execution time/rows and database-level shared buffer hit rate; identified by Query ID without SQL text",
+      "descZh": "语句统计采集状态、Top SQL 调用速率/执行耗时/Rows 与数据库级 共享缓冲区 命中率；按 查询 ID 展示，不含 SQL 文本",
+      "descEn": "pg_stat_statements collection, Top SQL call rate/execution time/rows and database-level shared buffer hit rate; identified by 查询 ID without SQL text",
       "icon": "HardDrive",
       "defaultTimeRange": "1h",
       "categoryId": "platform-health"

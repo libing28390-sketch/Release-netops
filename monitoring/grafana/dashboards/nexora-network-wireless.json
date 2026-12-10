@@ -89,7 +89,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-network-wireless"
     }
   ],
   "panels": [
@@ -108,7 +108,7 @@
     },
     {
       "id": 15,
-      "title": "在线 AC",
+      "title": "AC 在线 / 离线",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -116,7 +116,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 3,
+        "w": 6,
         "x": 0,
         "y": 1
       },
@@ -159,7 +159,36 @@
             }
           ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "离线"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#22C55E",
+                      "value": null
+                    },
+                    {
+                      "color": "#F59E0B",
+                      "value": 1
+                    },
+                    {
+                      "color": "#F43F5E",
+                      "value": 5
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "colorMode": "background",
@@ -173,7 +202,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 13,
           "valueSize": 28
@@ -183,106 +212,22 @@
       "targets": [
         {
           "expr": "sum(max by (tenant_id,asset_id,instance) ((up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",role=\"wireless_controller\"} or (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",asset_id!=\"\"} and on(asset_id) nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",component_class=~\"wireless_(controller|access_point|ssid|radio)\"}))))",
+          "legendFormat": "在线",
           "refId": "A",
           "instant": true
-        }
-      ],
-      "description": "当前在线且通信正常的无线控制器（AC）数量。"
-    },
-    {
-      "id": 14,
-      "title": "离线 AC",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 3,
-        "x": 3,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#22C55E",
-                "value": null
-              },
-              {
-                "color": "#F59E0B",
-                "value": 1
-              },
-              {
-                "color": "#F43F5E",
-                "value": 5
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
         },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
         {
           "expr": "sum(1 - max by (tenant_id,asset_id,instance) ((up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",role=\"wireless_controller\"} or (up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",asset_id!=\"\"} and on(asset_id) nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",component_class=~\"wireless_(controller|access_point|ssid|radio)\"}))))",
-          "refId": "A",
+          "legendFormat": "离线",
+          "refId": "B",
           "instant": true
         }
       ],
-      "description": "当前离线或采集失联的无线控制器（AC）数量。"
+      "description": "在线只统计通信正常的无线控制器；离线为纳管 AC 数减在线数。"
     },
     {
       "id": 1,
-      "title": "纳管 AP",
+      "title": "AP 纳管 / 在线 / 离线",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -290,7 +235,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 3,
+        "w": 9,
         "x": 6,
         "y": 1
       },
@@ -333,7 +278,52 @@
             }
           ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "在线"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#22C55E",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "离线"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#22C55E",
+                      "value": null
+                    },
+                    {
+                      "color": "#F43F5E",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "colorMode": "background",
@@ -347,7 +337,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 13,
           "valueSize": 28
@@ -357,181 +347,24 @@
       "targets": [
         {
           "expr": "sum(count by (site_name,vendor,role,hostname) (((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"}) or on(tenant_id, asset_id, sensor_key) nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"})))",
+          "legendFormat": "纳管",
           "refId": "A",
           "instant": true
-        }
-      ],
-      "description": "当前已纳管的无线 AP 总量，保持完整资产口径，避免因单次抖动造成总数虚降。"
-    },
-    {
-      "id": 2,
-      "title": "在线 AP",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 3,
-        "x": 9,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#22C55E",
-                "value": null
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
         },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
         {
           "expr": "sum((sum by (site_name,vendor,role,hostname) (nexora_wireless_sensor_value{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_controller\",sensor_class=\"ap-count\"}) unless on(site_name,vendor,role,hostname) (((count by (site_name,vendor,role,hostname) ((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",state_description=~\"^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$\"}))) == on(site_name,vendor,role,hostname) (count by (site_name,vendor,role,hostname) (((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"}) or on(tenant_id, asset_id, sensor_key) nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"})))) and on(site_name,vendor,role,hostname) (max by (site_name,vendor,role,hostname) (nexora_hw_capability_status{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",coverage_complete=\"true\"})))) or on(site_name,vendor,role,hostname) (((count by (site_name,vendor,role,hostname) ((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",state_description=~\"^(associated|run|online)$\"}))) and on(site_name,vendor,role,hostname) (((count by (site_name,vendor,role,hostname) ((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",state_description=~\"^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$\"}))) == on(site_name,vendor,role,hostname) (count by (site_name,vendor,role,hostname) (((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"}) or on(tenant_id, asset_id, sensor_key) nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"})))) and on(site_name,vendor,role,hostname) (max by (site_name,vendor,role,hostname) (nexora_hw_capability_status{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",coverage_complete=\"true\"})))) or on(site_name,vendor,role,hostname) ((((count by (site_name,vendor,role,hostname) ((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",state_description=~\"^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$\"}))) == on(site_name,vendor,role,hostname) (count by (site_name,vendor,role,hostname) (((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"}) or on(tenant_id, asset_id, sensor_key) nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"})))) and on(site_name,vendor,role,hostname) (max by (site_name,vendor,role,hostname) (nexora_hw_capability_status{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",coverage_complete=\"true\"}))) * 0)))",
-          "refId": "A",
+          "legendFormat": "在线",
+          "refId": "B",
           "instant": true
-        }
-      ],
-      "description": "当前正常在线提供无线接入服务的 AP 数量。"
-    },
-    {
-      "id": 3,
-      "title": "离线 AP",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "victoriametrics"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 3,
-        "x": 12,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "",
-          "noValue": "暂无采集数据",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#22C55E",
-                "value": null
-              },
-              {
-                "color": "#F43F5E",
-                "value": 1
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "nan",
-                "result": {
-                  "text": "暂无采集数据",
-                  "color": "#64748B"
-                }
-              }
-            }
-          ]
         },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 28
-        },
-        "wideLayout": true
-      },
-      "targets": [
         {
           "expr": "sum((count by (site_name,vendor,role,hostname) ((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",state_description=~\"^(deassociated|idle|down|disconnected|not_reported)$\"}))) or on(site_name,vendor,role,hostname) ((((count by (site_name,vendor,role,hostname) ((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",state_description=~\"^(associated|run|online|active|deassociated|idle|down|disconnected|not_reported|join|joinConfirm|joining|joinack|download|config|data check|image load|downloading image)$\"}))) == on(site_name,vendor,role,hostname) (count by (site_name,vendor,role,hostname) (((nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"} * on(tenant_id, asset_id, sensor_key) group_left(raw_state, state_description) nexora_hw_component_state_info{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"}) or on(tenant_id, asset_id, sensor_key) nexora_hw_component_state{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\"})))) and on(site_name,vendor,role,hostname) (max by (site_name,vendor,role,hostname) (nexora_hw_capability_status{job=\"platform_hardware_inventory\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"$device\",source_type=~\"librenms_rule|librenms_mib_rule\",component_class=\"wireless_access_point\",coverage_complete=\"true\"}))) * 0))",
-          "refId": "A",
+          "legendFormat": "离线",
+          "refId": "C",
           "instant": true
         }
       ],
-      "description": "当前处于断连或失联状态的 AP 数量，建议优先排查供电与上联链路。"
+      "description": "纳管为已纳管 AP 总量；离线 AP 建议优先排查供电与上联链路。"
     },
     {
       "id": 4,
@@ -4724,7 +4557,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -4913,7 +4747,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "03 无线专网监控 (Wireless AP & Clients)",
+  "title": "03 无线专网监控",
   "uid": "nexora-network-wireless",
   "version": 33,
   "description": "企业无线专网全景监控：实时掌握 AC 与 AP 在线率、关联终端走势、AP 状态分布、高负载 Radio 热点及 SSID/BSS 业务分布。"

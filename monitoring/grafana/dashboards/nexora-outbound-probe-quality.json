@@ -96,7 +96,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-outbound-probe-quality"
     }
   ],
   "panels": [
@@ -1329,7 +1329,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
+  "title": "11 WAN 链路健康与拨测质量",
   "description": "系统级出向探测，展示 ICMP、HTTP、TCP 和 DNS 的可用率、响应时延及历史趋势。",
   "uid": "nexora-outbound-probe-quality",
   "version": 37,

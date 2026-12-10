@@ -23,7 +23,7 @@ PRESENTATION_CONFIG_PATH = ROOT_DIR / "monitoring" / "grafana" / "dashboard_pres
 DS_UID = "victoriametrics"
 DASHBOARD_VERSION = 33
 WAN_DASHBOARD_VERSION = 37
-WAN_CIRCUITS_DASHBOARD_VERSION = 34
+WAN_CIRCUITS_DASHBOARD_VERSION = 35
 NO_VALUE_TEXT = "暂无采集数据"
 
 # Nexora NOC Dark V2 palette. These defaults also keep newly authored panels
@@ -1057,6 +1057,15 @@ def normalize_summary_cards(panels, target_height=4):
                 grid["y"] = int(grid["y"]) + shift
     return panels
 
+def multi_value_stat(panel, series):
+    """One stat card that shows several related values side by side, instead of one card each."""
+    panel["targets"] = [
+        {"expr": expr, "legendFormat": name, "refId": chr(65 + index), "instant": True}
+        for index, (name, expr) in enumerate(series)
+    ]
+    panel.setdefault("options", {})["textMode"] = "value_and_name"
+    return panel
+
 def bar_gauge_panel(
     pid,
     title,
@@ -1423,7 +1432,7 @@ def build_overview_dashboard():
             "SNMP 抓取目标数",
             f'count(count by (instance) (up{{{target_sel}}}))',
             0, 0, 4, 3,
-            description="当前 SNMP 抓取配置中的目标端点数，按 instance 去重；不代表 CMDB 全量纳管设备数。",
+            description="当前 SNMP 抓取配置中的目标端点数，按采集目标去重；不代表 CMDB 全量纳管设备数。",
         ),
         stat_panel(
             2,
@@ -1437,7 +1446,7 @@ def build_overview_dashboard():
             "SNMP抓取成功目标数",
             f'count(count by (instance) (up{{{target_sel}}} == 1)) or on() ((count(up{{{target_sel}}}) > 0) * 0)',
             8, 0, 4, 3,
-            description="最近一次成功 scrape 的 SNMP 目标数；不等同设备真实可达。",
+            description="最近一次成功抓取的 SNMP 目标数；不等同设备真实可达。",
         ),
         stat_panel(
             4, "在线终端数", client_online_expr, 12, 0, 4, 3,
@@ -1461,20 +1470,8 @@ def build_overview_dashboard():
             {"expr": f"sum({client_online_by_device})", "legendFormat": "控制器统计的在线终端", "refId": "A"},
             {"expr": ap_online_expr, "legendFormat": "在线 AP 总数", "refId": "B"}
         ], 12, 3, 12, 8, unit="short", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
-        stat_panel(
-            9, "CPU 指标覆盖设备数", online_metric_device_count(cpu_metric), 0, 11, 8, 3,
-            description=None,
-        ),
-        stat_panel(
-            10, "内存指标覆盖设备数", online_metric_device_count(memory_metric), 8, 11, 8, 3,
-            description="没有采到指标不代表使用率为 0。",
-        ),
-        stat_panel(
-            11, "温度指标覆盖设备数", online_metric_device_count(temperature_metric), 16, 11, 8, 3,
-            description="温度阈值因设备而异，请查看设备详情。",
-        ),
         table_panel(
-            15, "设备 CPU 使用率 Top10", f"topk(10, {cpu_expr})", 0, 14, 8, 8,
+            15, "设备 CPU 使用率 Top10", f"topk(10, {cpu_expr})", 0, 11, 8, 8,
             unit="percent",
             transformations=cpu_overview_transform,
             value_col_name="CPU 使用率 (%)",
@@ -1482,7 +1479,7 @@ def build_overview_dashboard():
             description="按采集来源和组件范围分别展示，不把语义未经确认的来源合并；每个来源内按设备取最高 CPU 读数。",
         ),
         table_panel(
-            16, "内存池使用率 Top10", f"topk(10, {mem_expr})", 8, 14, 8, 8,
+            16, "内存池使用率 Top10", f"topk(10, {mem_expr})", 8, 11, 8, 8,
             unit="percent",
             transformations=hardware_sensor_transform,
             value_col_name="数值",
@@ -1490,7 +1487,7 @@ def build_overview_dashboard():
             description=None,
         ),
         table_panel(
-            25, "温度传感器 Top10", f"topk(10, {temperature_expr})", 16, 14, 8, 8,
+            25, "温度传感器 Top10", f"topk(10, {temperature_expr})", 16, 11, 8, 8,
             unit="celsius",
             transformations=hardware_sensor_transform,
             value_col_name="数值",
@@ -1500,7 +1497,7 @@ def build_overview_dashboard():
         table_panel(
             12, "设备总吞吐速率 Top10",
             f"topk(10, (sum by (tenant_id, asset_id, hostname, site_name, instance, vendor) ({in_rate} * 8) + sum by (tenant_id, asset_id, hostname, site_name, instance, vendor) ({out_rate} * 8)))",
-            0, 22, 12, 8, unit="bps",
+            0, 19, 12, 8, unit="bps",
             transformations=clean_organize_transformation("总速率 (bit/s)"),
             value_col_name="总速率 (bit/s)",
             description="按近5分钟吞吐速率排序；这是速率，不是累计流量。",
@@ -1508,14 +1505,14 @@ def build_overview_dashboard():
         timeseries_panel(13, "错误/丢弃趋势", [
             {"expr": f"sum(rate(ifInErrors{{{sel}}}[5m])) + sum(rate(ifOutErrors{{{sel}}}[5m]))", "legendFormat": "错误包/秒", "refId": "A"},
             {"expr": f"sum(rate(ifInDiscards{{{sel}}}[5m])) + sum(rate(ifOutDiscards{{{sel}}}[5m]))", "legendFormat": "丢弃包/秒", "refId": "B"}
-        ], 12, 22, 12, 8, unit="pps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[], color_overrides=[
+        ], 12, 19, 12, 8, unit="pps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[], color_overrides=[
             timeseries_color_override("byName", "错误包/秒", ERROR_COLOR),
             timeseries_color_override("byName", "丢弃包/秒", DISCARD_COLOR),
         ]),
         table_panel(
             14, "近24h状态变动且当前仍 Down Top20",
             f"topk(20, {anomaly_rows}) or {anomaly_fallback}",
-            0, 30, 24, 8,
+            0, 27, 24, 8,
             transformations=clean_organize_transformation("24h变化次数"),
             value_col_name="24h变化次数",
             value_mappings=RECENT_CHANGE_VALUE_MAPPINGS,
@@ -1528,9 +1525,9 @@ def build_overview_dashboard():
     panels = insert_section_rows(panels, [
         ("网络健康与规模", 0),
         ("趋势与设备健康", 3),
-        ("资源覆盖与设备热点", 11),
-        ("流量排行与链路质量", 22),
-        ("近期链路状态变动", 30),
+        ("设备资源热点", 11),
+        ("流量排行与链路质量", 19),
+        ("近期链路状态变动", 27),
     ])
     panels = normalize_summary_cards(panels)
 
@@ -1550,7 +1547,7 @@ def build_overview_dashboard():
         },
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
-        "title": "01 网络总览（Network Overview）",
+        "title": "01 网络总览",
         "description": "硬件概览使用 LibreNMS 规则采集后规范化的 nexora_hw_* 指标展示在线设备 CPU、内存池和温度传感器覆盖及热点排行。CPU 排行取各设备当前可用的最高读数。内存池和温度按各自部件排序。排行表点击设备名称可打开单设备详情。接口异常列表仅列出过去24小时状态有变化且当前仍为 Down 的管理启用接口；长期稳定 Down 的接口可在设备或接口详情查看。",
         "uid": "nexora-network-overview",
         "version": DASHBOARD_VERSION
@@ -1736,7 +1733,7 @@ def build_device_dashboard():
     identity_panel = table_panel(
         1,
         "设备身份与 SNMP 抓取状态",
-        f"up{{{dev_sel}}}",
+        with_snmp_module_display(f"up{{{dev_sel}}}"),
         0,
         0,
         24,
@@ -1773,7 +1770,7 @@ def build_device_dashboard():
             },
         }],
         color_mapped_cells=True,
-        description="仅显示所选设备最近一次 SNMP scrape 结果；抓取失败不等于设备断电或网络不可达。",
+        description="仅显示所选设备最近一次 SNMP 抓取结果；抓取失败不等于设备断电或网络不可达。",
     )
     cpu_gauge = gauge_panel(
         3,
@@ -2190,7 +2187,7 @@ def build_device_dashboard():
         },
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
-        "title": "02 网络设备详情 (Network Device Detail)",
+        "title": "02 网络设备详情",
         "uid": "nexora-network-device",
         "version": DASHBOARD_VERSION
     }
@@ -2306,11 +2303,16 @@ def build_wireless_dashboard():
     ssid_client_rows = f"topk(20, {wireless_ssid_clients_by_device(wireless_inventory_sel)})"
 
     panels = [
-        stat_panel(15, "在线 AC", ac_online, 0, 0, 3, 3, color=HEALTHY_COLOR, description="只统计 up 值为 1 的无线控制器；目标存在但全部离线时显示 0。", no_value=NO_VALUE_TEXT),
-        stat_panel(14, "离线 AC", ac_offline, 3, 0, 3, 3, thresholds=OFFLINE_COUNT_THRESHOLDS, description="纳管 AC 数减去在线 AC 数；没有 AC 目标时显示无数据。", no_value=NO_VALUE_TEXT),
-        stat_panel(1, "纳管 AP", f"sum({ap_state_count})", 6, 0, 3, 3, color=NEUTRAL_COLOR, description=ap_total_description, no_value=NO_VALUE_TEXT),
-        stat_panel(2, "在线 AP", f"sum({ap_online})", 9, 0, 3, 3, color=HEALTHY_COLOR, description=ap_online_description, no_value=NO_VALUE_TEXT),
-        stat_panel(3, "离线 AP", f"sum({ap_offline})", 12, 0, 3, 3, thresholds=AP_OFFLINE_COUNT_THRESHOLDS, description=ap_offline_description, no_value=NO_VALUE_TEXT),
+        multi_value_stat(
+            stat_panel(15, "AC 在线 / 离线", ac_online, 0, 0, 6, 3, color=HEALTHY_COLOR, no_value=NO_VALUE_TEXT,
+                       description="在线只统计 up 值为 1 的无线控制器；离线为纳管 AC 数减去在线 AC 数；没有 AC 目标时显示无数据。"),
+            [("在线", ac_online), ("离线", ac_offline)],
+        ),
+        multi_value_stat(
+            stat_panel(1, "AP 纳管 / 在线 / 离线", f"sum({ap_state_count})", 6, 0, 9, 3, color=NEUTRAL_COLOR, no_value=NO_VALUE_TEXT,
+                       description=f"{ap_total_description} {ap_online_description} {ap_offline_description}"),
+            [("纳管", f"sum({ap_state_count})"), ("在线", f"sum({ap_online})"), ("离线", f"sum({ap_offline})")],
+        ),
         stat_panel(4, "在线终端数", f"sum({clients})", 15, 0, 3, 3, color=NEUTRAL_COLOR, no_value=NO_VALUE_TEXT),
         stat_panel(5, "高利用率 Radio", high_utilization_radio_count, 18, 0, 3, 3, thresholds=OFFLINE_COUNT_THRESHOLDS, description="统计利用率达到 75% 的 Radio，仅用于定位热点。", no_value=NO_VALUE_TEXT),
         stat_panel(6, "平均 Radio 利用率", f"avg({radio_utilization_rows})", 21, 0, 3, 3, unit="percent", thresholds=UTILIZATION_THRESHOLDS, no_value=NO_VALUE_TEXT),
@@ -2464,7 +2466,7 @@ def build_wireless_dashboard():
         },
         "time": {"from": "now-15m", "to": "now"},
         "timezone": "browser",
-        "title": "03 无线专网监控 (Wireless AP & Clients)",
+        "title": "03 无线专网监控",
         "uid": "nexora-network-wireless",
         "version": DASHBOARD_VERSION
     }
@@ -2575,70 +2577,39 @@ def build_interface_dashboard():
         ]),
         row_panel(902, "容量与利用率", 11),
         table_panel(
-            6, "当前 / 24h 峰值 / 24h P95 利用率",
-            capacity_rows,
-            0, 12, 12, 7, unit="percent",
-            transformations=[{
-                "id": "organize",
-                "options": {
-                    "excludeByName": {"Time": True, "__name__": True, "ifIndex": True, "instance": True, "direction": True, "ifDescr": True},
-                    "renameByName": {
-                        "capacity_stat": "指标", "ifName": "接口全称", "ifAlias": "接口描述",
-                        "hostname": "设备名称", "site_name": "站点", "vendor": "厂商", "role": "设备角色",
-                        "interface_role": INTERFACE_ROLE_LABEL, "utilization_warn_pct": "预警阈值 (%)",
-                        "utilization_high_pct": "高位阈值 (%)", "utilization_critical_pct": "严重阈值 (%)",
-                        "Value": "利用率 (%)", "capacity_status": "缺失原因",
-                    },
-                    "indexByName": {"hostname": 0, "site_name": 1, "ifName": 2, "capacity_stat": 3, "Value": 4, "capacity_status": 5, "interface_role": 6, "utilization_warn_pct": 7, "utilization_high_pct": 8, "utilization_critical_pct": 9},
-                },
-            }],
-            value_col_name="利用率 (%)", gauge=True, thresholds=UTILIZATION_THRESHOLDS,
-            detail_link=True, description=INTERFACE_UTILIZATION_CAPACITY_DESCRIPTION,
-        ),
-        table_panel(
-            16, "利用率计算带宽", capacity_bps, 12, 12, 12, 7, unit="bps",
-            transformations=clean_organize_transformation(
-                "带宽 (bps)", interface_description_label="ifAlias",
-                extra_renames=INTERFACE_CAPACITY_COLUMN_NAMES,
-                extra_indices=INTERFACE_CAPACITY_COLUMN_ORDER,
-            ),
-            value_col_name="带宽 (bps)", detail_link=True,
-            description=INTERFACE_CAPACITY_TABLE_DESCRIPTION,
-        ),
-        table_panel(
             7, "入向利用率 Top20",
             f"topk(20, {util_in} {if_join})",
-            0, 19, 12, 7, unit="percent",
+            0, 12, 12, 7, unit="percent",
             transformations=clean_organize_transformation("利用率 (%)", interface_description_label="ifAlias"),
             value_col_name="利用率 (%)", gauge=True, thresholds=UTILIZATION_THRESHOLDS, detail_link=True,
         ),
         table_panel(
             8, "出向利用率 Top20",
             f"topk(20, {util_out} {if_join})",
-            12, 19, 12, 7, unit="percent",
+            12, 12, 12, 7, unit="percent",
             transformations=clean_organize_transformation("利用率 (%)", interface_description_label="ifAlias"),
             value_col_name="利用率 (%)", gauge=True, thresholds=UTILIZATION_THRESHOLDS, detail_link=True,
         ),
-        row_panel(905, "当前速率热点", 26),
+        row_panel(905, "当前速率热点", 19),
         bar_gauge_panel(
             17, "近5分钟入向速率 Top10", in_rate_top10,
-            0, 27, 12, 7, unit="bps",
+            0, 20, 12, 7, unit="bps",
             legend_format="{{site_name}} / {{hostname}} / {{ifName}}",
             thresholds=[], max_value=None, color=INBOUND_COLOR, instant=True,
             description=None,
         ),
         bar_gauge_panel(
             18, "近5分钟出向速率 Top10", out_rate_top10,
-            12, 27, 12, 7, unit="bps",
+            12, 20, 12, 7, unit="bps",
             legend_format="{{site_name}} / {{hostname}} / {{ifName}}",
             thresholds=[], max_value=None, color=OUTBOUND_COLOR, instant=True,
             description=None,
         ),
-        row_panel(903, "链路质量", 34),
+        row_panel(903, "链路质量", 27),
         table_panel(
             9, "错误包 / 丢弃包百分比 Top20",
             f"topk(20, ({quality_rows}))",
-            0, 35, 12, 7, unit="percent",
+            0, 28, 12, 7, unit="percent",
             transformations=[{
                 "id": "organize", "options": {
                     "excludeByName": {"Time": True, "__name__": True, "ifIndex": True, "instance": True, "direction": True, "ifDescr": True},
@@ -2650,47 +2621,15 @@ def build_interface_dashboard():
         timeseries_panel(10, "错误与丢弃包速率", [
             {"expr": f"sum by (hostname, site_name) ({error_rate})", "legendFormat": "{{site_name}} / {{hostname}} 错误 PPS", "refId": "A"},
             {"expr": f"sum by (hostname, site_name) ({discard_rate})", "legendFormat": "{{site_name}} / {{hostname}} 丢弃 PPS", "refId": "B"},
-        ], 12, 35, 12, 7, unit="pps", color_overrides=[
+        ], 12, 28, 12, 7, unit="pps", color_overrides=[
             timeseries_color_override("byRegexp", ".*错误 PPS$", ERROR_COLOR),
             timeseries_color_override("byRegexp", ".*丢弃 PPS$", DISCARD_COLOR),
         ]),
-        timeseries_panel(11, "入向 / 出向 / 单播 / 组播 / 广播 PPS", [
-            {"expr": f"sum by (packet_type) ({packet_types})", "legendFormat": "{{packet_type}} PPS", "refId": "A"},
-        ], 0, 42, 24, 7, unit="pps", color_overrides=[
-            timeseries_color_override("byRegexp", "入向 PPS", INBOUND_COLOR),
-            timeseries_color_override("byRegexp", "出向 PPS", OUTBOUND_COLOR),
-            timeseries_color_override("byRegexp", "单播 PPS", PPS_COLOR),
-            timeseries_color_override("byRegexp", "组播 PPS", MULTICAST_COLOR),
-            timeseries_color_override("byRegexp", "广播 PPS", BROADCAST_COLOR),
-        ]),
-        row_panel(904, "状态与抖动", 49),
-        table_panel(
-            12, "采样观测到的接口状态变化：24h / 7d",
-            observed_changes_24h,
-            0, 50, 12, 7,
-            targets=[
-                {"expr": observed_changes_24h, "format": "table", "instant": True, "legendFormat": "24h", "refId": "A"},
-                {"expr": observed_changes_7d, "format": "table", "instant": True, "legendFormat": "7d", "refId": "B"},
-            ],
-            transformations=[{
-                "id": "joinByLabels", "options": {"labels": ["tenant_id", "asset_id", "instance", "hostname", "site_name", "ifIndex", "ifName", "ifAlias", "interface_role", "utilization_warn_pct", "utilization_high_pct", "utilization_critical_pct"]},
-            }, {
-                "id": "organize", "options": {"excludeByName": {"Time": True, "instance": True, "ifIndex": True, "ifDescr": True}, "renameByName": {"ifName": "接口全称", "ifAlias": "接口描述", "hostname": "设备名称", "site_name": "站点", "Value #A": "24h 观测变化", "Value #B": "7d 观测变化"}},
-            }],
-            value_col_name="24h 观测变化", detail_link=True,
-            description="按采样记录统计状态变化；采样间隔内未观测到的反复切换无法恢复。",
-        ),
-        table_panel(
-            13, "距上次接口状态变化时间",
-            last_change_age,
-            12, 50, 12, 7, unit="s",
-            transformations=clean_organize_transformation("距上次变化 (秒)", interface_description_label="ifAlias"),
-            value_col_name="距上次变化 (秒)", detail_link=True,
-        ),
+        row_panel(904, "接口状态", 35),
         table_panel(
             14, "接口管理与运行状态",
             status_admin_rows,
-            0, 57, 24, 7,
+            0, 36, 24, 7,
             targets=[
                 {"expr": status_admin_rows, "format": "table", "instant": True, "refId": "A"},
                 {"expr": status_oper_rows, "format": "table", "instant": True, "refId": "B"},
@@ -2732,7 +2671,7 @@ def build_interface_dashboard():
         },
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
-        "title": "04 接口流量与健康（Interface Traffic & Health）",
+        "title": "04 接口流量与健康",
         "description": "流量与利用率只统计管理状态启用且运行状态 UP 的接口。健康表默认隐藏管理停用接口，运行 DOWN 的接口作为异常候选；管理停用接口可通过“接口范围”切换显示。接口用途显示“用途待确认”表示 CMDB 尚未配置该端口的用途，不代表接口异常。",
         "uid": "nexora-network-interface",
         "version": DASHBOARD_VERSION
@@ -2801,10 +2740,10 @@ def build_interface_detail_dashboard():
     threshold_state_mappings = [{
         "type": "value",
         "options": {
-            "0": {"text": "NORMAL", "color": HEALTHY_COLOR},
-            "1": {"text": "WARNING", "color": WARNING_COLOR},
-            "2": {"text": "HIGH", "color": HIGH_COLOR},
-            "3": {"text": "CRITICAL", "color": CRITICAL_COLOR},
+            "0": {"text": "正常", "color": HEALTHY_COLOR},
+            "1": {"text": "警告", "color": WARNING_COLOR},
+            "2": {"text": "高", "color": HIGH_COLOR},
+            "3": {"text": "严重", "color": CRITICAL_COLOR},
         },
     }]
 
@@ -2832,18 +2771,18 @@ def build_interface_detail_dashboard():
         stat_panel(5, "错误包速率", f"sum({error_rate})", 16, 1, 4, 3, unit="pps", color=ERROR_COLOR),
         stat_panel(6, "丢弃包速率", f"sum({discard_rate})", 20, 1, 4, 3, unit="pps", color=DISCARD_COLOR),
         timeseries_panel(7, "接口流量走势", [
-            {"expr": deduplicate_interface_series(f"{in_rate} * 8 {join}"), "legendFormat": "入向带宽", "refId": "A"},
-            {"expr": deduplicate_interface_series(f"{out_rate} * 8 {join}"), "legendFormat": "出向带宽", "refId": "B"},
+            {"expr": deduplicate_interface_series(f"{in_rate} * 8 {join}"), "legendFormat": "{{ifName}} 入向带宽", "refId": "A"},
+            {"expr": deduplicate_interface_series(f"{out_rate} * 8 {join}"), "legendFormat": "{{ifName}} 出向带宽", "refId": "B"},
         ], 0, 4, 24, 7, unit="bps", color_overrides=[
-            timeseries_color_override("byName", "入向带宽", INBOUND_COLOR),
-            timeseries_color_override("byName", "出向带宽", OUTBOUND_COLOR),
+            timeseries_color_override("byRegexp", ".*入向带宽$", INBOUND_COLOR),
+            timeseries_color_override("byRegexp", ".*出向带宽$", OUTBOUND_COLOR),
         ]),
         timeseries_panel(15, "入向 / 出向利用率走势", [
-            {"expr": deduplicate_interface_series(f"{util_in} {join}"), "legendFormat": "入向利用率", "refId": "A"},
-            {"expr": deduplicate_interface_series(f"{util_out} {join}"), "legendFormat": "出向利用率", "refId": "B"},
+            {"expr": deduplicate_interface_series(f"{util_in} {join}"), "legendFormat": "{{ifName}} 入向利用率", "refId": "A"},
+            {"expr": deduplicate_interface_series(f"{util_out} {join}"), "legendFormat": "{{ifName}} 出向利用率", "refId": "B"},
         ], 0, 11, 24, 7, unit="percent", color_overrides=[
-            timeseries_color_override("byName", "入向利用率", INBOUND_COLOR),
-            timeseries_color_override("byName", "出向利用率", OUTBOUND_COLOR),
+            timeseries_color_override("byRegexp", ".*入向利用率$", INBOUND_COLOR),
+            timeseries_color_override("byRegexp", ".*出向利用率$", OUTBOUND_COLOR),
         ]),
         row_panel(902, "容量画像", 18),
         table_panel(
@@ -2948,7 +2887,7 @@ def build_interface_detail_dashboard():
             only_devices_with_interface_counters=False,
         )},
         "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
-        "title": "09 接口详情（Interface Detail）",
+        "title": "09 接口详情",
         "description": "从网络总览或接口排行进入，链接会携带站点、设备、接口筛选和时间范围。“用途待确认”表示 CMDB 尚未配置该端口的用途，不代表接口异常。",
         "uid": "nexora-interface-detail", "version": DASHBOARD_VERSION,
     }
@@ -2961,26 +2900,37 @@ def build_health_dashboard():
         stat_panel(3, "平均 SNMP 采集耗时", f"avg(scrape_duration_seconds{{{NETWORK_JOB}}})", 12, 0, 6, 4, unit="s"),
         stat_panel(4, "最大 SNMP 采集耗时", f"max(scrape_duration_seconds{{{NETWORK_JOB}}})", 18, 0, 6, 4, unit="s", thresholds=[{"color": NEUTRAL_COLOR, "value": None}, {"color": WARNING_COLOR, "value": 5}, {"color": CRITICAL_COLOR, "value": 15}]),
         timeseries_panel(5, "各设备 SNMP 采集耗时趋势 (秒)", [
-            {"expr": f"scrape_duration_seconds{{{NETWORK_JOB}}}", "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}", "refId": "A"}
+            {"expr": with_snmp_module_display(f"scrape_duration_seconds{{{NETWORK_JOB}}}"), "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}", "refId": "A"}
         ], 0, 4, 12, 8, unit="s", legend_display_mode="list", legend_calcs=[]),
-        timeseries_panel(6, "抓取样本量趋势 (Samples Scraped)", [
-            {"expr": f"scrape_samples_scraped{{{NETWORK_JOB}}}", "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}", "refId": "A"}
+        timeseries_panel(6, "抓取样本量趋势", [
+            {"expr": with_snmp_module_display(f"scrape_samples_scraped{{{NETWORK_JOB}}}"), "legendFormat": "{{site_name}} / {{hostname}} / {{snmp_module}}", "refId": "A"}
         ], 12, 4, 12, 8, unit="short", legend_display_mode="list", legend_calcs=[]),
         table_panel(
-            7, "采集失败设备清单 (Target Scrape Failure)", f"up{{{NETWORK_JOB}}} == 0", 0, 12, 12, 8,
+            7, "采集失败设备清单", with_snmp_module_display(f"up{{{NETWORK_JOB}}} == 0"), 0, 12, 12, 8,
             transformations=clean_organize_transformation("探测状态", show_snmp_module=True)
         ),
         table_panel(
-            8, "采集最慢目标排行 Top 10", f"topk(10, scrape_duration_seconds{{{NETWORK_JOB}}})", 12, 12, 12, 8, unit="s",
+            8, "采集最慢目标排行 Top 10", with_snmp_module_display(f"topk(10, scrape_duration_seconds{{{NETWORK_JOB}}})"), 12, 12, 12, 8, unit="s",
             value_col_name="采集耗时 (秒)",
             transformations=clean_organize_transformation("采集耗时 (秒)", show_snmp_module=True)
         )
     ]
 
+    # Hardware metric coverage is a collection-health signal, so it lives here
+    # rather than on the 01 overview (one card per metric family).
+    panels.extend(
+        stat_panel(pid, title, f'count(count by (asset_id) ({metric}{{asset_id!=""}}))', x, 20, 8, 4)
+        for pid, title, metric, x in (
+            (9, "CPU 指标覆盖设备数", "nexora_hw_cpu_usage_percent", 0),
+            (10, "内存指标覆盖设备数", "nexora_hw_memory_usage_percent", 8),
+            (11, "温度指标覆盖设备数", "nexora_hw_temperature_celsius", 16),
+        )
+    )
     panels = insert_section_rows(panels, [
         ("SNMP 采集概览", 0),
         ("采集性能趋势", 4),
         ("异常目标定位", 12),
+        ("硬件指标覆盖", 20),
     ])
     panels = normalize_summary_cards(panels)
 
@@ -2998,7 +2948,7 @@ def build_health_dashboard():
         "templating": {"list": []},
         "time": {"from": "now-1h", "to": "now"},
         "timezone": "browser",
-        "title": "05 SNMP 采集健康 (SNMP Scrape Health)",
+        "title": "05 SNMP 采集健康",
         "uid": "nexora-monitoring-health",
         "version": DASHBOARD_VERSION
     }
@@ -3048,8 +2998,8 @@ def build_outbound_dashboard():
     )
 
     panels = [
-        stat_panel(1, "出口总入向实时带宽 (Inbound)", f"sum({in_rate} {if_join}) * 8", 0, 0, 4, 4, unit="bps", color=INBOUND_COLOR),
-        stat_panel(2, "出口总出向实时带宽 (Outbound)", f"sum({out_rate} {if_join}) * 8", 4, 0, 4, 4, unit="bps", color=OUTBOUND_COLOR),
+        stat_panel(1, "出口总入向实时带宽", f"sum({in_rate} {if_join}) * 8", 0, 0, 4, 4, unit="bps", color=INBOUND_COLOR),
+        stat_panel(2, "出口总出向实时带宽", f"sum({out_rate} {if_join}) * 8", 4, 0, 4, 4, unit="bps", color=OUTBOUND_COLOR),
         stat_panel(3, "出口最高入向利用率", f"max({util_in} {if_join})", 8, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="优先专线合同带宽利用率，否则按接口有效容量计算；容量缺失时显示暂无采集数据。"),
         stat_panel(4, "出口最高出向利用率", f"max({util_out} {if_join})", 12, 0, 4, 4, unit="percent", thresholds=UTILIZATION_THRESHOLDS, description="优先专线合同带宽利用率，否则按接口有效容量计算；容量缺失时显示暂无采集数据。"),
         stat_panel(5, "出口链路错误与丢弃总速率", f"sum({error_rate} + {discard_rate})", 16, 0, 4, 4, unit="pps", thresholds=[
@@ -3062,12 +3012,12 @@ def build_outbound_dashboard():
             {"color": CRITICAL_COLOR, "value": 300},
         ], description="在最近 6 小时内查找所选接口的最新 ifName 采样；显示所选接口中最旧样本的年龄。无样本时保持暂无采集数据。"),
         stat_panel(16, "可计算利用率的接口数", utilization_capacity_interfaces, 12, 4, 12, 3, unit="none", color=NEUTRAL_COLOR, description="有有效容量（含 VLAN 承载带宽）的所选接口数；为 0 时利用率不显示。"),
-        timeseries_panel(7, "出口设备入向流量趋势 (Inbound bps)", [
+        timeseries_panel(7, "出口设备入向流量趋势", [
             {"expr": f"sum by (tenant_id, asset_id, hostname, site_name) ({in_rate} * 8 {if_join})", "legendFormat": "{{site_name}} / {{hostname}} 入向", "refId": "A"}
         ], 0, 9, 12, 8, unit="bps", color_overrides=[
             timeseries_color_override("byRegexp", ".*入向$", INBOUND_COLOR),
         ]),
-        timeseries_panel(8, "出口设备出向流量趋势 (Outbound bps)", [
+        timeseries_panel(8, "出口设备出向流量趋势", [
             {"expr": f"sum by (tenant_id, asset_id, hostname, site_name) ({out_rate} * 8 {if_join})", "legendFormat": "{{site_name}} / {{hostname}} 出向", "refId": "A"}
         ], 12, 9, 12, 8, unit="bps", color_overrides=[
             timeseries_color_override("byRegexp", ".*出向$", OUTBOUND_COLOR),
@@ -3167,7 +3117,7 @@ def build_outbound_dashboard():
         },
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
-        "title": "06 互联网出口与 WAN（需选择出口接口） (Select WAN Interface)",
+        "title": "06 互联网出口与 WAN（需选择出口接口）",
         "description": "此大盘必须先选择出口设备和一个或多个已确认的 WAN 接口；不会默认把全部设备或全部端口当作互联网出口。",
         "uid": "nexora-network-outbound",
         "version": DASHBOARD_VERSION
@@ -3197,27 +3147,27 @@ def build_linux_dashboard():
 
         timeseries_panel(7, "CPU 各状态利用率走势 (%)", [
             {"expr": f'100 - (avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="idle"}}[5m])) * 100)', "legendFormat": "{{site_name}} / {{hostname}} 整机 CPU 利用率 (%)", "refId": "A"},
-            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="user"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 用户态 (user %)", "refId": "B"},
-            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="system"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 系统态 (system %)", "refId": "C"},
-            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="iowait"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} I/O等待 (iowait %)", "refId": "D"}
+            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="user"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 用户态 (%)", "refId": "B"},
+            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="system"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} 系统态 (%)", "refId": "C"},
+            {"expr": f'avg by (site_name, hostname) (rate(node_cpu_seconds_total{{{srv_sel},mode="iowait"}}[5m])) * 100', "legendFormat": "{{site_name}} / {{hostname}} I/O 等待 (%)", "refId": "D"}
         ], 0, 4, 12, 8, unit="percent", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
 
-        timeseries_panel(8, "物理内存与 Swap 分布走势", [
+        timeseries_panel(8, "物理内存与交换分区分布走势", [
             {"expr": f'node_memory_MemTotal_bytes{{{srv_sel}}} - node_memory_MemAvailable_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 内存已用量", "refId": "A"},
             {"expr": f'node_memory_MemAvailable_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 可用物理内存", "refId": "B"},
-            {"expr": f'node_memory_Cached_bytes{{{srv_sel}}} + node_memory_Buffers_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 缓冲与缓存 (Buffers+Cache)", "refId": "C"},
-            {"expr": f'node_memory_SwapTotal_bytes{{{srv_sel}}} - node_memory_SwapFree_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} Swap 已用量", "refId": "D"},
-            {"expr": f'node_memory_MemTotal_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)", "refId": "E"}
+            {"expr": f'node_memory_Cached_bytes{{{srv_sel}}} + node_memory_Buffers_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 缓冲与缓存", "refId": "C"},
+            {"expr": f'node_memory_SwapTotal_bytes{{{srv_sel}}} - node_memory_SwapFree_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 交换分区已用量", "refId": "D"},
+            {"expr": f'node_memory_MemTotal_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量", "refId": "E"}
         ], 12, 4, 12, 8, unit="bytes", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
 
-        timeseries_panel(9, "系统平均负载走势 (Load1 / Load5 / Load15)", [
-            {"expr": f'node_load1{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 1分钟负载 (Load1)", "refId": "A"},
-            {"expr": f'node_load5{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 5分钟负载 (Load5)", "refId": "B"},
-            {"expr": f'node_load15{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 15分钟负载 (Load15)", "refId": "C"},
+        timeseries_panel(9, "系统平均负载走势（1 / 5 / 15 分钟）", [
+            {"expr": f'node_load1{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 1分钟负载", "refId": "A"},
+            {"expr": f'node_load5{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 5分钟负载", "refId": "B"},
+            {"expr": f'node_load15{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 15分钟负载", "refId": "C"},
             {"expr": f'count by (site_name, hostname) (node_cpu_seconds_total{{{srv_sel},mode="idle"}})', "legendFormat": "{{site_name}} / {{hostname}} 逻辑 CPU 核心数 (阈值参考)", "refId": "D"}
         ], 0, 12, 12, 8, unit="short", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
 
-        timeseries_panel(10, "磁盘读写吞吐速率 (Bytes/s)", [
+        timeseries_panel(10, "磁盘读写吞吐速率（字节/秒）", [
             {"expr": f'sum by (site_name, hostname, device) (rate(node_disk_read_bytes_total{{{srv_sel},device!~"loop.*|ram.*"}}[5m]))', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 读吞吐", "refId": "A"},
             {"expr": f'sum by (site_name, hostname, device) (rate(node_disk_written_bytes_total{{{srv_sel},device!~"loop.*|ram.*"}}[5m]))', "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 写吞吐", "refId": "B"}
         ], 12, 12, 12, 8, unit="Bps", legend_display_mode="list", legend_placement="bottom", legend_calcs=[]),
@@ -3285,7 +3235,7 @@ def build_linux_dashboard():
         },
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
-        "title": "07 Linux 服务器监控 (Linux Server Metrics)",
+        "title": "07 Linux 服务器监控",
         "uid": "nexora-linux-metrics",
         "version": DASHBOARD_VERSION
     }
@@ -3334,7 +3284,7 @@ def build_windows_dashboard():
             {"expr": f'(windows_memory_physical_total_bytes{{{srv_sel}}} or windows_cs_physical_memory_bytes{{{srv_sel}}}) - (windows_memory_physical_free_bytes{{{srv_sel}}} or windows_os_physical_memory_free_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 物理内存已用", "refId": "A"},
             {"expr": f'(windows_memory_physical_free_bytes{{{srv_sel}}} or windows_os_physical_memory_free_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 可用物理内存", "refId": "B"},
             {"expr": f'windows_memory_committed_bytes{{{srv_sel}}}', "legendFormat": "{{site_name}} / {{hostname}} 已提交虚拟内存", "refId": "C"},
-            {"expr": f'(windows_memory_physical_total_bytes{{{srv_sel}}} or windows_cs_physical_memory_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)", "refId": "D"}
+            {"expr": f'(windows_memory_physical_total_bytes{{{srv_sel}}} or windows_cs_physical_memory_bytes{{{srv_sel}}})', "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量", "refId": "D"}
         ], 12, 4, 12, 8, unit="bytes"),
 
         table_panel(
@@ -3407,7 +3357,7 @@ def build_windows_dashboard():
         },
         "time": {"from": "now-6h", "to": "now"},
         "timezone": "browser",
-        "title": "08 Windows 服务器监控 (Windows Server Metrics)",
+        "title": "08 Windows 服务器监控",
         "uid": "nexora-windows-metrics",
         "version": DASHBOARD_VERSION
     }
@@ -3461,42 +3411,22 @@ def build_platform_health_dashboard():
         }
     ]
     panels = [
-        stat_panel(
-            1,
-            "平台指标端点在线数",
-            f"count({platform_up} == 1)",
-            0,
-            0,
-            4,
-            4,
-            unit="none",
-            description="统计可访问的监控端点，不代表容器数。",
-        ),
-        stat_panel(
-            2,
-            "平台指标端点失败数",
-            f"sum({platform_up} == bool 0)",
-            4,
-            0,
-            4,
-            4,
-            unit="none",
-            thresholds=[
-                {"color": NEUTRAL_COLOR, "value": None},
-                {"color": CRITICAL_COLOR, "value": 1},
+        multi_value_stat(
+            stat_panel(
+                1,
+                "平台指标端点（在线 / 失败 / 总数）",
+                f"count({platform_up} == 1)",
+                0,
+                0,
+                12,
+                4,
+                unit="none",
+            ),
+            [
+                ("在线", f"count({platform_up} == 1)"),
+                ("失败", f"sum({platform_up} == bool 0)"),
+                ("总数", f"count({platform_up})"),
             ],
-            description="有端点采集样本时统计失败数；0 表示当前无失败，无样本时仍显示暂无数据。",
-        ),
-        stat_panel(
-            3,
-            "平台指标端点数",
-            f"count({platform_up})",
-            8,
-            0,
-            4,
-            4,
-            unit="none",
-            description=None,
         ),
         stat_panel(
             4,
@@ -3609,7 +3539,7 @@ def build_platform_health_dashboard():
         ),
         stat_panel(
             10,
-            "vmagent Remote Write 积压",
+            "vmagent 远程写入积压",
             "sum(vmagent_remotewrite_pending_data_bytes)",
             0,
             20,
@@ -3625,7 +3555,7 @@ def build_platform_health_dashboard():
         ),
         stat_panel(
             11,
-            "5m Remote Write 推送失败",
+            "5 分钟远程写入推送失败",
             "sum(increase(vmagent_remotewrite_push_failures_total[5m]))",
             4,
             20,
@@ -3639,7 +3569,7 @@ def build_platform_health_dashboard():
         ),
         stat_panel(
             12,
-            "5m Remote Write 丢弃数据块",
+            "5 分钟远程写入丢弃数据块",
             "sum(increase(vmagent_remotewrite_packets_dropped_total[5m]))",
             8,
             20,
@@ -3651,27 +3581,21 @@ def build_platform_health_dashboard():
                 {"color": CRITICAL_COLOR, "value": 1},
             ],
         ),
-        stat_panel(
-            13,
-            "VictoriaMetrics 存储可用空间",
-            'sum(vm_free_disk_space_bytes{job="platform_victoriametrics"})',
-            12,
-            20,
-            4,
-            4,
-            unit="bytes",
-            description=None,
-        ),
-        stat_panel(
-            14,
-            "VictoriaMetrics 已用数据量",
-            'sum(vm_data_size_bytes{job="platform_victoriametrics"})',
-            16,
-            20,
-            4,
-            4,
-            unit="bytes",
-            description="显示监控数据量，不代表磁盘使用率。",
+        multi_value_stat(
+            stat_panel(
+                13,
+                "VictoriaMetrics 存储（可用 / 已用）",
+                'sum(vm_free_disk_space_bytes{job="platform_victoriametrics"})',
+                12,
+                20,
+                8,
+                4,
+                unit="bytes",
+            ),
+            [
+                ("可用空间", 'sum(vm_free_disk_space_bytes{job="platform_victoriametrics"})'),
+                ("已用数据", 'sum(vm_data_size_bytes{job="platform_victoriametrics"})'),
+            ],
         ),
         stat_panel(
             15,
@@ -3729,12 +3653,12 @@ def build_platform_health_dashboard():
             [
                 {
                     "expr": 'sum by (name) (rate(container_fs_reads_bytes_total{name!=""}[5m]))',
-                    "legendFormat": "{{name}} read",
+                    "legendFormat": "{{name}} 读取",
                     "refId": "A",
                 },
                 {
                     "expr": 'sum by (name) (rate(container_fs_writes_bytes_total{name!=""}[5m]))',
-                    "legendFormat": "{{name}} write",
+                    "legendFormat": "{{name}} 写入",
                     "refId": "B",
                 },
             ],
@@ -3905,7 +3829,7 @@ def build_platform_health_dashboard():
     panels = insert_section_rows(panels, [
         ("监控端点概况", 0),
         ("采集端点趋势与异常", 4),
-        ("存储与 Remote Write", 20),
+        ("存储与远程写入", 20),
         ("容器资源与观测", 40),
         ("应用指标源健康", 48),
         ("应用指标源质量", 56),
@@ -3926,7 +3850,7 @@ def build_platform_health_dashboard():
         "templating": {"list": []},
         "time": {"from": "now-1h", "to": "now"},
         "timezone": "browser",
-        "title": "10 监控平台健康（Monitoring Platform Health）",
+        "title": "10 监控平台健康",
         "description": "覆盖平台服务可用性、remote-write 队列、VictoriaMetrics 存储和应用容器资源。数据库连接来自 API SELECT 1；Docker API 仅通过内网只读代理供 cAdvisor 获取容器元数据，cAdvisor 仅只读访问宿主 /sys cgroup，不挂载宿主根目录。",
         "uid": "nexora-platform-health",
         "version": DASHBOARD_VERSION,
@@ -3990,7 +3914,7 @@ def build_postgres_performance_dashboard():
                 "renameByName": {
                     "datname": "数据库",
                     "user": "数据库用户",
-                    "queryid": "Query ID",
+                    "queryid": "查询 ID",
                     "Value": value_name,
                 },
             },
@@ -4008,7 +3932,7 @@ def build_postgres_performance_dashboard():
         row_panel(900, "采集健康与性能概览", 0),
         stat_panel(
             1,
-            "Exporter 抓取状态",
+            "数据库采集器抓取状态",
             f'min(up{{{exporter_job}}})',
             0,
             1,
@@ -4024,7 +3948,7 @@ def build_postgres_performance_dashboard():
         ),
         stat_panel(
             2,
-            "pg_stat_statements 采集状态",
+            "语句统计采集状态",
             collector_success,
             4,
             1,
@@ -4072,7 +3996,7 @@ def build_postgres_performance_dashboard():
         ),
         stat_panel(
             6,
-            "Rows 速率",
+            "行读写速率",
             rows_rate,
             20,
             1,
@@ -4082,7 +4006,7 @@ def build_postgres_performance_dashboard():
         ),
         stat_panel(
             7,
-            "数据库 Shared Buffer 命中率",
+            "数据库共享缓冲区命中率",
             cache_hit_percent,
             0,
             5,
@@ -4097,7 +4021,7 @@ def build_postgres_performance_dashboard():
             "SQL 调用速率趋势",
             [{
                 "expr": calls_rate,
-                "legendFormat": "Calls / sec",
+                "legendFormat": "每秒调用次数",
                 "refId": "A",
             }],
             0,
@@ -4105,7 +4029,7 @@ def build_postgres_performance_dashboard():
             12,
             8,
             unit="short",
-            color_overrides=[timeseries_color_override("byName", "Calls / sec", INFO_COLOR)],
+            color_overrides=[timeseries_color_override("byName", "每秒调用次数", INFO_COLOR)],
             legend_display_mode="list",
             legend_placement="bottom",
             legend_calcs=["lastNotNull", "max"],
@@ -4115,7 +4039,7 @@ def build_postgres_performance_dashboard():
             "SQL 执行耗时速率趋势",
             [{
                 "expr": execution_time_rate,
-                "legendFormat": "Execution seconds / sec",
+                "legendFormat": "每秒执行耗时（秒）",
                 "refId": "A",
             }],
             12,
@@ -4125,14 +4049,14 @@ def build_postgres_performance_dashboard():
             unit="short",
             color_overrides=[
                 timeseries_color_override(
-                    "byName", "Execution seconds / sec", INFO_COLOR
+                    "byName", "每秒执行耗时（秒）", INFO_COLOR
                 )
             ],
             legend_display_mode="list",
             legend_placement="bottom",
             legend_calcs=["lastNotNull", "max"],
         ),
-        row_panel(902, "Top SQL（按 Query ID 汇总，不读取 SQL 文本）", 20),
+        row_panel(902, "热点 SQL（按查询 ID 汇总，不读取 SQL 文本）", 20),
         table_panel(
             10,
             "执行耗时速率 Top 10",
@@ -4143,7 +4067,7 @@ def build_postgres_performance_dashboard():
             8,
             value_col_name="执行耗时速率（秒 / 秒）",
             transformations=top_table_transformations("执行耗时速率（秒 / 秒）"),
-            description="按数据库、用户和 Query ID 汇总 Top 10，不读取 SQL 文本。",
+            description="按数据库、用户和 查询 ID 汇总 Top 10，不读取 SQL 文本。",
         ),
         table_panel(
             11,
@@ -4157,13 +4081,13 @@ def build_postgres_performance_dashboard():
             value_col_name="平均执行耗时（毫秒）",
             transformations=top_table_transformations("平均执行耗时（毫秒）"),
             description=(
-                "最多显示 10 个 Query ID，按每次调用的加权平均执行时间排序。"
+                "最多显示 10 个 查询 ID，按每次调用的加权平均执行时间排序。"
             ),
         ),
         row_panel(903, "统计重置说明", 30),
         {
             "id": 12,
-            "title": "pg_stat_statements 计数器说明",
+            "title": "语句统计计数器说明",
             "type": "text",
             "gridPos": {"h": 4, "w": 24, "x": 0, "y": 31},
             "options": {
@@ -4204,10 +4128,10 @@ def build_postgres_performance_dashboard():
         },
         "time": {"from": "now-1h", "to": "now"},
         "timezone": "browser",
-        "title": "13 PostgreSQL 数据库性能（PostgreSQL Database Performance）",
+        "title": "13 PostgreSQL 数据库性能",
         "description": (
             "展示 postgres_exporter 的 pg_stat_statements counters 与数据库级 shared buffer 命中率。"
-            "Top SQL 按 Query ID 识别，不使用或展示 SQL 文本。"
+            "Top SQL 按 查询 ID 识别，不使用或展示 SQL 文本。"
         ),
         "uid": "nexora-postgres-performance",
         "version": DASHBOARD_VERSION,
@@ -4594,39 +4518,178 @@ def build_outbound_probe_quality_dashboard():
         "panels": panels, "refresh": "1m", "schemaVersion": 39,
         "tags": ["nexora", "monitoring", "outbound", "probe"],
         "templating": {"list": []}, "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
-        "title": "11 WAN 链路健康与拨测质量（WAN Health & Probe Quality）",
+        "title": "11 WAN 链路健康与拨测质量",
         "description": "系统级出向探测概览，覆盖 ICMP、TCP、DNS 和 HTTP。",
         "uid": "nexora-outbound-probe-quality", "version": WAN_DASHBOARD_VERSION,
     }
+
+
+WAN_CIRCUIT_CATALOG = "nexora_wan_circuit_catalog_timestamp_seconds"
+WAN_CIRCUIT_FILTER = (
+    'site_name=~"$site",provider=~"$provider",service_type=~"$service_type",'
+    'link_role=~"$link_role",health=~"$health",circuit_label=~"(?i).*${keyword:regex}.*"'
+)
+# Detail panels are empty until a circuit is picked; say so instead of a bare "no data".
+WAN_CIRCUIT_NO_VALUE = "未选线路或暂无采样"
+
+
+def wan_circuit_filter_variables():
+    """Cascading search filters built from the circuit catalog's current labels."""
+    upstream = ['circuit_id!="__unset__"']
+    variables = []
+    for name, label_name, label, description in (
+        ("site", "site_name", "站点", "按站点筛选线路。"),
+        ("provider", "provider", "运营商", "按运营商筛选线路。"),
+        ("service_type", "service_type", "服务类型", "按服务类型筛选线路。"),
+        ("link_role", "link_role", "线路角色", "按主用、备用等线路角色筛选。"),
+        ("health", "health", "健康状态", "按当前健康状态筛选；查看历史时间段时仍按现在的状态。"),
+    ):
+        selector = ",".join(upstream)
+        variable = make_query_variable(
+            name, label,
+            f'query_result(count by ({label_name}) ((time() - {WAN_CIRCUIT_CATALOG}{{{selector}}}) < 150))',
+            regex=f'/{label_name}="([^"]*)"/',
+        )
+        variable.update(datasource={"type": "prometheus", "uid": DS_UID}, sort=1, hide=0, refresh=2,
+                        description=description)
+        variables.append(variable)
+        upstream.append(f'{label_name}=~"${name}"')
+    variables.append({
+        "name": "keyword", "label": "关键字", "type": "textbox", "hide": 0, "query": "",
+        "current": {"text": "", "value": ""}, "options": [],
+        "description": "匹配线路名称、站点或线路编号，不区分大小写。",
+    })
+    return variables
+
+
+def wan_circuit_overview_field_config():
+    port_state = [{"type": "value", "options": {
+        "0": {"text": "DOWN", "color": CRITICAL_COLOR},
+        "1": {"text": "UP", "color": HEALTHY_COLOR},
+    }}]
+    health = [{"type": "value", "options": {
+        "正常": {"text": "正常", "color": HEALTHY_COLOR},
+        "不可用": {"text": "不可用", "color": CRITICAL_COLOR},
+        "未知": {"text": "未知", "color": NEUTRAL_COLOR},
+        "已停用": {"text": "已停用", "color": NEUTRAL_COLOR},
+    }}]
+    color_text = {"id": "custom.cellOptions", "value": {"type": "color-text"}}
+    open_circuit = {"id": "links", "value": [{
+        "title": "查看这条线路",
+        "url": "/d/nexora-wan-circuits/nexora-wan-circuits?var-circuit=${__data.fields[\"circuit_id\"]}"
+               "&${site:queryparam}&${provider:queryparam}&${service_type:queryparam}"
+               "&${link_role:queryparam}&${health:queryparam}&${keyword:queryparam}&from=${__from}&to=${__to}",
+        "targetBlank": False,
+    }]}
+
+    def column(name, *properties):
+        return {"matcher": {"id": "byName", "options": name}, "properties": list(properties)}
+
+    return {
+        "defaults": {
+            "unit": "none", "noValue": "没有符合筛选条件的线路",
+            "color": {"mode": "thresholds"}, "custom": {"filterable": True},
+        },
+        "overrides": [
+            column("circuit_id", {"id": "custom.hidden", "value": True}),
+            column("线路", open_circuit),
+            column("健康状态", {"id": "mappings", "value": health}, color_text),
+            column("A 端状态", {"id": "mappings", "value": port_state}, color_text),
+            column("Z 端状态", {"id": "mappings", "value": port_state}, color_text),
+            column("A 端入向", {"id": "unit", "value": "bps"}),
+            column("A 端出向", {"id": "unit", "value": "bps"}),
+            column("合同带宽利用率", {"id": "unit", "value": "percent"}),
+            column("往返时延", {"id": "unit", "value": "ms"}),
+            column("采样距今", {"id": "unit", "value": "s"}),
+        ],
+    }
+
+
+def wan_circuit_overview_panel():
+    """One row per circuit matching the filters, so the page is useful before a circuit is picked."""
+    catalog = f'(0 * ((time() - {WAN_CIRCUIT_CATALOG}{{circuit_id!="__unset__",{WAN_CIRCUIT_FILTER}}}) < 150) + 1)'
+
+    def binding(side=None):
+        matcher = f'{{side="{side}"}}' if side else ""
+        return f"(0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{matcher}) < 150) + 1)"
+
+    def by_circuit(port_metric, side=None, agg="max"):
+        # Port metrics carry no circuit; a shared port is bound to several circuits, so the
+        # binding is the "many" side of the join.
+        return (f"{agg} by (circuit_id) ({port_metric} * on (tenant_id,asset_id,interface_id,ifIndex) "
+                f"group_right() {binding(side)}) and on (circuit_id) {catalog}")
+
+    queries = (
+        ("A", catalog),
+        ("B", by_circuit("nexora_wan_endpoint_port_up", "A", "min")),
+        ("C", by_circuit("nexora_wan_endpoint_port_up", "Z", "min")),
+        ("D", by_circuit('nexora_wan_endpoint_port_bps{direction="in"}', "A")),
+        ("E", by_circuit('nexora_wan_endpoint_port_bps{direction="out"}', "A")),
+        ("F", by_circuit("max by (tenant_id,asset_id,interface_id,ifIndex) "
+                         "(nexora_wan_endpoint_contract_utilization_percent)", "A")),
+        ("G", f"max by (circuit_id) (nexora_wan_circuit_probe_rtt_ms) and on (circuit_id) {catalog}"),
+        ("H", f"time() - {by_circuit('nexora_wan_endpoint_last_sample_timestamp_seconds', agg='min')}"),
+    )
+    renames = {
+        "circuit_label": "线路", "health": "健康状态",
+        "a_device": "A 端设备", "a_interface": "A 端接口", "Value #B": "A 端状态",
+        "z_device": "Z 端设备", "z_interface": "Z 端接口", "Value #C": "Z 端状态",
+        "Value #D": "A 端入向", "Value #E": "A 端出向", "Value #F": "合同带宽利用率", "Value #G": "往返时延",
+        "Value #H": "采样距今", "site_name": "站点", "provider": "运营商", "service_type": "服务类型",
+        "link_role": "线路角色",
+    }
+    order = list(renames) + ["circuit_id"]
+    excludes = {name: True for name in ["Time", "job", "instance", "__name__", "Value #A"]
+                + [f"Time {index}" for index in range(1, len(queries) + 1)]}
+    panel = table_panel(
+        44, "线路总览", "", 0, 0, 24, 9,
+        targets=[{"expr": expr, "format": "table", "instant": True, "refId": ref} for ref, expr in queries],
+        transformations=[
+            {"id": "joinByField", "options": {"byField": "circuit_id", "mode": "outer"}},
+            {"id": "organize", "options": {
+                "excludeByName": excludes,
+                "indexByName": {name: index for index, name in enumerate(order)},
+                "renameByName": renames,
+            }},
+        ],
+        description="符合筛选条件的全部线路及两端设备、接口和状态。点线路名称查看曲线；未纳管的一端显示运营商侧。",
+    )
+    panel["fieldConfig"] = wan_circuit_overview_field_config()
+    panel["options"]["sortBy"] = [{"displayName": "A 端状态", "desc": False}]
+    return panel
 
 
 def build_wan_circuits_dashboard():
     def circuit_endpoint(metric, side, matcher="", historical=False):
         selector = f"{metric}{{{matcher}}}" if matcher else metric
         binding_metric = f'nexora_wan_circuit_binding_timestamp_seconds{{circuit_id=${{circuit:doublequote}},side="{side}"}}'
+        # group_left brings the bound device and interface names onto the port series,
+        # so every panel says which device and port it is showing.
+        join = "* on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name)"
         if historical:
             # Review #67: a history panel joins every point with the binding
             # that was valid at that point, so a port swap does not rewrite
             # the circuit's past with the new port's traffic.
-            return f"({selector} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - {binding_metric}) < 150))"
+            return f"({selector} {join} (0 * ((time() - {binding_metric}) < 150) + 1))"
         # Current-state panels resolve the binding at the end of the range.
         end_time = "${__to:date:seconds}"
         binding = f"{binding_metric} @ {end_time}"
-        return f"({selector} and on (tenant_id,asset_id,interface_id,ifIndex) ({end_time} - {binding} < 150))"
+        return f"({selector} {join} (0 * ({end_time} - {binding} < 150) + 1))"
     port_states = [{"type": "value", "options": {
         "0": {"text": "DOWN", "color": CRITICAL_COLOR},
         "1": {"text": "UP", "color": HEALTHY_COLOR},
     }}]
     panels = [
         stat_panel(38, "A 端接口状态", circuit_endpoint("nexora_wan_endpoint_port_up", "A"),
-                   0, 0, 6, 4, value_mappings=port_states),
+                   0, 0, 6, 4, value_mappings=port_states, text_mode="value_and_name"),
         stat_panel(39, "Z 端接口状态", circuit_endpoint("nexora_wan_endpoint_port_up", "Z"),
-                   6, 0, 6, 4, value_mappings=port_states),
+                   6, 0, 6, 4, value_mappings=port_states, text_mode="value_and_name"),
         timeseries_panel(
             37, "专线双向接口流量",
             [
                 {"expr": circuit_endpoint("nexora_wan_endpoint_port_bps", side, f'direction="{direction}"', historical=True),
-                 "legendFormat": f'{"A → Z" if (side, direction) in (("A", "out"), ("Z", "in")) else "Z → A"} · {side} 端{label}',
+                 "legendFormat": f'{"A → Z" if (side, direction) in (("A", "out"), ("Z", "in")) else "Z → A"}'
+                                 f' · {side} 端{label}（{{{{device_name}}}} {{{{interface_name}}}}）',
                  "refId": f"{side}{direction.upper()}"}
                 for side in ("A", "Z")
                 for direction, label in (("in", "入向"), ("out", "出向"))
@@ -4636,46 +4699,56 @@ def build_wan_circuits_dashboard():
         ),
     ]
     sample_age = stat_panel(
-        43, "A/Z 接口样本年龄", "", 12, 0, 12, 4, unit="s", text_mode="value_and_name",
-        description="距离最近一次接口采样的时间。尚无样本时显示为空。",
+        43, "A/Z 端最近采样距今", "", 12, 0, 12, 4, unit="s", text_mode="value_and_name",
+        description="距离两端接口最近一次采样过去了多久。尚无采样时显示为空。",
     )
     sample_age["targets"] = [
         {"expr": f'time() - {circuit_endpoint("nexora_wan_endpoint_last_sample_timestamp_seconds", side)}',
-         "legendFormat": f"{side} 端", "refId": side, "instant": True}
+         "legendFormat": f"{side} 端 · {{{{device_name}}}} · {{{{interface_name}}}}", "refId": side, "instant": True}
         for side in ("A", "Z")
     ]
     panels.insert(2, sample_age)
+    for status_panel in panels[:2]:
+        status_panel["targets"][0]["legendFormat"] = "{{device_name}} · {{interface_name}}"
 
     for panel_id, title, fields, x, description in (
-        (60, "RTT 与响应时延", (("rtt_ms", "RTT"), ("latency_ms", "响应时延")), 0,
-         "RTT 来自 ICMP 和设备侧 NQA/IP SLA。响应时延来自配置在该线路的 TCP、DNS 或 HTTP 等拨测。"),
-        (62, "RTT 抖动", (("jitter_ms", "抖动"),), 12,
-         "来自该线路 ICMP 拨测实际记录的 RTT 抖动。设备侧 NQA/IP SLA 当前只导出已采集的 RTT。"),
+        (60, "往返时延与响应时延", (("rtt_ms", "往返时延"), ("latency_ms", "响应时延")), 0,
+         "往返时延来自 ICMP 拨测和设备 NQA/IP SLA；响应时延来自 TCP、DNS、HTTP 拨测。"),
+        (62, "往返时延抖动", (("jitter_ms", "时延抖动"),), 12,
+         "来自这条线路 ICMP 拨测记录的往返时延抖动。设备侧 NQA/IP SLA 目前只导出往返时延。"),
     ):
         panel = timeseries_panel(panel_id, title, [
             {"expr": f'nexora_wan_circuit_probe_{field}{{circuit_id=${{circuit:doublequote}}}}',
-             "legendFormat": label + " · {{side}} 端 · {{source}} · {{target}}", "refId": field,
+             "legendFormat": label + " · {{side}} 端 · 来源 {{source}} · 目标 {{target}}", "refId": field,
              "range": True, "instant": False}
             for field, label in fields
         ], x, 12, 12, 8, unit="ms", description=description)
         panel["fieldConfig"]["defaults"]["custom"]["spanNulls"] = False
         panels.append(panel)
+    overview = wan_circuit_overview_panel()
+    for panel in panels:
+        panel["gridPos"]["y"] += overview["gridPos"]["h"]
+    panels.insert(0, overview)
     circuit_variable = make_query_variable(
-        "circuit", "搜索线路", 'query_result((time() - nexora_wan_circuit_catalog_timestamp_seconds) < 150)',
+        "circuit", "搜索线路",
+        f'query_result(((time() - {WAN_CIRCUIT_CATALOG}{{circuit_id="__unset__"}}) < 150) or '
+        f'((time() - {WAN_CIRCUIT_CATALOG}{{circuit_id!="__unset__",{WAN_CIRCUIT_FILTER}}}) < 150))',
         multi=False, include_all=False, regex=r'/circuit_label="(?<text>[^"]+)|circuit_id="(?<value>[^"]+)/g',
     )
     circuit_variable.update(
         datasource={"type": "prometheus", "uid": DS_UID}, sort=5, hide=0, refresh=2,
         current={"selected": True, "text": "— 选择线路 —", "value": "__unset__"},
-        description="搜索线路名称、站点或线路编号。也可以从 Nexora 专线详情直接打开已选线路。",
+        description="在上方筛选结果中选择一条线路，查看下方的接口状态、流量和拨测曲线。也可以直接点总览表里的线路名称。",
     )
     return {
         "annotations": {"list": []}, "editable": False, "id": None, "links": [],
         "panels": panels, "refresh": "1m", "schemaVersion": 39,
-        "tags": ["nexora", "wan", "circuits"], "templating": {"list": [circuit_variable]},
+        "tags": ["nexora", "wan", "circuits"],
+        "templating": {"list": wan_circuit_filter_variables() + [circuit_variable]},
         "time": {"from": "now-24h", "to": "now"}, "timezone": "browser",
-        "title": "15 专线监控（WAN Circuits）",
-        "description": "按线路名称、站点或编号搜索。查看选中线路的接口状态、流量、样本年龄、RTT、响应时延和抖动。",
+        "title": "15 专线监控",
+        "description": "先按站点、运营商、服务类型、角色、健康状态或关键字筛选，总览表列出全部符合条件的线路；"
+                       "选中一条线路后查看它的接口状态、流量、样本年龄、RTT、响应时延和抖动。",
         "uid": "nexora-wan-circuits", "version": WAN_CIRCUITS_DASHBOARD_VERSION,
     }
 
@@ -4740,6 +4813,18 @@ def build_scoped_wan_dashboard():
     }
 
 
+ALERT_DELIVERY_STATUS_ZH = {"queued": "排队中", "sending": "发送中", "retrying": "重试中", "succeeded": "成功", "failed": "失败", "skipped": "已跳过", "unknown": "未知"}
+ALERT_OUTBOX_STATUS_ZH = {"pending": "待处理", "processing": "处理中", "succeeded": "成功", "failed": "失败", "unknown": "未知"}
+ALERT_CHANNEL_ZH = {"workspace": "站内消息", "feishu": "飞书", "dingtalk": "钉钉", "wechat": "企业微信", "email": "邮件", "global_webhook": "全局回调", "unknown": "未知"}
+
+
+def with_chinese_label_values(expr, label, names):
+    """Show exported English enum values in Chinese without changing the stored series."""
+    for value, name in names.items():
+        expr = f'label_replace({expr}, "{label}", "{name}", "{label}", "^{value}$")'
+    return expr
+
+
 # 12. Alert Operations & Notification Effectiveness Dashboard
 def build_alert_operations_dashboard():
     open_thresholds = [
@@ -4761,62 +4846,18 @@ def build_alert_operations_dashboard():
             "sum(nexora_alert_open_events)",
             0,
             0,
-            4,
+            12,
             4,
             unit="none",
             thresholds=open_thresholds,
         ),
         stat_panel(
-            2,
-            "严重 未关闭",
-            'nexora_alert_open_events{severity="critical"}',
-            4,
-            0,
-            4,
-            4,
-            unit="none",
-            thresholds=alert_severity_thresholds("critical"),
-        ),
-        stat_panel(
-            3,
-            "主要 未关闭",
-            'nexora_alert_open_events{severity="major"}',
-            8,
-            0,
-            4,
-            4,
-            unit="none",
-            thresholds=alert_severity_thresholds("major"),
-        ),
-        stat_panel(
-            4,
-            "警告 未关闭",
-            'nexora_alert_open_events{severity="warning"}',
-            12,
-            0,
-            4,
-            4,
-            unit="none",
-            thresholds=alert_severity_thresholds("warning"),
-        ),
-        stat_panel(
-            5,
-            "次要 未关闭",
-            'nexora_alert_open_events{severity="minor"}',
-            16,
-            0,
-            4,
-            4,
-            unit="none",
-            thresholds=alert_severity_thresholds("minor"),
-        ),
-        stat_panel(
             6,
             "24h 告警成功率",
             success_rate_expr,
-            20,
+            12,
             0,
-            4,
+            12,
             4,
             unit="percentunit",
             description="按已完成的通知尝试计算；无完成记录时显示无数据。",
@@ -4892,7 +4933,7 @@ def build_alert_operations_dashboard():
             "近 24 小时通知投递结果",
             [
                 {
-                    "expr": "sum by (channel, status) (nexora_alert_delivery_attempts_24h)",
+                    "expr": with_chinese_label_values(with_chinese_label_values("sum by (channel, status) (nexora_alert_delivery_attempts_24h)", "status", ALERT_DELIVERY_STATUS_ZH), "channel", ALERT_CHANNEL_ZH),
                     "legendFormat": "{{channel}} / {{status}}",
                     "refId": "A",
                 }
@@ -4909,10 +4950,10 @@ def build_alert_operations_dashboard():
         ),
         timeseries_panel(
             10,
-            "通知 Outbox 当前状态",
+            "通知发件箱当前状态",
             [
                 {
-                    "expr": "sum by (status) (nexora_alert_outbox_items)",
+                    "expr": with_chinese_label_values("sum by (status) (nexora_alert_outbox_items)", "status", ALERT_OUTBOX_STATUS_ZH),
                     "legendFormat": "{{status}}",
                     "refId": "A",
                 }
@@ -5054,7 +5095,7 @@ def build_alert_operations_dashboard():
         "templating": {"list": []},
         "time": {"from": "now-24h", "to": "now"},
         "timezone": "browser",
-        "title": "12 告警处置与通知效果（Alert Operations & Notification Effectiveness）",
+        "title": "12 告警处置与通知效果",
         "description": "展示系统级告警持续时长、MTTA、MTTR、相同 dedupe key 的并发重复事件，以及通知终态投递成功/失败和重试；不包含租户、设备、告警标题、目标地址或收件人信息。",
         "uid": "nexora-alert-operations",
         "version": DASHBOARD_VERSION,
@@ -5211,7 +5252,7 @@ def validate_dashboard(source_name, dashboard):
 NOC_COLLAPSED_ROW_TITLES = {
     "nexora-network-overview": {"近期链路状态变动"},
     "nexora-network-device": {"接口诊断"},
-    "nexora-network-interface": {"链路质量", "状态与抖动"},
+    "nexora-network-interface": {"链路质量", "接口状态"},
     "nexora-interface-detail": {"接口状态", "CMDB 利用率阈值判断", "光模块功率（SNMP DOM）"},
     "nexora-network-wireless": {"Radio 热点", "SSID / BSS 客户端明细", "无线专网流量"},
     "nexora-network-outbound": {"链路质量与异常排行"},
@@ -5275,40 +5316,35 @@ NOC_V3_DASHBOARD_DESCRIPTIONS = {
     "nexora-interface-detail": "单个网络端口精细化诊断视图：提供双向带宽与利用率仪表盘、P95 容量画像、包型构成、错包丢包、链路震荡及光模块收发光功率趋势。",
     "nexora-monitoring-health": "SNMP 采集引擎健康与性能大盘：直观监控在线/失败采集目标、设备轮询耗时与样本量趋势，快速定位超时或采集异常设备。",
     "nexora-network-outbound": "互联网出口与 WAN 专线专题视图：请先在顶部选择出口设备及确认的 WAN 端口，实时掌握出入口带宽波形、利用率水位与错包丢包。",
-    "nexora-linux-metrics": "Linux 服务器核心性能大盘：覆盖主机 CPU 负载、内存与 Swap 分布、磁盘吞吐与容量热点、网卡收发流量及 TCP 活跃会话。",
+    "nexora-linux-metrics": "Linux 服务器核心性能大盘：覆盖主机 CPU 负载、内存与交换分区分布、磁盘吞吐与容量热点、网卡收发流量及 TCP 活跃会话。",
     "nexora-windows-metrics": "Windows 服务器运行态势监控：集中展示主机 CPU 与内存水位、逻辑磁盘剩余空间告警、系统进程线程、网卡流量及关键服务运行状态。",
     "nexora-platform-health": "Nexora 监控平台自身健康度看板：实时巡检采集端点可达性、数据写入队列、VictoriaMetrics 存储水位及核心容器资源占用。",
     "nexora-outbound-probe-quality": "系统级出向探测，展示 ICMP、HTTP、TCP 和 DNS 的可用率、响应时延及历史趋势。",
     "nexora-alert-operations": "告警运营效率与通知触达复盘：全面量化未恢复告警分布、24 小时告警生命周期、通知投递成功率及 MTTA/MTTR 响应处置效率。",
-    "nexora-postgres-performance": "PostgreSQL 数据库核心性能透视：聚焦 SQL 调用速率、执行耗时、Shared Buffer 缓存命中率及慢查询 Query ID Top10 排行。",
+    "nexora-postgres-performance": "PostgreSQL 数据库核心性能透视：聚焦 SQL 调用速率、执行耗时、共享缓冲区 缓存命中率及慢查询 查询 ID Top10 排行。",
 }
 
 NOC_V3_PANEL_DESCRIPTIONS = {
     # 01 网络总览
     ("nexora-network-overview", 6): "统计24小时内状态有变化且当前 Down 的已启用端口，帮助快速聚焦新发故障。",
-    ("nexora-network-overview", 10): "已成功采集到内存指标的设备数；未覆盖设备可能是暂不支持对应采集规则。",
-    ("nexora-network-overview", 11): "已成功采集到温度传感器的设备数；不同机型安全温度区间存在差异，可下钻设备详情核查。",
     ("nexora-network-overview", 12): "按近 5 分钟收发总吞吐速率排序，快速识别全网流量最繁忙的骨干设备。",
     ("nexora-network-overview", 14): "仅列出近 24 小时内状态变动且当前仍 Down 的启用接口，长期稳定 Down 的接口不在此列；点击接口可直接下钻。",
     ("nexora-network-overview", 15): "展示各设备最高核心 CPU 利用率 Top10，点击设备名可一键下钻单设备硬件详情。",
     # 02 设备详情
-    ("nexora-network-device", 1): "当前资产的身份信息与最近一次 SNMP scrape 结果，每个采集模块一行；抓取成功不等于设备业务面可达。",
+    ("nexora-network-device", 1): "当前资产的身份信息与最近一次 SNMP 抓取结果，每个采集模块一行；抓取成功不等于设备业务面可达。",
     ("nexora-network-device", 6): "当前检测到告警或故障的硬件部件总数；一切正常时显示 0。",
     ("nexora-network-device", 7): "暂无法判定健康状态的硬件部件数；全部识别正常时显示 0。",
     ("nexora-network-device", 14): "分内存池展示已用空间、总容量与实时使用率，便于排查单板内存泄漏。",
     ("nexora-network-device", 17): "汇总风扇、电源等关键硬件的实时运行状态；特殊厂商状态码会保留原值以供核对。",
     ("nexora-network-device", 18): "展示各电源模块当前实时输出功率（瓦特），辅助评估机框负载与冗余余量。",
     # 03 无线专网
-    ("nexora-network-wireless", 1): "当前已纳管的无线 AP 总量，保持完整资产口径，避免因单次抖动造成总数虚降。",
-    ("nexora-network-wireless", 2): "当前正常在线提供无线接入服务的 AP 数量。",
-    ("nexora-network-wireless", 3): "当前处于断连或失联状态的 AP 数量，建议优先排查供电与上联链路。",
+    ("nexora-network-wireless", 1): "纳管为已纳管 AP 总量；离线 AP 建议优先排查供电与上联链路。",
     ("nexora-network-wireless", 5): "信道或空口利用率达到 75% 以上的高负载射频数，用于快速定位无线拥堵热点。",
     ("nexora-network-wireless", 9): "列出所有纳管 AP 的实时在线状态与基础信息，失联 AP 会高亮标出。",
     ("nexora-network-wireless", 10): "按当前接入终端数由高到低排列，快速定位高密度接入区域。",
     ("nexora-network-wireless", 12): "按射频接入单元（BSS）统计实时终端连接数，辅助定位热点频段。",
     ("nexora-network-wireless", 13): "按无线业务名称（SSID）汇总当前在线终端规模，直观反映各无线网段负载。",
-    ("nexora-network-wireless", 14): "当前离线或采集失联的无线控制器（AC）数量。",
-    ("nexora-network-wireless", 15): "当前在线且通信正常的无线控制器（AC）数量。",
+    ("nexora-network-wireless", 15): "在线只统计通信正常的无线控制器；离线为纳管 AC 数减在线数。",
     ("nexora-network-wireless", 17): "无线控制器聚合上行/入向总流量速率。",
     ("nexora-network-wireless", 18): "无线控制器聚合下行/出向总流量速率。",
     ("nexora-network-wireless", 19): "无线控制器接口双向吞吐走势（入向上方、出向镜像下方），反映整体无线业务流量波峰。",
@@ -5319,13 +5355,14 @@ NOC_V3_PANEL_DESCRIPTIONS = {
     # 09 接口详情
     ("nexora-interface-detail", 18): "展示端口实测光功率（接收/发送，dBm）；阈值因模块而异，过低时请排查光纤衰耗。",
     # 10 监控平台健康
-    ("nexora-platform-health", 1): "当前正常响应指标抓取的监控服务端点总数。",
-    ("nexora-platform-health", 2): "当前采集失败的平台端点数量；0 表示全部正常，无样本时仍显示暂无数据。",
+    ("nexora-monitoring-health", 10): "已成功采集到内存指标的设备数；未覆盖设备可能暂不支持对应采集规则。",
+    ("nexora-monitoring-health", 11): "已成功采集到温度传感器的设备数；不同机型安全温度区间存在差异。",
+    ("nexora-platform-health", 1): "在线为可访问的监控端点（非容器数）；失败为 0 表示无失败，无样本时仍显示暂无数据。",
     ("nexora-platform-health", 5): "监控后端核心数据库连通性状态，正常时显示在线。",
     ("nexora-platform-health", 7): "各平台监控端点历史可达性阶梯走势，断崖下跌即代表服务短暂不可达。",
     ("nexora-platform-health", 9): "列出所有平台组件采集端点的实时抓取状态与耗时，便于定位内部组件异常。",
     ("nexora-platform-health", 10): "采集代理等待推送至时序库的积压数据量，持续飙升说明写入出现瓶颈。",
-    ("nexora-platform-health", 14): "VictoriaMetrics 当前已占用的历史监控数据总容量。",
+    ("nexora-platform-health", 13): "可用为磁盘剩余空间；已用为监控数据量，不代表磁盘使用率。",
     ("nexora-platform-health", 15): "时序库当前写入状态：正常为可写，若触发只读请立即核查磁盘剩余空间。",
     ("nexora-platform-health", 19): "当前纳入资源观测的平台应用容器总数。",
     ("nexora-platform-health", 20): "展示各应用容器的最近观测时间戳与基础元数据。",
@@ -5337,15 +5374,15 @@ NOC_V3_PANEL_DESCRIPTIONS = {
     ("nexora-alert-operations", 14): "平均故障恢复时间（MTTR）：从告警产生到问题彻底恢复的平均耗时。",
     ("nexora-alert-operations", 15): "同一故障在未恢复期间持续触发的重复告警数，过高说明存在告警风暴或抑制规则待优化。",
     # 13 PostgreSQL
-    ("nexora-postgres-performance", 1): "数据库监控采集器（Exporter）当前在线连通状态。",
+    ("nexora-postgres-performance", 1): "数据库监控采集器当前在线连通状态。",
     ("nexora-postgres-performance", 2): "慢查询与语句统计模块（pg_stat_statements）的指标采集状态。",
     ("nexora-postgres-performance", 3): "所选数据库近 5 分钟每秒 SQL 执行次数（QPS），反映数据库整体访问热度。",
     ("nexora-postgres-performance", 4): "单位时间内消耗的 SQL 累计执行秒数；高并发场景下该值可能大于 1。",
     ("nexora-postgres-performance", 5): "单次 SQL 执行的加权平均耗时（毫秒），突增通常意味着出现锁等待或慢查询。",
     ("nexora-postgres-performance", 6): "每秒 SQL 返回或影响的记录行数，用于衡量批量读写压力。",
-    ("nexora-postgres-performance", 7): "数据库 Shared Buffer 缓存命中率（通常建议 >95%），反映整体缓存效率，非单条 SQL 指标。",
-    ("nexora-postgres-performance", 10): "按累计耗时速率排名的 Top10 热点 Query ID（已脱敏，不展示原始 SQL 文本）。",
-    ("nexora-postgres-performance", 11): "按平均单次执行耗时排名的 Top10 最慢 Query ID，建议优先针对性优化索引。",
+    ("nexora-postgres-performance", 7): "数据库 共享缓冲区 缓存命中率（通常建议 >95%），反映整体缓存效率，非单条 SQL 指标。",
+    ("nexora-postgres-performance", 10): "按累计耗时速率排名的 Top10 热点 查询 ID（已脱敏，不展示原始 SQL 文本）。",
+    ("nexora-postgres-performance", 11): "按平均单次执行耗时排名的 Top10 最慢 查询 ID，建议优先针对性优化索引。",
 }
 
 NOC_V3_TEXT_PANEL_CONTENTS = {
@@ -5450,7 +5487,7 @@ def _build_noc_quick_links(current_uid):
             "tags": [],
             "targetBlank": False,
             "title": "专线告警明细",
-            "tooltip": "打开 Nexora 专线告警事件列表",
+            "tooltip": "在新标签页打开 Nexora 专线告警事件列表",
             "type": "link",
             "url": "/monitor/outbound?view=alerts",
         })
@@ -5464,7 +5501,7 @@ def _build_noc_quick_links(current_uid):
         "title": "返回 Nexora 监控",
         "tooltip": "在新标签页打开 Nexora 网络监控页面",
         "type": "link",
-        "url": "/monitor/network",
+        "url": f"/monitor/dashboards?dashboard={current_uid}",
     })
     return links
 
@@ -5589,6 +5626,21 @@ def apply_dashboard_navigation_defaults(dashboards, navigation):
             dashboard["time"] = time_config
         time_config["from"] = f"now-{default_time_range}"
         time_config["to"] = "now"
+
+
+# Display names for SNMP collection modules (snmp_module label, #49). Keep in sync with
+# snmp_modules.display_name; unknown modules fall through and show their raw key.
+SNMP_MODULE_DISPLAY_NAMES = {
+    "generic_ifmib_interface_std": "通用接口（IF-MIB）",
+    "generic_system_std": "通用系统（SNMPv2-MIB）",
+}
+
+
+def with_snmp_module_display(expr):
+    """Rewrite snmp_module values to Chinese display names for tables and legends."""
+    for module_key, display_name in SNMP_MODULE_DISPLAY_NAMES.items():
+        expr = f'label_replace({expr}, "snmp_module", "{display_name}", "snmp_module", "{module_key}")'
+    return expr
 
 
 def hide_snmp_module_table_columns(dashboards):
@@ -5855,7 +5907,30 @@ def build_dashboard_catalog(frontend_navigation=None):
     apply_device_role_value_mappings(dashboards)
     apply_instant_queries_to_single_value_panels(dashboards)
     apply_outbound_interface_defaults(dashboards)
+    apply_nexora_app_links(dashboards)
     return dashboards
+
+
+# Grafana runs under /grafana (serve_from_sub_path). It prefixes every link that starts
+# with "/" with that sub path, and opens same-tab links in its own router, so a plain
+# "/monitor/..." link lands on Grafana's 404 page. Dashboards always live at
+# /grafana/d/<uid>/<slug>, so walking up three levels reaches the Nexora app root.
+NEXORA_APP_LINK_PREFIX = "../../../"
+_GRAFANA_INTERNAL_LINK_PREFIXES = ("/grafana/", "/d/", "/dashboards", "/explore")
+
+
+def nexora_app_url(path):
+    return NEXORA_APP_LINK_PREFIX + path.lstrip("/")
+
+
+def apply_nexora_app_links(dashboards):
+    """Point dashboard links to Nexora pages past Grafana's sub path, in a new tab."""
+    for _, dashboard in dashboards:
+        for link in dashboard.get("links") or []:
+            url = str(link.get("url") or "")
+            if url.startswith("/") and not url.startswith(_GRAFANA_INTERNAL_LINK_PREFIXES):
+                link["url"] = nexora_app_url(url)
+                link["targetBlank"] = True
 
 
 def build_frontend_dashboard_navigation():

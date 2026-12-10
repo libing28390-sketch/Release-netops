@@ -95,11 +95,11 @@
       "includeVars": false,
       "keepTime": false,
       "tags": [],
-      "targetBlank": false,
+      "targetBlank": true,
       "title": "专线告警明细",
-      "tooltip": "打开 Nexora 专线告警事件列表",
+      "tooltip": "在新标签页打开 Nexora 专线告警事件列表",
       "type": "link",
-      "url": "/monitor/outbound?view=alerts"
+      "url": "../../../monitor/outbound?view=alerts"
     },
     {
       "asDropdown": false,
@@ -111,10 +111,366 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-wan-circuits"
     }
   ],
   "panels": [
+    {
+      "id": 44,
+      "title": "线路总览",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "没有符合筛选条件的线路",
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "circuit_id"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "线路"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "查看这条线路",
+                    "url": "/d/nexora-wan-circuits/nexora-wan-circuits?var-circuit=${__data.fields[\"circuit_id\"]}&${site:queryparam}&${provider:queryparam}&${service_type:queryparam}&${link_role:queryparam}&${health:queryparam}&${keyword:queryparam}&from=${__from}&to=${__to}",
+                    "targetBlank": false
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "健康状态"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "正常": {
+                        "text": "正常",
+                        "color": "#22C55E"
+                      },
+                      "不可用": {
+                        "text": "不可用",
+                        "color": "#F43F5E"
+                      },
+                      "未知": {
+                        "text": "未知",
+                        "color": "#64748B"
+                      },
+                      "已停用": {
+                        "text": "已停用",
+                        "color": "#64748B"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "A 端状态"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "DOWN",
+                        "color": "#F43F5E"
+                      },
+                      "1": {
+                        "text": "UP",
+                        "color": "#22C55E"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Z 端状态"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "DOWN",
+                        "color": "#F43F5E"
+                      },
+                      "1": {
+                        "text": "UP",
+                        "color": "#22C55E"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "A 端入向"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "A 端出向"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "合同带宽利用率"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "往返时延"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "采样距今"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        },
+        "enablePagination": true,
+        "sortBy": [
+          {
+            "displayName": "A 端状态",
+            "desc": false
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "(0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "expr": "min by (circuit_id) (nexora_wan_endpoint_port_up * on (tenant_id,asset_id,interface_id,ifIndex) group_right() (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{side=\"A\"}) < 150) + 1)) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        },
+        {
+          "expr": "min by (circuit_id) (nexora_wan_endpoint_port_up * on (tenant_id,asset_id,interface_id,ifIndex) group_right() (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{side=\"Z\"}) < 150) + 1)) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "C"
+        },
+        {
+          "expr": "max by (circuit_id) (nexora_wan_endpoint_port_bps{direction=\"in\"} * on (tenant_id,asset_id,interface_id,ifIndex) group_right() (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{side=\"A\"}) < 150) + 1)) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "D"
+        },
+        {
+          "expr": "max by (circuit_id) (nexora_wan_endpoint_port_bps{direction=\"out\"} * on (tenant_id,asset_id,interface_id,ifIndex) group_right() (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{side=\"A\"}) < 150) + 1)) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "E"
+        },
+        {
+          "expr": "max by (circuit_id) (max by (tenant_id,asset_id,interface_id,ifIndex) (nexora_wan_endpoint_contract_utilization_percent) * on (tenant_id,asset_id,interface_id,ifIndex) group_right() (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{side=\"A\"}) < 150) + 1)) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "F"
+        },
+        {
+          "expr": "max by (circuit_id) (nexora_wan_circuit_probe_rtt_ms) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "G"
+        },
+        {
+          "expr": "time() - min by (circuit_id) (nexora_wan_endpoint_last_sample_timestamp_seconds * on (tenant_id,asset_id,interface_id,ifIndex) group_right() (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds) < 150) + 1)) and on (circuit_id) (0 * ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150) + 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "H"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "circuit_id",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "job": true,
+              "instance": true,
+              "__name__": true,
+              "Value #A": true,
+              "Time 1": true,
+              "Time 2": true,
+              "Time 3": true,
+              "Time 4": true,
+              "Time 5": true,
+              "Time 6": true,
+              "Time 7": true,
+              "Time 8": true
+            },
+            "indexByName": {
+              "circuit_label": 0,
+              "health": 1,
+              "a_device": 2,
+              "a_interface": 3,
+              "Value #B": 4,
+              "z_device": 5,
+              "z_interface": 6,
+              "Value #C": 7,
+              "Value #D": 8,
+              "Value #E": 9,
+              "Value #F": 10,
+              "Value #G": 11,
+              "Value #H": 12,
+              "site_name": 13,
+              "provider": 14,
+              "service_type": 15,
+              "link_role": 16,
+              "circuit_id": 17
+            },
+            "renameByName": {
+              "circuit_label": "线路",
+              "health": "健康状态",
+              "a_device": "A 端设备",
+              "a_interface": "A 端接口",
+              "Value #B": "A 端状态",
+              "z_device": "Z 端设备",
+              "z_interface": "Z 端接口",
+              "Value #C": "Z 端状态",
+              "Value #D": "A 端入向",
+              "Value #E": "A 端出向",
+              "Value #F": "合同带宽利用率",
+              "Value #G": "往返时延",
+              "Value #H": "采样距今",
+              "site_name": "站点",
+              "provider": "运营商",
+              "service_type": "服务类型",
+              "link_role": "线路角色"
+            }
+          }
+        }
+      ],
+      "description": "符合筛选条件的全部线路及两端设备、接口和状态。点线路名称查看曲线；未纳管的一端显示运营商侧。"
+    },
     {
       "id": 38,
       "title": "A 端接口状态",
@@ -127,12 +483,12 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 0
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
           "unit": "",
-          "noValue": "暂无采集数据",
+          "noValue": "未选线路或暂无采样",
           "color": {
             "mode": "thresholds"
           },
@@ -195,7 +551,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 13,
           "valueSize": 28
@@ -204,9 +560,10 @@
       },
       "targets": [
         {
-          "expr": "(nexora_wan_endpoint_port_up and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"} @ ${__to:date:seconds} < 150))",
+          "expr": "(nexora_wan_endpoint_port_up * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"} @ ${__to:date:seconds} < 150) + 1))",
           "refId": "A",
-          "instant": true
+          "instant": true,
+          "legendFormat": "{{device_name}} · {{interface_name}}"
         }
       ]
     },
@@ -222,12 +579,12 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 0
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
           "unit": "",
-          "noValue": "暂无采集数据",
+          "noValue": "未选线路或暂无采样",
           "color": {
             "mode": "thresholds"
           },
@@ -290,7 +647,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "auto",
+        "textMode": "value_and_name",
         "text": {
           "titleSize": 13,
           "valueSize": 28
@@ -299,15 +656,16 @@
       },
       "targets": [
         {
-          "expr": "(nexora_wan_endpoint_port_up and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"} @ ${__to:date:seconds} < 150))",
+          "expr": "(nexora_wan_endpoint_port_up * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"} @ ${__to:date:seconds} < 150) + 1))",
           "refId": "A",
-          "instant": true
+          "instant": true,
+          "legendFormat": "{{device_name}} · {{interface_name}}"
         }
       ]
     },
     {
       "id": 43,
-      "title": "A/Z 接口样本年龄",
+      "title": "A/Z 端最近采样距今",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -317,12 +675,12 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 0
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "暂无采集数据",
+          "noValue": "未选线路或暂无采样",
           "color": {
             "mode": "thresholds"
           },
@@ -381,19 +739,19 @@
       },
       "targets": [
         {
-          "expr": "time() - (nexora_wan_endpoint_last_sample_timestamp_seconds and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"} @ ${__to:date:seconds} < 150))",
-          "legendFormat": "A 端",
+          "expr": "time() - (nexora_wan_endpoint_last_sample_timestamp_seconds * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"} @ ${__to:date:seconds} < 150) + 1))",
+          "legendFormat": "A 端 · {{device_name}} · {{interface_name}}",
           "refId": "A",
           "instant": true
         },
         {
-          "expr": "time() - (nexora_wan_endpoint_last_sample_timestamp_seconds and on (tenant_id,asset_id,interface_id,ifIndex) (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"} @ ${__to:date:seconds} < 150))",
-          "legendFormat": "Z 端",
+          "expr": "time() - (nexora_wan_endpoint_last_sample_timestamp_seconds * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * (${__to:date:seconds} - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"} @ ${__to:date:seconds} < 150) + 1))",
+          "legendFormat": "Z 端 · {{device_name}} · {{interface_name}}",
           "refId": "Z",
           "instant": true
         }
       ],
-      "description": "距离最近一次接口采样的时间。尚无样本时显示为空。"
+      "description": "距离两端接口最近一次采样过去了多久。尚无采样时显示为空。"
     },
     {
       "id": 37,
@@ -407,12 +765,12 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 4
+        "y": 13
       },
       "fieldConfig": {
         "defaults": {
           "unit": "bps",
-          "noValue": "暂无采集数据",
+          "noValue": "未选线路或暂无采样",
           "color": {
             "mode": "palette-classic"
           },
@@ -477,23 +835,23 @@
       },
       "targets": [
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"}) < 150))",
-          "legendFormat": "Z → A · A 端入向",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"}) < 150) + 1))",
+          "legendFormat": "Z → A · A 端入向（{{device_name}} {{interface_name}}）",
           "refId": "AIN"
         },
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"}) < 150))",
-          "legendFormat": "A → Z · A 端出向",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"A\"}) < 150) + 1))",
+          "legendFormat": "A → Z · A 端出向（{{device_name}} {{interface_name}}）",
           "refId": "AOUT"
         },
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"}) < 150))",
-          "legendFormat": "A → Z · Z 端入向",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"in\"} * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"}) < 150) + 1))",
+          "legendFormat": "A → Z · Z 端入向（{{device_name}} {{interface_name}}）",
           "refId": "ZIN"
         },
         {
-          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} and on (tenant_id,asset_id,interface_id,ifIndex) ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"}) < 150))",
-          "legendFormat": "Z → A · Z 端出向",
+          "expr": "(nexora_wan_endpoint_port_bps{direction=\"out\"} * on (tenant_id,asset_id,interface_id,ifIndex) group_left(device_name,interface_name) (0 * ((time() - nexora_wan_circuit_binding_timestamp_seconds{circuit_id=${circuit:doublequote},side=\"Z\"}) < 150) + 1))",
+          "legendFormat": "Z → A · Z 端出向（{{device_name}} {{interface_name}}）",
           "refId": "ZOUT"
         }
       ],
@@ -501,7 +859,7 @@
     },
     {
       "id": 60,
-      "title": "RTT 与响应时延",
+      "title": "往返时延与响应时延",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -511,12 +869,12 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 12
+        "y": 21
       },
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
-          "noValue": "暂无采集数据",
+          "noValue": "未选线路或暂无采样",
           "color": {
             "mode": "palette-classic"
           },
@@ -551,24 +909,24 @@
       "targets": [
         {
           "expr": "nexora_wan_circuit_probe_rtt_ms{circuit_id=${circuit:doublequote}}",
-          "legendFormat": "RTT · {{side}} 端 · {{source}} · {{target}}",
+          "legendFormat": "往返时延 · {{side}} 端 · 来源 {{source}} · 目标 {{target}}",
           "refId": "rtt_ms",
           "range": true,
           "instant": false
         },
         {
           "expr": "nexora_wan_circuit_probe_latency_ms{circuit_id=${circuit:doublequote}}",
-          "legendFormat": "响应时延 · {{side}} 端 · {{source}} · {{target}}",
+          "legendFormat": "响应时延 · {{side}} 端 · 来源 {{source}} · 目标 {{target}}",
           "refId": "latency_ms",
           "range": true,
           "instant": false
         }
       ],
-      "description": "RTT 来自 ICMP 和设备侧 NQA/IP SLA。响应时延来自配置在该线路的 TCP、DNS 或 HTTP 等拨测。"
+      "description": "往返时延来自 ICMP 拨测和设备 NQA/IP SLA；响应时延来自 TCP、DNS、HTTP 拨测。"
     },
     {
       "id": 62,
-      "title": "RTT 抖动",
+      "title": "往返时延抖动",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -578,12 +936,12 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 12
+        "y": 21
       },
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
-          "noValue": "暂无采集数据",
+          "noValue": "未选线路或暂无采样",
           "color": {
             "mode": "palette-classic"
           },
@@ -618,13 +976,13 @@
       "targets": [
         {
           "expr": "nexora_wan_circuit_probe_jitter_ms{circuit_id=${circuit:doublequote}}",
-          "legendFormat": "抖动 · {{side}} 端 · {{source}} · {{target}}",
+          "legendFormat": "时延抖动 · {{side}} 端 · 来源 {{source}} · 目标 {{target}}",
           "refId": "jitter_ms",
           "range": true,
           "instant": false
         }
       ],
-      "description": "来自该线路 ICMP 拨测实际记录的 RTT 抖动。设备侧 NQA/IP SLA 当前只导出已采集的 RTT。"
+      "description": "来自这条线路 ICMP 拨测记录的往返时延抖动。设备侧 NQA/IP SLA 目前只导出往返时延。"
     }
   ],
   "refresh": "1m",
@@ -637,20 +995,193 @@
   "templating": {
     "list": [
       {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (site_name) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\"}) < 150))",
+        "includeAll": true,
+        "label": "站点",
+        "multi": true,
+        "name": "site",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (site_name) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\"}) < 150))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query",
+        "regex": "/site_name=\"([^\"]*)\"/",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "sort": 1,
+        "hide": 0,
+        "description": "按站点筛选线路。"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (provider) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\"}) < 150))",
+        "includeAll": true,
+        "label": "运营商",
+        "multi": true,
+        "name": "provider",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (provider) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\"}) < 150))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query",
+        "regex": "/provider=\"([^\"]*)\"/",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "sort": 1,
+        "hide": 0,
+        "description": "按运营商筛选线路。"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (service_type) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\"}) < 150))",
+        "includeAll": true,
+        "label": "服务类型",
+        "multi": true,
+        "name": "service_type",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (service_type) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\"}) < 150))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query",
+        "regex": "/service_type=\"([^\"]*)\"/",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "sort": 1,
+        "hide": 0,
+        "description": "按服务类型筛选线路。"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (link_role) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\"}) < 150))",
+        "includeAll": true,
+        "label": "线路角色",
+        "multi": true,
+        "name": "link_role",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (link_role) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\"}) < 150))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query",
+        "regex": "/link_role=\"([^\"]*)\"/",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "sort": 1,
+        "hide": 0,
+        "description": "按主用、备用等线路角色筛选。"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (health) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\"}) < 150))",
+        "includeAll": true,
+        "label": "健康状态",
+        "multi": true,
+        "name": "health",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (health) ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\"}) < 150))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query",
+        "regex": "/health=\"([^\"]*)\"/",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "sort": 1,
+        "hide": 0,
+        "description": "按当前健康状态筛选；查看历史时间段时仍按现在的状态。"
+      },
+      {
+        "name": "keyword",
+        "label": "关键字",
+        "type": "textbox",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "description": "匹配线路名称、站点或线路编号，不区分大小写。"
+      },
+      {
         "allValue": null,
         "current": {
           "selected": true,
           "text": "— 选择线路 —",
           "value": "__unset__"
         },
-        "definition": "query_result((time() - nexora_wan_circuit_catalog_timestamp_seconds) < 150)",
+        "definition": "query_result(((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id=\"__unset__\"}) < 150) or ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150))",
         "includeAll": false,
         "label": "搜索线路",
         "multi": false,
         "name": "circuit",
         "options": [],
         "query": {
-          "query": "query_result((time() - nexora_wan_circuit_catalog_timestamp_seconds) < 150)",
+          "query": "query_result(((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id=\"__unset__\"}) < 150) or ((time() - nexora_wan_circuit_catalog_timestamp_seconds{circuit_id!=\"__unset__\",site_name=~\"$site\",provider=~\"$provider\",service_type=~\"$service_type\",link_role=~\"$link_role\",health=~\"$health\",circuit_label=~\"(?i).*${keyword:regex}.*\"}) < 150))",
           "refId": "StandardVariableQuery"
         },
         "refresh": 2,
@@ -662,7 +1193,7 @@
         },
         "sort": 5,
         "hide": 0,
-        "description": "搜索线路名称、站点或线路编号。也可以从 Nexora 专线详情直接打开已选线路。"
+        "description": "在上方筛选结果中选择一条线路，查看下方的接口状态、流量和拨测曲线。也可以直接点总览表里的线路名称。"
       }
     ]
   },
@@ -671,9 +1202,9 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "15 专线监控（WAN Circuits）",
-  "description": "按线路名称、站点或编号搜索。查看选中线路的接口状态、流量、样本年龄、RTT、响应时延和抖动。",
+  "title": "15 专线监控",
+  "description": "先按站点、运营商、服务类型、角色、健康状态或关键字筛选，总览表列出全部符合条件的线路；选中一条线路后查看它的接口状态、流量、样本年龄、RTT、响应时延和抖动。",
   "uid": "nexora-wan-circuits",
-  "version": 34,
+  "version": 35,
   "graphTooltip": 1
 }

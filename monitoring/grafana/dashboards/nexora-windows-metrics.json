@@ -101,7 +101,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-windows-metrics"
     }
   ],
   "panels": [
@@ -672,7 +672,7 @@
         },
         {
           "expr": "(windows_memory_physical_total_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"} or windows_cs_physical_memory_bytes{job=\"windows_servers\",site_name=~\"$site\",hostname=~\"$device\"})",
-          "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)",
+          "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量",
           "refId": "D"
         }
       ]
@@ -1452,7 +1452,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -1564,7 +1565,7 @@
                         "type": "value",
                         "options": {
                           "1": {
-                            "text": "NOT RUNNING",
+                            "text": "未运行",
                             "color": "#F43F5E"
                           }
                         }
@@ -2197,7 +2198,7 @@
                         "type": "value",
                         "options": {
                           "1": {
-                            "text": "RUNNING",
+                            "text": "运行中",
                             "color": "#22C55E"
                           }
                         }
@@ -2863,7 +2864,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "08 Windows 服务器监控 (Windows Server Metrics)",
+  "title": "08 Windows 服务器监控",
   "uid": "nexora-windows-metrics",
   "version": 33,
   "description": "Windows 服务器运行态势监控：集中展示主机 CPU 与内存水位、逻辑磁盘剩余空间告警、系统进程线程、网卡流量及关键服务运行状态。"

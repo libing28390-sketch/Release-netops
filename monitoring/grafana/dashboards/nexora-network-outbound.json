@@ -101,7 +101,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-network-outbound"
     }
   ],
   "panels": [
@@ -135,7 +135,7 @@
     },
     {
       "id": 1,
-      "title": "出口总入向实时带宽 (Inbound)",
+      "title": "出口总入向实时带宽",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -217,7 +217,7 @@
     },
     {
       "id": 2,
-      "title": "出口总出向实时带宽 (Outbound)",
+      "title": "出口总出向实时带宽",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -835,7 +835,7 @@
     },
     {
       "id": 7,
-      "title": "出口设备入向流量趋势 (Inbound bps)",
+      "title": "出口设备入向流量趋势",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -908,7 +908,7 @@
     },
     {
       "id": 8,
-      "title": "出口设备出向流量趋势 (Outbound bps)",
+      "title": "出口设备出向流量趋势",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -3370,7 +3370,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "06 互联网出口与 WAN（需选择出口接口） (Select WAN Interface)",
+  "title": "06 互联网出口与 WAN（需选择出口接口）",
   "description": "互联网出口与 WAN 专线专题视图：请先在顶部选择出口设备及确认的 WAN 端口，实时掌握出入口带宽波形、利用率水位与错包丢包。",
   "uid": "nexora-network-outbound",
   "version": 33

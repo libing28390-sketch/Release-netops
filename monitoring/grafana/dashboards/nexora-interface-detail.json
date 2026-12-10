@@ -101,7 +101,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-interface-detail"
     }
   ],
   "panels": [
@@ -654,14 +654,15 @@
             "fillOpacity": 24,
             "gradientMode": "opacity",
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": true,
+            "axisCenteredZero": true
           }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "入向带宽"
+              "id": "byRegexp",
+              "options": ".*入向带宽$"
             },
             "properties": [
               {
@@ -675,8 +676,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "出向带宽"
+              "id": "byRegexp",
+              "options": ".*出向带宽$"
             },
             "properties": [
               {
@@ -713,12 +714,12 @@
       "targets": [
         {
           "expr": "max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1))))",
-          "legendFormat": "入向带宽",
+          "legendFormat": "{{ifName}} 入向带宽",
           "refId": "A"
         },
         {
           "expr": "max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1))))",
-          "legendFormat": "出向带宽",
+          "legendFormat": "{{ifName}} 出向带宽",
           "refId": "B"
         }
       ]
@@ -751,14 +752,15 @@
             "fillOpacity": 24,
             "gradientMode": "opacity",
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": true,
+            "axisCenteredZero": true
           }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "入向利用率"
+              "id": "byRegexp",
+              "options": ".*入向利用率$"
             },
             "properties": [
               {
@@ -772,8 +774,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "出向利用率"
+              "id": "byRegexp",
+              "options": ".*出向利用率$"
             },
             "properties": [
               {
@@ -810,12 +812,12 @@
       "targets": [
         {
           "expr": "max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((rate(ifHCInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1))))",
-          "legendFormat": "入向利用率",
+          "legendFormat": "{{ifName}} 入向利用率",
           "refId": "A"
         },
         {
           "expr": "max by (tenant_id, asset_id, instance, hostname, site_name, vendor, role, ifIndex, ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((rate(ifHCOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"}[$__rate_interval])) * 8) / on(tenant_id, asset_id, instance, ifIndex) group_left max by (tenant_id, asset_id, instance, ifIndex) (((((max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} * 0 + 1)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, instance, hostname, site_name, vendor, role) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} * 0 + 1)) == 1)) * on(tenant_id, asset_id, ifIndex, ifName) group_left(carrier_ifName) ((max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) and on(tenant_id, asset_id, ifIndex, ifName) (count by (tenant_id, asset_id, ifIndex, ifName) (max by (tenant_id, asset_id, ifIndex, ifName, carrier_ifName) (nexora_svi_carrier_capacity_bps > 0)) == 1))) or on(tenant_id, asset_id, instance, ifIndex) ((((ifHighSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} > 0) * 1000000) or on(tenant_id, asset_id, instance, ifIndex) ((ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} > 0) and (ifSpeed{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} < 4294967295))) unless on(tenant_id, asset_id, instance, ifIndex) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",ifName=~\"(?i)(vlan(if|[-_ ]?interface)?|svi|bvi|bdi|irb|ve)[-_. ]*[0-9]+([.][0-9]+)?\"} or on(tenant_id, asset_id, instance, ifIndex) (ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} == 135 or ifType{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\"} == 136))))) * 100) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\",hostname=~\"${device:regex}\",ifName=~\"${interface:regex}\",interface_role=~\"$interface_role\"} * 0 + 1))))",
-          "legendFormat": "出向利用率",
+          "legendFormat": "{{ifName}} 出向利用率",
           "refId": "B"
         }
       ]
@@ -4539,19 +4541,19 @@
                         "type": "value",
                         "options": {
                           "0": {
-                            "text": "NORMAL",
+                            "text": "正常",
                             "color": "#22C55E"
                           },
                           "1": {
-                            "text": "WARNING",
+                            "text": "警告",
                             "color": "#F59E0B"
                           },
                           "2": {
-                            "text": "HIGH",
+                            "text": "高",
                             "color": "#F97316"
                           },
                           "3": {
-                            "text": "CRITICAL",
+                            "text": "严重",
                             "color": "#F43F5E"
                           }
                         }
@@ -5585,7 +5587,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "09 接口详情（Interface Detail）",
+  "title": "09 接口详情",
   "description": "单个网络端口精细化诊断视图：提供双向带宽与利用率仪表盘、P95 容量画像、包型构成、错包丢包、链路震荡及光模块收发光功率趋势。",
   "uid": "nexora-interface-detail",
   "version": 33

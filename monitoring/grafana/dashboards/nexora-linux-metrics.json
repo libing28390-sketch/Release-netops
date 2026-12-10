@@ -101,7 +101,7 @@
       "title": "返回 Nexora 监控",
       "tooltip": "在新标签页打开 Nexora 网络监控页面",
       "type": "link",
-      "url": "/monitor/network"
+      "url": "../../../monitor/dashboards?dashboard=nexora-linux-metrics"
     }
   ],
   "panels": [
@@ -761,24 +761,24 @@
         },
         {
           "expr": "avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"user\"}[$__rate_interval])) * 100",
-          "legendFormat": "{{site_name}} / {{hostname}} 用户态 (user %)",
+          "legendFormat": "{{site_name}} / {{hostname}} 用户态 (%)",
           "refId": "B"
         },
         {
           "expr": "avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"system\"}[$__rate_interval])) * 100",
-          "legendFormat": "{{site_name}} / {{hostname}} 系统态 (system %)",
+          "legendFormat": "{{site_name}} / {{hostname}} 系统态 (%)",
           "refId": "C"
         },
         {
           "expr": "avg by (site_name, hostname) (rate(node_cpu_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",mode=\"iowait\"}[$__rate_interval])) * 100",
-          "legendFormat": "{{site_name}} / {{hostname}} I/O等待 (iowait %)",
+          "legendFormat": "{{site_name}} / {{hostname}} I/O 等待 (%)",
           "refId": "D"
         }
       ]
     },
     {
       "id": 8,
-      "title": "物理内存与 Swap 分布走势",
+      "title": "物理内存与交换分区分布走势",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -856,7 +856,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": ".*Swap 已用量.*"
+              "options": ".*交换分区已用量.*"
             },
             "properties": [
               {
@@ -914,17 +914,17 @@
         },
         {
           "expr": "node_memory_Cached_bytes{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"} + node_memory_Buffers_bytes{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
-          "legendFormat": "{{site_name}} / {{hostname}} 缓冲与缓存 (Buffers+Cache)",
+          "legendFormat": "{{site_name}} / {{hostname}} 缓冲与缓存",
           "refId": "C"
         },
         {
           "expr": "node_memory_SwapTotal_bytes{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"} - node_memory_SwapFree_bytes{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
-          "legendFormat": "{{site_name}} / {{hostname}} Swap 已用量",
+          "legendFormat": "{{site_name}} / {{hostname}} 交换分区已用量",
           "refId": "D"
         },
         {
           "expr": "node_memory_MemTotal_bytes{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
-          "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量 (Total)",
+          "legendFormat": "{{site_name}} / {{hostname}} 物理内存总量",
           "refId": "E"
         }
       ]
@@ -944,7 +944,7 @@
     },
     {
       "id": 9,
-      "title": "系统平均负载走势 (Load1 / Load5 / Load15)",
+      "title": "系统平均负载走势（1 / 5 / 15 分钟）",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -1055,17 +1055,17 @@
       "targets": [
         {
           "expr": "node_load1{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
-          "legendFormat": "{{site_name}} / {{hostname}} 1分钟负载 (Load1)",
+          "legendFormat": "{{site_name}} / {{hostname}} 1分钟负载",
           "refId": "A"
         },
         {
           "expr": "node_load5{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
-          "legendFormat": "{{site_name}} / {{hostname}} 5分钟负载 (Load5)",
+          "legendFormat": "{{site_name}} / {{hostname}} 5分钟负载",
           "refId": "B"
         },
         {
           "expr": "node_load15{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
-          "legendFormat": "{{site_name}} / {{hostname}} 15分钟负载 (Load15)",
+          "legendFormat": "{{site_name}} / {{hostname}} 15分钟负载",
           "refId": "C"
         },
         {
@@ -1077,7 +1077,7 @@
     },
     {
       "id": 10,
-      "title": "磁盘读写吞吐速率 (Bytes/s)",
+      "title": "磁盘读写吞吐速率（字节/秒）",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -1103,7 +1103,8 @@
             "fillOpacity": 24,
             "gradientMode": "opacity",
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": true,
+            "axisCenteredZero": true
           }
         },
         "overrides": [
@@ -1837,7 +1838,8 @@
                 "fillOpacity": 24,
                 "gradientMode": "opacity",
                 "showPoints": "never",
-                "spanNulls": true
+                "spanNulls": true,
+                "axisCenteredZero": true
               }
             },
             "overrides": [
@@ -2697,8 +2699,8 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "07 Linux 服务器监控 (Linux Server Metrics)",
+  "title": "07 Linux 服务器监控",
   "uid": "nexora-linux-metrics",
   "version": 33,
-  "description": "Linux 服务器核心性能大盘：覆盖主机 CPU 负载、内存与 Swap 分布、磁盘吞吐与容量热点、网卡收发流量及 TCP 活跃会话。"
+  "description": "Linux 服务器核心性能大盘：覆盖主机 CPU 负载、内存与交换分区分布、磁盘吞吐与容量热点、网卡收发流量及 TCP 活跃会话。"
 }
