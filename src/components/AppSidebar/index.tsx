@@ -70,6 +70,10 @@ import {
   GitPullRequest,
   Coins,
   BrainCircuit,
+  Briefcase,
+  ClipboardCheck,
+  Rocket,
+  UserCheck,
 } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { canViewNavItem, navConfig } from './navConfig';
@@ -82,7 +86,7 @@ import { useEscapeClose } from '../../hooks/useEscapeClose';
 
 /** Map icon string keys (from navConfig) → lucide component */
 const iconMap: Record<string, React.ComponentType<any>> = {
-  Activity, BarChart2, Bell, BookOpen, Bot, Boxes, BrainCircuit, Building2, Cable, ClipboardList, Clock, CloudCog, Coins, Columns3, Cpu, FileCode2, FileSpreadsheet, FileText, FolderOpen, Gauge, GitBranch, GitPullRequest, Globe, HeartPulse, Key, Layers3, LayoutDashboard, Lock, MessageSquare, Monitor, Network, Package, Plug, SearchCheck, Server, Settings, Shield, ShieldAlert, ShieldCheck, Terminal, User, Wrench, Zap,
+  Activity, Briefcase, ClipboardCheck, Rocket, UserCheck, BarChart2, Bell, BookOpen, Bot, Boxes, BrainCircuit, Building2, Cable, ClipboardList, Clock, CloudCog, Coins, Columns3, Cpu, FileCode2, FileSpreadsheet, FileText, FolderOpen, Gauge, GitBranch, GitPullRequest, Globe, HeartPulse, Key, Layers3, LayoutDashboard, Lock, MessageSquare, Monitor, Network, Package, Plug, SearchCheck, Server, Settings, Shield, ShieldAlert, ShieldCheck, Terminal, User, Wrench, Zap,
 };
 
 const LS_KEY = 'nexora_sidebar';

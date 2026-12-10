@@ -28,6 +28,14 @@ class CustomerCreate(BaseModel):
     contact_phone: str = Field(default="", max_length=32)
 
 
+class CustomerUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+    contact_name: str = Field(default="", max_length=100)
+    contact_phone: str = Field(default="", max_length=32)
+    status: Literal["active", "inactive"] = "active"
+
+
 class SalesAssignment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sales_user_id: str | None = Field(default=None, max_length=64)
@@ -169,6 +177,12 @@ def create_business_customer(body: CustomerCreate, user=require_role("Administra
     return sales.create_customer(user, **body.model_dump())
 
 
+@router.put("/business/customers/{customer_id}")
+def update_business_customer(customer_id: str, body: CustomerUpdate, user=require_role("Administrator")):
+    from services import business_views as views
+    return views.update_customer(user, customer_id, **body.model_dump())
+
+
 @router.get("/business/sales-options")
 def read_sales_options(user=require_role("Administrator")):
     return {"items": sales.sales_options(user)}
@@ -195,11 +209,29 @@ def read_sales_assignment_history(service_id: str, user=require_role("Administra
     return {"items": sales.assignment_history(user, service_id)}
 
 
+@router.get("/business/services/{service_id}/evidence-sources")
+def read_evidence_sources(service_id: str, user=require_role("Administrator")):
+    from services import business_views as views
+    return {"items": views.list_evidence_sources(user, service_id)}
+
+
 @router.post("/business/services/{service_id}/evidence-sources", status_code=201)
 def create_evidence_source(service_id: str, body: EvidenceSource, user=require_role("Administrator")):
     from core.tenant_policy import tenant_id_for_write
     from services.wan_service_path_projection import register_source
     return register_source(user, tenant_id=tenant_id_for_write(user=user), service_id=service_id, **body.model_dump())
+
+
+@router.get("/business/workflow-templates")
+def read_workflow_templates(user=require_role("Administrator")):
+    from services import business_views as views
+    return {"items": views.list_templates(user)}
+
+
+@router.get("/business/assignment-groups")
+def read_assignment_groups(user=require_role("Administrator")):
+    from services import business_views as views
+    return {"items": views.list_groups(user)}
 
 
 @router.post("/business/workflow-templates", status_code=201)
@@ -210,10 +242,30 @@ def publish_workflow_template(body: TemplatePublish, user=require_role("Administ
     return _tx(lambda conn: wf.publish_template(conn, user, **payload))
 
 
+@router.get("/business/requests")
+def read_business_requests(
+    kind: str = Query(default="", pattern="^(|resource_check|activation)$"),
+    scope: str = Query(default="all", pattern="^(all|mine|todo)$"),
+    state: str = Query(default="", max_length=64, pattern="^[a-z_]*$"),
+    search: str = Query(default="", max_length=100),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    user=require_permission("business_request", "view"),
+):
+    from services import business_views as views
+    return views.list_requests(user, kind=kind, scope=scope, state=state, search=search, page=page, page_size=page_size)
+
+
 @router.get("/business/requests/{request_id}")
 def read_business_request(request_id: str, user=require_permission("business_request", "view")):
+    from services import business_views as views
     from services import workflow_service as wf
-    return _tx(lambda conn: wf.request_detail(conn, user, request_id))
+
+    def work(conn):
+        detail = wf.request_detail(conn, user, request_id)
+        detail["viewer_id"] = str(user.get("id") or user.get("user_id") or "")
+        return views.enrich_detail(conn, detail)
+    return _tx(work)
 
 
 @router.post("/business/requests/{request_id}/actions")
@@ -300,6 +352,13 @@ def read_activation_delivery(request_id: str, user=require_permission("business_
 def read_workbench(user=require_permission("business_request", "view")):
     from services import workflow_service as wf
     return _tx(lambda conn: wf.workbench(conn, user))
+
+
+@router.get("/business/workbench/summary")
+def read_workbench_summary(user=require_permission("business_request", "view")):
+    from services import business_views as views
+    sales_account = str(user.get("role_profile") or "").strip() == "Sales"
+    return views.workbench_summary(user, include_services=sales_account and sales.business_ops_enabled())
 
 
 @router.get("/business/sales-handover")

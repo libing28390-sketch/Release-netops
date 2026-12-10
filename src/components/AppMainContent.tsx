@@ -83,7 +83,10 @@ const AccessCenterTab = lazy(() => import('../pages/AccessCenterTab'));
 const AccessFavoritesTab = lazy(() => import('../pages/AccessFavoritesTab'));
 const PAMAuditTab = lazy(() => import('../pages/PAMAuditTab'));
 const BusinessOwnershipPage = lazy(() => import('../pages/business/BusinessOwnershipPage'));
-const BusinessWorkbenchPage = lazy(() => import('../pages/business/BusinessRequests').then((m) => ({ default: m.BusinessWorkbench })));
+const BusinessWorkbenchPage = lazy(() => import('../pages/business/WorkbenchPage'));
+const BusinessRequestListPage = lazy(() => import('../pages/business/RequestListPage'));
+const BusinessCustomersPage = lazy(() => import('../pages/business/CustomersPage'));
+const BusinessSettingsPage = lazy(() => import('../pages/business/BusinessSettingsPage'));
 const AiCenterPage = lazy(() => import('../pages/ai/AiCenterPage'));
 
 
@@ -567,6 +570,10 @@ const AppMainContent: React.FC = () => {
     activeTab === 'email-settings' ||
     activeTab === 'business-ownership' ||
     activeTab === 'business-workbench' ||
+    activeTab === 'business-checks' ||
+    activeTab === 'business-activations' ||
+    activeTab === 'business-customers' ||
+    activeTab === 'business-settings' ||
     activeTab === 'monitoring-dashboards' ||
     activeTab === 'snmp-walk' ||
     activeTab === 'monitoring-reports' ||
@@ -1585,7 +1592,31 @@ const AppMainContent: React.FC = () => {
 
       {activeTab === 'business-workbench' && (
         <Suspense fallback={lazyPanelFallback}>
-          <div className="h-full overflow-auto px-6 py-5"><BusinessWorkbenchPage zh={language === 'zh'} allowCreate={false} /></div>
+          <BusinessWorkbenchPage language={language} onNavigate={(target) => navigate(target === 'activations' ? '/business/activations' : '/business/resource-checks')} />
+        </Suspense>
+      )}
+
+      {activeTab === 'business-checks' && (
+        <Suspense fallback={lazyPanelFallback}>
+          <BusinessRequestListPage key="business-checks" language={language} kind="resource_check" canCreate={currentUser?.role === 'Administrator'} onToast={(message) => showToast(message, 'success')} />
+        </Suspense>
+      )}
+
+      {activeTab === 'business-activations' && (
+        <Suspense fallback={lazyPanelFallback}>
+          <BusinessRequestListPage key="business-activations" language={language} kind="activation" onToast={(message) => showToast(message, 'success')} />
+        </Suspense>
+      )}
+
+      {activeTab === 'business-customers' && currentUser?.role === 'Administrator' && (
+        <Suspense fallback={lazyPanelFallback}>
+          <BusinessCustomersPage language={language} showToast={showToast} />
+        </Suspense>
+      )}
+
+      {activeTab === 'business-settings' && currentUser?.role === 'Administrator' && (
+        <Suspense fallback={lazyPanelFallback}>
+          <BusinessSettingsPage language={language} showToast={showToast} />
         </Suspense>
       )}
 

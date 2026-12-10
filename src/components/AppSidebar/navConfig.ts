@@ -343,6 +343,20 @@ export const navConfig: NavGroup[] = [
     ],
   },
   {
+    id: 'business-ops',
+    label: '业务运营',
+    labelEn: 'BUSINESS',
+    icon: 'Briefcase',
+    children: [
+      { id: 'business-workbench', label: '业务工作台', labelEn: 'Workbench', path: '/business/workbench', icon: 'LayoutDashboard', requiredRole: 'Operator' },
+      { id: 'business-checks', label: '资源核查', labelEn: 'Resource Checks', path: '/business/resource-checks', icon: 'ClipboardCheck', requiredRole: 'Operator' },
+      { id: 'business-activations', label: '开通实施', labelEn: 'Activations', path: '/business/activations', icon: 'Rocket', requiredRole: 'Operator' },
+      { id: 'business-ownership', label: '业务归属', labelEn: 'Ownership', path: '/business/ownership', activeMatch: '/business/ownership,/management/business', icon: 'UserCheck', requiredRole: 'Administrator' },
+      { id: 'business-customers', label: '客户管理', labelEn: 'Customers', path: '/business/customers', icon: 'Building2', requiredRole: 'Administrator' },
+      { id: 'business-settings', label: '流程配置', labelEn: 'Workflow Settings', path: '/business/settings', icon: 'Settings', requiredRole: 'Administrator' },
+    ],
+  },
+  {
     id: 'capacity',
     label: '容量与报表',
     labelEn: 'CAPACITY',
@@ -385,8 +399,6 @@ export const navConfig: NavGroup[] = [
     children: [
       { id: 'audit',        label: '审计日志', labelEn: 'Audit Logs',        icon: 'Clock',  path: '/management/audit',       requiredRole: 'Administrator' },
       { id: 'users',        label: '用户管理', labelEn: 'Users',             icon: 'User',   path: '/management/users',       requiredRole: 'Administrator' },
-      { id: 'business-ownership', label: '业务归属', labelEn: 'Business Ownership', icon: 'User', path: '/management/business', requiredRole: 'Administrator' },
-      { id: 'business-workbench', label: '业务待办', labelEn: 'Business Tasks', icon: 'ClipboardList', path: '/business/workbench', requiredRole: 'Operator' },
       { id: 'credentials',  label: '凭据轮换', labelEn: 'Password Rotation', icon: 'Key',    path: '/management/credentials', requiredRole: 'Administrator' },
       { id: 'email-settings', label: '邮件通知', labelEn: 'Email Notifications', icon: 'Bell', path: '/management/notifications', requiredRole: 'Administrator' },
       {
