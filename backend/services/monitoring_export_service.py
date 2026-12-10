@@ -125,15 +125,15 @@ INTERFACE_REPORT_METRICS = (
 DEVICE_REPORT_METRICS = (
     MetricQuerySpec(
         "cpu_usage", "cpu_usage_percent", "last", "1h", "1h", 1,
-        normalized_hardware=True, minimum_value=0, maximum_value=100,
+        normalized_hardware=True, minimum_value=0, maximum_value=100, device_aggregate="max",
     ),
     MetricQuerySpec(
         "memory_usage", "memory_usage_percent", "last", "1h", "1h", 1,
-        normalized_hardware=True, minimum_value=0, maximum_value=100,
+        normalized_hardware=True, minimum_value=0, maximum_value=100, device_aggregate="max",
     ),
     MetricQuerySpec(
         "temperature", "temperature_celsius", "last", "1h", "1h", 1,
-        normalized_hardware=True,
+        normalized_hardware=True, device_aggregate="max",
     ),
 )
 
@@ -793,9 +793,12 @@ def fetch_devices_report_data(
         elif sample_quality == "stale":
             risk = "STALE_DATA"
             advice = "资源样本已过期，暂不作正常结论"
-        elif sample_quality in {"error", "ambiguous"}:
-            risk = sample_quality.upper()
-            advice = "资源遥测查询失败或身份不明确，暂不作正常结论"
+        elif sample_quality == "error":
+            risk = "ERROR"
+            advice = "资源遥测查询失败，暂不作正常结论"
+        elif sample_quality == "ambiguous":
+            risk = "AMBIGUOUS"
+            advice = "同一设备有多份相互冲突的采集数据（可能是重复资产），暂不作正常结论"
         elif sample_quality == "no_data":
             risk = "NO_DATA"
             advice = "当前没有有效资源样本，请检查设备采集状态"

@@ -406,3 +406,33 @@ def test_incomplete_identity_is_unverified_without_query(bad_identity):
     assert result.quality == MetricQuality.AMBIGUOUS
     assert result.reason_code == "IDENTITY_UNVERIFIED"
     assert provider.calls == []
+
+
+def test_device_aggregate_folds_several_sensors_into_one_value():
+    spec = MetricQuerySpec(
+        "cpu_usage", "nexora_hw_cpu_usage_percent", "last", "1h", "1h", 1,
+        minimum_value=0, maximum_value=100, device_aggregate="max",
+    )
+    sampled_at = EVALUATED_AT - timedelta(seconds=30)
+    # The aggregated query returns one series per device, without sensor labels.
+    samples = _field_samples(
+        labels={"tenant_id": "tenant-a", "asset_id": "asset-a"},
+        value=62.0, sampled_at=sampled_at, key=spec.key,
+    )
+    provider = FakeProvider(samples)
+    identity = MetricIdentity("tenant-a", "asset-a", None)
+
+    result = _resolver(provider).resolve([identity], [spec])[identity][spec.key]
+
+    assert result.quality == MetricQuality.CURRENT
+    assert result.value == 62.0
+    query = provider.calls[0][0]
+    assert "max by (tenant_id, asset_id) (last_over_time(" in query
+    assert "max by (tenant_id, asset_id) (count_over_time(" in query
+
+
+def test_device_aggregate_rejects_unknown_function():
+    spec = MetricQuerySpec("cpu_usage", "nexora_hw_cpu_usage_percent", "last", "1h", "1h", 1, device_aggregate="sum")
+    identity = MetricIdentity("tenant-a", "asset-a", None)
+    with pytest.raises(ValueError):
+        _resolver(FakeProvider([])).resolve([identity], [spec])

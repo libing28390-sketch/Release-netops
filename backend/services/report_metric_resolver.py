@@ -72,6 +72,10 @@ class MetricQuerySpec:
     normalized_hardware: bool = False
     minimum_value: float | None = None
     maximum_value: float | None = None
+    # A device often exposes several sensors for one metric (per board, per core,
+    # per memory pool). "max" folds them into one value per device instead of
+    # reporting the sensors as conflicting series.
+    device_aggregate: str | None = None
 
 
 def _iso_time(value: float) -> datetime | None:
@@ -294,6 +298,13 @@ class ReportMetricResolver:
                 ("sampled_at", f"tlast_over_time({selector}[{SAMPLE_LOOKBACK}])"),
                 ("sample_count", f"count_over_time({selector}[{spec.sample_window}])"),
             )
+            if spec.device_aggregate:
+                if spec.device_aggregate not in {"max", "min", "avg"}:
+                    raise ValueError(f"Unsupported device aggregate: {spec.device_aggregate}")
+                field_queries = tuple(
+                    (field, f"{'max' if field != 'value' else spec.device_aggregate} by (tenant_id, {asset_label}) ({expression})")
+                    for field, expression in field_queries
+                )
             for field, expression in field_queries:
                 safe_expression = (
                     f'label_del({expression}, "{REPORT_METRIC_LABEL}", "{REPORT_FIELD_LABEL}")'

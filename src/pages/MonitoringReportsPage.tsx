@@ -113,7 +113,7 @@ const qualityLabel = (quality: string, language: 'zh' | 'en'): string => {
     PARTIAL_DATA: ['部分数据', 'Partial'],
     STALE: ['样本过期', 'Stale'],
     NO_DATA: ['无样本', 'No data'],
-    AMBIGUOUS: ['身份冲突', 'Ambiguous'],
+    AMBIGUOUS: ['数据冲突', 'Conflicting data'],
     ERROR: ['查询错误', 'Error'],
     FAILED: ['探测失败', 'Probe failed'],
     DISABLED: ['已禁用', 'Disabled'],
@@ -402,6 +402,11 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
   const summary = currentReportData?.summary || {};
   const summaryQuality = normalizedQuality(currentReportData?.data_source_status || summary.sample_quality, 'UNKNOWN');
   const summaryHasNoData = summaryQuality === 'NO_DATA' || summaryQuality === 'ERROR';
+  const sortIcon = (key: string) => (
+    sortKey === key
+      ? (sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)
+      : <ArrowUpDown size={11} className="text-slate-400" />
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50 dark:bg-zinc-950">
@@ -997,121 +1002,47 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                 ) : null}
               </div>
             ) : (
-              <DataTable unstyled exportConfig={{ filename: 'monitoring-report-results', language: zh ? 'zh' : 'en', disabled: loading || Boolean(downloadingKey) || items.length === 0, exportData: reportExportData }} className="min-w-[1760px] w-full text-left text-xs border-collapse">
+              <DataTable unstyled exportConfig={{ filename: 'monitoring-report-results', language: zh ? 'zh' : 'en', disabled: loading || Boolean(downloadingKey) || items.length === 0, exportData: reportExportData }} className={`${activeTab === 'outbound' ? 'min-w-[1760px]' : 'min-w-[1180px]'} w-full text-left text-xs border-collapse`}>
                 {/* Table Header */}
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-800/60 text-slate-600 dark:text-zinc-300 font-bold">
                     {activeTab === 'interfaces' && (
                       <>
-                        <th
-                          className="py-3 px-4 cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors"
-                          onClick={() => handleSort('hostname')}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span>{zh ? '设备名称' : 'Device name'}</span>
-                            {sortKey === 'hostname' ? (
-                              sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
-                            ) : (
-                              <ArrowUpDown size={11} className="text-slate-400" />
-                            )}
-                          </div>
+                        <th className="py-3 px-4 whitespace-nowrap cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors" onClick={() => handleSort('hostname')}>
+                          <div className="flex items-center gap-1.5"><span>{zh ? '设备 / 管理 IP' : 'Device / IP'}</span>{sortIcon('hostname')}</div>
                         </th>
-                        <th className="py-3 px-3">{zh ? '厂商' : 'Vendor'}</th>
-                        <th className="py-3 px-3">{zh ? '管理 IP' : 'Management IP'}</th>
-                        <th className="py-3 px-3">{zh ? '站点' : 'Site'}</th>
-                        <th className="py-3 px-3">{zh ? '角色' : 'Role'}</th>
-                        <th
-                          className="py-3 px-3 cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors"
-                          onClick={() => handleSort('interface_name')}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span>{zh ? '接口名称' : 'Interface'}</span>
-                            {sortKey === 'interface_name' ? (
-                              sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
-                            ) : (
-                              <ArrowUpDown size={11} className="text-slate-400" />
-                            )}
-                          </div>
+                        <th className="py-3 px-3 whitespace-nowrap">{zh ? '站点 / 厂商 · 角色' : 'Site / vendor · role'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors" onClick={() => handleSort('interface_name')}>
+                          <div className="flex items-center gap-1.5"><span>{zh ? '接口 / 描述' : 'Interface'}</span>{sortIcon('interface_name')}</div>
                         </th>
-                        <th className="py-3 px-3">{zh ? '接口描述' : 'Description'}</th>
-                        <th className="py-3 px-3 text-center">{zh ? '管理状态' : 'Admin status'}</th>
-                        <th className="py-3 px-3 text-center">{zh ? '运行状态' : 'Oper Status'}</th>
-                        <th className="py-3 px-3 text-right">{zh ? '物理速率' : 'Speed'}</th>
-                        <th className="py-3 px-3 text-right">{zh ? '入方向流量' : 'Inbound traffic'}</th>
-                        <th className="py-3 px-3 text-right">{zh ? '出方向流量' : 'Outbound traffic'}</th>
-                        <th
-                          className="py-3 px-4 text-right cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors"
-                          onClick={() => handleSort('max_util')}
-                        >
-                          <div className="flex items-center justify-end gap-1.5">
-                            <span>{zh ? '带宽利用率 (峰值)' : 'Bandwidth Util'}</span>
-                            {sortKey === 'max_util' ? (
-                              sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
-                            ) : (
-                              <ArrowUpDown size={11} className="text-slate-400" />
-                            )}
-                          </div>
+                        <th className="py-3 px-3 whitespace-nowrap text-center">{zh ? '运行 / 管理状态' : 'Oper / admin'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap text-right">{zh ? '物理速率' : 'Speed'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap text-right">{zh ? '流量（入 / 出）' : 'Traffic (in / out)'}</th>
+                        <th className="py-3 px-4 whitespace-nowrap text-right cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors" onClick={() => handleSort('max_util')}>
+                          <div className="flex items-center justify-end gap-1.5"><span>{zh ? '带宽利用率 (峰值)' : 'Bandwidth Util'}</span>{sortIcon('max_util')}</div>
                         </th>
-                        <th className="py-3 px-3 text-center">{zh ? '错误 / 丢弃速率' : 'Errors / discards'}</th>
-                        <th className="py-3 px-3">{zh ? '预警等级' : 'Alert level'}</th>
-                        <th className="py-3 px-3">{zh ? '处置建议' : 'Advice'}</th>
-                        <th className="py-3 px-3">{zh ? '采样质量' : 'Sample quality'}</th>
-                        <th className="py-3 px-4">{zh ? '采样时间' : 'Sample time'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap text-center">{zh ? '错误 / 丢弃速率' : 'Errors / discards'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap">{zh ? '预警等级' : 'Alert level'}</th>
+                        <th className="py-3 px-4 whitespace-nowrap">{zh ? '采样' : 'Sample'}</th>
                       </>
                     )}
 
                     {activeTab === 'devices' && (
                       <>
-                        <th
-                          className="py-3 px-4 cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors"
-                          onClick={() => handleSort('hostname')}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span>{zh ? '设备名称' : 'Hostname'}</span>
-                            {sortKey === 'hostname' ? (
-                              sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
-                            ) : (
-                              <ArrowUpDown size={11} className="text-slate-400" />
-                            )}
-                          </div>
+                        <th className="py-3 px-4 whitespace-nowrap cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors" onClick={() => handleSort('hostname')}>
+                          <div className="flex items-center gap-1.5"><span>{zh ? '设备 / 管理 IP' : 'Device / IP'}</span>{sortIcon('hostname')}</div>
                         </th>
-                        <th className="py-3 px-3">{zh ? '管理 IP' : 'Management IP'}</th>
-                        <th className="py-3 px-3">{zh ? '厂商' : 'Vendor'}</th>
-                        <th className="py-3 px-3">{zh ? '平台' : 'Platform'}</th>
-                        <th className="py-3 px-3">{zh ? '站点' : 'Site'}</th>
-                        <th className="py-3 px-3">{zh ? '角色' : 'Role'}</th>
-                        <th className="py-3 px-3 text-center">{zh ? '在线状态' : 'Status'}</th>
-                        <th
-                          className="py-3 px-4 text-right cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors"
-                          onClick={() => handleSort('cpu_usage')}
-                        >
-                          <div className="flex items-center justify-end gap-1.5">
-                            <span>{zh ? 'CPU 使用率' : 'CPU Load'}</span>
-                            {sortKey === 'cpu_usage' ? (
-                              sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
-                            ) : (
-                              <ArrowUpDown size={11} className="text-slate-400" />
-                            )}
-                          </div>
+                        <th className="py-3 px-3 whitespace-nowrap">{zh ? '站点 / 厂商 · 平台 · 角色' : 'Site / vendor · platform · role'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap text-center">{zh ? '在线状态' : 'Status'}</th>
+                        <th className="py-3 px-4 whitespace-nowrap text-right cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors" onClick={() => handleSort('cpu_usage')}>
+                          <div className="flex items-center justify-end gap-1.5"><span>{zh ? 'CPU 使用率' : 'CPU Load'}</span>{sortIcon('cpu_usage')}</div>
                         </th>
-                        <th
-                          className="py-3 px-4 text-right cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors"
-                          onClick={() => handleSort('memory_usage')}
-                        >
-                          <div className="flex items-center justify-end gap-1.5">
-                            <span>{zh ? '内存利用率' : 'Memory Load'}</span>
-                            {sortKey === 'memory_usage' ? (
-                              sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
-                            ) : (
-                              <ArrowUpDown size={11} className="text-slate-400" />
-                            )}
-                          </div>
+                        <th className="py-3 px-4 whitespace-nowrap text-right cursor-pointer hover:bg-slate-200/60 dark:hover:bg-zinc-800 transition-colors" onClick={() => handleSort('memory_usage')}>
+                          <div className="flex items-center justify-end gap-1.5"><span>{zh ? '内存利用率' : 'Memory Load'}</span>{sortIcon('memory_usage')}</div>
                         </th>
-                        <th className="py-3 px-3 text-right">{zh ? '运行温度' : 'Temp'}</th>
-                        <th className="py-3 px-4">{zh ? '资源风险' : 'Resource risk'}</th>
-                        <th className="py-3 px-4">{zh ? '评估建议' : 'Assessment advice'}</th>
-                        <th className="py-3 px-3">{zh ? '采样质量' : 'Sample quality'}</th>
-                        <th className="py-3 px-4">{zh ? '采样时间' : 'Sample time'}</th>
+                        <th className="py-3 px-3 whitespace-nowrap text-right">{zh ? '运行温度' : 'Temp'}</th>
+                        <th className="py-3 px-4 whitespace-nowrap">{zh ? '资源风险 / 建议' : 'Risk / advice'}</th>
+                        <th className="py-3 px-4 whitespace-nowrap">{zh ? '采样' : 'Sample'}</th>
                       </>
                     )}
 
@@ -1157,33 +1088,24 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           key={item.id || idx}
                           className="hover:bg-cyan-50/30 dark:hover:bg-cyan-950/20 transition-colors text-slate-700 dark:text-zinc-200"
                         >
-                          <td className="py-3 px-4 font-bold text-slate-900 dark:text-zinc-100">{item.hostname}</td>
-                          <td className="py-3 px-3 font-medium uppercase text-slate-700 dark:text-zinc-300">{item.vendor}</td>
-                          <td className="py-3 px-3 font-mono text-[11px] text-slate-500">{item.ip_address}</td>
-                          <td className="py-3 px-3 font-medium text-slate-700 dark:text-zinc-300">{item.site_name}</td>
-                          <td className="py-3 px-3 text-[10px] uppercase tracking-wider text-slate-400">{item.role}</td>
-
-                          <td className="py-3 px-3">
-                            <div className="font-mono font-semibold text-cyan-700 dark:text-cyan-400">
-                              {item.interface_name}
+                          <td className="py-3 px-4 max-w-[200px]">
+                            <div className="truncate font-bold text-slate-900 dark:text-zinc-100" title={item.hostname}>{item.hostname}</div>
+                            <div className="whitespace-nowrap font-mono text-[11px] text-slate-500">{item.ip_address}</div>
+                          </td>
+                          <td className="py-3 px-3 max-w-[170px]">
+                            <div className="truncate font-medium text-slate-700 dark:text-zinc-300" title={item.site_name}>{item.site_name}</div>
+                            <div className="truncate text-[10px] uppercase tracking-wider text-slate-400" title={[item.vendor, item.role].filter(Boolean).join(' · ')}>
+                              {[item.vendor, item.role].filter(Boolean).join(' · ')}
                             </div>
                           </td>
-                          <td className="py-3 px-3">
+                          <td className="py-3 px-3 max-w-[240px]">
+                            <div className="whitespace-nowrap font-mono font-semibold text-cyan-700 dark:text-cyan-400">{item.interface_name}</div>
                             {item.description && (
-                              <div className="text-[11px] text-slate-400 truncate max-w-[200px]" title={item.description}>
-                                {item.description}
-                              </div>
+                              <div className="truncate text-[11px] text-slate-400" title={item.description}>{item.description}</div>
                             )}
                           </td>
 
-                          <td className="py-3 px-3 text-center">
-                            <span className="rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-zinc-300">
-                              {item.admin_status || 'UNKNOWN'}
-                            </span>
-                          </td>
-
-                          {/* Oper Status */}
-                          <td className="py-3 px-3 text-center">
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
                             {item.oper_status === 'UP' ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
                                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -1200,18 +1122,20 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 <span>{item.oper_status}</span>
                               </span>
                             )}
+                            <div className="mt-1 text-[9px] text-slate-400">{zh ? '管理' : 'Admin'} {item.admin_status || 'UNKNOWN'}</div>
                           </td>
 
-                          {/* Physical Speed */}
-                          <td className="py-3 px-3 text-right font-mono font-medium text-slate-600 dark:text-zinc-400">
+                          <td className="py-3 px-3 text-right whitespace-nowrap font-mono font-medium text-slate-600 dark:text-zinc-400">
                             {item.speed_str ?? UNAVAILABLE_VALUE}
                           </td>
 
-                          <td className="py-3 px-3 text-right font-mono text-slate-800 dark:text-zinc-200">{item.in_bps_str ?? UNAVAILABLE_VALUE}</td>
-                          <td className="py-3 px-3 text-right font-mono text-slate-800 dark:text-zinc-200">{item.out_bps_str ?? UNAVAILABLE_VALUE}</td>
+                          <td className="py-3 px-3 text-right whitespace-nowrap font-mono text-slate-800 dark:text-zinc-200">
+                            <div><span className="mr-1 text-[10px] text-slate-400">{zh ? '入' : 'In'}</span><span>{item.in_bps_str ?? UNAVAILABLE_VALUE}</span></div>
+                            <div><span className="mr-1 text-[10px] text-slate-400">{zh ? '出' : 'Out'}</span><span>{item.out_bps_str ?? UNAVAILABLE_VALUE}</span></div>
+                          </td>
 
                           {/* Bandwidth Utilization */}
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="font-mono font-bold text-xs">
                               <span
                                 className={
@@ -1230,7 +1154,6 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                                 {qualityLabel(utilizationQuality, language)}
                               </span>
                             </div>
-                            {/* Visual Progress Bar */}
                             <div className="mt-1 h-1.5 w-24 ml-auto rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
                               <div
                                 className={`h-full rounded-full transition-all ${
@@ -1250,7 +1173,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           </td>
 
                           {/* Errors / Discards */}
-                          <td className="py-3 px-3 text-center font-mono">
+                          <td className="py-3 px-3 text-center whitespace-nowrap font-mono">
                             <span className={errorRate !== null && errorRate > 0 ? 'font-bold text-rose-700 dark:text-rose-400' : 'text-slate-600 dark:text-zinc-300'}>
                               E {formatPps(errorRate)}
                             </span>
@@ -1262,20 +1185,22 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                             )}
                           </td>
 
-                          <td className="py-3 px-3 text-[10px] font-bold">
+                          <td
+                            className="py-3 px-3 whitespace-nowrap text-[10px] font-bold"
+                            title={!item.utilization_eligible ? (zh ? '不纳入链路利用率统计' : 'Excluded from link utilization statistics') : maxUtil === null ? (zh ? '利用率暂不可评估' : 'Utilization not assessed') : item.advice}
+                          >
                             {!item.utilization_eligible ? <span className="text-slate-400">{zh ? '不统计' : 'NOT COUNTED'}</span> : maxUtil === null ? <span className="text-slate-500">{zh ? '未评估' : 'NOT ASSESSED'}</span> : item.alert_level === 'CRITICAL'
                               ? <span className="text-rose-700 dark:text-rose-300">{zh ? '严重' : 'Critical'}</span>
                               : item.alert_level === 'WARNING' ? <span className="text-amber-700 dark:text-amber-300">{zh ? '预警' : 'Warning'}</span> : '—'}
                           </td>
-                          <td className="py-3 px-3 text-[11px] text-slate-500 dark:text-zinc-400">{!item.utilization_eligible ? (zh ? '不纳入链路利用率统计' : 'Excluded from link utilization statistics') : maxUtil === null ? (zh ? '利用率暂不可评估' : 'Utilization not assessed') : item.advice}</td>
-                          <td className="py-3 px-3 text-[10px] text-slate-400">
+                          <td className="py-3 px-4 whitespace-nowrap text-[10px] text-slate-400">
                             <span className={`inline-flex shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(sampleQuality)}`} title={item.speed == null && sampleQuality === 'PARTIAL'
                               ? (zh ? '缺少接口物理速率，无法计算利用率；其他指标按样本情况显示。' : 'Interface speed is missing, so utilization cannot be calculated. Other metrics reflect their own sample quality.')
                               : Object.values(item.metric_reason_codes || {}).join(', ')}>
                               {qualityLabel(sampleQuality, language)}
                             </span>
+                            <div className="mt-1" title={item.sample_time || ''}>{formatSampleTime(item.sample_time, language)}</div>
                           </td>
-                          <td className="py-3 px-4 text-[10px] text-slate-400" title={item.sample_time || ''}>{formatSampleTime(item.sample_time, language)}</td>
                         </tr>
                       );
                     })}
@@ -1298,14 +1223,18 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           key={item.id || idx}
                           className="hover:bg-cyan-50/30 dark:hover:bg-cyan-950/20 transition-colors text-slate-700 dark:text-zinc-200"
                         >
-                          <td className="py-3 px-4 font-bold text-slate-900 dark:text-zinc-100">{item.hostname}</td>
-                          <td className="py-3 px-3 font-mono text-[11px] text-slate-500">{item.ip_address}</td>
-                          <td className="py-3 px-3 font-medium uppercase text-slate-700 dark:text-zinc-300">{item.vendor}</td>
-                          <td className="py-3 px-3 font-mono text-[10px] text-slate-400">{item.platform}</td>
-                          <td className="py-3 px-3 text-slate-700 dark:text-zinc-300">{item.site_name}</td>
-                          <td className="py-3 px-3 text-[10px] uppercase tracking-wider text-slate-400">{item.role}</td>
+                          <td className="py-3 px-4 max-w-[200px]">
+                            <div className="truncate font-bold text-slate-900 dark:text-zinc-100" title={item.hostname}>{item.hostname}</div>
+                            <div className="whitespace-nowrap font-mono text-[11px] text-slate-500">{item.ip_address}</div>
+                          </td>
+                          <td className="py-3 px-3 max-w-[200px]">
+                            <div className="truncate text-slate-700 dark:text-zinc-300" title={item.site_name}>{item.site_name}</div>
+                            <div className="truncate text-[10px] uppercase tracking-wider text-slate-400" title={[item.vendor, item.platform, item.role].filter(Boolean).join(' · ')}>
+                              {[item.vendor, item.platform, item.role].filter(Boolean).join(' · ')}
+                            </div>
+                          </td>
 
-                          <td className="py-3 px-3 text-center">
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
                             {item.status === 'ONLINE' ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
                                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
@@ -1325,7 +1254,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           </td>
 
                           {/* CPU Load */}
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="font-mono font-bold text-xs">
                               <span className={cpu !== null && cpu >= 85 ? 'text-rose-600' : cpu !== null && cpu >= 70 ? 'text-amber-600' : cpu === null ? 'text-slate-400' : ''}>
                                 {formatMetric(cpu, '%')}
@@ -1343,7 +1272,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                           </td>
 
                           {/* Memory Load */}
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="font-mono font-bold text-xs">
                               <span className={mem !== null && mem >= 90 ? 'text-rose-600' : mem !== null && mem >= 75 ? 'text-amber-600' : mem === null ? 'text-slate-400' : ''}>
                                 {formatMetric(mem, '%')}
@@ -1360,19 +1289,26 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                             </div>
                           </td>
 
-                          <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-zinc-400">
+                          <td className="py-3 px-3 text-right whitespace-nowrap font-mono text-slate-600 dark:text-zinc-400">
                             {item.temperature_str ?? UNAVAILABLE_VALUE}
                             <span className="mt-0.5 block text-[9px] text-slate-400">{qualityLabel(temperatureQuality, language)}</span>
                           </td>
 
-                          <td className="py-3 px-3 text-[10px] font-bold">{notAssessed ? (displayedRisk === 'NO_DATA' ? 'NO_DATA' : qualityLabel(displayedRisk, language)) : displayedRisk}</td>
-                          <td className="py-3 px-4 text-[11px] text-slate-500 dark:text-zinc-400">{notAssessed ? (zh ? '资源样本不完整或设备状态不可评估' : 'Resource samples are incomplete or status is unknown') : item.advice}</td>
-                          <td className="py-3 px-3 text-[10px] text-slate-400">
+                          <td className="py-3 px-4 max-w-[260px]">
+                            <div className="whitespace-nowrap text-[10px] font-bold">{notAssessed ? (displayedRisk === 'NO_DATA' ? 'NO_DATA' : qualityLabel(displayedRisk, language)) : displayedRisk}</div>
+                            {(() => {
+                              const adviceText = item.advice || (notAssessed ? (zh ? '资源样本不完整或设备状态不可评估' : 'Resource samples are incomplete or status is unknown') : '');
+                              return adviceText ? (
+                                <div className="truncate text-[11px] text-slate-500 dark:text-zinc-400" title={adviceText}>{adviceText}</div>
+                              ) : null;
+                            })()}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-[10px] text-slate-400">
                             <span className={`inline-flex rounded-full border px-2 py-0.5 font-semibold ${qualityClassName(sampleQuality)}`} title={Object.values(item.metric_reason_codes || {}).join(', ')}>
                               {qualityLabel(sampleQuality, language)}
                             </span>
+                            <div className="mt-1" title={item.sample_time || ''}>{formatSampleTime(item.sample_time, language)}</div>
                           </td>
-                          <td className="py-3 px-4 text-[10px] text-slate-400" title={item.sample_time || ''}>{formatSampleTime(item.sample_time, language)}</td>
                         </tr>
                       );
                     })}
