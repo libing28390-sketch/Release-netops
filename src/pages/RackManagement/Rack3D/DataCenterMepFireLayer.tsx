@@ -1,6 +1,35 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
 import { DataCenterRoomModel } from './fleetLayout';
+import { resolveCutawayWallState, RoomCameraPresetKey } from './CameraController';
+
+export const WALL_MOUNTED_MEP_PROPS = [
+  'exit_sign',
+  'gas_warning_sign',
+  'leak_panel',
+  'meb_panel',
+  'relief_damper',
+] as const;
+
+export type WallMountedMepProp = (typeof WALL_MOUNTED_MEP_PROPS)[number];
+
+const WALL_MOUNTED_MEP_PROP_SET: ReadonlySet<string> = new Set(WALL_MOUNTED_MEP_PROPS);
+
+export function isWallMountedMepProp(propId: string): propId is WallMountedMepProp {
+  return WALL_MOUNTED_MEP_PROP_SET.has(propId);
+}
+
+export function resolveMepPropVisible(
+  propId: string,
+  opts: { showWalls: boolean; hideOverhead?: boolean; wallVisible?: boolean },
+): boolean {
+  if (isWallMountedMepProp(propId)) {
+    if (!opts.showWalls || opts.hideOverhead) return false;
+    return opts.wallVisible ?? true;
+  }
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Module-level cached signage CanvasTextures (zero network dependency)
@@ -154,16 +183,40 @@ function configureSignTex(tex: THREE.CanvasTexture): THREE.CanvasTexture {
   return tex;
 }
 
-export const DataCenterMepFireLayer: React.FC<{room: DataCenterRoomModel; zh: boolean; hideOverhead?: boolean;}> = ({ room, hideOverhead = false }) => {
+export const DataCenterMepFireLayer: React.FC<{
+  room: DataCenterRoomModel;
+  zh: boolean;
+  hideOverhead?: boolean;
+  showWalls?: boolean;
+  cameraPreset?: RoomCameraPresetKey;
+}> = ({ room, hideOverhead = false, showWalls = true, cameraPreset = 'cutaway' }) => {
   const nozzleRef = useRef<THREE.InstancedMesh>(null);
   const hangerRef = useRef<THREE.InstancedMesh>(null);
   const detectorBodyRef = useRef<THREE.InstancedMesh>(null);
   const detectorLedRef = useRef<THREE.InstancedMesh>(null);
+  const backWallMepRef = useRef<THREE.Group>(null);
+  const backWallLeakRef = useRef<THREE.Group>(null);
+  const leftWallEgressRef = useRef<THREE.Group>(null);
+  const leftWallMebRef = useRef<THREE.Group>(null);
+  const wallMountedAllowed = showWalls && !hideOverhead;
+  const { centerX, centerZ } = room.bounds;
+  useFrame(({ camera }) => {
+    const s = resolveCutawayWallState(cameraPreset, [camera.position.x, camera.position.y, camera.position.z], [centerX, 1, centerZ]);
+    const showBack = wallMountedAllowed && s.showBackWall;
+    const showLeft = wallMountedAllowed && s.showLeftWall;
+    if (backWallMepRef.current) backWallMepRef.current.visible = showBack;
+    if (backWallLeakRef.current) backWallLeakRef.current.visible = showBack;
+    if (leftWallEgressRef.current) leftWallEgressRef.current.visible = showLeft;
+    if (leftWallMebRef.current) leftWallMebRef.current.visible = showLeft;
+  });
+  const initWallState = resolveCutawayWallState(cameraPreset, undefined, [centerX, 1, centerZ]);
+  const initBackWallVisible = wallMountedAllowed && initWallState.showBackWall;
+  const initLeftWallVisible = wallMountedAllowed && initWallState.showLeftWall;
   const exitTex = useMemo(() => configureSignTex(getExitSignTexture()), []);
   const gasTex = useMemo(() => configureSignTex(getGasWarningTexture()), []);
   const leakTex = useMemo(() => configureSignTex(getLeakPanelTexture()), []);
   const mebTex = useMemo(() => configureSignTex(getMebPanelTexture()), []);
-  const { minX, maxX, minZ, maxZ, centerX, ceilingY } = room.bounds;
+  const { minX, maxX, minZ, maxZ, ceilingY } = room.bounds;
   const FIRE_PIPE_Y = 3.55; // Well above FIBER_TRAY_Y (2.68m) and below ceilingY (4.25m)
   const perimeterCracs = useMemo( () => room.cracUnits.filter(u => u.cracRole === 'perimeter'), [room.cracUnits], );
   // 1. FM-200 Cylinder Bank position tucked neatly along the back-left wall
@@ -432,29 +485,37 @@ export const DataCenterMepFireLayer: React.FC<{room: DataCenterRoomModel; zh: bo
         </mesh>
       ))}
       {/* High-Wall Auto Pressure Relief Damper (自动泄压口) on Back Wall */}
-      <group position={[centerX + 1.2, 3.25, wallBackZ]}>
-        <mesh> <boxGeometry args={[0.92, 0.56, 0.08]} /> <meshStandardMaterial color="#334155" roughness={0.38} metalness={0.72} /> </mesh>
-        {[-0.16, -0.06, 0.04, 0.14].map((ly, i) => (
-          <mesh key={`damper-blade-${i}`} position={[0, ly, 0.035]} rotation={[0.25, 0, 0]}>
-            <boxGeometry args={[0.8, 0.065, 0.02]} />
-            <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.78} />
-          </mesh>
-        ))}
-        <mesh position={[0, 0.31, 0.03]}> <boxGeometry args={[0.42, 0.045, 0.025]} /> <meshBasicMaterial color="#ef4444" toneMapped={false} /> </mesh>
+      <group ref={backWallMepRef} name="MepBackWallProps" visible={initBackWallVisible}>
+        <group name="mep_relief_damper" position={[centerX + 1.2, 3.25, wallBackZ]}>
+          <mesh> <boxGeometry args={[0.92, 0.56, 0.08]} /> <meshStandardMaterial color="#334155" roughness={0.38} metalness={0.72} /> </mesh>
+          {[-0.16, -0.06, 0.04, 0.14].map((ly, i) => (
+            <mesh key={`damper-blade-${i}`} position={[0, ly, 0.035]} rotation={[0.25, 0, 0]}>
+              <boxGeometry args={[0.8, 0.065, 0.02]} />
+              <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.78} />
+            </mesh>
+          ))}
+          <mesh position={[0, 0.31, 0.03]}> <boxGeometry args={[0.42, 0.045, 0.025]} /> <meshBasicMaterial color="#ef4444" toneMapped={false} /> </mesh>
+        </group>
       </group>
-      {/* Left-Front Egress Safety Station: EXIT, 放气勿入, Emergency Button Box & CO2 Extinguishers */}
+      {/* Left-Front Egress Safety Station: Floor CO2 Extinguishers + Wall-Mounted EXIT, 放气勿入, Emergency Button Box */}
       <group position={[wallLeftX, 0, egressZ]} rotation={[0, Math.PI / 2, 0]}>
-        {/* Green EXIT 安全出口 Sign Box */}
-        <mesh position={[0, 2.55, 0]}> <boxGeometry args={[0.72, 0.27, 0.06]} /> <meshStandardMaterial color="#065f46" roughness={0.3} /> </mesh>
-        <mesh position={[0, 2.55, 0.032]}> <planeGeometry args={[0.7, 0.25]} /> <meshBasicMaterial map={exitTex} toneMapped={false} /> </mesh>
-        {/* Red 放气勿入 Gas Discharge Strobe Sign */}
-        <mesh position={[0, 2.9, 0]}> <boxGeometry args={[0.72, 0.24, 0.06]} /> <meshStandardMaterial color="#450a0a" roughness={0.3} /> </mesh>
-        <mesh position={[0, 2.9, 0.032]}> <planeGeometry args={[0.7, 0.22]} /> <meshBasicMaterial map={gasTex} toneMapped={false} /> </mesh>
-        {/* Manual / Auto Emergency Start-Stop Box at 1.45m */}
-        <mesh position={[0.48, 1.45, 0]}> <boxGeometry args={[0.24, 0.32, 0.07]} /> <meshStandardMaterial color="#b91c1c" roughness={0.32} metalness={0.45} /> </mesh>
-        <mesh position={[0.42, 1.47, 0.042]}> <cylinderGeometry args={[0.028, 0.028, 0.02, 12]} /> <meshBasicMaterial color="#22c55e" toneMapped={false} /> </mesh>
-        <mesh position={[0.54, 1.47, 0.042]}> <cylinderGeometry args={[0.028, 0.028, 0.02, 12]} /> <meshBasicMaterial color="#ef4444" toneMapped={false} /> </mesh>
-        {/* Dual Portable CO2 Fire Extinguishers */}
+        <group ref={leftWallEgressRef} name="MepLeftWallEgressProps" visible={initLeftWallVisible}>
+          {/* Green EXIT 安全出口 Sign Box */}
+          <group name="mep_exit_sign">
+            <mesh position={[0, 2.55, 0]}> <boxGeometry args={[0.72, 0.27, 0.06]} /> <meshStandardMaterial color="#065f46" roughness={0.3} /> </mesh>
+            <mesh position={[0, 2.55, 0.032]}> <planeGeometry args={[0.7, 0.25]} /> <meshBasicMaterial map={exitTex} toneMapped={false} /> </mesh>
+          </group>
+          {/* Red 放气勿入 Gas Discharge Strobe Sign */}
+          <group name="mep_gas_warning_sign">
+            <mesh position={[0, 2.9, 0]}> <boxGeometry args={[0.72, 0.24, 0.06]} /> <meshStandardMaterial color="#450a0a" roughness={0.3} /> </mesh>
+            <mesh position={[0, 2.9, 0.032]}> <planeGeometry args={[0.7, 0.22]} /> <meshBasicMaterial map={gasTex} toneMapped={false} /> </mesh>
+          </group>
+          {/* Manual / Auto Emergency Start-Stop Box at 1.45m */}
+          <mesh position={[0.48, 1.45, 0]}> <boxGeometry args={[0.24, 0.32, 0.07]} /> <meshStandardMaterial color="#b91c1c" roughness={0.32} metalness={0.45} /> </mesh>
+          <mesh position={[0.42, 1.47, 0.042]}> <cylinderGeometry args={[0.028, 0.028, 0.02, 12]} /> <meshBasicMaterial color="#22c55e" toneMapped={false} /> </mesh>
+          <mesh position={[0.54, 1.47, 0.042]}> <cylinderGeometry args={[0.028, 0.028, 0.02, 12]} /> <meshBasicMaterial color="#ef4444" toneMapped={false} /> </mesh>
+        </group>
+        {/* Dual Portable CO2 Fire Extinguishers (floor-standing, always visible) */}
         {[-0.22, 0.06].map((ex, i) => (
           <group key={`co2-${i}`} position={[ex, 0, 0.24]}>
             <mesh position={[0, 0.34, 0]}> <cylinderGeometry args={[0.078, 0.078, 0.64, 14]} /> <meshStandardMaterial color="#dc2626" roughness={0.3} metalness={0.5} /> </mesh>
@@ -494,8 +555,8 @@ export const DataCenterMepFireLayer: React.FC<{room: DataCenterRoomModel; zh: bo
               <meshBasicMaterial color="#facc15" toneMapped={false} />
             </mesh>
           ))}
-          {/* Wall/Post-Mounted Leak Detection Controller Box behind CRAC-W */}
-          <group position={[cracWaterZone.damMinX - 0.24, 1.38, wallBackZ]}>
+          {/* Wall-Mounted Leak Detection Controller Box behind CRAC-W */}
+          <group ref={backWallLeakRef} name="mep_leak_panel" visible={initBackWallVisible} position={[cracWaterZone.damMinX - 0.24, 1.38, wallBackZ]}>
             <mesh> <boxGeometry args={[0.26, 0.19, 0.07]} /> <meshStandardMaterial color="#1e293b" roughness={0.38} metalness={0.65} /> </mesh>
             <mesh position={[0, 0, 0.038]}> <planeGeometry args={[0.24, 0.17]} /> <meshBasicMaterial map={leakTex} toneMapped={false} /> </mesh>
           </group>
@@ -550,7 +611,7 @@ export const DataCenterMepFireLayer: React.FC<{room: DataCenterRoomModel; zh: bo
           <meshStandardMaterial color="#d97706" roughness={0.28} metalness={0.88} />
         </mesh>
         {/* MEB Equipotential Grounding Terminal Box on Left Wall near Power Bank */}
-        <group position={[wallLeftX, 0.58, minZ + 1.45]} rotation={[0, Math.PI / 2, 0]}>
+        <group ref={leftWallMebRef} name="mep_meb_panel" visible={initLeftWallVisible} position={[wallLeftX, 0.58, minZ + 1.45]} rotation={[0, Math.PI / 2, 0]}>
           <mesh> <boxGeometry args={[0.3, 0.22, 0.08]} /> <meshStandardMaterial color="#1e293b" roughness={0.36} metalness={0.65} /> </mesh>
           <mesh position={[0, 0, 0.042]}> <planeGeometry args={[0.28, 0.2]} /> <meshBasicMaterial map={mebTex} toneMapped={false} /> </mesh>
         </group>

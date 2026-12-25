@@ -1,6 +1,6 @@
 # Nexora RackVision 3D 资产、独立厂商外观与全量 Slot 统一规范（v3.1）
 
-> **文档状态**：v3.1 — **Phase 0 + Phase 1 + Phase 2 + Phase 3 已验收闭环（2026-12-25）**，Phase 4–5 待按阶段推进  
+> **文档状态**：v3.1 — **Phase 0–5 全阶段已验收闭环（2026-12-25）**  
 > **适用范围**：Blender 5.3.1 源工程建模、PBR 贴图烘焙、2D 正反图与缩略图自动出图、glTF 2.0 (`.glb`) 导出、`assets/catalog/` 资产目录、`backend/services/rack_asset_resolver.py` 解析器及 `src/pages/RackManagement/` 3D/2D 渲染与装配层。  
 > **取代对象**：旧版 Three.js 离线拼接脚本 [build-rackvision-v2-glbs.mjs](../../scripts/build-rackvision-v2-glbs.mjs)（`rackvision_spec: "v2_yup_merged"`）及离线演示目录 [public/assets/3d/modular_demo/](../../public/assets/3d/modular_demo)（`schema_version: "1.1"`, `+Z up / +Y front`）。
 
@@ -520,5 +520,29 @@ scripts/blender/                     # 模块化 bpy 建模、烘焙、出图、
 | **10 款路由器家族（LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_routers_phase3.py` 完成 `cisco_isr_4300_1u`、`cisco_asr_1001x_1u`、`huawei_ar6200_1u`、`huawei_ne40e_chassis_8u`、`h3c_msr3600_1u`、`h3c_cr16000_chassis_8u`、`ruijie_rsr30_1u`（均 `pending_verification`）及 `generic_router_1u/2u/4u`（`generic_standard`） |
 | **目录同步与解析器支持** | ✅ | `asset_registry.json` 增至 **154** 条（全部 54 项 Phase 3 资产经 `sync-rackvision-v3-manifest.mjs --approve --from-glb` 同步为 `approved`），`cables_optics.json` 增补 `asset_key`/`prefab_glb`/`thumbnail_path`；`rack_asset_resolver.py` 补齐 ZTE/Maipu/DPtech 厂商别名、路由器中文别名、非 generic 框式路由器 `>=4U` 弹性匹配与家族打分规则（并修复 `generic_switch_8u` 误匹配 6U 未知路由器问题） |
 | **CI 锁文件修复** | ✅ | 修复提交 `3abaf521` 在 npm 11 下误删 9 个 `mongoose/mongodb -> gcp-metadata@7.0.1` 可选对等依赖导致的 Docker (`npm 10`) `EUSAGE` 失败（提交 `0f4fed54`） |
+
+---
+
+## 17. Phase 4 完成状态（机房级设施、走线桥架、冷通道、MEP 与楼栋外构件，2026-12-25）
+
+| 层级 | 状态 | 关键产物 / 校验结果 |
+| :--- | :---: | :--- |
+| **供配电设施（21 件，LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_room_power.py` 产出 `room_ups_{kebos,vertiv,schneider,huawei,eaton,generic}`、`room_battery_{kebos,vertiv,schneider,huawei,eaton,generic}`、`room_pdf_{kebos,schneider,vertiv,huawei,generic}`、`room_pdu_{schneider,vertiv,huawei,generic}`（全部 `mount_reference="floor"`，厂商 `dimension_status="pending_verification"`，generic `"generic_standard"`） |
+| **精密空调与模块化 ODF（14 件，LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_room_cooling_odf.py` 产出 `room_crac_perimeter_{vertiv,huawei,schneider,envicool,generic}`（`downflow`）、`room_crac_inrow_{vertiv,huawei,schneider,envicool,generic}`（`front_to_back`，300mm 窄体）、`room_odf_{huawei,fiberhome,commscope,generic}`（钢化玻璃门 + `ODF_TRAY_01..12_ANCHOR`） |
+| **桥架、冷通道、房间结构、MEP 与楼栋外构件（25 件，LOD0/1/2 + 缩略图）** | ✅ | `scripts/blender/build_room_infra_mep.py` 产出 `tray_*`（7）、`cold_aisle_*`（2）、`room_{column,door,fire,console}`（4）、`mep_*`（9，含 5 件 `mount_reference="wall"` 挂墙件）、`building_*`（3） |
+| **前端运行时接线** | ✅ | `RoomFacilityGlbUnit.tsx` 拆分 `crac_perimeter`/`crac_inrow` 与 `pdf`/`pdu` 并新增厂商感知与 `?v=<hash>` 解析；`OdfCabinetUnit.tsx` 保留程序化兜底并导出 `resolveOdfAssetKey`/`resolveOdfGlbUrl`；`DataCenterMepFireLayer.tsx` 与 `DataCenterRoomScene.tsx` 将 5 类挂墙 MEP 件严格绑定墙体与俯视/剖切显隐；新增 `roomFacilitiesV3.test.ts`（11 用例） |
+| **目录同步与体积预算** | ✅ | 60 项 Phase 4 资产全部登记为 `approved` 并同步 `asset_registry.json`（总计 **214** 条）与 `catalog_manifest.json`（`v3_approved_host_assets=121`、`v3_approved_prefab_assets=34`、`v3_approved_fru_assets=8`）；`fru_catalog.json` 补齐 6 项 `draft` 锚点引用 FRU；全库体积 **59.43 MB / 80 MB**（413 GLB），为 Phase 5 预留约 **20.57 MB** 空间 |
+
+---
+
+## 18. Phase 5 完成状态与 v3.1 全阶段闭环（2026-12-25）
+
+| 层级 | 状态 | 关键产物 / 校验结果 |
+| :--- | :---: | :--- |
+| **服务器 / 存储 / 刀片与计算 FRU（16 件）** | ✅ | `scripts/blender/build_compute_phase5.py` 产出 5 款独立厂商 2U 服务器（`dell_poweredge_r750_2u`、`hpe_proliant_dl380_2u`、`huawei_fusionserver_2288h_2u`、`inspur_nf5280m6_2u`、`lenovo_thinksystem_sr650_2u`，`pending_verification`）、6 款 Generic 1U/2U/4U GPU/8U 刀片/2U & 4U 存储（`rack__1u__6`、`rack__2u__3`、`rack__4u_gpu`、`rack__8u`、`rack__2u__4`、`rack__4u__2`，`generic_standard`）及 5 款计算 FRU（`fru_drive_caddy_sff`、`fru_drive_caddy_lff`、`fru_drive_caddy_blank`、`fru_blade_compute`、`fru_server_psu`，`anchor_origin`） |
+| **安全设备 / 无线 AC / OOB / 短深配线架与机架 ODF（21 件）** | ✅ | `scripts/blender/build_security_patch_phase5.py` 产出 6 款独立厂商防火墙与无线 AC（`h3c_secpath_f1000_1u`、`huawei_usg6000_1u`、`dptech_fw1000_1u`、`h3c_wx3500_ac_1u`、`huawei_ac6805_1u`、`ruijie_ac_1u`，`pending_verification`）、6 款 Generic 安全/ADC/TAP/带外设备（`generic_firewall_2u`、`rack__1u__7`、`rack__2u__5`、`rack__1u_adc`、`rack__1u_tap_npb`、`rack__1u_console_server`）及 9 款短深配线架/抽拉 ODF（`generic_patch_panel_1u`、`rack__cat6_24_rj45`、`rack__cat6a_24`、`rack__cat6_48`、`rack__lc_24`、`rack__lc_48`、`rack__mpo_mtp`、`rack__1u_odf`、`rack__2u_odf`，全部 `front_rail`、配线架深度 `<= 0.15m` / ODF `<= 0.30m`） |
+| **机架式 UPS / 电池包与电源 FRU（12 件）** | ✅ | `scripts/blender/build_rack_ups_phase5.py` 产出 5 款独立厂商 2U 机架 UPS（`apc_smartups_srt_2u`、`vertiv_gxt5_2u`、`huawei_ups2000g_2u`、`eaton_9px_2u`、`kebos_rack_ups_2u`，`pending_verification`）、5 款 Generic 1U–3U UPS 与 2U/3U EBM 电池包（`rack__1u_ups`、`rack__2u_ups`、`rack__3u_ups`、`rack__2u_ups_battery_pack`、`rack__3u_ups_battery_pack`）及 2 款电源 FRU（`fru_ups_batt_drawer`、`fru_ups_snmp_card`，`anchor_origin`） |
+| **旧版 `modular_demo` 清理与解析器扩展** | ✅ | 删除 `public/assets/3d/modular_demo/`（8 个旧版 `+Z up` 演示 GLB，释放 **2.08 MB**）与废弃脚本 `scripts/rackvision/modular.mjs`（同步移出 `scripts/build-rackvision-v2-glbs.mjs`）；`backend/services/rack_asset_resolver.py` 补齐 Phase 5 全厂商中英文别名、计算/安全/AC/配线/机架 UPS 类别归一化与候选打分，严格保留 `_height_matches` 防拉伸守卫；`test_rack_asset_resolver_v3.py` 扩展至 **17** 项全绿 |
+| **目录同步、遗留别名说明与总包体积复检** | ✅ | 42 项 Phase 5 宿主资产全部登记为 `approved`（`asset_registry.json` 总计 **230** 条，`catalog_manifest.json` 同步 `v3_approved_host_assets=163`、`v3_approved_fru_assets=15`、`v3_approved_prefab_assets=34`），7 项 Phase 5 FRU 同步至 `fru_catalog.json`（总计 **62** 条）；目录中仅余 7 条旧版工作簿机柜别名（`rack__42u_600_1000`、`rack__42u_600_1200`、`rack__42u_800_1000`、`rack__42u_800_1200`、`rack__47u_600_1200`、`rack__47u_800_1200`、`rack__42u`）保持 `draft` 作为向后兼容键（已由 `resolve_rack_asset()` 映射至 Phase 2 批准的 7 款规范 `rack_*` GLB）。全库最终体积 **65.09 MB / 80 MB**（538 个 `.glb`，GLB 本体 58.65 MB + WebP 缩略图 6.44 MB），充裕低于 80 MB 红线 |
 
 

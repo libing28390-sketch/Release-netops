@@ -2216,6 +2216,1043 @@
       "status": "draft",
       "render_strategy": "procedural_until_glb_approved",
       "skeleton": true
+    },
+    {
+      "fru_key": "fru_crac_fan_mod",
+      "fru_type": "crac_fan_mod",
+      "vendor": "generic",
+      "family": "Phase 4 Room Facility FRU",
+      "display_name": "CRAC Perimeter Fan Module",
+      "category": "fru_fan",
+      "slot_kind": "fan",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_crac_perimeter"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_crac_fan_mod.glb",
+      "public_path": "/assets/3d/fru_crac_fan_mod.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_inrow_fan_mod",
+      "fru_type": "inrow_fan_mod",
+      "vendor": "generic",
+      "family": "Phase 4 Room Facility FRU",
+      "display_name": "InRow Cooling Fan Module",
+      "category": "fru_fan",
+      "slot_kind": "fan",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_crac_inrow"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_inrow_fan_mod.glb",
+      "public_path": "/assets/3d/fru_inrow_fan_mod.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_odf_tray_12f",
+      "fru_type": "odf_tray_12f",
+      "vendor": "generic",
+      "family": "Phase 4 Room Facility FRU",
+      "display_name": "ODF splice/patch tray (12 fibres)",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_odf_tray_12f.glb",
+      "public_path": "/assets/3d/fru_odf_tray_12f.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_odf_tray_24f",
+      "fru_type": "odf_tray_24f",
+      "vendor": "generic",
+      "family": "Phase 4 Room Facility FRU",
+      "display_name": "ODF splice/patch tray (24 fibres)",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_odf_tray_24f.glb",
+      "public_path": "/assets/3d/fru_odf_tray_24f.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_odf_tray_48f",
+      "fru_type": "odf_tray_48f",
+      "vendor": "generic",
+      "family": "Phase 4 Room Facility FRU",
+      "display_name": "ODF splice/patch tray (48 fibres)",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_odf_tray_48f.glb",
+      "public_path": "/assets/3d/fru_odf_tray_48f.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_odf_tray_blank",
+      "fru_type": "odf_tray_blank",
+      "vendor": "generic",
+      "family": "Phase 4 Room Facility FRU",
+      "display_name": "ODF blank tray panel",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_odf_tray_blank.glb",
+      "public_path": "/assets/3d/fru_odf_tray_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_drive_caddy_sff",
+      "fru_type": "drive_caddy_sff",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "2.5\" SFF hot-swap drive caddy",
+      "category": "fru_drive_caddy",
+      "slot_kind": "drive_bay",
+      "is_blank": false,
+      "orientation": "vertical",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "hpe_proliant_dl380_2u",
+        "rack__4u_gpu"
+      ],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {
+        "hpe_proliant_dl380_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08",
+          "DRIVE_BAY_09",
+          "DRIVE_BAY_10",
+          "DRIVE_BAY_11",
+          "DRIVE_BAY_12",
+          "DRIVE_BAY_13",
+          "DRIVE_BAY_14",
+          "DRIVE_BAY_15",
+          "DRIVE_BAY_16",
+          "DRIVE_BAY_17",
+          "DRIVE_BAY_18",
+          "DRIVE_BAY_19",
+          "DRIVE_BAY_20",
+          "DRIVE_BAY_21",
+          "DRIVE_BAY_22",
+          "DRIVE_BAY_23",
+          "DRIVE_BAY_24"
+        ],
+        "rack__4u_gpu": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ]
+      },
+      "slot_dims_m": [
+        0.075,
+        0.016,
+        0.129
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_drive_caddy_sff.glb",
+      "public_path": "/assets/3d/fru_drive_caddy_sff.glb",
+      "thumbnail_path": null,
+      "asset_version": "e67de3ca",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_drive_caddy_lff",
+      "fru_type": "drive_caddy_lff",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "3.5\" LFF hot-swap drive caddy",
+      "category": "fru_drive_caddy",
+      "slot_kind": "drive_bay",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "dell_poweredge_r750_2u",
+        "huawei_fusionserver_2288h_2u",
+        "inspur_nf5280m6_2u",
+        "lenovo_thinksystem_sr650_2u",
+        "rack__1u__6",
+        "rack__2u__3",
+        "rack__2u__4",
+        "rack__4u__2"
+      ],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {
+        "dell_poweredge_r750_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "huawei_fusionserver_2288h_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "inspur_nf5280m6_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "lenovo_thinksystem_sr650_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "rack__1u__6": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04"
+        ],
+        "rack__2u__3": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "rack__2u__4": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08",
+          "DRIVE_BAY_09",
+          "DRIVE_BAY_10",
+          "DRIVE_BAY_11",
+          "DRIVE_BAY_12"
+        ],
+        "rack__4u__2": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08",
+          "DRIVE_BAY_09",
+          "DRIVE_BAY_10",
+          "DRIVE_BAY_11",
+          "DRIVE_BAY_12",
+          "DRIVE_BAY_13",
+          "DRIVE_BAY_14",
+          "DRIVE_BAY_15",
+          "DRIVE_BAY_16",
+          "DRIVE_BAY_17",
+          "DRIVE_BAY_18",
+          "DRIVE_BAY_19",
+          "DRIVE_BAY_20",
+          "DRIVE_BAY_21",
+          "DRIVE_BAY_22",
+          "DRIVE_BAY_23",
+          "DRIVE_BAY_24"
+        ]
+      },
+      "slot_dims_m": [
+        0.106,
+        0.026,
+        0.169
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_drive_caddy_lff.glb",
+      "public_path": "/assets/3d/fru_drive_caddy_lff.glb",
+      "thumbnail_path": null,
+      "asset_version": "857292ff",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_drive_caddy_blank",
+      "fru_type": "drive_caddy_blank",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Drive bay airflow blank filler",
+      "category": "fru_blank",
+      "slot_kind": "drive_bay",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "dell_poweredge_r750_2u",
+        "hpe_proliant_dl380_2u",
+        "huawei_fusionserver_2288h_2u",
+        "inspur_nf5280m6_2u",
+        "lenovo_thinksystem_sr650_2u",
+        "rack__1u__6",
+        "rack__2u__3",
+        "rack__2u__4",
+        "rack__4u__2",
+        "rack__4u_gpu"
+      ],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {
+        "dell_poweredge_r750_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "hpe_proliant_dl380_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08",
+          "DRIVE_BAY_09",
+          "DRIVE_BAY_10",
+          "DRIVE_BAY_11",
+          "DRIVE_BAY_12",
+          "DRIVE_BAY_13",
+          "DRIVE_BAY_14",
+          "DRIVE_BAY_15",
+          "DRIVE_BAY_16",
+          "DRIVE_BAY_17",
+          "DRIVE_BAY_18",
+          "DRIVE_BAY_19",
+          "DRIVE_BAY_20",
+          "DRIVE_BAY_21",
+          "DRIVE_BAY_22",
+          "DRIVE_BAY_23",
+          "DRIVE_BAY_24"
+        ],
+        "huawei_fusionserver_2288h_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "inspur_nf5280m6_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "lenovo_thinksystem_sr650_2u": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "rack__1u__6": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04"
+        ],
+        "rack__2u__3": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ],
+        "rack__2u__4": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08",
+          "DRIVE_BAY_09",
+          "DRIVE_BAY_10",
+          "DRIVE_BAY_11",
+          "DRIVE_BAY_12"
+        ],
+        "rack__4u__2": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08",
+          "DRIVE_BAY_09",
+          "DRIVE_BAY_10",
+          "DRIVE_BAY_11",
+          "DRIVE_BAY_12",
+          "DRIVE_BAY_13",
+          "DRIVE_BAY_14",
+          "DRIVE_BAY_15",
+          "DRIVE_BAY_16",
+          "DRIVE_BAY_17",
+          "DRIVE_BAY_18",
+          "DRIVE_BAY_19",
+          "DRIVE_BAY_20",
+          "DRIVE_BAY_21",
+          "DRIVE_BAY_22",
+          "DRIVE_BAY_23",
+          "DRIVE_BAY_24"
+        ],
+        "rack__4u_gpu": [
+          "DRIVE_BAY_01",
+          "DRIVE_BAY_02",
+          "DRIVE_BAY_03",
+          "DRIVE_BAY_04",
+          "DRIVE_BAY_05",
+          "DRIVE_BAY_06",
+          "DRIVE_BAY_07",
+          "DRIVE_BAY_08"
+        ]
+      },
+      "slot_dims_m": [
+        0.106,
+        0.026,
+        0.1135
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_drive_caddy_blank.glb",
+      "public_path": "/assets/3d/fru_drive_caddy_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": "b8174083",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_blade_compute",
+      "fru_type": "blade_compute",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Half-height compute blade node",
+      "category": "fru_blade",
+      "slot_kind": "blade",
+      "is_blank": false,
+      "orientation": "vertical",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "rack__8u"
+      ],
+      "compatible_host_kinds": [
+        "blade_enclosure"
+      ],
+      "host_slots": {
+        "rack__8u": [
+          "BLADE_SLOT_01",
+          "BLADE_SLOT_02",
+          "BLADE_SLOT_03",
+          "BLADE_SLOT_04",
+          "BLADE_SLOT_05",
+          "BLADE_SLOT_06",
+          "BLADE_SLOT_07",
+          "BLADE_SLOT_08"
+        ]
+      },
+      "slot_dims_m": [
+        0.05,
+        0.294,
+        0.5105
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_blade_compute.glb",
+      "public_path": "/assets/3d/fru_blade_compute.glb",
+      "thumbnail_path": null,
+      "asset_version": "1b1e501a",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_server_psu",
+      "fru_type": "server_psu",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Server CRPS hot-swap AC PSU",
+      "category": "fru_psu",
+      "slot_kind": "psu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "dell_poweredge_r750_2u",
+        "hpe_proliant_dl380_2u",
+        "huawei_fusionserver_2288h_2u",
+        "inspur_nf5280m6_2u",
+        "lenovo_thinksystem_sr650_2u",
+        "rack__1u__6",
+        "rack__2u__3",
+        "rack__2u__4",
+        "rack__4u__2",
+        "rack__4u_gpu",
+        "rack__8u"
+      ],
+      "compatible_host_kinds": [
+        "server",
+        "storage",
+        "blade_enclosure"
+      ],
+      "host_slots": {
+        "dell_poweredge_r750_2u": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "hpe_proliant_dl380_2u": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "huawei_fusionserver_2288h_2u": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "inspur_nf5280m6_2u": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "lenovo_thinksystem_sr650_2u": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "rack__1u__6": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "rack__2u__3": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "rack__2u__4": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "rack__4u__2": [
+          "PSU_1",
+          "PSU_2"
+        ],
+        "rack__4u_gpu": [
+          "PSU_1",
+          "PSU_2",
+          "PSU_3",
+          "PSU_4"
+        ],
+        "rack__8u": [
+          "PSU_1",
+          "PSU_2",
+          "PSU_3",
+          "PSU_4"
+        ]
+      },
+      "slot_dims_m": [
+        0.074,
+        0.04,
+        0.223
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_server_psu.glb",
+      "public_path": "/assets/3d/fru_server_psu.glb",
+      "thumbnail_path": null,
+      "asset_version": "e863525c",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_ups_batt_drawer",
+      "fru_type": "ups_batt_drawer",
+      "vendor": "generic",
+      "family": "Standard rack UPS FRU",
+      "display_name": "Hot-swap rack UPS VRLA battery drawer",
+      "category": "fru_battery",
+      "slot_kind": "battery_cell",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "apc_smartups_srt_2u",
+        "eaton_9px_2u",
+        "huawei_ups2000g_2u",
+        "kebos_rack_ups_2u",
+        "rack__1u_ups",
+        "rack__2u_ups",
+        "rack__2u_ups_battery_pack",
+        "rack__3u_ups",
+        "rack__3u_ups_battery_pack",
+        "vertiv_gxt5_2u"
+      ],
+      "compatible_host_kinds": [
+        "power_rack",
+        "power_rack_ebm"
+      ],
+      "host_slots": {
+        "apc_smartups_srt_2u": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "eaton_9px_2u": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "huawei_ups2000g_2u": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "kebos_rack_ups_2u": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "rack__1u_ups": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "rack__2u_ups": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "rack__2u_ups_battery_pack": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "rack__3u_ups": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "rack__3u_ups_battery_pack": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ],
+        "vertiv_gxt5_2u": [
+          "BATT_MOD_01",
+          "BATT_MOD_02"
+        ]
+      },
+      "slot_dims_m": [
+        0.165,
+        0.068,
+        0.372
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_ups_batt_drawer.glb",
+      "public_path": "/assets/3d/fru_ups_batt_drawer.glb",
+      "thumbnail_path": null,
+      "asset_version": "d468bbf9",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_ups_snmp_card",
+      "fru_type": "ups_snmp_card",
+      "vendor": "generic",
+      "family": "Standard rack UPS FRU",
+      "display_name": "Rack UPS SNMP network management card",
+      "category": "fru_ups_module",
+      "slot_kind": "ups_ctrl",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 1,
+        "media": "rj45"
+      },
+      "compatible_host_keys": [
+        "apc_smartups_srt_2u",
+        "eaton_9px_2u",
+        "huawei_ups2000g_2u",
+        "kebos_rack_ups_2u",
+        "rack__1u_ups",
+        "rack__2u_ups",
+        "rack__3u_ups",
+        "vertiv_gxt5_2u"
+      ],
+      "compatible_host_kinds": [
+        "power_rack"
+      ],
+      "host_slots": {
+        "apc_smartups_srt_2u": [
+          "SNMP_CARD"
+        ],
+        "eaton_9px_2u": [
+          "SNMP_CARD"
+        ],
+        "huawei_ups2000g_2u": [
+          "SNMP_CARD"
+        ],
+        "kebos_rack_ups_2u": [
+          "SNMP_CARD"
+        ],
+        "rack__1u_ups": [
+          "SNMP_CARD"
+        ],
+        "rack__2u_ups": [
+          "SNMP_CARD"
+        ],
+        "rack__3u_ups": [
+          "SNMP_CARD"
+        ],
+        "vertiv_gxt5_2u": [
+          "SNMP_CARD"
+        ]
+      },
+      "slot_dims_m": [
+        0.115,
+        0.032,
+        0.1365
+      ],
+      "dimension_status": "generic_standard",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_ups_snmp_card.glb",
+      "public_path": "/assets/3d/fru_ups_snmp_card.glb",
+      "thumbnail_path": null,
+      "asset_version": "9647628e",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "generic_standard",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
     }
   ]
 }

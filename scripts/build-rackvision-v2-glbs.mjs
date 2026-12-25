@@ -1,6 +1,6 @@
 /**
  * Rebuild the browser library and the local modelling mirror. All dimensions in metres.
- * RackVision uses +Y up, +Z front. The modular demo retains its +Z up assembly space.
+ * RackVision uses +Y up, +Z front.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,13 +9,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { buildingAssets } from './rackvision/building.mjs';
 import { facilityAssets } from './rackvision/facilities.mjs';
 import { deviceAssets } from './rackvision/devices.mjs';
-import { modularAssets } from './rackvision/modular.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const library = path.join(root, 'public/assets/3d');
 const mirror = path.join(root, 'assets/build/glb');
 const check = process.argv.includes('--check');
-const assets = [...buildingAssets, ...facilityAssets, ...deviceAssets, ...modularAssets];
+const assets = [...buildingAssets, ...facilityAssets, ...deviceAssets];
 const files = new Set(assets.map(([name]) => name));
 if (files.size !== assets.length) throw new Error('Duplicate GLB filename');
 const loader = new GLTFLoader();

@@ -992,7 +992,7 @@ export const DataCenterRoomContent: React.FC<{
           })}
         </group>
       )}
-      <group name="LayerFireMep" visible={effectiveLayers.fire}><DataCenterMepFireLayer room={room} zh={zh} hideOverhead={cameraPreset === 'top'} /></group>
+      <group name="LayerFireMep" visible={effectiveLayers.fire}><DataCenterMepFireLayer room={room} zh={zh} hideOverhead={cameraPreset === 'top'} showWalls={effectiveLayers.walls} cameraPreset={cameraPreset} /></group>
       {effectiveLayers.airflow && <DataCenterAirflowStreams room={room} placements={placements} budget={renderBudget} />}
       <group name="LayerRackFleet" visible={effectiveLayers.racks}>
         <DataCenterRackFleet placements={placements} rackDeviceSlots={rackDeviceSlots} selectedRackId={selectedRackId} hoveredRackId={hoveredRackId} businessView={businessView} themeMode={themeMode} rackMetricsById={rackMetricsById} visibleLabels={visibleLabels} showLabels={effectiveLayers.racks} maxHtmlLabels={effectiveLayers.racks ? maxHtmlLabels : 0} castShadow={castShadow} zh={zh} onSelectRack={onSelectRack} onOpenRack={onOpenRack} onHoverRack={(id) => { setInternalHover(id); onHoverRack?.(id); }} />

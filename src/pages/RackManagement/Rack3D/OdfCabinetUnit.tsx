@@ -5,6 +5,20 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Html } from '@react-three/drei';
 import { DataCenterEquipmentPlacement, OdfTrayRoomSummary } from './fleetLayout';
 import { createCachedCanvasTexture } from './utils/textures';
+import { appendAssetVersion } from './RoomFacilityGlbUnit';
+
+export function resolveOdfAssetKey(vendor?: string | null): string {
+  const hay = (vendor ?? '').trim();
+  if (!hay) return 'room_odf_generic';
+  if (/\b(huawei)\b|华为/i.test(hay)) return 'room_odf_huawei';
+  if (/\b(fiberhome)\b|烽火/i.test(hay)) return 'room_odf_fiberhome';
+  if (/\b(commscope)\b|康普/i.test(hay)) return 'room_odf_commscope';
+  return 'room_odf_generic';
+}
+
+export function resolveOdfGlbUrl(vendor?: string | null, assetVersion?: string | null): string {
+  return appendAssetVersion(`/assets/3d/${resolveOdfAssetKey(vendor)}.glb`, assetVersion);
+}
 
 // ---------------------------------------------------------------------------
 // Refined Tier-4 Carrier ODF Palette (harmonized with KEBOS UPS & IT racks)
