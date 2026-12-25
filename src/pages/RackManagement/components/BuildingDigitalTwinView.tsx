@@ -39,6 +39,10 @@ const FLOOR_PITCH_NORMAL = 3.2;
 const FLOOR_PITCH_EXPLODED = 4.75;
 const CUTAWAY_WALL_HEIGHT = 2.65;
 const RACK_HEIGHT_M = 1.93;
+const RACK_GLB_WIDTH_M = 0.601;
+const RACK_GLB_HEIGHT_M = 2.0319;
+const RACK_GLB_DEPTH_M = 1.014;
+const RACK_GLB_OFFSET_Y = 0.108;
 const INSTANCED_RACK_THRESHOLD = 24;
 const CAMERA_FOV = 28;
 
@@ -65,6 +69,8 @@ const BUILDING_GLB_URLS = {
   rooftopHvac: '/assets/3d/building_rooftop_hvac.glb',
   entranceCanopy: '/assets/3d/building_entrance_canopy.glb',
   riserShaft: '/assets/3d/building_riser_shaft.glb',
+  bmwX5: '/assets/campus-vehicles/bmw_x5_g05.glb?v=2',
+  teslaModel3: '/assets/campus-vehicles/tesla_model_3.glb?v=2',
 } as const;
 
 const CARD_BORDER_STYLE: React.CSSProperties = { borderColor: 'var(--card-border)' };
@@ -291,34 +297,11 @@ const MonumentSignFace: React.FC<{ title: string }> = ({ title }) => {
   return texture ? <mesh position={[0, 0.59, 0.084]}><planeGeometry args={[1.04, 0.65]} /><meshStandardMaterial map={texture} roughness={0.34} metalness={0.2} /></mesh> : null;
 };
 
-const MinimalCar: React.FC<{ position: SceneVector; rotY?: number; bodyColor: string; unitBox: THREE.BoxGeometry }> = ({ position, rotY = 0, bodyColor, unitBox }) => {
-  const cabinGeo = useMemo(() => {
-    const s = new THREE.Shape(); s.moveTo(-0.78, 0); s.lineTo(-0.5, 0.3); s.lineTo(0.42, 0.3); s.lineTo(0.68, 0); s.closePath();
-    const g = new THREE.ExtrudeGeometry(s, { depth: 0.76, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 2 });
-    g.center(); return g;
-  }, []);
-  useEffect(() => () => cabinGeo.dispose(), [cabinGeo]);
-  return (
-    <group position={position} rotation={[0, rotY, 0]}>
-      <BoxMesh geometry={unitBox} pos={[0, 0.24, 0]} scale={[1.9, 0.26, 0.88]} color={bodyColor} roughness={0.28} metalness={0.35} castShadow receiveShadow />
-      <mesh geometry={cabinGeo} position={[-0.08, 0.5, 0]} castShadow receiveShadow><meshStandardMaterial color="#1d2d3a" roughness={0.14} metalness={0.55} /></mesh>
-      <BoxMesh geometry={unitBox} pos={[-0.11, 0.665, 0]} scale={[0.92, 0.04, 0.74]} color={bodyColor} roughness={0.28} metalness={0.35} castShadow />
-      <BoxMesh geometry={unitBox} pos={[0.952, 0.27, 0]} scale={[0.02, 0.04, 0.68]} color="#f1f5f9" emissive="#e2e8f0" emissiveIntensity={0.25} roughness={0.2} />
-      <BoxMesh geometry={unitBox} pos={[-0.952, 0.29, 0]} scale={[0.02, 0.045, 0.72]} color="#9f1239" emissive="#e11d48" emissiveIntensity={0.28} roughness={0.25} />
-      {[[-0.6, -0.42], [0.6, -0.42], [-0.6, 0.42], [0.6, 0.42]].map(([wx, wz], idx) => (
-        <group key={idx} position={[wx, 0.145, wz]} rotation={[Math.PI / 2, 0, 0]}>
-          <CylMesh pos={[0, 0, 0]} args={[0.145, 0.145, 0.11, 14]} color="#1f2933" roughness={0.92} metalness={0.05} castShadow />
-          <CylMesh pos={[0, wz > 0 ? 0.058 : -0.058, 0]} args={[0.082, 0.082, 0.015, 10]} color="#cbd5e1" roughness={0.28} metalness={0.72} />
-        </group>
-      ))}
-    </group>
-  );
-};
-
 const BuildingCampusGrounds: React.FC<{ slabWidth: number; slabDepth: number; title: string; unitBox: THREE.BoxGeometry; textures: BuildingProceduralTextures }> = ({ slabWidth, slabDepth, title, unitBox, textures }) => {
   const halfW = slabWidth / 2, halfD = slabDepth / 2, roadZ = halfD + 4.4, roadW = Math.max(slabWidth + 72, 84);
   const sideRoadX = halfW + 4.6, sideRoadNorthEnd = -halfD - 38;
   const sideRoadCenterZ = (sideRoadNorthEnd + (roadZ - 1.5)) / 2, sideRoadD = (roadZ - 1.5) - sideRoadNorthEnd;
+  const parkCenterX = sideRoadX + 4.22, parkStartZ = -halfD + 2.4, parkPitchZ = 2.85;
   const northLeftStart = -roadW / 2, northLeftEnd = sideRoadX - 2.1, northRightStart = sideRoadX + 2.1, northRightEnd = roadW / 2;
   const filletGeo = useMemo(() => {
     const r = 0.8, s = new THREE.Shape();
@@ -332,15 +315,15 @@ const BuildingCampusGrounds: React.FC<{ slabWidth: number; slabDepth: number; ti
     { x: sideRoadX - 1.68, z: -halfD * 0.55, rotY: Math.PI / 2 }, { x: sideRoadX - 1.68, z: halfD * 0.35, rotY: Math.PI / 2 }, { x: sideRoadX + 1.68, z: -halfD * 0.85, rotY: -Math.PI / 2 },
   ], [halfW, halfD, roadZ, sideRoadX]);
   const gardenIslands: Array<[SceneVector, SceneVector, SceneVector]> = [
-    [[-halfW - 3.35, 0.025, 0], [3.4, 0.06, slabDepth + 4.4], [3.05, 0.05, slabDepth + 4.0]],
-    [[0.4, 0.025, -halfD - 3.2], [slabWidth + 5.55, 0.06, 3.0], [slabWidth + 5.25, 0.05, 2.65]],
+    [[-halfW - 4.35, 0.025, -0.3], [3.1, 0.06, slabDepth + 5.0], [2.75, 0.05, slabDepth + 4.6]],
+    [[-1.45, 0.025, -halfD - 4.55], [slabWidth + 8.9, 0.06, 3.2], [slabWidth + 8.55, 0.05, 2.85]],
     [[0.4, 0.025, roadZ + 2.6], [slabWidth + 11.0, 0.06, 1.75], [slabWidth + 10.6, 0.05, 1.45]],
   ];
   const dashCount = Math.floor(roadW / 3.4), sideDashCount = Math.floor(sideRoadD / 3.2);
   return (
     <group name="CAMPUS_INFRASTRUCTURE" position={[0, -0.2, 0]}>
-      <BoxMesh geometry={unitBox} pos={[0, -0.02, 0.6]} scale={[slabWidth + 16.5, 0.06, slabDepth + 17.5]} color="#d4dce4" roughness={0.88} metalness={0.02} receiveShadow />
-      <BoxMesh geometry={unitBox} pos={[0, -0.035, 0.6]} scale={[slabWidth + 17.1, 0.04, slabDepth + 18.1]} color="#c4cfd9" roughness={0.84} metalness={0.03} receiveShadow />
+      <BoxMesh geometry={unitBox} pos={[1.8, -0.02, 0.6]} scale={[slabWidth + 20.1, 0.06, slabDepth + 17.5]} color="#d4dce4" roughness={0.88} metalness={0.02} receiveShadow />
+      <BoxMesh geometry={unitBox} pos={[1.8, -0.035, 0.6]} scale={[slabWidth + 20.7, 0.04, slabDepth + 18.1]} color="#c4cfd9" roughness={0.84} metalness={0.03} receiveShadow />
       <Contact map={textures.contact} pos={[0, 0.014, 0]} width={slabWidth * 1.69} depth={slabDepth * 1.68} strength={0.5} />
       {gardenIslands.map(([pos, border, lawn], i) => (
         <group key={`garden-${i}`} position={pos}>
@@ -356,24 +339,27 @@ const BuildingCampusGrounds: React.FC<{ slabWidth: number; slabDepth: number; ti
       <BoxMesh geometry={unitBox} pos={[(northLeftStart + northLeftEnd) / 2, 0.052, roadZ - 1.6]} scale={[northLeftEnd - northLeftStart, 0.072, 0.12]} color="#dde2e4" roughness={0.74} receiveShadow />
       <BoxMesh geometry={unitBox} pos={[(northRightStart + northRightEnd) / 2, 0.052, roadZ - 1.6]} scale={[northRightEnd - northRightStart, 0.072, 0.12]} color="#dde2e4" roughness={0.74} receiveShadow />
       {[-1, 1].map((side) => <BoxMesh key={`scurb-${side}`} geometry={unitBox} pos={[sideRoadX + side * 1.36, 0.052, (sideRoadNorthEnd + (roadZ - 2.35)) / 2]} scale={[0.12, 0.072, (roadZ - 2.35) - sideRoadNorthEnd]} color="#dde2e4" roughness={0.74} receiveShadow />)}
-      {Array.from({ length: dashCount }, (_, idx) => { const x = -roadW / 2 + 1.6 + idx * 3.4; return Math.abs(x) < 1.9 || Math.abs(x - sideRoadX) < 1.8 ? null : <BoxMesh key={`dash-${idx}`} geometry={unitBox} pos={[x, 0.047, roadZ]} scale={[1.25, 0.005, 0.06]} color="#e6ebf0" roughness={0.72} />; })}
-      {Array.from({ length: sideDashCount }, (_, idx) => <BoxMesh key={`sdash-${idx}`} geometry={unitBox} pos={[sideRoadX, 0.047, sideRoadNorthEnd + 1.4 + idx * 3.2]} scale={[0.06, 0.005, 1.15]} color="#e6ebf0" roughness={0.72} />)}
+      {Array.from({ length: dashCount }, (_, idx) => { const x = -roadW / 2 + 1.6 + idx * 3.4; return Math.abs(x) < 1.9 || Math.abs(x - sideRoadX) < 1.8 ? null : <BoxMesh key={`dash-${idx}`} geometry={unitBox} pos={[x, 0.047, roadZ]} scale={[1.25, 0.005, 0.075]} color="#f2b824" roughness={0.68} />; })}
+      {Array.from({ length: sideDashCount }, (_, idx) => <BoxMesh key={`sdash-${idx}`} geometry={unitBox} pos={[sideRoadX, 0.047, sideRoadNorthEnd + 1.4 + idx * 3.2]} scale={[0.075, 0.005, 1.15]} color="#f2b824" roughness={0.68} />)}
       {[-1.2, -0.8, -0.4, 0, 0.4, 0.8, 1.2].map((dz, idx) => <BoxMesh key={`cw-${idx}`} geometry={unitBox} pos={[0, 0.048, roadZ + dz]} scale={[2.05, 0.005, 0.165]} color="#e9edf2" roughness={0.68} />)}
       <BoxMesh geometry={unitBox} pos={[0, 0.038, halfD + 1.95]} scale={[3.4, 0.04, 1.95]} color="#dde4ec" roughness={0.74} metalness={0.04} receiveShadow />
       {[-1, 1].map((side) => { const bedW = Math.max(2.2, halfW - 1.8); return <BoxMesh key={`planter-${side}`} geometry={unitBox} pos={[side * (1.85 + bedW / 2), 0.13, halfD + 1.85]} scale={[bedW, 0.2, 1.0]} color="#e2e7ec" roughness={0.7} metalness={0.04} castShadow receiveShadow />; })}
       {[0, 1, 2].map((slot) => (
-        <group key={`park-${slot}`} position={[sideRoadX + 2.38, 0.028, -halfD * 0.4 + slot * 1.9]}>
-          <BoxMesh geometry={unitBox} scale={[2.22, 0.028, 1.72]} color="#535d67" map={textures.asphalt} roughness={0.9} receiveShadow />
-          {[-0.84, 0.84].map((lz) => <BoxMesh key={lz} geometry={unitBox} pos={[0, 0.019, lz]} scale={[2.12, 0.005, 0.055]} color="#e2e8f0" roughness={0.68} />)}
-          <BoxMesh geometry={unitBox} pos={[0.84, 0.042, 0]} scale={[0.14, 0.06, 1.1]} color="#cbd5e1" roughness={0.82} castShadow receiveShadow />
+        <group key={`park-${slot}`} position={[parkCenterX, 0.028, parkStartZ + slot * parkPitchZ]}>
+          <BoxMesh geometry={unitBox} scale={[5.3, 0.028, 2.65]} color="#535d67" map={textures.asphalt} roughness={0.9} receiveShadow />
+          {[-1.29, 1.29].map((lz) => <BoxMesh key={lz} geometry={unitBox} pos={[0, 0.019, lz]} scale={[5.24, 0.005, 0.09]} color="#f2b824" roughness={0.68} />)}
+          <BoxMesh geometry={unitBox} pos={[2.58, 0.019, 0]} scale={[0.09, 0.005, 2.67]} color="#f2b824" roughness={0.68} />
+          <BoxMesh geometry={unitBox} pos={[2.12, 0.048, 0]} scale={[0.16, 0.08, 1.85]} color="#cbd5e1" roughness={0.82} castShadow receiveShadow />
         </group>
       ))}
-      {([[0, '#e7ecf1'], [3.8, '#6b7b8c']] as const).map(([dz, col]) => (
-        <React.Fragment key={dz}>
-          <Contact map={textures.contact} pos={[sideRoadX + 2.3, 0.045, -halfD * 0.4 + dz]} width={2.15} depth={1.1} strength={0.38} />
-          <MinimalCar position={[sideRoadX + 2.3, 0.044, -halfD * 0.4 + dz]} bodyColor={col} unitBox={unitBox} />
-        </React.Fragment>
-      ))}
+      <GlbErrorBoundary>
+        <React.Suspense fallback={null}>
+          <Contact map={textures.contact} pos={[parkCenterX, 0.043, parkStartZ]} width={5.4} depth={2.55} strength={0.52} />
+          <GlbModelInstance url={BUILDING_GLB_URLS.bmwX5} position={[parkCenterX, 0.042, parkStartZ]} />
+          <Contact map={textures.contact} pos={[parkCenterX + 0.14, 0.043, parkStartZ + parkPitchZ * 2]} width={5.1} depth={2.35} strength={0.50} />
+          <GlbModelInstance url={BUILDING_GLB_URLS.teslaModel3} position={[parkCenterX + 0.14, 0.042, parkStartZ + parkPitchZ * 2]} />
+        </React.Suspense>
+      </GlbErrorBoundary>
       <group name="OUTDOOR_UTILITY_YARD" position={[-halfW - 1.55, 0.04, -halfD * 0.15]}>
         <BoxMesh geometry={unitBox} pos={[0, 0.03, 0]} scale={[1.95, 0.06, 4.2]} color="#cbd5e1" roughness={0.78} metalness={0.08} receiveShadow />
         {[-1.05, 1.05].map((dz, idx) => (
@@ -434,7 +420,7 @@ const BuildingArchitecturalShellExtras: React.FC<{ floorCount: number; slabWidth
       </group>
       <GlbErrorBoundary>
         <React.Suspense fallback={null}>
-          <GlbModelInstance url={BUILDING_GLB_URLS.entranceCanopy} position={[0, -0.113, slabDepth / 2 + 0.671]} scale={[1.08, 1.14, 1.34]} />
+          <GlbModelInstance url={BUILDING_GLB_URLS.entranceCanopy} position={[0, -0.113, slabDepth / 2 + 0.905]} scale={[1.08, 1.14, 1.34]} />
           <GlbModelInstance url={BUILDING_GLB_URLS.riserShaft} position={[-slabWidth / 2 + 0.62, 0, -slabDepth / 2 + 0.58]} scale={[0.78, roofY, 0.78]} />
           <GlbModelInstance url={BUILDING_GLB_URLS.rooftopHvac} position={[0, roofY + 0.112, -1.45]} />
         </React.Suspense>
@@ -597,17 +583,16 @@ const ArchitecturalFloorSlab: React.FC<{
                 <group key={rk.id} name={`RACK_${rk.name}`} position={[rk.x, 0.05, rk.z]} rotation={[0, rk.rotationY, 0]}>
                   {isCutawayStyle && !dimmed && <Contact map={textures.contact} pos={[0, 0.002, 0]} width={rk.width * 2.14} depth={rk.depth * 1.84} strength={0.74} />}
                   {detailed ? (
-                    <GlbErrorBoundary fallback={body}><React.Suspense fallback={body}><GlbModelInstance url="/assets/3d/rack_42u_600x1000.glb" position={[0, 0.108, 0]} scale={[rk.width / 0.6, 1, rk.depth]} /></React.Suspense></GlbErrorBoundary>
+                    <GlbErrorBoundary fallback={body}><React.Suspense fallback={body}><GlbModelInstance url="/assets/3d/rack_42u_600x1000.glb" position={[0, RACK_GLB_OFFSET_Y, 0]} scale={[rk.width / RACK_GLB_WIDTH_M, 1, rk.depth / RACK_GLB_DEPTH_M]} /></React.Suspense></GlbErrorBoundary>
                   ) : body}
-                  <BoxMesh geometry={unitBox} pos={[0, RACK_HEIGHT_M / 2, rk.depth / 2 + 0.008]} scale={[rk.width * 0.88, RACK_HEIGHT_M * 0.92, 0.016]} color={lens === 'standard' ? '#e2e8f0' : v.bezel} map={textures.rackDoor} roughness={0.42} metalness={0.35} transparent={dimmed} opacity={dimmed ? 0.2 : 0.98} />
-                  {(!detailed || isAlerting) && <BoxMesh geometry={unitBox} pos={[0, RACK_HEIGHT_M + (detailed ? 0.118 : 0.025), 0]} scale={[rk.width * 0.92, 0.045, rk.depth * 0.92]} color={v.cap} emissive={isAlerting ? v.cap : '#000000'} emissiveIntensity={rk.healthStatus === 'critical' ? 0.55 : rk.healthStatus === 'warning' ? 0.35 : 0} roughness={0.28} metalness={0.25} transparent={dimmed} opacity={dimmed ? 0.2 : 1} />}
-                  {!dimmed && isCutawayStyle && <>
-                    {detailed && <BoxMesh geometry={unitBox} pos={[0, 1.04, -rk.depth / 2]} scale={[rk.width * 0.87, 1.86, 0.012]} color="#bbc7cf" map={textures.rackDoor} roughness={0.52} />}
+                  {!detailed && <BoxMesh geometry={unitBox} pos={[0, RACK_HEIGHT_M / 2, rk.depth / 2 + 0.008]} scale={[rk.width * 0.88, RACK_HEIGHT_M * 0.92, 0.016]} color={lens === 'standard' ? '#e2e8f0' : v.bezel} map={textures.rackDoor} roughness={0.42} metalness={0.35} transparent={dimmed} opacity={dimmed ? 0.2 : 0.98} />}
+                  {(!detailed || isAlerting) && <BoxMesh geometry={unitBox} pos={[0, (detailed ? RACK_GLB_HEIGHT_M : RACK_HEIGHT_M) + 0.025, 0]} scale={[rk.width * 0.92, 0.045, rk.depth * 0.92]} color={v.cap} emissive={isAlerting ? v.cap : '#000000'} emissiveIntensity={rk.healthStatus === 'critical' ? 0.55 : rk.healthStatus === 'warning' ? 0.35 : 0} roughness={0.28} metalness={0.25} transparent={dimmed} opacity={dimmed ? 0.2 : 1} />}
+                  {!dimmed && isCutawayStyle && !detailed && <>
                     <BoxMesh geometry={unitBox} pos={[0, RACK_HEIGHT_M - 0.078, rk.depth / 2 + 0.017]} scale={[rk.width * 0.82, 0.036, 0.018]} color={v.cap} emissive={lens === 'standard' && !isAlerting ? '#35d6fa' : v.cap} emissiveIntensity={1.1} />
                     <BoxMesh geometry={unitBox} pos={[rk.width * 0.37, 0.97, rk.depth / 2 + 0.028]} scale={[0.029, 0.28, 0.034]} color="#acbcc7" metalness={0.63} />
                   </>}
                   {showRackLabels && (
-                    <Html position={[0, RACK_HEIGHT_M + 0.45 + (rk.colIndex % 2) * 0.87, 0]} center zIndexRange={[8, 0]}>
+                    <Html position={[0, (detailed ? RACK_GLB_HEIGHT_M : RACK_HEIGHT_M) + 0.45 + (rk.colIndex % 2) * 0.87, 0]} center zIndexRange={[8, 0]}>
                       <div className="pointer-events-none select-none whitespace-nowrap max-w-[82px] truncate rounded border border-slate-300/90 bg-white/95 px-1 py-[1px] text-[9px] font-semibold tracking-tight text-slate-700 shadow-sm">{rk.name}</div>
                     </Html>
                   )}
@@ -814,7 +799,10 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
   }, [onSelectLocation, selectedLocationId]);
   const handleSelectFloor = useCallback((floorId: string | null) => {
     setActiveFloorId(floorId); setSelectedRoomId(null); setFocusNonce((n) => n + 1);
-    if (floorId) { const fl = model.floors.find((f) => f.id === floorId); if (fl?.locationId) emitLocationSync(fl.locationId); }
+    if (floorId) {
+      setCameraView((prev) => (prev === 'overview' ? 'cutaway' : prev));
+      const fl = model.floors.find((f) => f.id === floorId); if (fl?.locationId) emitLocationSync(fl.locationId);
+    }
     else if (selectedLocationId) emitLocationSync(model.buildingId ?? '');
   }, [model.floors, model.buildingId, selectedLocationId, emitLocationSync]);
   const handleSelectRoom = useCallback((room: BuildingRoomTwinNode, floorId: string) => {

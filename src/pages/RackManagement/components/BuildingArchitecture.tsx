@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -235,11 +236,13 @@ export const SectionWalls = React.memo(function SectionWalls({width, depth, fade
         p.box(finish, color, xyz(w,h,d), xyz(x,y,t-edge), 0, top);
       const n = Math.round(span / 1.37);
       const step = (span - 0.28) / n;
-      panel('metal', graphite, span, 2.46, 0.19, 0, 1.32, 0);
-      panel('cladding', pearl, span+0.2, 0.12, 0.42, 0, 2.59, 0.092);
-      panel('metal', inset, span, 0.11, 0.41, 0, 2.46, 0.14);
-      panel('light', '#6be6ff', span-0.45, 0.032, 0.018, 0, 2.45, 0.35);
-      panel('metal', silver, span, 0.11, 0.15, 0, 0.27, 0.17);
+      // Back wall owns the shared (-width/2, -depth/2) corner so walls/trims butt without overlapping.
+      const backTrim = back ? 0 : 0.095;
+      panel('metal', graphite, span - backTrim, 2.46, 0.19, backTrim / 2, 1.32, 0);
+      panel('cladding', pearl, back ? span + 0.2 : span - 0.302, 0.12, 0.42, back ? 0 : 0.151, 2.59, 0.092);
+      panel('metal', inset, back ? span : span - 0.345, 0.11, 0.41, back ? 0 : 0.1725, 2.46, 0.14);
+      panel('light', '#6be6ff', back ? span - 0.45 : span - 0.56, 0.032, 0.018, back ? 0 : 0.18, 2.45, 0.35);
+      panel('metal', silver, back ? span : span - 0.245, 0.11, 0.15, back ? 0 : 0.1225, 0.27, 0.17);
       for (let i = 0; i < n; i++) {
         const x = (i - (n-1)/2) * step;
         const vent = back ? i === n-2 || i === n-3 : i <= 1;
@@ -257,20 +260,22 @@ export const SectionWalls = React.memo(function SectionWalls({width, depth, fade
           panel('light', white, 0.031, 1.92, 0.015, x-step/2, 1.35, 0.37);
         }
       }
-      // Supply and return rails, with periodic metal saddles.
+      // Supply and return rails cleared past pilasters, seated on wall-anchored bay saddles.
+      const pipeLen = Math.max(0.4, span - 1.15);
+      const pipeOffset = 0.16;
       for (const [y,tint] of [[0.51, blue], [0.664, copper]] as const) {
-        const pipe = new THREE.CylinderGeometry(0.048,0.048,span-0.87,8);
+        const pipe = new THREE.CylinderGeometry(0.048,0.048,pipeLen,10);
         if (back) pipe.rotateZ(Math.PI / 2); else pipe.rotateX(Math.PI / 2);
-        p.add('metal', tint, pipe.translate(...xyz(0,y,0.45-edge)));
+        p.add('metal', tint, pipe.translate(...xyz(pipeOffset,y,0.47-edge)));
       }
-      for (let i = 0; i < n; i++) panel('metal', graphite, 0.073, 0.33, 0.181, (i-(n-1)/2)*step, 0.592, 0.426);
-      // Cut edge, with a visible raised floor void and luminous handrail.
-      p.box('cladding', pearl, xyz(span+0.3, 0.36, 0.33), xyz(0,0.012,edge));
-      p.box('metal', graphite, xyz(span+0.3, 0.19, 0.08), xyz(0,-0.009,edge+0.16));
-      p.box('glass', '#327991', xyz(span-0.09, 0.28, 0.052), xyz(0,0.331,edge), 0, '#b7eff9');
-      p.box('metal', graphite, xyz(span+0.04, 0.05, 0.09), xyz(0,0.49,edge));
-      p.box('light', '#23d4fc', xyz(span-0.18, 0.034, 0.024), xyz(0,0.036,edge+0.197));
-      for (let i = 0; i <= n; i++)
+      for (let i = 0; i < n; i++) panel('metal', graphite, 0.073, 0.33, 0.33, (i-(n-1)/2)*step, 0.592, 0.34);
+      // Cut edge, trimmed cleanly at both corners so perpendicular slabs and handrails butt flush.
+      p.box('cladding', pearl, xyz(back ? span+0.3 : span-0.26, 0.36, 0.33), xyz(back ? 0 : -0.035, 0.012, edge));
+      p.box('metal', graphite, xyz(back ? span+0.3 : span-0.29, 0.19, 0.08), xyz(back ? 0 : -0.05, -0.009, edge+0.16));
+      p.box('glass', '#327991', xyz(back ? span-0.09 : span-0.15, 0.28, 0.052), xyz(back ? 0 : -0.015, 0.331, edge), 0, '#b7eff9');
+      p.box('metal', graphite, xyz(back ? span+0.04 : span-0.09, 0.05, 0.09), xyz(0, 0.49, edge));
+      p.box('light', '#23d4fc', xyz(back ? span-0.18 : span-0.25, 0.034, 0.024), xyz(back ? 0 : -0.04, 0.036, edge+0.197));
+      for (let i = 0; i <= (back ? n : n - 1); i++)
         p.box('metal', silver, xyz(0.057,0.38,0.104), xyz((i-n/2)*step,0.311,edge));
     }
     return p.build();
@@ -313,19 +318,82 @@ export const FloorInlays = React.memo(function FloorInlays({width:w, depth:d}: F
 });
 
 // ---------------------------------------------------------------------------
-// Realistic botanical landscaping powered by offline-baked @dgreenheck/ez-tree
-// GLB 2.0 assets (MIT) rendered via InstancedMesh (2 draw calls per species).
+// Realistic botanical landscaping powered by Blender-rigged GLB 2.0 assets
+// with embedded wind_sway animations (for Blender/GLB viewers) and synced
+// per-instance GPU vertex wind sway on InstancedMesh (2 draw calls/species).
 // ---------------------------------------------------------------------------
 
 const CAMPUS_TREE_URLS = {
-  oak: '/assets/campus-trees/campus_oak.glb?v=2',
-  ash: '/assets/campus-trees/campus_ash.glb?v=2',
-  pine: '/assets/campus-trees/campus_pine.glb?v=2',
-  bush: '/assets/campus-trees/campus_bush.glb?v=2',
+  oak: '/assets/campus-trees/campus_oak.glb?v=3',
+  ash: '/assets/campus-trees/campus_ash.glb?v=3',
+  pine: '/assets/campus-trees/campus_pine.glb?v=3',
+  bush: '/assets/campus-trees/campus_bush.glb?v=3',
 } as const;
 
 type TreeSpecies = keyof typeof CAMPUS_TREE_URLS;
 type TreeInstanceSpec = { x: number; y: number; z: number; scale: number; rotY: number; tint: string };
+
+const SPECIES_WIND_SPEC: Record<TreeSpecies, { height: number; swayAmp: number; leafFlutter: number }> = {
+  oak: { height: 6.4, swayAmp: 0.24, leafFlutter: 0.032 },
+  ash: { height: 5.6, swayAmp: 0.26, leafFlutter: 0.038 },
+  pine: { height: 6.2, swayAmp: 0.2, leafFlutter: 0.022 },
+  bush: { height: 0.92, swayAmp: 0.038, leafFlutter: 0.016 },
+};
+
+const WIND_PERIOD_RAD_PER_SEC = (Math.PI * 2) / 5.0; // Matches 120f @ 24fps Blender loop
+const WIND_STEP_INTERVAL_S = 1 / 30;
+
+function applyWindSwayShader(
+  mat: THREE.Material,
+  sharedTime: { value: number },
+  spec: { height: number; swayAmp: number; leafFlutter: number },
+  isLeaf: boolean,
+  cacheTag: string,
+) {
+  mat.customProgramCacheKey = () => `campus-wind-${cacheTag}-${isLeaf ? 'leaf' : 'bark'}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = sharedTime;
+    shader.uniforms.uTreeHeight = { value: spec.height };
+    shader.uniforms.uSwayAmp = { value: spec.swayAmp };
+    shader.uniforms.uLeafFlutter = { value: isLeaf ? spec.leafFlutter : 0.0 };
+    shader.uniforms.uWindFreq = { value: WIND_PERIOD_RAD_PER_SEC };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uWindTime;
+uniform float uTreeHeight;
+uniform float uSwayAmp;
+uniform float uLeafFlutter;
+uniform float uWindFreq;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+float windPhase = 0.0;
+#ifdef USE_INSTANCING
+  windPhase = dot(instanceMatrix[3].xyz, vec3(0.73, 0.31, 0.59));
+#endif
+float hNorm = clamp(transformed.y / max(0.1, uTreeHeight), 0.0, 1.0);
+float flex = smoothstep(0.06, 1.0, hNorm);
+flex = flex * flex;
+float wt = uWindTime * uWindFreq + windPhase;
+float gustX = sin(wt) + 0.32 * sin(2.0 * wt + 0.6);
+float gustZ = 0.72 * cos(wt + 0.4) + 0.25 * sin(3.0 * wt);
+transformed.x += gustX * uSwayAmp * flex;
+transformed.z += gustZ * uSwayAmp * 0.78 * flex;
+if (uLeafFlutter > 0.0) {
+  float cluster = sin(wt * 3.1 + transformed.x * 2.4 + transformed.z * 2.1 + transformed.y * 1.5);
+  float flutter = cos(wt * 2.3 + transformed.z * 3.2 - transformed.x * 1.9);
+  float leafWeight = smoothstep(0.1, 0.9, hNorm);
+  transformed.x += cluster * uLeafFlutter * leafWeight;
+  transformed.y += flutter * uLeafFlutter * 0.45 * leafWeight;
+  transformed.z += flutter * uLeafFlutter * 0.7 * leafWeight;
+}`,
+      );
+  };
+  mat.needsUpdate = true;
+}
 
 function makeMulberryRand(seed: number): () => number {
   let s = seed >>> 0;
@@ -382,29 +450,59 @@ class PlantingGlbBoundary extends React.Component<{ children: React.ReactNode },
   render() { return this.state.hasError ? null : this.props.children; }
 }
 
-const SpeciesInstances: React.FC<{ species: TreeSpecies; instances: TreeInstanceSpec[] }> = ({ species, instances }) => {
+const SpeciesInstances: React.FC<{ species: TreeSpecies; instances: TreeInstanceSpec[]; windTime: { value: number } }> = ({ species, instances, windTime }) => {
   const { scene } = useGLTF(CAMPUS_TREE_URLS[species]);
   const barkRef = useRef<THREE.InstancedMesh>(null);
   const leafRef = useRef<THREE.InstancedMesh>(null);
 
-  const { barkGeo, barkMat, leafGeo, leafMat } = useMemo(() => {
+  const { barkGeo, barkMat, barkDepthMat, leafGeo, leafMat, leafDepthMat } = useMemo(() => {
     let bGeo: THREE.BufferGeometry | null = null;
-    let bMat: THREE.Material | null = null;
+    let srcBMat: THREE.Material | null = null;
     let lGeo: THREE.BufferGeometry | null = null;
-    let lMat: THREE.Material | null = null;
+    let srcLMat: THREE.Material | null = null;
     scene.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (!m.isMesh) return;
       if (m.name.includes('_bark')) {
         bGeo = m.geometry;
-        bMat = m.material as THREE.Material;
+        srcBMat = m.material as THREE.Material;
       } else if (m.name.includes('_leaves')) {
         lGeo = m.geometry;
-        lMat = m.material as THREE.Material;
+        srcLMat = m.material as THREE.Material;
       }
     });
-    return { barkGeo: bGeo, barkMat: bMat, leafGeo: lGeo, leafMat: lMat };
-  }, [scene]);
+    const spec = SPECIES_WIND_SPEC[species];
+    const bMat = srcBMat ? (srcBMat as THREE.Material).clone() : null;
+    const lMat = srcLMat ? (srcLMat as THREE.Material).clone() : null;
+    let bDepth: THREE.MeshDepthMaterial | null = null;
+    let lDepth: THREE.MeshDepthMaterial | null = null;
+    if (bMat) {
+      applyWindSwayShader(bMat, windTime, spec, false, species);
+      bDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+      applyWindSwayShader(bDepth, windTime, spec, false, `${species}-depth`);
+    }
+    if (lMat) {
+      const std = lMat as THREE.MeshStandardMaterial;
+      const alphaCut = std.alphaTest > 0 ? std.alphaTest : 0.45;
+      std.alphaTest = alphaCut;
+      applyWindSwayShader(lMat, windTime, spec, true, species);
+      lDepth = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.RGBADepthPacking,
+        map: std.map ?? undefined,
+        alphaTest: alphaCut,
+        side: THREE.DoubleSide,
+      });
+      applyWindSwayShader(lDepth, windTime, spec, true, `${species}-depth`);
+    }
+    return { barkGeo: bGeo, barkMat: bMat, barkDepthMat: bDepth, leafGeo: lGeo, leafMat: lMat, leafDepthMat: lDepth };
+  }, [scene, species, windTime]);
+
+  useEffect(() => () => {
+    barkMat?.dispose();
+    leafMat?.dispose();
+    barkDepthMat?.dispose();
+    leafDepthMat?.dispose();
+  }, [barkMat, leafMat, barkDepthMat, leafDepthMat]);
 
   useLayoutEffect(() => {
     if (!instances.length) return;
@@ -432,8 +530,8 @@ const SpeciesInstances: React.FC<{ species: TreeSpecies; instances: TreeInstance
   if (!instances.length || !barkGeo || !barkMat || !leafGeo || !leafMat) return null;
   return (
     <>
-      <instancedMesh ref={barkRef} name={`${species}_bark`} args={[barkGeo, barkMat, instances.length]} castShadow receiveShadow />
-      <instancedMesh ref={leafRef} name={`${species}_leaves`} args={[leafGeo, leafMat, instances.length]} castShadow receiveShadow />
+      <instancedMesh ref={barkRef} name={`${species}_bark`} args={[barkGeo, barkMat, instances.length]} customDepthMaterial={barkDepthMat ?? undefined} castShadow receiveShadow />
+      <instancedMesh ref={leafRef} name={`${species}_leaves`} args={[leafGeo, leafMat, instances.length]} customDepthMaterial={leafDepthMat ?? undefined} castShadow receiveShadow />
     </>
   );
 };
@@ -447,6 +545,33 @@ function addSoftGroundDisc(geos: THREE.BufferGeometry[], x: number, y: number, z
 
 export const Planting = React.memo(function Planting({ width, depth }: Footprint) {
   const textures = useMemo(() => (typeof document === 'undefined' ? null : makeGroundBedTextures()), []);
+  const windTime = useMemo(() => ({ value: 0 }), []);
+  const { invalidate } = useThree();
+  const reducedMotionRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const sync = () => { reducedMotionRef.current = Boolean(mq?.matches); };
+    sync();
+    mq?.addEventListener?.('change', sync);
+    // frameloop="demand" only runs useFrame when invalidated; drive ~30fps wind ticks via interval.
+    const timer = window.setInterval(() => {
+      if (reducedMotionRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      invalidate();
+    }, Math.round(WIND_STEP_INTERVAL_S * 1000));
+    return () => {
+      window.clearInterval(timer);
+      mq?.removeEventListener?.('change', sync);
+    };
+  }, [invalidate]);
+
+  useFrame((_state, delta) => {
+    if (reducedMotionRef.current) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    windTime.value += Math.min(delta, 0.1);
+  });
 
   const layout = useMemo(() => {
     const p = new Parts();
@@ -462,35 +587,35 @@ export const Planting = React.memo(function Planting({ width, depth }: Footprint
     const planterSoilY = 0.188;
 
     let idx = 0;
-    // Back greenbelt: lush mix of real oak & ash broadleafs with leafy shrubs underneath
-    for (let x = -width / 2 - 1.3; x <= width / 2 + 1.5; x += 2.8) {
-      const tx = x + (rand() - 0.5) * 0.35;
-      const tz = -depth / 2 - 3.2 + (rand() - 0.5) * 0.35;
+    // Back greenbelt: positioned clear of back wall & parapet even at max canopy sway/scale
+    for (let x = -width / 2 - 3.6; x <= width / 2 + 1.2; x += 2.95) {
+      const tx = x + (rand() - 0.5) * 0.32;
+      const tz = -depth / 2 - 4.55 + (rand() - 0.5) * 0.3;
       const species: TreeSpecies = idx % 2 === 0 ? 'oak' : 'ash';
-      groups[species].push({ x: tx, y: lawnY, z: tz, scale: 0.96 + rand() * 0.22, rotY: rand() * Math.PI * 2, tint: pickTint() });
+      groups[species].push({ x: tx, y: lawnY, z: tz, scale: 0.90 + rand() * 0.18, rotY: rand() * Math.PI * 2, tint: pickTint() });
       addSoftGroundDisc(aoGeos, tx, lawnY + 0.008, tz, 1.75);
       if (rand() > 0.22) {
-        groups.bush.push({ x: tx + 1.15, y: lawnY, z: -depth / 2 - 2.4, scale: 1.15 + rand() * 0.35, rotY: rand() * Math.PI * 2, tint: pickTint() });
+        groups.bush.push({ x: tx + 1.05, y: lawnY, z: -depth / 2 - 3.45, scale: 1.12 + rand() * 0.3, rotY: rand() * Math.PI * 2, tint: pickTint() });
       }
       idx++;
     }
 
-    // West greenbelt: alternating broadleaf & conifer accents with understory bushes
-    for (let z = -depth / 2; z <= depth / 2 + 0.6; z += 2.85) {
-      const tx = -width / 2 - 3.35 + (rand() - 0.5) * 0.25;
+    // West greenbelt: shifted clear of OUTDOOR_UTILITY_YARD concrete pad
+    for (let z = -depth / 2 - 1.2; z <= depth / 2 + 0.8; z += 2.85) {
+      const tx = -width / 2 - 4.35 + (rand() - 0.5) * 0.22;
       const tz = z + (rand() - 0.5) * 0.25;
       const species: TreeSpecies = idx % 3 === 1 ? 'pine' : idx % 2 === 0 ? 'oak' : 'ash';
-      groups[species].push({ x: tx, y: lawnY, z: tz, scale: species === 'pine' ? 0.96 + rand() * 0.16 : 0.95 + rand() * 0.18, rotY: rand() * Math.PI * 2, tint: pickTint() });
+      groups[species].push({ x: tx, y: lawnY, z: tz, scale: species === 'pine' ? 0.92 + rand() * 0.14 : 0.86 + rand() * 0.16, rotY: rand() * Math.PI * 2, tint: pickTint() });
       addSoftGroundDisc(aoGeos, tx, lawnY + 0.008, tz, species === 'pine' ? 1.15 : 1.65);
-      groups.bush.push({ x: -width / 2 - 2.6, y: lawnY, z: tz + 1.0, scale: 1.08 + rand() * 0.3, rotY: rand() * Math.PI * 2, tint: pickTint() });
+      groups.bush.push({ x: -width / 2 - 3.45, y: lawnY, z: tz + 0.9, scale: 1.04 + rand() * 0.24, rotY: rand() * Math.PI * 2, tint: pickTint() });
       idx++;
     }
 
     for (const sign of [-1, 1]) {
-      const tx = sign * (width / 2 + 1.26);
-      const tz = depth / 2 + 1.55;
-      // Airy architectural ash specimen framing the entrance tree wells (~4.9m tall)
-      groups.ash.push({ x: tx, y: wellSoilY - 0.015, z: tz, scale: 0.88, rotY: sign > 0 ? 0.7 : 2.5, tint: '#f7fbf2' });
+      const tx = sign * (width / 2 + 2.35);
+      const tz = depth / 2 + 1.72;
+      // Airy architectural ash specimen framing the entrance tree wells, clear of facade and side curb
+      groups.ash.push({ x: tx, y: wellSoilY - 0.015, z: tz, scale: 0.72, rotY: sign > 0 ? 0.7 : 2.5, tint: '#f7fbf2' });
       addSoftGroundDisc(aoGeos, tx, wellSoilY + 0.014, tz, 0.85);
 
       // Clean chamfered tree-well curb + dark mulch bed
@@ -569,7 +694,7 @@ export const Planting = React.memo(function Planting({ width, depth }: Footprint
       <PlantingGlbBoundary>
         <React.Suspense fallback={null}>
           {(Object.keys(CAMPUS_TREE_URLS) as TreeSpecies[]).map((sp) => (
-            <SpeciesInstances key={sp} species={sp} instances={layout.groups[sp]} />
+            <SpeciesInstances key={sp} species={sp} instances={layout.groups[sp]} windTime={windTime} />
           ))}
         </React.Suspense>
       </PlantingGlbBoundary>

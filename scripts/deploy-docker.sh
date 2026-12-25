@@ -867,10 +867,12 @@ start_compose_services() {
     shift || true
     local service_args=("$@") initial_args=()
     if [[ "$start_mode" == "build" ]]; then
+        # Images were already built by build_and_start; avoid re-evaluating build
+        # contexts (for example netops and alert-notify-worker) during `up -d`.
         if [[ "${FORCE_UPDATE:-}" == "--force" ]]; then
-            initial_args=(--force-recreate --remove-orphans)
+            initial_args=(--no-build --force-recreate --remove-orphans)
         else
-            initial_args=(--remove-orphans)
+            initial_args=(--no-build --remove-orphans)
         fi
     else
         initial_args=(--no-build --pull never --remove-orphans)
@@ -878,15 +880,45 @@ start_compose_services() {
 
     cleanup_stale_renamed_containers || true
 
+    # Piping directly through tee disables isatty() detection and makes Docker
+    # Compose emit append-only Downloading lines on every tick. On interactive
+    # terminals, preserve a real PTY via `script` when available (or run Compose
+    # directly and inspect renamed containers on failure).
     compose_log="$(mktemp "${TMPDIR:-/tmp}/nexora-compose-up.XXXXXX" 2>/dev/null || true)"
-    if [[ -n "$compose_log" ]]; then
+    if [[ -t 1 && -t 2 ]]; then
+        if [[ -n "$compose_log" ]] && command -v script >/dev/null 2>&1 \
+            && script --help 2>&1 | grep -q -- '--command' \
+            && script --help 2>&1 | grep -q -- '--return'; then
+            local -a compose_argv=()
+            local project_name="" quoted_cmd=""
+            project_name="$(resolve_compose_project_name)"
+            [[ ${#COMPOSE_FILES[@]} -gt 0 ]] || configure_compose_files
+            compose_argv=(docker compose --project-name "$project_name" "${COMPOSE_FILES[@]}")
+            if storage_backend_is_s3; then
+                compose_argv+=(--profile object-storage)
+            fi
+            if remote_desktop_is_enabled; then
+                compose_argv+=(--profile remote-desktop)
+            fi
+            compose_argv+=(up -d "${initial_args[@]}" "${service_args[@]}")
+            printf -v quoted_cmd '%q ' "${compose_argv[@]}"
+            SHELL="$(command -v bash)" script -q -e -c "$quoted_cmd" "$compose_log" || startup_status=$?
+        else
+            compose up -d "${initial_args[@]}" "${service_args[@]}" || startup_status=$?
+            if (( startup_status != 0 )) && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -Eq '^[0-9a-f]{12}_nexora-'; then
+                stale_container_err=1
+            fi
+        fi
+    elif [[ -n "$compose_log" ]]; then
         compose up -d "${initial_args[@]}" "${service_args[@]}" 2>&1 | tee "$compose_log" || startup_status=$?
+    else
+        compose up -d "${initial_args[@]}" "${service_args[@]}" || startup_status=$?
+    fi
+    if [[ -n "$compose_log" ]]; then
         if (( startup_status != 0 )) && grep -Eq 'No such container|is already in use by container' "$compose_log"; then
             stale_container_err=1
         fi
         rm -f "$compose_log"
-    else
-        compose up -d "${initial_args[@]}" "${service_args[@]}" || startup_status=$?
     fi
 
     if (( startup_status == 0 )); then
