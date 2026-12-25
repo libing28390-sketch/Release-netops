@@ -1,0 +1,23 @@
+apiVersion: 1
+
+providers:
+  - name: Nexora dashboards
+    orgId: 1
+    folder: Nexora
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 120
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false
+  - name: Official infrastructure dashboards
+    orgId: 1
+    folder: 基础组件 (官方)
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 120
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/community
+      foldersFromFilesStructure: false

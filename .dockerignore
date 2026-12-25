@@ -1,0 +1,72 @@
+# Git files
+.git
+.github
+.gitignore
+
+# Python cache
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+
+# Node modules
+node_modules
+dist-ssr
+
+# Local environment files
+.venv
+.vscode
+.idea
+.pytest_cache
+.env
+
+# Build artifacts
+*.so
+build/
+dist/
+dist-*/
+.codex-*/
+
+# Agent / IDE Artifacts & internal non-runtime docs/outputs
+task.md
+implementation_plan.md
+walkthrough.md
+handoff.md
+AGENTS.md
+.agents/
+refactor.cjs
+refactor2.cjs
+test_dragon.mp3
+output/
+artifacts/
+docs/walkthrough/
+docs/plans/
+docs/fixes/
+docs/review/
+docs/reviews/
+docs/remediation/
+docs/blog/
+docs/deploy/
+docs/modules/
+docs/images/
+docs/knowledge-engine/architecture/
+docs/knowledge-engine/audits/
+docs/knowledge-engine/eval/
+docs/knowledge-engine/governance/
+docs/knowledge-engine/migration/
+docs/knowledge-engine/templates/
+tools/
+tests/
+.tmp/
+*.docx
+*.mp4
+*.wav
+*.lic
+
+# Keys
+*.pem
+
+# Embedding sidecar has its own build context; keep the model out of the app image
+sidecars/
+
+!backend/**/*.so

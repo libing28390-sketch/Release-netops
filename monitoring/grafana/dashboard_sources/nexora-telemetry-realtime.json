@@ -1,0 +1,1271 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 900,
+      "title": "Telemetry 实时遥测总览（华为 VRP/V600 · 华三 Comware V7 · 思科 IOS-XE/NX-OS/IOS-XR gRPC 主动上报）",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "title": "当前有有效 Telemetry 数据的资产数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background",
+        "graphMode": "area",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(count(count by (tenant_id, asset_id) (nexora_telemetry_subscription_data_state{state=~\"FRESH|PARTIAL\",vendor=~\"$vendor\",hostname=~\"$hostname\"} == 1 and on (tenant_id,asset_id,subscription_id) (time() - nexora_telemetry_subscription_last_valid_timestamp_seconds{vendor=~\"$vendor\",hostname=~\"$hostname\"} <= 3 * nexora_telemetry_subscription_expected_interval_seconds{vendor=~\"$vendor\",hostname=~\"$hostname\"}))) or on() (0 * count(nexora_telemetry_subscription_connection_state{vendor=~\"$vendor\",hostname=~\"$hostname\"}))) and on() (max(up{job=\"telemetry_collector\"}) == 1)",
+          "legendFormat": "设备数",
+          "instant": true
+        }
+      ],
+      "description": "按租户和资产去重，只计最近 3 个订阅周期内有有效 Telemetry 数据的资产；不受历史范围影响。"
+    },
+    {
+      "id": 2,
+      "title": "所选时间范围内观测到的 Telemetry 序列数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "blue",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background",
+        "graphMode": "area",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(last_over_time({__name__=~\"nexora_telemetry_.*\", vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__range]))",
+          "legendFormat": "活跃序列",
+          "instant": true
+        }
+      ],
+      "description": "统计所选历史时间范围内出现过样本的遥测序列，用于评估推流规模；该历史窗口统计不代表当前在线或当前有数据状态。"
+    },
+    {
+      "id": 3,
+      "title": "最高设备 CPU 利用率",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 85
+              }
+            ]
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "minVizWidth": 75,
+        "minVizHeight": 75
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(last_over_time(nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[5m]) or last_over_time(nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[5m]) or last_over_time(nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[5m]))",
+          "legendFormat": "最高 CPU"
+        }
+      ],
+      "description": "最近 5 分钟内的最新有效值；设备停推超过 5 分钟后显示暂无数据。"
+    },
+    {
+      "id": 4,
+      "title": "最高设备内存利用率",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无数据",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 75
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "minVizWidth": 75,
+        "minVizHeight": 75
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(last_over_time(nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[5m]) or last_over_time(nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[5m]) or last_over_time(nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[5m]))",
+          "legendFormat": "最高内存"
+        }
+      ],
+      "description": "最近 5 分钟内的最新有效值；设备停推超过 5 分钟后显示暂无数据。"
+    },
+    {
+      "id": 901,
+      "title": "系统性能与硬件环境（CPU / 内存 / 单板温度 / 风扇）",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "panels": []
+    },
+    {
+      "id": 5,
+      "title": "设备 CPU 利用率走势 (%)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "noValue": "暂无 Telemetry CPU 数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} 槽位 {{cpu_slot}}（华三）"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_huawei_cpu_system_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} CPU-{{cpu_position}}（华为）"
+        },
+        {
+          "refId": "C",
+          "expr": "nexora_telemetry_cisco_cpu_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}}（思科）"
+        }
+      ],
+      "description": "华为、华三与思科设备秒级上报的 CPU 利用率实时波动曲线。"
+    },
+    {
+      "id": 6,
+      "title": "设备内存利用率走势 (%)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "noValue": "暂无 Telemetry 内存数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} 槽位 {{memory_slot}}（华三）"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_huawei_memory_os_usage{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} 位置 {{memory_position}}（华为）"
+        },
+        {
+          "refId": "C",
+          "expr": "nexora_telemetry_cisco_memory_usage_percent{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}}（思科）"
+        }
+      ],
+      "description": "华为、华三与思科设备秒级上报的内存占用实时走势。"
+    },
+    {
+      "id": 7,
+      "title": "单板与芯片温度 (°C)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "noValue": "暂无温度遥测数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} · {{entity_name}}"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_huawei_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} · {{sensor_position}}"
+        },
+        {
+          "refId": "C",
+          "expr": "nexora_telemetry_cisco_board_temperature_celsius{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} · {{sensor_name}}（思科）"
+        }
+      ],
+      "description": "核心交换机与路由器各单板及芯片实时温度监测，辅助提前发现散热异常。"
+    },
+    {
+      "id": 8,
+      "title": "风扇转速（转/分） 与日志缓冲水位",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无风扇/日志缓冲数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_huawei_fan_speed_rpm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{fan_position}} 转速"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_h3c_syslog_buffer_size{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} 日志缓冲条目"
+        }
+      ],
+      "description": "设备风扇实时转速与系统日志缓冲水位趋势。"
+    },
+    {
+      "id": 902,
+      "title": "接口实时吞吐、错包与丢包（秒级 Telemetry）",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "title": "接口入向实时速率 (bps) / 累计字节",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "noValue": "暂无接口入向流量数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} 入向（华三）"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} 接收（华为）"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} 入向（思科）"
+        }
+      ],
+      "description": "秒级捕捉接口入向微突发流量速率，比传统 SNMP 轮询更快发现拥塞。"
+    },
+    {
+      "id": 10,
+      "title": "接口出向实时速率 (bps) / 累计字节",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "noValue": "暂无接口出向流量数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(nexora_telemetry_h3c_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} 出向（华三）"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(nexora_telemetry_huawei_interface_tx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} 发送（华为）"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(nexora_telemetry_cisco_interface_out_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[2m]) * 8",
+          "legendFormat": "{{hostname}} {{interface_name}} 出向（思科）"
+        }
+      ],
+      "description": "秒级捕捉接口出向实时流量速率与带宽波峰。"
+    },
+    {
+      "id": 11,
+      "title": "接口错包与丢包速率 (pps)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "noValue": "暂无错包/丢包告警",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 82,
+            "showPoints": "auto",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "gradientMode": "opacity",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            },
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(nexora_telemetry_h3c_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 入向错包"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(nexora_telemetry_h3c_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 出向丢弃"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(nexora_telemetry_huawei_interface_rx_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 接收错包"
+        },
+        {
+          "refId": "D",
+          "expr": "rate(nexora_telemetry_huawei_interface_tx_drops{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 发送丢包"
+        },
+        {
+          "refId": "E",
+          "expr": "rate(nexora_telemetry_cisco_interface_in_errors{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 入向错包（思科）"
+        },
+        {
+          "refId": "F",
+          "expr": "rate(nexora_telemetry_cisco_interface_out_discards{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 出向丢弃（思科）"
+        }
+      ],
+      "description": "接口错包与丢包秒级脉冲柱状图，异常尖峰一目了然。"
+    },
+    {
+      "id": 12,
+      "title": "接口累计收发字节数快照（含单次模拟推流可见）",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "暂无接口数据"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"} or nexora_telemetry_huawei_interface_rx_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"} or nexora_telemetry_cisco_interface_in_octets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "description": "展示各接口最新累计收发字节数快照（执行单次模拟推流后即可立即看到数据）。"
+    },
+    {
+      "id": 903,
+      "title": "光模块 DDM 数字诊断（收 / 发光功率）",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 35
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "title": "光模块接收光功率（dBm）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 36
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dBm",
+          "noValue": "暂无光模块收光功率数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{interface_name}} 接收"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_huawei_optical_rx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{port_position}} 接收"
+        }
+      ],
+      "description": "光模块接收光功率实时趋势，持续低于 -14 dBm 请及时核查光路衰耗。"
+    },
+    {
+      "id": 14,
+      "title": "光模块发送光功率（dBm）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 36
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dBm",
+          "noValue": "暂无光模块发光功率数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{interface_name}} 发送"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_huawei_optical_tx_power_dbm{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{port_position}} 发送"
+        }
+      ],
+      "description": "光模块发送光功率实时趋势，监测光模块发射端健康度。"
+    },
+    {
+      "id": 904,
+      "title": "数据中心 QoS 缓存 / PFC 无损网络 & 防火墙 / 无线业务",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "title": "数据中心 QoS 缓存与 PFC 余量水位（字节）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 44
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "暂无 QoS 缓存数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_qos_buffer_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{interface_name}} 缓存"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_h3c_pfc_headroom_used_bytes{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} {{interface_name}} PFC 余量"
+        }
+      ],
+      "description": "数据中心交换机端口队列缓存与 PFC 余量 水位，用于提前预警无损网络拥塞。"
+    },
+    {
+      "id": 16,
+      "title": "QoS 队列拥塞丢包与 PFC 暂停帧速率 (pps)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 44
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "noValue": "暂无拥塞丢包/PFC 暂停帧",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 82,
+            "showPoints": "auto",
+            "barAlignment": 0,
+            "lineWidth": 1,
+            "gradientMode": "opacity",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            },
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(nexora_telemetry_h3c_qos_egress_drop_packets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 出向丢包（华三）"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(nexora_telemetry_huawei_qos_queue_discarded_packets{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} 队列丢包（华为）"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(nexora_telemetry_huawei_pfc_rx_pause_frames{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}[$__rate_interval])",
+          "legendFormat": "{{hostname}} {{interface_name}} PFC 接收暂停帧"
+        }
+      ],
+      "description": "QoS 队列拥塞丢包与 PFC 暂停帧脉冲监测，快速定位微突发反压。"
+    },
+    {
+      "id": 17,
+      "title": "防火墙并发会话与无线 AC 在线 AP 数",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 44
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无安全/无线遥测数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 26,
+            "showPoints": "auto",
+            "lineWidth": 2,
+            "gradientMode": "opacity",
+            "spanNulls": true,
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nexora_telemetry_h3c_fw_active_sessions{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} 防火墙并发会话"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_telemetry_h3c_wlan_online_ap_count{vendor=~\"$vendor\", hostname=~\"$hostname\",quality=\"good\",simulated!=\"true\"}",
+          "legendFormat": "{{hostname}} 无线在线 AP 数"
+        }
+      ],
+      "description": "防火墙当前并发会话数与无线 AC 在线 AP 规模实时走势。"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "nexora",
+    "telemetry",
+    "huawei",
+    "h3c",
+    "cisco",
+    "grpc"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "vendor",
+        "label": "厂商",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "query": "label_values({__name__=~\"nexora_telemetry_.*\"}, vendor)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 2
+      },
+      {
+        "name": "hostname",
+        "label": "设备",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "query": "label_values({__name__=~\"nexora_telemetry_.*\", vendor=~\"$vendor\"}, hostname)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 2
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "Asia/Shanghai",
+  "title": "14 Telemetry 实时遥测大盘",
+  "uid": "nexora-telemetry-realtime",
+  "version": 1,
+  "description": "华为 VRP/V600、华三 Comware V7 与思科 IOS-XE/NX-OS/IOS-XR 秒级 gRPC 主动上报 主动遥测实时大盘：覆盖设备 CPU/内存仪表盘、单板温度与风扇、秒级接口流量及错包丢包、光模块 DDM 诊断、数据中心无损网络 QoS/PFC 缓存以及防火墙并发会话与无线 AP 规模。"
+}

@@ -1,0 +1,48 @@
+[
+  {
+    "hostid": "010587",
+    "host": "bj-core-sw01",
+    "name": "BJ-Core-SW01",
+    "status": "0",
+    "description": "Core aggregation switch",
+    "interfaces": [
+      {"interfaceid": "101", "type": "1", "main": "1", "useip": "1", "ip": "10.1.1.99", "dns": "", "port": "10050"},
+      {"interfaceid": "102", "type": "2", "main": "1", "useip": "1", "ip": "10.1.1.2/24", "dns": "", "port": "161"}
+    ],
+    "hostgroups": [
+      {"groupid": "10", "name": "Location/Beijing-DC"},
+      {"groupid": "20", "name": "Core Switches"},
+      {"groupid": "21", "name": "Production"}
+    ],
+    "tags": [
+      {"tag": "tier", "value": "core"},
+      {"tag": "monitored", "value": ""}
+    ],
+    "inventory": {
+      "vendor": "Cisco",
+      "model": "Nexus 93180YC",
+      "serialno_a": "00SN123456",
+      "asset_tag": "00042"
+    }
+  },
+  {
+    "hostid": "010588",
+    "host": "sh-edge-fw01",
+    "name": "SH-Edge-FW01",
+    "status": "1",
+    "description": "Standby firewall",
+    "interfaces": [
+      {"interfaceid": "201", "type": "2", "main": "1", "useip": "1", "ip": "10.2.1.10", "dns": "", "port": "161"}
+    ],
+    "groups": [
+      {"groupid": "11", "name": "Location/Shanghai-DC"},
+      {"groupid": "22", "name": "Security"}
+    ],
+    "tags": [],
+    "inventory": {
+      "type": "firewall",
+      "vendor": "Palo Alto",
+      "model": "PA-3220"
+    }
+  }
+]

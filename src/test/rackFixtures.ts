@@ -1,0 +1,35 @@
+import type { RackSummary } from '../pages/RackManagement/types';
+
+export function makeRackSummary(overrides: Partial<RackSummary> = {}): RackSummary {
+  return {
+    id: 'rack-1',
+    name: 'R-001',
+    datacenter: 'DC-A',
+    room: '',
+    row: '',
+    total_u: 42,
+    description: '',
+    status: 'active',
+    created_at: '',
+    updated_at: '',
+    site_label: 'DC-A',
+    device_count: 0,
+    front_used: 0,
+    rear_used: 0,
+    used_u: 0,
+    available_u: 42,
+    u_utilization_pct: 0,
+    power_used_watts: 0,
+    power_utilization_pct: null,
+    monitored_device_count: 0,
+    healthy_device_count: 0,
+    offline_device_count: 0,
+    unknown_monitoring_device_count: 0,
+    unlinked_asset_count: 0,
+    unmonitored_device_count: 0,
+    invalid_device_count: 0,
+    health_status: 'empty',
+    data_quality_status: 'empty',
+    ...overrides,
+  };
+}

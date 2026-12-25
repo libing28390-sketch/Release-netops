@@ -1,0 +1,193 @@
+import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { RefreshCw, ShieldAlert, ShieldCheck, GitCompare, RotateCcw, Download, ChevronDown, ChevronRight, AlertTriangle, TrendingUp } from 'lucide-react';
+import PageHero from '../components/PageHero';
+import { ActionButton } from '../components/ui/ActionIconButton';
+import { apiRequest } from '../api/http';
+import { useApiQuery } from '../hooks/useApiQuery';
+
+interface DriftItem {
+  device_id: string; hostname: string; ip_address: string; platform: string; device_status: string; drift_status: string;
+  added_lines: number; removed_lines: number; changed_lines: number; last_checked: string; baseline_time: string;
+  current_time: string; baseline_snapshot_id?: string; current_snapshot_id?: string;
+}
+interface DiffBlock { header: string; lines: { type: 'add' | 'remove' | 'context'; content: string }[] }
+interface DiffDetail { device_id: string; hostname: string; baseline: { id: string; timestamp: string; trigger: string }; current: { id: string; timestamp: string; trigger: string }; added: number; removed: number; changed: number; has_drift: boolean; blocks: DiffBlock[] }
+interface ScanResponse { items?: DriftItem[]; total?: number; drifted?: number; compliant?: number; no_baseline?: number }
+interface ConfigDriftTabProps { language: string; t: (key: string) => string }
+
+const ConfigDriftTab: React.FC<ConfigDriftTabProps> = ({ language }) => {
+  const zh = language === 'zh';
+  const L = <T,>(a: T, b: T): T => (zh ? a : b);
+  const [searchParams] = useSearchParams();
+  const siteId = searchParams.get('site_id') || 'all';
+  const scanQuery = useApiQuery<ScanResponse>(`/api/config-drift/scan?site_id=${encodeURIComponent(siteId)}`, { staleTimeMs: 30_000 });
+  const items = scanQuery.data?.items || [];
+  const summary = { total: scanQuery.data?.total || 0, drifted: scanQuery.data?.drifted || 0, compliant: scanQuery.data?.compliant || 0, no_baseline: scanQuery.data?.no_baseline || 0 };
+  const [selectedDevice, setSelectedDevice] = useState<DriftItem | null>(null);
+  const [diff, setDiff] = useState<DiffDetail | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState('');
+  const [rollbackPreview, setRollbackPreview] = useState<string[] | null>(null);
+  const [selectedLines, setSelectedLines] = useState<Set<number>>(new Set());
+  const [expandedBlocks, setExpandedBlocks] = useState<Set<number>>(new Set());
+  const [filterStatus, setFilterStatus] = useState('all');
+  const loadDiff = async (item: DriftItem) => {
+    setSelectedDevice(item); setDiff(null); setDiffError(''); setRollbackPreview(null); setSelectedLines(new Set()); setExpandedBlocks(new Set());
+    if (item.drift_status !== 'drifted') return;
+    setDiffLoading(true);
+    try {
+      const p = new URLSearchParams({ ...(item.baseline_snapshot_id ? { baseline_id: item.baseline_snapshot_id } : {}), ...(item.current_snapshot_id ? { current_id: item.current_snapshot_id } : {}) });
+      const data = await apiRequest<DiffDetail>(`/api/config-drift/device/${item.device_id}/diff?${p}`);
+      setDiff(data); setExpandedBlocks(new Set(data.blocks.map((_, i) => i)));
+    } catch (e) { setDiffError(e instanceof Error ? e.message : L('差异加载失败', 'Failed to load diff')); }
+    finally { setDiffLoading(false); }
+  };
+  const previewRollback = async (mode: 'full' | 'selective') => {
+    const baselineId = selectedDevice?.baseline_snapshot_id || diff?.baseline?.id;
+    if (!selectedDevice || !baselineId) return;
+    try {
+      const data = await apiRequest<{ commands?: string[] }>('/api/config-drift/rollback-preview', {
+        method: 'POST', body: JSON.stringify({ device_id: selectedDevice.device_id, snapshot_id: baselineId, selected_lines: mode === 'selective' ? Array.from(selectedLines) : [] }),
+      });
+      setRollbackPreview(data.commands || []);
+    } catch (e) { setDiffError(e instanceof Error ? e.message : L('回滚预览失败', 'Rollback preview failed')); }
+  };
+  const handleExport = async () => {
+    if (!items.length) return;
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.json_to_sheet(items.map((i) => ({
+      Hostname: i.hostname, IP: i.ip_address, Platform: i.platform, Status: i.drift_status,
+      'Added Lines': i.added_lines, 'Removed Lines': i.removed_lines, 'Changed Lines': i.changed_lines,
+      'Last Checked': i.last_checked ? new Date(i.last_checked).toLocaleString() : '',
+      'Baseline Time': i.baseline_time ? new Date(i.baseline_time).toLocaleString() : '',
+    })));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Config Drift');
+    XLSX.writeFile(wb, `config_drift_report_${new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15)}.xlsx`);
+  };
+  const filtered = filterStatus === 'all' ? items : items.filter((i) => i.drift_status === filterStatus);
+  const statusMap: Record<string, string> = zh ? { drifted: '已漂移', compliant: '一致', no_baseline: '无基线', error: '错误' } : { drifted: 'Drifted', compliant: 'Compliant', no_baseline: 'No Baseline', error: 'Error' };
+  return (
+    <div className="flex flex-col h-full overflow-hidden">
+      <PageHero
+        icon={TrendingUp}
+        title={L('配置漂移检测', 'Configuration Drift')}
+        subtitle={L('对比设备当前配置与基线快照，发现未授权变更', 'Compare current configs against baselines to detect unauthorized changes')}
+        actions={
+          <>
+            <ActionButton icon={Download} variant="accent" size="md" onClick={() => void handleExport()} title={L('导出报告', 'Export')}>{L('导出', 'Export')}</ActionButton>
+            <ActionButton icon={RefreshCw} variant="primary" size="md" onClick={() => void scanQuery.refetch()} disabled={scanQuery.isFetching} iconClassName={scanQuery.isFetching ? 'animate-spin' : undefined}>{L('扫描全部设备', 'Scan All Devices')}</ActionButton>
+          </>
+        }
+      />
+      <div className="flex-1 overflow-auto px-6 py-5 space-y-5">
+        {scanQuery.error && (
+          <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+            <AlertTriangle size={14} /><span className="flex-1">{scanQuery.error.message}</span>
+            <button type="button" onClick={() => void scanQuery.refetch()} className="font-bold underline">{L('重试', 'Retry')}</button>
+          </div>
+        )}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            { label: L('设备总数', 'Total'), value: summary.total, color: 'text-[#00172D]', border: '' },
+            { label: L('已漂移', 'Drifted'), value: summary.drifted, color: summary.drifted > 0 ? 'text-red-600' : 'text-emerald-600', border: summary.drifted > 0 ? 'border-l-[3px] border-l-red-500' : '' },
+            { label: L('一致', 'Compliant'), value: summary.compliant, color: 'text-emerald-600', border: '' },
+            { label: L('无基线', 'No Baseline'), value: summary.no_baseline, color: summary.no_baseline > 0 ? 'text-orange-500' : 'text-black/40', border: summary.no_baseline > 0 ? 'border-l-[3px] border-l-orange-400' : '' },
+          ].map((c) => (
+            <div key={c.label} className={`bg-white px-5 py-4 rounded-2xl shadow-sm border border-black/5 ${c.border}`}>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-black/30 mb-1">{c.label}</p>
+              <p className={`text-2xl font-bold monitoring-data ${c.color}`}>{c.value}</p>
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-12 gap-4">
+          <div className="col-span-12 lg:col-span-5 bg-white rounded-2xl border border-black/5 shadow-sm overflow-hidden">
+            <div className="px-4 py-3 border-b border-black/5 bg-black/[0.02] flex items-center justify-between">
+              <span className="text-sm font-semibold text-[#00172D]">{L('设备列表', 'Devices')}</span>
+              <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="text-xs bg-white border border-black/10 rounded-lg px-2 py-1 outline-none">
+                <option value="all">{L('全部', 'All')}</option>
+                <option value="drifted">{L('已漂移', 'Drifted')}</option>
+                <option value="compliant">{L('一致', 'Compliant')}</option>
+                <option value="no_baseline">{L('无基线', 'No Baseline')}</option>
+              </select>
+            </div>
+            <div className="max-h-[600px] overflow-y-auto divide-y divide-black/5">
+              {filtered.length === 0 ? (
+                <div className="py-12 text-center text-sm text-black/30">{scanQuery.isFetching ? L('扫描中...', 'Scanning...') : L('暂无数据，请点击扫描', 'No data. Click scan to start.')}</div>
+              ) : filtered.map((item) => (
+                <button key={item.device_id} onClick={() => void loadDiff(item)} className={`w-full text-left px-4 py-3 hover:bg-black/[0.02] ${selectedDevice?.device_id === item.device_id ? 'bg-[#00bceb]/5 border-l-[3px] border-l-[#00bceb]' : ''}`}>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {item.drift_status === 'drifted' ? <ShieldAlert size={16} className="text-red-500" /> : item.drift_status === 'compliant' ? <ShieldCheck size={16} className="text-emerald-500" /> : <AlertTriangle size={16} className="text-black/30" />}
+                      <div><p className="text-sm font-semibold text-[#00172D]">{item.hostname || item.device_id}</p><p className="text-[11px] text-black/40">{item.ip_address} · {item.platform}</p></div>
+                    </div>
+                    <div className="text-right">
+                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${item.drift_status === 'drifted' ? 'bg-red-100 text-red-700' : item.drift_status === 'compliant' ? 'bg-emerald-100 text-emerald-700' : 'bg-black/5 text-black/40'}`}>{statusMap[item.drift_status] || item.drift_status}</span>
+                      {item.drift_status === 'drifted' && <p className="text-[10px] text-black/40 mt-1 monitoring-data">+{item.added_lines} -{item.removed_lines}</p>}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="col-span-12 lg:col-span-7 bg-white rounded-2xl border border-black/5 shadow-sm overflow-hidden">
+            {!selectedDevice ? (
+              <div className="flex flex-col items-center justify-center h-[500px]"><GitCompare size={40} className="text-black/10 mb-3" /><p className="text-sm text-black/30">{L('选择设备查看漂移详情', 'Select a device to view drift details')}</p></div>
+            ) : diffLoading ? (
+              <div className="flex items-center justify-center h-[500px]"><RefreshCw size={24} className="animate-spin text-[#00bceb]" /></div>
+            ) : diffError ? (
+              <div className="flex flex-col items-center justify-center h-[500px] text-rose-600 text-sm gap-2"><AlertTriangle size={28} /><p>{diffError}</p></div>
+            ) : selectedDevice.drift_status !== 'drifted' ? (
+              <div className="flex flex-col items-center justify-center h-[500px]">
+                {selectedDevice.drift_status === 'compliant' ? (<><ShieldCheck size={40} className="text-emerald-400 mb-3" /><p className="text-sm text-emerald-600 font-semibold">{L('配置一致，无漂移', 'Configuration is compliant')}</p></>) : (<><AlertTriangle size={40} className="text-black/10 mb-3" /><p className="text-sm text-black/30">{L('该设备只有一个快照，无法对比', 'Only one snapshot exists, cannot compare')}</p></>)}
+              </div>
+            ) : diff && (
+              <div className="flex flex-col h-full">
+                <div className="px-4 py-3 border-b border-black/5 bg-black/[0.02] flex items-center justify-between">
+                  <div><p className="text-sm font-semibold text-[#00172D]">{diff.hostname}</p><p className="text-[11px] text-black/40">{L('基线', 'Baseline')}: {new Date(diff.baseline.timestamp).toLocaleString()} → {L('当前', 'Current')}: {new Date(diff.current.timestamp).toLocaleString()}</p></div>
+                  <div className="flex items-center gap-3 text-xs monitoring-data"><span className="text-emerald-600">+{diff.added}</span><span className="text-red-500">-{diff.removed}</span></div>
+                </div>
+                <div className="flex-1 overflow-y-auto max-h-[440px]">
+                  {diff.blocks.map((block, bi) => (
+                    <div key={bi} className="border-b border-black/5">
+                      <button onClick={() => setExpandedBlocks((p) => { const n = new Set(p); n.has(bi) ? n.delete(bi) : n.add(bi); return n; })} className="w-full text-left px-4 py-2 bg-blue-50/50 text-xs font-mono text-blue-700 flex items-center gap-2 hover:bg-blue-50">
+                        {expandedBlocks.has(bi) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{block.header}
+                      </button>
+                      {expandedBlocks.has(bi) && (
+                        <div className="font-mono text-xs leading-6">
+                          {block.lines.map((line, li) => {
+                            const gIdx = diff.blocks.slice(0, bi).reduce((s, b) => s + b.lines.filter((l) => l.type !== 'context').length, 0) + block.lines.slice(0, li + 1).filter((l) => l.type !== 'context').length;
+                            return (
+                              <div key={li} className={`px-4 flex items-start gap-1 ${line.type === 'add' ? 'bg-emerald-50 text-emerald-800' : line.type === 'remove' ? 'bg-red-50 text-red-800' : 'text-black/50'}`}>
+                                {line.type !== 'context' && <input type="checkbox" checked={selectedLines.has(gIdx)} onChange={() => setSelectedLines((p) => { const n = new Set(p); n.has(gIdx) ? n.delete(gIdx) : n.add(gIdx); return n; })} className="mt-1.5 shrink-0 accent-[#00bceb]" />}
+                                <span className="w-5 shrink-0 text-right text-black/20 select-none">{line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}</span>
+                                <span className="flex-1 whitespace-pre-wrap break-all">{line.content}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="px-4 py-3 border-t border-black/5 bg-black/[0.02] flex items-center gap-3">
+                  <button onClick={() => void previewRollback('selective')} disabled={selectedLines.size === 0} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500 text-white text-xs font-semibold hover:bg-orange-600 disabled:opacity-40"><RotateCcw size={12} />{L(`选择性回滚 (${selectedLines.size})`, `Selective Rollback (${selectedLines.size})`)}</button>
+                  <button onClick={() => void previewRollback('full')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-black/10 text-black/60 text-xs font-medium hover:border-[#00bceb]/30 hover:text-[#00bceb]"><RotateCcw size={12} />{L('完整回滚预览', 'Full Rollback Preview')}</button>
+                </div>
+                {rollbackPreview && (
+                  <div className="px-4 py-3 border-t border-black/5 bg-amber-50/50 max-h-[200px] overflow-y-auto">
+                    <p className="text-xs font-semibold text-amber-700 mb-2">{L(`回滚命令预览 (${rollbackPreview.length} 行)`, `Rollback Preview (${rollbackPreview.length} lines)`)}</p>
+                    <pre className="font-mono text-[11px] text-amber-900 whitespace-pre-wrap">{rollbackPreview.join('\n')}</pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ConfigDriftTab;
+

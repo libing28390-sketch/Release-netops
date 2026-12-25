@@ -1,0 +1,747 @@
+import { DataTable } from './DataTable';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import Pagination from './Pagination';
+import PageHero from './PageHero';
+import { motion } from 'motion/react';
+import {
+  RefreshCw, Shield, Loader2, Search, ShieldCheck, ShieldAlert, ShieldX,
+  Key, KeyRound, Eye, EyeOff, Copy, Check, X, LockKeyhole, SlidersHorizontal, ChevronDown,
+} from 'lucide-react';
+import { ActionIconButton } from './ui/ActionIconButton';
+import { PasswordInputField } from './ui/PasswordInputField';
+import { useEscapeClose } from '../hooks/useEscapeClose';
+import { buildPasswordRotationExportData, buildRotationExportRow, type RotationExportGroup } from './PasswordRotationPanel.export';
+
+interface RotationDevice {
+  id: string; hostname: string; ip_address: string; platform: string; auth_model: string;
+  username?: string; credential_id?: string; admin_credential_id?: string;
+  normal_username: string; normal_password_last_rotated: string; normal_password_expires_at: string;
+  normal_password_days_remaining: number | null; normal_password_expired: boolean;
+  admin_username: string; admin_password_last_rotated: string; admin_password_expires_at: string;
+  admin_password_days_remaining: number | null; admin_password_expired: boolean;
+  enable_password_last_rotated: string; enable_password_expires_at: string;
+  enable_password_days_remaining: number | null; enable_password_expired: boolean;
+}
+interface RotationDeviceSummary { id: string; hostname: string; ip_address: string; platform: string; }
+interface RotationCredentialGroup {
+  key: string; credentialId: string; credentialName: string; username: string;
+  isCredential: boolean; accounts: any[]; devices: RotationDeviceSummary[];
+}
+interface RotationDevicePage { items: RotationDeviceSummary[]; total: number; page: number; page_size: number; }
+interface PasswordRotationPanelProps { language: string; currentUser?: { role?: string }; }
+type RoleKey = 'normal' | 'admin' | 'enable';
+type StatusFilter = 'all' | 'healthy' | 'expiring' | 'expired' | 'unconfigured';
+type TargetFilter = 'all' | 'credential' | 'unbound';
+type RoleFilter = 'all' | RoleKey;
+interface RotationPolicy {
+  auto_rotate_enabled: boolean; interval_days: number; notify_days: number;
+  schedule_hour: number; schedule_minute: number; included_roles: RoleKey[];
+  updated_by: string; updated_at: string | null; next_scheduled_run_at: string | null;
+}
+interface RotationPolicyImpact {
+  total_devices: number; included_roles: string[]; expired_accounts_count: number;
+  expiring_soon_accounts_count: number; unconfigured_accounts_count: number; schedule_window: string;
+}
+
+const API_BASE = import.meta.env.VITE_API_BASE || '';
+const DEFAULT_POLICY: RotationPolicy = {
+  auto_rotate_enabled: false, interval_days: 90, notify_days: 14, schedule_hour: 2, schedule_minute: 0,
+  included_roles: ['admin'], updated_by: '', updated_at: null, next_scheduled_run_at: null,
+};
+const SELECT_CLS = 'h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/10';
+const isServer = (p: string) => /linux|ubuntu|centos|server|debian/.test((p || '').toLowerCase());
+const authHeader = () => ({ Authorization: `Bearer ${localStorage.getItem('netops_token') || ''}` });
+
+async function rotationApi(path: string, init: RequestInit = {}, fallbackErr = 'Request failed') {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: { ...authHeader(), ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers || {}) },
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.success) throw new Error(payload.detail || payload.message || fallbackErr);
+  return payload;
+}
+
+const rotationStatus = (
+  acc: { currentExpired?: boolean; currentDays?: number | null; currentLastRotated?: string | null },
+  zh: boolean, notifyDays = 14,
+) => {
+  const days = typeof acc.currentDays === 'number' ? acc.currentDays : null;
+  if (acc.currentExpired || (days !== null && days < 0)) return { label: zh ? '已过期' : 'Expired', className: 'border-rose-200 bg-rose-50 text-rose-700' };
+  if (days !== null && days <= notifyDays) return { label: zh ? `剩余 ${days} 天` : `${days}d left`, className: 'border-amber-200 bg-amber-50 text-amber-700' };
+  if (days !== null) return { label: zh ? '状态正常' : 'Healthy', className: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+  return { label: acc.currentLastRotated ? (zh ? '未配置周期' : 'Cycle not set') : (zh ? '未曾轮换' : 'Never rotated'), className: 'border-slate-200 bg-slate-100 text-slate-600' };
+};
+
+const roleRotationStatus = (
+  accs: Array<{ currentExpired?: boolean; currentDays?: number | null; currentLastRotated?: string | null }>,
+  zh: boolean, notifyDays = 14,
+) => rotationStatus({
+  currentExpired: accs.some((a) => a.currentExpired || (typeof a.currentDays === 'number' && a.currentDays < 0)),
+  currentDays: accs.reduce<number | null>((n, a) => typeof a.currentDays !== 'number' ? n : n === null ? a.currentDays : Math.min(n, a.currentDays), null),
+  currentLastRotated: accs.some((a) => Boolean(a.currentLastRotated)) ? accs[0]?.currentLastRotated : null,
+}, zh, notifyDays);
+
+const isSharedCred = (acc: any) => {
+  const priv = acc.roleKey === 'admin' || acc.roleKey === 'enable';
+  const id = priv ? acc.admin_credential_id : acc.credential_id;
+  const role = String((priv ? acc.admin_credential_account_role : acc.credential_account_role) || 'unbound').trim().toLowerCase();
+  return Boolean(id && role !== 'unbound');
+};
+const credIdFor = (acc: any) => isSharedCred(acc) ? String((acc.roleKey === 'admin' || acc.roleKey === 'enable' ? acc.admin_credential_id : acc.credential_id) || '') : '';
+const credNameFor = (acc: any) => String((acc.roleKey === 'admin' || acc.roleKey === 'enable' ? acc.admin_credential_name : acc.credential_name) || '');
+
+const ModalShell: React.FC<{
+  z?: string; ariaLabel?: string; onBackdrop?: () => void; boxClass?: string; children: React.ReactNode;
+}> = ({ z = 'z-[130]', ariaLabel, onBackdrop, boxClass = 'max-w-md rounded-3xl border-amber-200 p-6', children }) => (
+  <div className={`fixed inset-0 ${z} flex items-center justify-center p-4`} role="presentation">
+    <div className="absolute inset-0 bg-black/45 backdrop-blur-sm" onClick={onBackdrop} />
+    <section role="dialog" aria-modal="true" aria-label={ariaLabel} className={`relative w-full border bg-white shadow-2xl ${boxClass}`}>{children}</section>
+  </div>
+);
+
+const NoticeBar: React.FC<{ tone: 'rose' | 'emerald'; role: 'alert' | 'status'; children: React.ReactNode }> = ({ tone, role, children }) => (
+  <div className={`flex items-start gap-3 rounded-2xl border px-4 py-3 text-xs leading-5 shadow-sm ${tone === 'rose' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`} role={role}>
+    {tone === 'rose' ? <ShieldAlert size={15} className="mt-0.5 shrink-0" /> : <Check size={15} className="mt-0.5 shrink-0" />}
+    {children}
+  </div>
+);
+
+export default function PasswordRotationPanel({ language, currentUser }: PasswordRotationPanelProps) {
+  const zh = language === 'zh';
+  const isAdmin = String(currentUser?.role || '').trim().toLowerCase() === 'administrator';
+  const [devices, setDevices] = useState<RotationDevice[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [targetFilter, setTargetFilter] = useState<TargetFilter>('all');
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [deviceDrawerGroup, setDeviceDrawerGroup] = useState<RotationCredentialGroup | null>(null);
+  const [deviceSearchDraft, setDeviceSearchDraft] = useState('');
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [devicePlatform, setDevicePlatform] = useState('');
+  const [devicePage, setDevicePage] = useState(1);
+  const [devicePageSize, setDevicePageSize] = useState(10);
+  const [devicePageData, setDevicePageData] = useState<RotationDevicePage | null>(null);
+  const [deviceListLoading, setDeviceListLoading] = useState(false);
+  const [deviceListError, setDeviceListError] = useState('');
+  const [deviceRequestVersion, setDeviceRequestVersion] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [revealedSecret, setRevealedSecret] = useState<{ id: string; type: 'password' | 'enable_password'; secret: string } | null>(null);
+  const [secretLoading, setSecretLoading] = useState<string | null>(null);
+  const [secretCopied, setSecretCopied] = useState(false);
+  const [localRevealedSecret, setLocalRevealedSecret] = useState<{ deviceId: string; role: RoleKey; secret: string } | null>(null);
+  const [localSecretLoading, setLocalSecretLoading] = useState<string | null>(null);
+  const [localSecretCopied, setLocalSecretCopied] = useState(false);
+  const [editingCredential, setEditingCredential] = useState<{ id: string; type: 'password' | 'enable_password'; label: string; username: string; deviceName: string } | null>(null);
+  const [credentialForm, setCredentialForm] = useState({ oldSecret: '', newSecret: '' });
+  const [credentialSaving, setCredentialSaving] = useState(false);
+  const [credentialError, setCredentialError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [pendingRotation, setPendingRotation] = useState<any | null>(null);
+  const [rotatingPassword, setRotatingPassword] = useState(false);
+  const [bulkRole, setBulkRole] = useState<RoleKey>('admin');
+  const [showBulkConfirm, setShowBulkConfirm] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<any | null>(null);
+  const [policy, setPolicy] = useState<RotationPolicy>(DEFAULT_POLICY);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [showEnableAutoConfirm, setShowEnableAutoConfirm] = useState(false);
+  const [policyImpact, setPolicyImpact] = useState<RotationPolicyImpact | null>(null);
+  const [showPolicyEditor, setShowPolicyEditor] = useState(false);
+  const [policyDraft, setPolicyDraft] = useState<{ interval_days: number; notify_days: number; included_roles: RoleKey[] }>({ interval_days: 90, notify_days: 14, included_roles: ['admin'] });
+
+  useEscapeClose(showBulkConfirm, () => setShowBulkConfirm(false));
+  useEscapeClose(Boolean(pendingRotation) && !rotatingPassword, () => setPendingRotation(null));
+  useEscapeClose(Boolean(editingCredential) && !credentialSaving, () => setEditingCredential(null));
+  useEscapeClose(Boolean(deviceDrawerGroup), () => setDeviceDrawerGroup(null));
+  useEscapeClose(showEnableAutoConfirm && !policySaving, () => setShowEnableAutoConfirm(false));
+  useEscapeClose(showPolicyEditor && !policySaving, () => setShowPolicyEditor(false));
+
+  const fetchStatus = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      const headers = authHeader();
+      const [resp, policyResp] = await Promise.all([
+        fetch(`${API_BASE}/api/devices/rotation/status`, { headers }),
+        fetch(`${API_BASE}/api/devices/rotation/policy`, { headers }).catch(() => null),
+      ]);
+      const data = await resp.json();
+      if (data.success) setDevices(data.data || []);
+      if (policyResp?.ok) {
+        const pp = await policyResp.json().catch(() => null);
+        if (pp?.success && pp?.data) setPolicy({ ...DEFAULT_POLICY, ...pp.data });
+      }
+    } catch (e: unknown) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { fetchStatus(); }, [fetchStatus]);
+  useEffect(() => { setPage(1); }, [roleFilter, search, statusFilter, targetFilter]);
+
+  const activeDeviceCredId = deviceDrawerGroup?.isCredential ? deviceDrawerGroup.credentialId : '';
+  useEffect(() => {
+    if (!activeDeviceCredId) { setDevicePageData(null); setDeviceListLoading(false); return; }
+    const controller = new AbortController();
+    const params = new URLSearchParams({ page: String(devicePage), page_size: String(devicePageSize) });
+    if (deviceSearch) params.set('keyword', deviceSearch);
+    if (devicePlatform) params.set('platform', devicePlatform);
+    setDeviceListLoading(true); setDeviceListError(''); setDevicePageData(null);
+    fetch(`${API_BASE}/api/devices/rotation/credentials/${encodeURIComponent(activeDeviceCredId)}/devices?${params}`, { headers: authHeader(), signal: controller.signal })
+      .then(async (res) => {
+        const p = await res.json().catch(() => ({}));
+        if (!res.ok || !p.success || !Array.isArray(p.data?.items)) throw new Error(p.detail || p.message || (zh ? '关联设备加载失败' : 'Failed to load linked devices'));
+        return p.data as RotationDevicePage;
+      })
+      .then(setDevicePageData)
+      .catch((e: unknown) => { if (!controller.signal.aborted) setDeviceListError(e instanceof Error ? e.message : String(e)); })
+      .finally(() => { if (!controller.signal.aborted) setDeviceListLoading(false); });
+    return () => controller.abort();
+  }, [activeDeviceCredId, devicePage, devicePageSize, devicePlatform, deviceRequestVersion, deviceSearch, zh]);
+
+  const revealSecret = async (acc: any, type: 'password' | 'enable_password', local: boolean) => {
+    if (!isAdmin) return;
+    setCredentialError('');
+    if (local) {
+      if (!acc?.id) return;
+      const role = acc.roleKey as RoleKey, key = `${acc.id}:${role}`;
+      if (localRevealedSecret?.deviceId === acc.id && localRevealedSecret.role === role) { setLocalRevealedSecret(null); setLocalSecretCopied(false); return; }
+      setLocalSecretLoading(key); setLocalSecretCopied(false);
+      try {
+        const p = await rotationApi(`/api/devices/${encodeURIComponent(acc.id)}/reveal-password?role=${encodeURIComponent(role)}`, {}, zh ? '设备本地密码读取失败' : 'Unable to read device-local password');
+        setLocalRevealedSecret({ deviceId: acc.id, role, secret: String(p.data?.password || '') });
+      } catch (e: any) { setCredentialError(e.message || String(e)); }
+      finally { setLocalSecretLoading(null); }
+    } else {
+      const id = credIdFor(acc);
+      if (!id) return;
+      if (revealedSecret?.id === id && revealedSecret.type === type) { setRevealedSecret(null); setSecretCopied(false); return; }
+      const key = `${id}:${type}`;
+      setSecretLoading(key); setSecretCopied(false);
+      try {
+        const p = await rotationApi(`/api/credentials/${encodeURIComponent(id)}/secret?type=${encodeURIComponent(type)}`, {}, zh ? '凭据密码读取失败' : 'Unable to read credential secret');
+        setRevealedSecret({ id, type, secret: String(p.data?.secret || '') });
+      } catch (e: any) { setCredentialError(e.message || String(e)); }
+      finally { setSecretLoading(null); }
+    }
+  };
+
+  const copySecret = async (local: boolean) => {
+    const src = local ? localRevealedSecret : revealedSecret;
+    if (!src?.secret) return;
+    const url = local
+      ? `/api/devices/${encodeURIComponent(localRevealedSecret!.deviceId)}/reveal-password/copy?role=${encodeURIComponent(localRevealedSecret!.role)}`
+      : `/api/credentials/${encodeURIComponent(revealedSecret!.id)}/secret/copy?type=${encodeURIComponent(revealedSecret!.type)}`;
+    const setCopied = local ? setLocalSecretCopied : setSecretCopied;
+    try {
+      await rotationApi(url, { method: 'POST' }, zh ? '复制审计失败' : 'Copy audit failed');
+      await navigator.clipboard.writeText(src.secret);
+      setCopied(true); window.setTimeout(() => setCopied(false), 2000);
+    } catch (e: any) { setCredentialError(e.message || String(e)); }
+  };
+
+  const openDeviceDrawer = (group: RotationCredentialGroup) => {
+    setDeviceDrawerGroup(group); setDeviceSearchDraft(''); setDeviceSearch(''); setDevicePlatform('');
+    setDevicePage(1); setDevicePageSize(10); setDevicePageData(null); setDeviceListError('');
+  };
+  const openCredentialEditor = (acc: any, type: 'password' | 'enable_password') => {
+    const id = credIdFor(acc);
+    if (!isAdmin || !id) return;
+    setCredentialError(''); setNotice(''); setCredentialForm({ oldSecret: '', newSecret: '' });
+    setEditingCredential({
+      id, type, username: String(acc.currentUsername || '-'), deviceName: String(acc.hostname || acc.ip_address || acc.id || ''),
+      label: type === 'enable_password' ? (zh ? 'Enable 密码' : 'Enable password') : acc.roleKey === 'admin' ? (zh ? '特权账号密码' : 'Privileged password') : (zh ? '普通账号密码' : 'Normal account password'),
+    });
+  };
+
+  const submitCredentialUpdate = async () => {
+    if (!editingCredential || credentialSaving) return;
+    if (!credentialForm.oldSecret || !credentialForm.newSecret) { setCredentialError(zh ? '请输入旧密码和新密码。' : 'Enter both the current and new passwords.'); return; }
+    setCredentialSaving(true); setCredentialError('');
+    try {
+      const body = editingCredential.type === 'enable_password'
+        ? { old_enable_password: credentialForm.oldSecret, enable_password: credentialForm.newSecret }
+        : { old_password: credentialForm.oldSecret, password: credentialForm.newSecret };
+      const p = await rotationApi(`/api/credentials/${encodeURIComponent(editingCredential.id)}`, { method: 'PUT', body: JSON.stringify(body) }, zh ? '凭据密码更新失败' : 'Credential password update failed');
+      setEditingCredential(null); setCredentialForm({ oldSecret: '', newSecret: '' });
+      setNotice(p.job_id ? (zh ? `凭据密码更新任务已提交，将同步 ${p.device_count || 0} 台关联设备。` : `Credential password update queued for ${p.device_count || 0} bound devices.`) : (zh ? '凭据中心密码已更新。' : 'Credential center password updated.'));
+      await fetchStatus();
+    } catch (e: any) {
+      const raw = String(e.message || e);
+      setCredentialError(raw.includes('old_password is incorrect') ? (zh ? '当前密码不正确，请确认输入的是凭据中心中保存的旧密码。' : 'The current password is incorrect.')
+        : raw.includes('old_enable_password is incorrect') ? (zh ? '当前 Enable 密码不正确，请确认输入的是凭据中心中保存的旧 Enable 密码。' : 'The current Enable password is incorrect.') : raw);
+    } finally { setCredentialSaving(false); }
+  };
+
+  const rotateDevicePassword = async () => {
+    if (!pendingRotation || rotatingPassword) return;
+    setRotatingPassword(true); setCredentialError(''); setNotice('');
+    try {
+      await rotationApi(`/api/devices/${encodeURIComponent(pendingRotation.id)}/rotate-password?role=${encodeURIComponent(pendingRotation.roleKey)}`, { method: 'POST' }, zh ? '设备密码轮换失败' : 'Device password rotation failed');
+      setNotice(zh ? `${pendingRotation.hostname || pendingRotation.ip_address} 的${pendingRotation.roleLabel}已完成轮换并验证。` : `${pendingRotation.roleLabel} password rotated and verified for ${pendingRotation.hostname || pendingRotation.ip_address}.`);
+      setPendingRotation(null); await fetchStatus();
+    } catch (e: any) { setCredentialError(e.message || String(e)); }
+    finally { setRotatingPassword(false); }
+  };
+
+  const startBulkRotation = async () => {
+    if (bulkProgress?.status === 'running' || bulkProgress?.status === 'starting') return;
+    setShowBulkConfirm(false); setCredentialError(''); setNotice('');
+    try {
+      const p = await rotationApi(`/api/devices/rotation/rotate-all?role=${encodeURIComponent(bulkRole)}`, { method: 'POST' }, zh ? '批量轮换启动失败' : 'Failed to start bulk rotation');
+      const runId = String(p.data?.run_id || '');
+      if (!runId) throw new Error(zh ? '批量轮换启动失败' : 'Failed to start bulk rotation');
+      setBulkProgress({ status: 'starting', run_id: runId, total: 0, done: 0, rotated: 0, failed: 0 });
+      for (let i = 0; i < 200; i += 1) {
+        await new Promise((r) => window.setTimeout(r, 1500));
+        const res = await fetch(`${API_BASE}/api/devices/rotation/rotate-all/${encodeURIComponent(runId)}/progress`, { headers: authHeader() });
+        const pp = await res.json().catch(() => ({}));
+        if (!res.ok || !pp.success) continue;
+        const prog = pp.data || {};
+        setBulkProgress(prog);
+        if (prog.status === 'completed') {
+          setNotice(zh ? `批量轮换完成：成功 ${prog.rotated || 0}，失败 ${prog.failed || 0}。` : `Bulk rotation completed: ${prog.rotated || 0} succeeded, ${prog.failed || 0} failed.`);
+          await fetchStatus(); return;
+        }
+      }
+      throw new Error(zh ? '批量轮换仍在后台执行，请稍后刷新状态。' : 'Bulk rotation is still running; refresh status later.');
+    } catch (e: any) { setCredentialError(e.message || String(e)); }
+  };
+
+  const openEnableAutoDialog = async () => {
+    if (!isAdmin || policySaving) return;
+    setCredentialError(''); setPolicyImpact(null); setShowEnableAutoConfirm(true);
+    try {
+      const p = await rotationApi('/api/devices/rotation/policy/impact');
+      if (p.data) setPolicyImpact(p.data);
+    } catch { /* Advisory preview */ }
+  };
+  const updatePolicy = async (body: Record<string, unknown>, okMsg: string, onDone: () => void, errFallback: string) => {
+    if (!isAdmin || policySaving) return;
+    setPolicySaving(true); setCredentialError(''); setNotice('');
+    try {
+      const p = await rotationApi('/api/devices/rotation/policy', { method: 'PUT', body: JSON.stringify(body) }, errFallback);
+      setPolicy({ ...DEFAULT_POLICY, ...p.data }); onDone(); setNotice(okMsg);
+    } catch (e: any) { setCredentialError(e.message || String(e)); }
+    finally { setPolicySaving(false); }
+  };
+  const savePolicyDraft = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!policyDraft.included_roles.length) { setCredentialError(zh ? '请至少选择一种纳入轮换的账号角色。' : 'Select at least one account role.'); return; }
+    void updatePolicy({ interval_days: Number(policyDraft.interval_days), notify_days: Number(policyDraft.notify_days), included_roles: policyDraft.included_roles },
+      zh ? '凭据轮换周期与账号范围策略已保存并生效。' : 'Rotation interval and role scope policy saved.', () => setShowPolicyEditor(false), zh ? '保存轮换策略失败' : 'Failed to save rotation policy');
+  };
+  const toggleAutoRotation = (next: boolean) => void updatePolicy(
+    { auto_rotate_enabled: next },
+    next ? (zh ? '已开启定时自动轮换；系统将在每日调度窗口自动处理到期账号。' : 'Automatic password rotation enabled for the daily schedule window.') : (zh ? '已关闭定时自动轮换；到期提醒与手动轮换保持有效。' : 'Automatic password rotation disabled; expiry reminders and manual rotation remain active.'),
+    () => setShowEnableAutoConfirm(false), zh ? '更新自动轮换策略失败' : 'Failed to update rotation policy',
+  );
+
+  const stats = useMemo(() => {
+    let total = 0, expired = 0, healthy = 0, expiring = 0, unconfigured = 0;
+    devices.forEach((d) => (['normal', 'admin', 'enable'] as const).forEach((r) => {
+      const days = (d as any)[`${r}_password_days_remaining`], isExp = (d as any)[`${r}_password_expired`];
+      if (days !== null || r === 'admin') {
+        total++;
+        if (days === null && !(d as any)[`${r}_password_last_rotated`]) unconfigured++;
+        else if (isExp) expired++;
+        else if (days !== null && days <= 14) expiring++;
+        else healthy++;
+      }
+    }));
+    return { total, healthy, expiring, expired, unconfigured };
+  }, [devices]);
+
+  const accountList = useMemo(() => {
+    const roles: Array<{ key: RoleKey; label: string }> = [
+      { key: 'normal', label: zh ? '普通账号' : 'Normal' }, { key: 'admin', label: zh ? '特权账号' : 'Privileged' }, { key: 'enable', label: zh ? '提权密码' : 'Enable' },
+    ];
+    let list: any[] = [];
+    devices.forEach((dev) => roles.forEach((role) => {
+      const u = (dev as any)[`${role.key}_username`], days = (dev as any)[`${role.key}_password_days_remaining`];
+      if (role.key === 'admin' || (isServer(dev.platform || '') && role.key === 'normal') || u || days !== null) {
+        list.push({
+          ...dev, roleKey: role.key, roleLabel: role.label,
+          currentUsername: u || dev.username || (role.key === 'admin' ? 'admin' : ''),
+          currentDays: days, currentExpired: (dev as any)[`${role.key}_password_expired`],
+          currentLastRotated: (dev as any)[`${role.key}_password_last_rotated`], currentExpiresAt: (dev as any)[`${role.key}_password_expires_at`],
+        });
+      }
+    }));
+    if (search.trim()) { const q = search.toLowerCase(); list = list.filter((a) => [a.hostname, a.ip_address, a.currentUsername].some((v) => (v || '').toLowerCase().includes(q))); }
+    if (statusFilter !== 'all') list = list.filter((a) => statusFilter === 'expired' ? a.currentExpired : statusFilter === 'expiring' ? a.currentDays !== null && a.currentDays <= 14 && a.currentDays >= 0 : statusFilter === 'healthy' ? !a.currentExpired && a.currentDays !== null && a.currentDays > 14 : a.currentDays === null && !a.currentLastRotated);
+    if (roleFilter !== 'all') list = list.filter((a) => a.roleKey === roleFilter);
+    if (targetFilter !== 'all') list = list.filter((a) => targetFilter === 'credential' ? isSharedCred(a) : !isSharedCred(a));
+    return list;
+  }, [devices, roleFilter, search, statusFilter, targetFilter, zh]);
+
+  const rotationGroups = useMemo(() => {
+    const groups = new Map<string, RotationCredentialGroup>();
+    accountList.forEach((acc) => {
+      const cid = credIdFor(acc), key = cid ? `credential:${cid}` : `device:${acc.id}`;
+      let g = groups.get(key);
+      if (!g) { g = { key, credentialId: cid, credentialName: credNameFor(acc), username: String(acc.currentUsername || ''), isCredential: Boolean(cid), accounts: [], devices: [] }; groups.set(key, g); }
+      g.accounts.push(acc);
+      if (!g.credentialName) g.credentialName = credNameFor(acc);
+      if (!g.username) g.username = String(acc.currentUsername || '');
+      if (!g.devices.some((d) => d.id === acc.id)) g.devices.push({ id: acc.id, hostname: acc.hostname, ip_address: acc.ip_address, platform: acc.platform });
+    });
+    return Array.from(groups.values());
+  }, [accountList]);
+
+  const devicePlatformOptions = useMemo(() => Array.from(new Set((deviceDrawerGroup?.devices || []).map((d) => String(d.platform || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b)), [deviceDrawerGroup]);
+  const localDeviceMatches = useMemo(() => {
+    if (!deviceDrawerGroup || deviceDrawerGroup.isCredential) return [];
+    const kw = deviceSearch.trim().toLowerCase(), pf = devicePlatform.toLowerCase();
+    return deviceDrawerGroup.devices.filter((d) => (!kw || [d.hostname, d.ip_address].some((v) => (v || '').toLowerCase().includes(kw))) && (!pf || String(d.platform || '').toLowerCase() === pf));
+  }, [deviceDrawerGroup, devicePlatform, deviceSearch]);
+  const drawerDeviceRows = deviceDrawerGroup?.isCredential ? devicePageData?.items || [] : localDeviceMatches.slice((devicePage - 1) * devicePageSize, devicePage * devicePageSize);
+  const drawerDeviceTotal = deviceDrawerGroup?.isCredential ? devicePageData?.total || 0 : localDeviceMatches.length;
+  const rotationExportData = useMemo(() => buildPasswordRotationExportData(rotationGroups, zh), [rotationGroups, zh]);
+
+  const statCards = [
+    { key: 'total', value: stats.total, label: zh ? '凭据总数' : 'Total', sub: zh ? '已纳管' : 'MANAGED', Icon: KeyRound, filter: 'all' as StatusFilter, tone: 'neutral' },
+    { key: 'healthy', value: stats.healthy, label: zh ? '状态正常' : 'Healthy', sub: zh ? '安全' : 'SECURE', Icon: ShieldCheck, filter: 'healthy' as StatusFilter, tone: 'healthy' },
+    { key: 'expiring', value: stats.expiring, label: zh ? '即将过期' : 'Expiring', sub: `≤${policy.notify_days}D`, Icon: ShieldAlert, filter: 'expiring' as StatusFilter, tone: 'expiring' },
+    { key: 'expired', value: stats.expired, label: zh ? '已过期' : 'Expired', sub: zh ? '紧急' : 'URGENT', Icon: ShieldX, filter: 'expired' as StatusFilter, tone: 'expired' },
+    { key: 'unconfigured', value: stats.unconfigured, label: zh ? '未配置周期' : 'Unconfigured', sub: zh ? '待完善' : 'SETUP', Icon: Shield, filter: 'unconfigured' as StatusFilter, tone: 'neutral' },
+  ];
+  const hasActiveFilters = Boolean(search || statusFilter !== 'all' || targetFilter !== 'all' || roleFilter !== 'all');
+  const accountRoleColumns: Array<{ key: RoleKey; label: string }> = [
+    { key: 'normal', label: zh ? '普通账号' : 'Normal' }, { key: 'admin', label: zh ? '特权账号' : 'Privileged' }, { key: 'enable', label: zh ? '提权账号' : 'Enable' },
+  ];
+  const visibleRoleColumns = roleFilter === 'all' ? accountRoleColumns : accountRoleColumns.filter((r) => r.key === roleFilter);
+  const roleName = (k: RoleKey) => k === 'normal' ? (zh ? '普通账号' : 'Normal') : k === 'admin' ? (zh ? '特权账号' : 'Admin') : 'Enable';
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50/60">
+      <PageHero
+        icon={Key} eyebrow={zh ? '安全运营 · 凭据中心' : 'SECURITY OPERATIONS · CREDENTIAL VAULT'}
+        title={zh ? '凭据轮换' : 'Credential Rotation'} subtitle={zh ? '管理并轮换设备的特权凭据，确保密码周期合规' : 'Manage and rotate privileged credentials across all devices'}
+        accent="var(--ui-accent)"
+        actions={isAdmin ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-700 sm:inline-flex"><ShieldCheck size={12} />{zh ? '管理员操作已启用' : 'Administrator actions enabled'}</span>
+            <select value={bulkRole} onChange={(e) => setBulkRole(e.target.value as RoleKey)} className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 shadow-sm outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/10" aria-label={zh ? '批量轮换账号类型' : 'Bulk rotation account type'}>
+              <option value="normal">{zh ? '普通账号' : 'Normal'}</option><option value="admin">{zh ? '特权账号' : 'Privileged'}</option><option value="enable">Enable</option>
+            </select>
+            <button type="button" onClick={() => setShowBulkConfirm(true)} disabled={bulkProgress?.status === 'running' || bulkProgress?.status === 'starting'} className="inline-flex h-10 items-center gap-2 rounded-xl bg-cyan-600 px-4 text-xs font-bold text-white shadow-sm shadow-cyan-600/20 transition hover:bg-cyan-700 disabled:cursor-wait disabled:opacity-50">
+              <RefreshCw size={14} className={bulkProgress?.status === 'running' ? 'animate-spin' : ''} />{zh ? '批量轮换' : 'Bulk Rotate'}
+            </button>
+          </div>
+        ) : undefined}
+      />
+      <div className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4 sm:px-6 sm:py-5 lg:px-8">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm" role="region" aria-label={zh ? '自动轮换生效策略' : 'Effective rotation policy'}>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-slate-600">
+            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${policy.auto_rotate_enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              {policy.auto_rotate_enabled ? (zh ? '定时自动更新：已开启' : 'Auto Rotation: ON') : (zh ? '定时自动更新：已关闭（到期后需手动轮换）' : 'Auto Rotation: OFF (manual rotation required)')}
+            </span>
+            <span>{zh ? `轮换周期：${policy.interval_days} 天` : `Interval: ${policy.interval_days}d`}</span>
+            <span>{zh ? `提醒提前量：${policy.notify_days} 天` : `Notify: ${policy.notify_days}d ahead`}</span>
+            <span>{zh ? `纳入账号：${policy.included_roles.join(' / ')}` : `Roles: ${policy.included_roles.join(', ')}`}</span>
+            <span>{policy.auto_rotate_enabled ? (zh ? `调度窗口：每日 ${String(policy.schedule_hour).padStart(2, '0')}:${String(policy.schedule_minute).padStart(2, '0')} UTC` : `Window: Daily ${String(policy.schedule_hour).padStart(2, '0')}:${String(policy.schedule_minute).padStart(2, '0')} UTC`) : (zh ? '提醒仍按日扫描' : 'Daily expiry reminder active')}</span>
+          </div>
+          {isAdmin && (
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={policySaving} onClick={() => { setPolicyDraft({ interval_days: policy.interval_days, notify_days: policy.notify_days, included_roles: [...policy.included_roles] }); setCredentialError(''); setShowPolicyEditor(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50">{zh ? '策略配置' : 'Configure Policy'}</button>
+              <button type="button" disabled={policySaving} onClick={() => (policy.auto_rotate_enabled ? toggleAutoRotation(false) : void openEnableAutoDialog())} className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition disabled:opacity-50 ${policy.auto_rotate_enabled ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}>
+                {policy.auto_rotate_enabled ? (zh ? '关闭自动更新' : 'Disable Auto Rotation') : (zh ? '开启自动更新' : 'Enable Auto Rotation')}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5 rounded-xl border border-cyan-100 bg-cyan-50/60 px-3.5 py-2.5 text-xs leading-5 text-slate-600" role="note">
+          <ShieldAlert size={15} className="shrink-0 text-cyan-700" />
+          <p className="min-w-0"><span className="font-semibold text-slate-700">{zh ? '密码周期与同步状态：' : 'Rotation and sync: '}</span>{zh ? '绑定设备按凭据分组；更新共享凭据会创建同步任务。' : 'Bound devices are grouped by credential; updating one creates a synchronization job.'}</p>
+        </div>
+        {error && <NoticeBar tone="rose" role="alert"><div><p className="font-bold">{zh ? '状态加载失败' : 'Unable to load rotation status'}</p><p className="mt-0.5 text-rose-700/80">{error}</p></div></NoticeBar>}
+        {notice && <NoticeBar tone="emerald" role="status"><span className="font-medium">{notice}</span></NoticeBar>}
+        {bulkProgress && ['starting', 'running'].includes(bulkProgress.status) && (
+          <div className="rounded-2xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-xs text-cyan-800 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+              <span>{zh ? '批量轮换进度' : 'Bulk rotation progress'}</span>
+              <span className="tabular-nums">{bulkProgress.done || 0}/{bulkProgress.total || 0} · {zh ? '成功' : 'Succeeded'} {bulkProgress.rotated || 0} · {zh ? '失败' : 'Failed'} {bulkProgress.failed || 0}</span>
+            </div>
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-cyan-100"><div className="h-full rounded-full bg-cyan-500 transition-all" style={{ width: `${Math.min(100, bulkProgress.total ? ((bulkProgress.done || 0) / bulkProgress.total) * 100 : 0)}%` }} /></div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
+          {statCards.map((c) => {
+            const active = statusFilter === c.filter, alert = c.value > 0 && (c.tone === 'expiring' || c.tone === 'expired');
+            const tone = c.tone === 'expired' && alert ? ['border-rose-200 bg-rose-50/60', 'bg-rose-100 text-rose-700', 'text-rose-700']
+              : c.tone === 'expiring' && alert ? ['border-amber-200 bg-amber-50/60', 'bg-amber-100 text-amber-700', 'text-amber-700']
+                : ['border-slate-200 bg-white', c.tone === 'healthy' && c.value > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500', c.tone === 'healthy' && c.value > 0 ? 'text-emerald-700' : 'text-slate-800'];
+            return (
+              <motion.button key={c.key} whileHover={{ y: -1 }} whileTap={{ scale: 0.995 }} onClick={() => setStatusFilter(active && c.filter !== 'all' ? 'all' : c.filter)} aria-pressed={active} aria-label={`${c.label}: ${c.value} · ${c.sub}`} className={`flex min-h-[76px] items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left shadow-sm transition hover:shadow-md ${tone[0]} ${active ? 'ring-2 ring-cyan-500/25 border-cyan-300' : ''}`}>
+                <div className="min-w-0"><p className="truncate text-xs font-medium text-slate-500">{c.label}</p><p className={`mt-1 text-2xl font-bold tabular-nums leading-none ${tone[2]}`}>{c.value}</p></div>
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${tone[1]}`} title={c.sub}><c.Icon size={17} /></span>
+              </motion.button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] flex-1 sm:flex-none">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={zh ? '快速搜索设备或账号...' : 'Quick search...'} className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-cyan-400 focus:bg-white focus:ring-2 focus:ring-cyan-400/10 sm:w-56" />
+            </div>
+            <select value={targetFilter} onChange={(e) => setTargetFilter(e.target.value as TargetFilter)} className={SELECT_CLS}>
+              <option value="all">{zh ? '全部目标' : 'All targets'}</option><option value="credential">{zh ? '共享凭据' : 'Shared credentials'}</option><option value="unbound">{zh ? '未绑定设备' : 'Unbound devices'}</option>
+            </select>
+            <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as RoleFilter)} className={SELECT_CLS}>
+              <option value="all">{zh ? '全部账号类型' : 'All account types'}</option><option value="normal">{zh ? '普通账号' : 'Normal'}</option><option value="admin">{zh ? '特权账号' : 'Privileged'}</option><option value="enable">{zh ? 'Enable 凭据' : 'Enable'}</option>
+            </select>
+            {hasActiveFilters && <button type="button" onClick={() => { setSearch(''); setStatusFilter('all'); setTargetFilter('all'); setRoleFilter('all'); }} className="inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-bold text-cyan-700 transition hover:bg-cyan-50"><X size={13} />{zh ? '清空筛选' : 'Clear'}</button>}
+          </div>
+          <div className="flex items-center justify-between gap-3 lg:justify-end">
+            <span className="text-xs font-medium text-slate-500">{zh ? `显示 ${rotationGroups.length} 个凭据组` : `${rotationGroups.length} credential groups`}</span>
+            <button onClick={fetchStatus} disabled={loading} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-500 transition hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-700 disabled:cursor-wait disabled:opacity-60" title={zh ? '刷新状态' : 'Refresh status'} aria-label={zh ? '刷新状态' : 'Refresh status'}>
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /><span className="hidden sm:inline">{zh ? '刷新' : 'Refresh'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+          <div className="flex flex-col gap-2 border-b border-slate-100 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600"><SlidersHorizontal size={15} /></span>
+              <div><h2 className="text-sm font-bold text-slate-800">{zh ? '凭据分组' : 'Credential groups'}</h2><p className="text-xs text-slate-500">{zh ? '按需展开查看完整轮换状态和关联设备' : 'Expand a group for rotation details and linked devices'}</p></div>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-slate-500">
+              <span className="whitespace-nowrap">{zh ? `${rotationGroups.length} 个凭据组` : `${rotationGroups.length} groups`}</span>
+              <span className="hidden h-4 w-px bg-slate-200 sm:block" /><span className="hidden whitespace-nowrap sm:inline">{zh ? '展开行可查看全部字段' : 'Expand a row to view all fields'}</span>
+            </div>
+          </div>
+          <DataTable unstyled exportConfig={{ filename: 'password-rotation-credentials', language: zh ? 'zh' : 'en', disabled: loading || !rotationGroups.length, exportData: rotationExportData }} className={`nx-data-table nx-data-table--compact w-full table-fixed ${visibleRoleColumns.length === 3 ? 'min-w-[1120px]' : 'min-w-[820px]'}`}>
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/90">
+                <th data-export="public" className="w-[190px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '凭据组' : 'Credential'}</th>
+                <th data-export="public" className="w-[220px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '关联设备' : 'Devices'}</th>
+                <th data-export="public" className="w-[140px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '平台' : 'Platform'}</th>
+                {visibleRoleColumns.map((r) => <th key={r.key} data-export="public" className="min-w-[190px] whitespace-nowrap px-3 py-3 text-left text-xs font-semibold text-slate-500">{r.label}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading && !accountList.length ? (
+                <tr><td colSpan={visibleRoleColumns.length + 3} className="py-20 text-center"><div className="flex flex-col items-center gap-3 text-slate-400"><Loader2 className="animate-spin text-cyan-500" size={25} /><span className="text-sm font-medium">{zh ? '正在加载凭据状态…' : 'Loading credential status…'}</span></div></td></tr>
+              ) : !accountList.length ? (
+                <tr><td colSpan={visibleRoleColumns.length + 3} className="py-20 text-center"><div className="mx-auto flex max-w-sm flex-col items-center gap-2 text-slate-400"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-400"><LockKeyhole size={20} /></span><p className="text-sm font-bold text-slate-600">{zh ? (hasActiveFilters ? '没有符合条件的凭据' : '暂无凭据数据') : (hasActiveFilters ? 'No credentials match these filters' : 'No credential data yet')}</p><p className="text-xs leading-5">{zh ? (hasActiveFilters ? '尝试清空筛选条件，或使用设备名称、IP 和账号搜索。' : '加载设备后，这里会显示凭据周期与同步状态。') : (hasActiveFilters ? 'Clear a filter or search by device, IP, or account.' : 'Credential rotation status will appear after devices are loaded.')}</p></div></td></tr>
+              ) : rotationGroups.slice((page - 1) * pageSize, page * pageSize).map((group) => {
+                const isDevServer = group.devices.length > 0 && group.devices.every((d) => isServer(d.platform || ''));
+                const exportRow = buildRotationExportRow(group as RotationExportGroup, zh);
+                const isExpanded = expandedId === group.key;
+                const groupName = group.isCredential ? exportRow[0] : group.devices[0]?.hostname || (zh ? '未绑定设备' : 'Unbound device');
+                const previewDevices = group.devices.slice(0, 2).map((d) => d.hostname || d.ip_address || '—').join('、');
+                return (
+                  <React.Fragment key={group.key}>
+                    <tr className="transition-colors odd:bg-white even:bg-slate-50/30 hover:bg-cyan-50/30">
+                      <td className="px-4 py-3 align-top"><div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-800" title={groupName}>{groupName}</p>
+                        <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${group.isCredential ? 'bg-cyan-50 text-cyan-700' : 'bg-slate-100 text-slate-600'}`}>{group.isCredential ? (zh ? '共享凭据' : 'Shared credential') : (zh ? '设备本地' : 'Device local')}</span>
+                        <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : group.key)} className="mt-2 inline-flex items-center gap-1 rounded-md text-xs font-semibold text-cyan-700 hover:text-cyan-800 focus:outline-none focus:ring-2 focus:ring-cyan-500/30">
+                          <ChevronDown size={14} className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`} />{isExpanded ? (zh ? '收起详情' : 'Hide details') : (zh ? '查看详情' : 'View details')}
+                        </button>
+                      </div></td>
+                      <td className="px-4 py-3 align-top">
+                        <p className="text-sm font-semibold tabular-nums text-slate-700">{group.devices.length} {zh ? '台设备' : 'devices'}</p>
+                        <p className="mt-1 max-w-[220px] truncate text-xs text-slate-500" title={previewDevices}>{previewDevices || '—'}{group.devices.length > 2 && <span className="ml-1 font-semibold text-cyan-700">+{group.devices.length - 2}</span>}</p>
+                        <button type="button" onClick={() => openDeviceDrawer(group)} className="mt-1 text-xs font-semibold text-cyan-700 hover:text-cyan-800">{zh ? '查看设备列表' : 'View device list'}</button>
+                      </td>
+                      <td className="px-4 py-3 align-top text-sm text-slate-600"><span className="block max-w-[140px] truncate" title={exportRow[4]}>{exportRow[4]}</span></td>
+                      {visibleRoleColumns.map((role) => {
+                        const roleAccs = group.accounts.filter((a) => a.roleKey === role.key), acc = roleAccs[0];
+                        if (!acc) return <td key={role.key} className="px-3 py-3 align-top"><div className="flex min-h-[88px] items-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3"><span className="text-sm text-slate-400">{role.key === 'enable' && isDevServer ? (zh ? '不适用' : 'Not applicable') : (zh ? '未配置' : 'Not configured')}</span></div></td>;
+                        const cid = credIdFor(acc), st: 'password' | 'enable_password' = role.key === 'enable' ? 'enable_password' : 'password';
+                        const isLocal = !cid, isRev = isLocal ? (localRevealedSecret?.deviceId === acc.id && localRevealedSecret.role === acc.roleKey) : Boolean(revealedSecret?.id === cid && revealedSecret?.type === st);
+                        const isBusy = isLocal ? localSecretLoading === `${acc.id}:${acc.roleKey}` : secretLoading === `${cid}:${st}`;
+                        const secretVal = isRev ? (isLocal ? localRevealedSecret?.secret : revealedSecret?.secret) : '';
+                        const copied = isLocal ? localSecretCopied : secretCopied;
+                        const status = roleRotationStatus(roleAccs, zh);
+                        return (
+                          <td key={role.key} className="px-3 py-3 align-top"><div className="min-h-[88px] rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+                            <div className="flex min-w-0 items-start justify-between gap-2"><span className="min-w-0 truncate pt-0.5 font-mono text-sm font-semibold text-slate-700" title={acc.currentUsername || ''}>{acc.currentUsername || '—'}</span><span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${status.className}`}>{status.label}</span></div>
+                            {roleAccs.length > 1 && <p className="mt-1 text-xs text-slate-400">{roleAccs.length} {zh ? '台设备使用' : 'linked devices'}</p>}
+                            {isAdmin && (
+                              <div className="mt-2 flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
+                                <button type="button" onClick={() => void revealSecret(acc, st, isLocal)} disabled={isBusy} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${isRev ? 'border-cyan-200 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500 hover:border-cyan-200 hover:text-cyan-700'}`} title={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')} aria-label={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')}>
+                                  {isBusy ? <RefreshCw size={13} className="animate-spin" /> : isRev ? <EyeOff size={14} /> : <Eye size={14} />}
+                                </button>
+                                {isRev && <ActionIconButton icon={copied ? Check : Copy} label={zh ? '复制并记录审计' : 'Copy and audit'} size="xs" variant={copied ? 'success' : 'accent'} onClick={() => void copySecret(isLocal)} />}
+                                {cid ? (
+                                  <button type="button" onClick={() => openCredentialEditor(group.isCredential ? { ...acc, hostname: `${group.credentialName || '凭据'}（${group.devices.length}台设备）` } : acc, st)} className="inline-flex h-7 items-center rounded-lg border border-cyan-200 bg-cyan-50 px-2 text-xs font-semibold text-cyan-700 hover:bg-cyan-100" title={zh ? '轮换权威密码并同步关联设备' : 'Rotate the authoritative password and synchronize bound devices'}>{zh ? '轮换同步' : 'Rotate'}</button>
+                                ) : (
+                                  <button type="button" onClick={() => setPendingRotation(acc)} className="inline-flex h-7 items-center rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-semibold text-amber-700 hover:bg-amber-100" title={zh ? '在设备上生成新密码、验证后写回权威存储' : 'Generate a new password on the device, verify it, then update authoritative storage'}>{zh ? '立即轮换' : 'Rotate now'}</button>
+                                )}
+                              </div>
+                            )}
+                            {secretVal && <div className={`mt-2 truncate rounded-lg bg-slate-900 px-2 py-1.5 font-mono text-xs ${isLocal ? 'text-amber-200' : 'text-cyan-200'}`} title={secretVal}>{secretVal}</div>}
+                          </div></td>
+                        );
+                      })}
+                    </tr>
+                    {isExpanded && (
+                      <tr className="bg-slate-50/80"><td colSpan={visibleRoleColumns.length + 3} className="px-4 py-4">
+                        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(300px,1fr)]">
+                          <section>
+                            <h3 className="text-sm font-semibold text-slate-700">{zh ? '账号轮换详情' : 'Account rotation details'}</h3>
+                            <div className="mt-2 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
+                              {visibleRoleColumns.map((role) => {
+                                const roleAccs = group.accounts.filter((a) => a.roleKey === role.key), idx = 5 + accountRoleColumns.findIndex((c) => c.key === role.key) * 5;
+                                const status = roleAccs.length ? roleRotationStatus(roleAccs, zh) : null;
+                                const fields = [
+                                  [zh ? '用户名' : 'Username', roleAccs[0]?.currentUsername || '—'], [zh ? '设备数' : 'Devices', exportRow[idx + 1]],
+                                  [zh ? '状态' : 'Status', status?.label || (role.key === 'enable' && isDevServer ? (zh ? '不适用' : 'Not applicable') : (zh ? '未配置' : 'Not configured'))],
+                                  [zh ? '最近轮换' : 'Last rotated', exportRow[idx + 3]], [zh ? '到期时间' : 'Expires', exportRow[idx + 4]],
+                                ];
+                                return (
+                                  <article key={role.key} className="rounded-xl border border-slate-200 bg-white p-3">
+                                    <div className="flex items-center justify-between gap-2"><h4 className="text-xs font-semibold text-slate-700">{role.label}</h4>{status && <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${status.className}`}>{status.label}</span>}</div>
+                                    <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">{fields.map(([l, v]) => <div key={l} className="min-w-0"><dt className="text-[11px] text-slate-400">{l}</dt><dd className="mt-0.5 truncate text-xs font-medium text-slate-700" title={v}>{v}</dd></div>)}</dl>
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          </section>
+                          <section>
+                            <h3 className="text-sm font-semibold text-slate-700">{zh ? '关联设备' : 'Linked devices'}</h3>
+                            <div className="mt-2 rounded-xl border border-slate-200 bg-white p-3">
+                              <p className="text-sm font-semibold tabular-nums text-slate-700">{group.devices.length} {zh ? '台设备绑定到此凭据' : 'devices bound to this credential'}</p>
+                              <p className="mt-1 truncate text-xs text-slate-500" title={previewDevices}>{previewDevices || '—'}{group.devices.length > 2 && <span className="ml-1 font-semibold text-cyan-700">+{group.devices.length - 2}</span>}</p>
+                              <button type="button" onClick={() => openDeviceDrawer(group)} className="mt-3 inline-flex h-8 items-center rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700 hover:bg-cyan-100">{zh ? `搜索或查看全部 ${group.devices.length} 台` : `Search or view all ${group.devices.length}`}</button>
+                            </div>
+                          </section>
+                        </div>
+                      </td></tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </DataTable>
+          <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500"><span className="h-2 w-2 rounded-full bg-emerald-500" />{zh ? '状态正常' : 'Healthy'}</div>
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500"><span className="h-2 w-2 rounded-full bg-red-500" />{zh ? '凭据过期' : 'Expired'}</div>
+              {isAdmin ? <span className="hidden items-center gap-1.5 text-[10px] font-medium text-slate-400 sm:inline-flex"><ShieldCheck size={12} />{zh ? '可执行轮换操作' : 'Rotation actions available'}</span> : <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-slate-400"><LockKeyhole size={12} />{zh ? '只读视图' : 'Read-only view'}</span>}
+            </div>
+            <Pagination currentPage={page} totalItems={rotationGroups.length} itemsPerPage={pageSize} onItemsPerPageChange={(v) => { setPage(1); setPageSize(v); }} onPageChange={setPage} language={language} itemLabel={zh ? '个凭据组' : 'groups'} pageUnitLabel={zh ? '组/页' : 'groups/page'} />
+          </div>
+        </div>
+      </div>
+
+      {showPolicyEditor && (
+        <ModalShell z="z-[90]" ariaLabel={zh ? '配置凭据轮换策略' : 'Configure rotation policy'} boxClass="max-w-md rounded-2xl border-slate-200 p-5">
+          <h3 className="text-sm font-bold text-slate-900">{zh ? '凭据轮换策略配置' : 'Credential Rotation Policy'}</h3>
+          <form onSubmit={savePolicyDraft} className="mt-3 space-y-3 text-xs">
+            <label className="block space-y-1"><span className="font-semibold text-slate-700">{zh ? '密码轮换周期（天）' : 'Rotation interval (days)'}</span><input type="number" min={1} max={3650} value={policyDraft.interval_days} onChange={(e) => setPolicyDraft((p) => ({ ...p, interval_days: Math.max(1, Number(e.target.value) || 90) }))} className="h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-800" /></label>
+            <label className="block space-y-1"><span className="font-semibold text-slate-700">{zh ? '到期前提醒提前量（天）' : 'Expiry reminder window (days)'}</span><input type="number" min={1} max={365} value={policyDraft.notify_days} onChange={(e) => setPolicyDraft((p) => ({ ...p, notify_days: Math.max(1, Number(e.target.value) || 14) }))} className="h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-800" /></label>
+            <fieldset className="space-y-1.5">
+              <legend className="font-semibold text-slate-700">{zh ? '纳入定时扫描与轮换的账号角色' : 'Included account roles'}</legend>
+              <div className="flex flex-wrap gap-3 pt-1">{(['normal', 'admin', 'enable'] as const).map((r) => <label key={r} className="inline-flex items-center gap-1.5 text-slate-700"><input type="checkbox" checked={policyDraft.included_roles.includes(r)} onChange={() => setPolicyDraft((p) => ({ ...p, included_roles: p.included_roles.includes(r) ? p.included_roles.filter((x) => x !== r) : [...p.included_roles, r] }))} /><span>{roleName(r)}</span></label>)}</div>
+            </fieldset>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" disabled={policySaving} onClick={() => setShowPolicyEditor(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">{zh ? '取消' : 'Cancel'}</button>
+              <button type="submit" disabled={policySaving || !policyDraft.included_roles.length} className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50">{policySaving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存策略' : 'Save Policy')}</button>
+            </div>
+          </form>
+        </ModalShell>
+      )}
+      {showEnableAutoConfirm && (
+        <ModalShell z="z-[90]" ariaLabel={zh ? '确认开启自动更新密码' : 'Confirm automatic password rotation'} boxClass="max-w-md rounded-2xl border-slate-200 p-5">
+          <h3 className="text-sm font-bold text-slate-900">{zh ? '确认开启定时自动更新密码？' : 'Enable scheduled automatic password rotation?'}</h3>
+          <p className="mt-2 text-xs leading-5 text-slate-600">{zh ? '开启后，系统将在每日调度窗口对纳入范围内已到期的设备账号执行实际改密并校验新密码登录。' : 'When enabled, the scheduler will actively change expired device passwords and verify login during the daily schedule window.'}</p>
+          {policyImpact && (
+            <div className="mt-3 space-y-1 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900">
+              <div>{zh ? `纳管设备总数：${policyImpact.total_devices}` : `Managed devices: ${policyImpact.total_devices}`}</div>
+              <div>{zh ? `纳入账号角色：${policyImpact.included_roles.join(' / ')}` : `Included roles: ${policyImpact.included_roles.join(', ')}`}</div>
+              <div className="font-bold">{zh ? `当前已过期账号数：${policyImpact.expired_accounts_count}` : `Currently expired accounts: ${policyImpact.expired_accounts_count}`}</div>
+              <div>{zh ? `执行窗口：每日 ${policyImpact.schedule_window}` : `Schedule window: Daily ${policyImpact.schedule_window}`}</div>
+            </div>
+          )}
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" disabled={policySaving} onClick={() => setShowEnableAutoConfirm(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">{zh ? '取消' : 'Cancel'}</button>
+            <button type="button" disabled={policySaving} onClick={() => toggleAutoRotation(true)} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">{policySaving ? (zh ? '保存中…' : 'Saving…') : (zh ? '确认开启' : 'Confirm Enable')}</button>
+          </div>
+        </ModalShell>
+      )}
+      {deviceDrawerGroup && (
+        <div className="fixed inset-0 z-[115] bg-slate-950/35">
+          <button type="button" aria-label={zh ? '关闭关联设备列表' : 'Close linked devices'} onClick={() => setDeviceDrawerGroup(null)} className="absolute inset-0 cursor-default" />
+          <section role="dialog" aria-modal="true" aria-labelledby="rotation-device-drawer-title" className="absolute inset-y-0 right-0 flex w-full max-w-2xl flex-col overflow-hidden bg-white shadow-2xl">
+            <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 sm:px-6">
+              <div className="min-w-0"><p className="text-xs font-semibold text-cyan-700">{zh ? '凭据关联设备' : 'Credential devices'}</p><h2 id="rotation-device-drawer-title" className="mt-1 truncate text-base font-bold text-slate-900">{deviceDrawerGroup.credentialName || deviceDrawerGroup.devices[0]?.hostname || (zh ? '设备列表' : 'Device list')}</h2><p className="mt-1 text-xs text-slate-500">{zh ? `共绑定 ${deviceDrawerGroup.devices.length} 台设备` : `${deviceDrawerGroup.devices.length} bound devices`}</p></div>
+              <button type="button" onClick={() => setDeviceDrawerGroup(null)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label={zh ? '关闭' : 'Close'}><X size={18} /></button>
+            </header>
+            <form onSubmit={(e) => { e.preventDefault(); setDevicePage(1); setDeviceSearch(deviceSearchDraft.trim()); }} className="grid gap-2 border-b border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-[minmax(0,1fr)_180px_auto] sm:items-center">
+              <label className="relative block"><Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="search" value={deviceSearchDraft} onChange={(e) => setDeviceSearchDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} placeholder={zh ? '搜索设备名称或管理 IP' : 'Search device name or management IP'} className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-cyan-300 focus:ring-2 focus:ring-cyan-100" /></label>
+              <select value={devicePlatform} onChange={(e) => { setDevicePage(1); setDevicePlatform(e.target.value); }} aria-label={zh ? '按平台筛选' : 'Filter by platform'} className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-cyan-300 focus:ring-2 focus:ring-cyan-100"><option value="">{zh ? '全部平台' : 'All platforms'}</option>{devicePlatformOptions.map((p) => <option key={p} value={p}>{p}</option>)}</select>
+              <button type="button" onClick={() => { setDeviceSearchDraft(''); setDeviceSearch(''); setDevicePlatform(''); setDevicePage(1); }} className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 hover:bg-slate-100">{zh ? '重置' : 'Reset'}</button>
+            </form>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+              {deviceListLoading ? <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm text-slate-500"><Loader2 className="animate-spin text-cyan-600" size={24} />{zh ? '正在查询关联设备…' : 'Loading linked devices…'}</div>
+                : deviceListError ? <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-center"><p role="alert" className="max-w-md text-sm text-rose-600">{deviceListError}</p><button type="button" onClick={() => setDeviceRequestVersion((v) => v + 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">{zh ? '重试' : 'Retry'}</button></div>
+                  : !drawerDeviceRows.length ? <div className="flex min-h-48 flex-col items-center justify-center gap-2 text-center"><Search size={22} className="text-slate-300" /><p className="text-sm font-semibold text-slate-600">{zh ? (deviceSearch || devicePlatform ? '没有匹配的设备' : '暂无关联设备') : (deviceSearch || devicePlatform ? 'No devices match these filters' : 'No linked devices')}</p>{(deviceSearch || devicePlatform) && <p className="text-xs text-slate-400">{zh ? '请调整搜索词或平台筛选。' : 'Adjust the search or platform filter.'}</p>}</div>
+                    : (
+                      <div className="overflow-hidden rounded-xl border border-slate-200">
+                        <table className="w-full table-fixed text-left">
+                          <thead className="bg-slate-50 text-xs font-semibold text-slate-500"><tr><th className="px-3 py-3 sm:px-4">{zh ? '设备名称' : 'Device'}</th><th className="w-[38%] px-3 py-3 sm:px-4">{zh ? '管理 IP' : 'Management IP'}</th><th className="w-[24%] px-3 py-3 sm:px-4">{zh ? '平台' : 'Platform'}</th></tr></thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">{drawerDeviceRows.map((d) => <tr key={d.id} className="hover:bg-cyan-50/40"><td className="px-3 py-3 sm:px-4"><span className="block truncate text-sm font-medium text-slate-700" title={d.hostname}>{d.hostname || '—'}</span></td><td className="px-3 py-3 font-mono text-xs text-slate-500 sm:px-4"><span className="block truncate" title={d.ip_address}>{d.ip_address || '—'}</span></td><td className="px-3 py-3 text-xs text-slate-500 sm:px-4"><span className="block truncate" title={d.platform}>{d.platform || '—'}</span></td></tr>)}</tbody>
+                        </table>
+                      </div>
+                    )}
+            </div>
+            <div className="border-t border-slate-200 bg-white px-3 py-2 sm:px-4"><Pagination currentPage={devicePage} totalItems={drawerDeviceTotal} itemsPerPage={devicePageSize} onItemsPerPageChange={(s) => { setDevicePage(1); setDevicePageSize(s); }} onPageChange={setDevicePage} language={language} alwaysVisible itemLabel={zh ? '台设备' : 'devices'} pageUnitLabel={zh ? '台/页' : 'devices/page'} /></div>
+          </section>
+        </div>
+      )}
+      {showBulkConfirm && (
+        <ModalShell onBackdrop={() => setShowBulkConfirm(false)}>
+          <h3 className="text-lg font-semibold text-slate-800">{zh ? '确认批量轮换' : 'Confirm Bulk Rotation'}</h3>
+          <p className="mt-3 text-sm leading-6 text-slate-600">{zh ? `将对全部符合条件设备的${bulkRole === 'admin' ? '特权账号' : bulkRole === 'normal' ? '普通账号' : ' Enable 凭据'}执行真实改密、连接验证和权威值更新。失败设备会保留原凭据并记录原因。` : 'This performs real password changes, verification, and authoritative updates for the selected account type on every eligible device. Failed targets retain their previous secret.'}</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <button onClick={() => setShowBulkConfirm(false)} className="h-10 rounded-xl border border-black/10 px-4 text-sm font-semibold text-slate-600">{zh ? '取消' : 'Cancel'}</button>
+            <button onClick={() => void startBulkRotation()} className="h-10 rounded-xl bg-amber-500 px-5 text-sm font-bold text-white hover:bg-amber-600">{zh ? '确认执行' : 'Confirm'}</button>
+          </div>
+        </ModalShell>
+      )}
+      {pendingRotation && (
+        <ModalShell onBackdrop={() => !rotatingPassword && setPendingRotation(null)}>
+          <h3 className="text-lg font-semibold text-slate-800">{zh ? '确认设备密码轮换' : 'Confirm Device Rotation'}</h3>
+          <p className="mt-3 text-sm leading-6 text-slate-600">{zh ? `目标：${pendingRotation.hostname || pendingRotation.ip_address} · ${pendingRotation.roleLabel}。系统会先在设备上修改密码，验证成功后再更新权威存储；验证失败将尝试回滚。` : `Target: ${pendingRotation.hostname || pendingRotation.ip_address} · ${pendingRotation.roleLabel}. The authoritative secret is updated only after the device change is verified; failures trigger rollback.`}</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <button disabled={rotatingPassword} onClick={() => setPendingRotation(null)} className="h-10 rounded-xl border border-black/10 px-4 text-sm font-semibold text-slate-600 disabled:opacity-50">{zh ? '取消' : 'Cancel'}</button>
+            <button disabled={rotatingPassword} onClick={() => void rotateDevicePassword()} className="inline-flex h-10 items-center gap-2 rounded-xl bg-amber-500 px-5 text-sm font-bold text-white hover:bg-amber-600 disabled:cursor-wait disabled:opacity-50">{rotatingPassword && <RefreshCw size={14} className="animate-spin" />}{zh ? '执行轮换' : 'Rotate'}</button>
+          </div>
+        </ModalShell>
+      )}
+      {editingCredential && (
+        <ModalShell z="z-[120]" onBackdrop={() => !credentialSaving && setEditingCredential(null)} boxClass="max-w-md rounded-3xl border-black/10 p-6">
+          <div className="flex items-start justify-between gap-4 border-b border-black/5 pb-4">
+            <div><h3 className="text-lg font-semibold text-[#164e63]">{zh ? '轮换并同步凭据密码' : 'Rotate and synchronize credential password'}</h3><p className="mt-1 text-xs text-black/45">{editingCredential.deviceName} · {editingCredential.label} · {editingCredential.username}</p></div>
+            <button type="button" disabled={credentialSaving} onClick={() => setEditingCredential(null)} className="rounded-xl border border-black/10 p-1.5 text-black/45 hover:bg-black/[0.03] disabled:opacity-40"><X size={16} /></button>
+          </div>
+          <div className="mt-5 space-y-4">
+            {([
+              ['oldSecret', editingCredential.type === 'enable_password' ? (zh ? '旧 Enable 密码' : 'Current Enable password') : (zh ? '旧密码' : 'Current password'), zh ? '显示旧密码' : 'Show current password', zh ? '隐藏旧密码' : 'Hide current password', 'current-password'],
+              ['newSecret', editingCredential.type === 'enable_password' ? (zh ? '新 Enable 密码' : 'New Enable password') : (zh ? '新密码' : 'New password'), zh ? '显示新密码' : 'Show new password', zh ? '隐藏新密码' : 'Hide new password', 'new-password'],
+            ] as const).map(([field, label, showLbl, hideLbl, ac]) => (
+              <div key={field}><label className="mb-1 block text-xs font-semibold text-black/55">{label}</label><PasswordInputField showPasswordLabel={showLbl} hidePasswordLabel={hideLbl} value={credentialForm[field]} onChange={(e) => setCredentialForm((p) => ({ ...p, [field]: e.target.value }))} autoComplete={ac} className="w-full rounded-xl border border-black/10 px-3 py-2.5 text-sm text-[#164e63] outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/10" /></div>
+            ))}
+            {credentialError && <div className="flex items-start gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-600" role="alert"><ShieldAlert size={14} className="mt-0.5 shrink-0" /><span>{credentialError}</span></div>}
+            <p className="text-[11px] leading-5 text-black/45">{zh ? '修改绑定凭据后，系统会按凭据关联范围创建同步任务；所有目标设备验证成功后才更新权威值。' : 'For a bound credential, the system creates a synchronization job and updates the authoritative value only after all target devices verify successfully.'}</p>
+          </div>
+          <div className="mt-6 flex justify-end gap-2 border-t border-black/5 pt-4">
+            <button type="button" disabled={credentialSaving} onClick={() => setEditingCredential(null)} className="h-10 rounded-xl border border-black/10 px-4 text-sm font-semibold text-black/60 hover:bg-black/[0.02] disabled:opacity-40">{zh ? '取消' : 'Cancel'}</button>
+            <button type="button" disabled={credentialSaving} onClick={() => void submitCredentialUpdate()} className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-cyan-500 px-5 text-sm font-semibold text-white shadow-md hover:bg-cyan-600 disabled:cursor-not-allowed disabled:opacity-50">{credentialSaving ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}{zh ? '提交更新' : 'Submit update'}</button>
+          </div>
+        </ModalShell>
+      )}
+    </div>
+  );
+}

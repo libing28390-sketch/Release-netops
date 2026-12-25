@@ -1,0 +1,2501 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 900,
+      "title": "设备身份与健康摘要",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "title": "设备身份与 SNMP 抓取状态",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SNMP 抓取"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "抓取失败",
+                        "color": "#F43F5E"
+                      },
+                      "1": {
+                        "text": "抓取成功",
+                        "color": "#22C55E"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "角色"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "core": {
+                        "text": "核心层"
+                      },
+                      "Core": {
+                        "text": "核心层"
+                      },
+                      "core_switch": {
+                        "text": "核心层"
+                      },
+                      "core switch": {
+                        "text": "核心层"
+                      },
+                      "Core Switch": {
+                        "text": "核心层"
+                      },
+                      "核心": {
+                        "text": "核心层"
+                      },
+                      "核心层": {
+                        "text": "核心层"
+                      },
+                      "核心交换机": {
+                        "text": "核心层"
+                      },
+                      "distribution": {
+                        "text": "汇聚层"
+                      },
+                      "Distribution": {
+                        "text": "汇聚层"
+                      },
+                      "dist": {
+                        "text": "汇聚层"
+                      },
+                      "Dist": {
+                        "text": "汇聚层"
+                      },
+                      "aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation": {
+                        "text": "汇聚层"
+                      },
+                      "aggregation_switch": {
+                        "text": "汇聚层"
+                      },
+                      "aggregation switch": {
+                        "text": "汇聚层"
+                      },
+                      "distribution_switch": {
+                        "text": "汇聚层"
+                      },
+                      "distribution switch": {
+                        "text": "汇聚层"
+                      },
+                      "Aggregation Switch": {
+                        "text": "汇聚层"
+                      },
+                      "Distribution Switch": {
+                        "text": "汇聚层"
+                      },
+                      "汇聚": {
+                        "text": "汇聚层"
+                      },
+                      "汇聚层": {
+                        "text": "汇聚层"
+                      },
+                      "汇聚交换机": {
+                        "text": "汇聚层"
+                      },
+                      "access": {
+                        "text": "接入层"
+                      },
+                      "Access": {
+                        "text": "接入层"
+                      },
+                      "access_switch": {
+                        "text": "接入层"
+                      },
+                      "access switch": {
+                        "text": "接入层"
+                      },
+                      "Access Switch": {
+                        "text": "接入层"
+                      },
+                      "接入": {
+                        "text": "接入层"
+                      },
+                      "接入层": {
+                        "text": "接入层"
+                      },
+                      "接入交换机": {
+                        "text": "接入层"
+                      },
+                      "edge": {
+                        "text": "边缘设备"
+                      },
+                      "edge_device": {
+                        "text": "边缘设备"
+                      },
+                      "edge device": {
+                        "text": "边缘设备"
+                      },
+                      "Edge Device": {
+                        "text": "边缘设备"
+                      },
+                      "边缘": {
+                        "text": "边缘设备"
+                      },
+                      "边缘设备": {
+                        "text": "边缘设备"
+                      },
+                      "switch": {
+                        "text": "交换机"
+                      },
+                      "Switch": {
+                        "text": "交换机"
+                      },
+                      "交换机": {
+                        "text": "交换机"
+                      },
+                      "router": {
+                        "text": "路由器"
+                      },
+                      "Router": {
+                        "text": "路由器"
+                      },
+                      "路由器": {
+                        "text": "路由器"
+                      },
+                      "gateway": {
+                        "text": "网关"
+                      },
+                      "Gateway": {
+                        "text": "网关"
+                      },
+                      "网关": {
+                        "text": "网关"
+                      },
+                      "firewall": {
+                        "text": "防火墙"
+                      },
+                      "Firewall": {
+                        "text": "防火墙"
+                      },
+                      "防火墙": {
+                        "text": "防火墙"
+                      },
+                      "wireless_controller": {
+                        "text": "无线控制器"
+                      },
+                      "wireless controller": {
+                        "text": "无线控制器"
+                      },
+                      "wireless_ac": {
+                        "text": "无线控制器"
+                      },
+                      "Wireless Controller": {
+                        "text": "无线控制器"
+                      },
+                      "wireless ac": {
+                        "text": "无线控制器"
+                      },
+                      "Wireless AC": {
+                        "text": "无线控制器"
+                      },
+                      "wlc": {
+                        "text": "无线控制器"
+                      },
+                      "WLC": {
+                        "text": "无线控制器"
+                      },
+                      "无线控制器": {
+                        "text": "无线控制器"
+                      },
+                      "无线AC": {
+                        "text": "无线控制器"
+                      },
+                      "无线接入控制器": {
+                        "text": "无线控制器"
+                      },
+                      "wireless_ap": {
+                        "text": "无线接入点"
+                      },
+                      "wireless ap": {
+                        "text": "无线接入点"
+                      },
+                      "Wireless AP": {
+                        "text": "无线接入点"
+                      },
+                      "access point": {
+                        "text": "无线接入点"
+                      },
+                      "Access Point": {
+                        "text": "无线接入点"
+                      },
+                      "ap": {
+                        "text": "无线接入点"
+                      },
+                      "AP": {
+                        "text": "无线接入点"
+                      },
+                      "无线AP": {
+                        "text": "无线接入点"
+                      },
+                      "无线接入点": {
+                        "text": "无线接入点"
+                      },
+                      "load_balancer": {
+                        "text": "负载均衡"
+                      },
+                      "load-balancer": {
+                        "text": "负载均衡"
+                      },
+                      "load balancer": {
+                        "text": "负载均衡"
+                      },
+                      "Load Balancer": {
+                        "text": "负载均衡"
+                      },
+                      "负载均衡": {
+                        "text": "负载均衡"
+                      },
+                      "waf": {
+                        "text": "WAF"
+                      },
+                      "WAF": {
+                        "text": "WAF"
+                      },
+                      "Web应用防火墙": {
+                        "text": "WAF"
+                      },
+                      "vpn": {
+                        "text": "VPN 网关"
+                      },
+                      "vpn_gateway": {
+                        "text": "VPN 网关"
+                      },
+                      "VPN Gateway": {
+                        "text": "VPN 网关"
+                      },
+                      "VPN 网关": {
+                        "text": "VPN 网关"
+                      },
+                      "VPN网关": {
+                        "text": "VPN 网关"
+                      },
+                      "sdwan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd_wan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sd-wan_edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "sdwan edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "SD-WAN Edge": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "SD-WAN 边缘": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "SD-WAN边缘": {
+                        "text": "SD-WAN 边缘"
+                      },
+                      "oob_switch": {
+                        "text": "带外管理交换机"
+                      },
+                      "oob switch": {
+                        "text": "带外管理交换机"
+                      },
+                      "OOB Switch": {
+                        "text": "带外管理交换机"
+                      },
+                      "带外管理交换机": {
+                        "text": "带外管理交换机"
+                      },
+                      "OOB管理交换机": {
+                        "text": "带外管理交换机"
+                      },
+                      "server_switch": {
+                        "text": "服务器交换机"
+                      },
+                      "server switch": {
+                        "text": "服务器交换机"
+                      },
+                      "Server Switch": {
+                        "text": "服务器交换机"
+                      },
+                      "服务器交换机": {
+                        "text": "服务器交换机"
+                      },
+                      "server": {
+                        "text": "服务器"
+                      },
+                      "Server": {
+                        "text": "服务器"
+                      },
+                      "host": {
+                        "text": "服务器"
+                      },
+                      "服务器": {
+                        "text": "服务器"
+                      },
+                      "主机": {
+                        "text": "服务器"
+                      },
+                      "application_server": {
+                        "text": "应用服务器"
+                      },
+                      "Application Server": {
+                        "text": "应用服务器"
+                      },
+                      "app": {
+                        "text": "应用服务器"
+                      },
+                      "应用服务器": {
+                        "text": "应用服务器"
+                      },
+                      "database_server": {
+                        "text": "数据库服务器"
+                      },
+                      "Database Server": {
+                        "text": "数据库服务器"
+                      },
+                      "database": {
+                        "text": "数据库服务器"
+                      },
+                      "db": {
+                        "text": "数据库服务器"
+                      },
+                      "数据库服务器": {
+                        "text": "数据库服务器"
+                      },
+                      "web_server": {
+                        "text": "Web 服务器"
+                      },
+                      "Web Server": {
+                        "text": "Web 服务器"
+                      },
+                      "web": {
+                        "text": "Web 服务器"
+                      },
+                      "Web服务器": {
+                        "text": "Web 服务器"
+                      },
+                      "file_server": {
+                        "text": "文件服务器"
+                      },
+                      "File Server": {
+                        "text": "文件服务器"
+                      },
+                      "file": {
+                        "text": "文件服务器"
+                      },
+                      "文件服务器": {
+                        "text": "文件服务器"
+                      },
+                      "middleware_server": {
+                        "text": "中间件服务器"
+                      },
+                      "Middleware Server": {
+                        "text": "中间件服务器"
+                      },
+                      "中间件服务器": {
+                        "text": "中间件服务器"
+                      },
+                      "backup_server": {
+                        "text": "备份服务器"
+                      },
+                      "Backup Server": {
+                        "text": "备份服务器"
+                      },
+                      "backup": {
+                        "text": "备份服务器"
+                      },
+                      "备份服务器": {
+                        "text": "备份服务器"
+                      },
+                      "vm": {
+                        "text": "虚拟机"
+                      },
+                      "virtual-machine": {
+                        "text": "虚拟机"
+                      },
+                      "virtual machine": {
+                        "text": "虚拟机"
+                      },
+                      "虚拟机": {
+                        "text": "虚拟机"
+                      },
+                      "hypervisor": {
+                        "text": "虚拟化宿主机"
+                      },
+                      "虚拟化宿主机": {
+                        "text": "虚拟化宿主机"
+                      },
+                      "storage": {
+                        "text": "存储设备"
+                      },
+                      "存储设备": {
+                        "text": "存储设备"
+                      },
+                      "patch_panel": {
+                        "text": "配线架"
+                      },
+                      "配线架": {
+                        "text": "配线架"
+                      },
+                      "pdu": {
+                        "text": "PDU"
+                      },
+                      "PDU": {
+                        "text": "PDU"
+                      },
+                      "电源分配单元": {
+                        "text": "PDU"
+                      },
+                      "ups": {
+                        "text": "UPS"
+                      },
+                      "UPS": {
+                        "text": "UPS"
+                      },
+                      "不间断电源": {
+                        "text": "UPS"
+                      },
+                      "other_network": {
+                        "text": "其他网络设备"
+                      },
+                      "其他网络设备": {
+                        "text": "其他网络设备"
+                      },
+                      "other": {
+                        "text": "其他"
+                      },
+                      "Other": {
+                        "text": "其他"
+                      },
+                      "其他": {
+                        "text": "其他"
+                      },
+                      "unassigned": {
+                        "text": "未分配"
+                      },
+                      "未分配": {
+                        "text": "未分配"
+                      },
+                      "unclassified": {
+                        "text": "未分类"
+                      },
+                      "未分类": {
+                        "text": "未分类"
+                      },
+                      "unknown": {
+                        "text": "未知"
+                      },
+                      "Unknown": {
+                        "text": "未知"
+                      },
+                      "未知": {
+                        "text": "未知"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        },
+        "enablePagination": true
+      },
+      "targets": [
+        {
+          "expr": "label_replace(label_replace(label_replace(label_replace(up{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}, \"snmp_module\", \"通用接口（IF-MIB）\", \"snmp_module\", \"generic_ifmib_interface_std\"), \"snmp_module\", \"通用接口高频核心（IF-MIB Core）\", \"snmp_module\", \"generic_ifmib_interface_core\"), \"snmp_module\", \"通用接口低频元数据（IF-MIB Meta）\", \"snmp_module\", \"generic_ifmib_interface_meta\"), \"snmp_module\", \"通用系统（SNMPv2-MIB）\", \"snmp_module\", \"generic_system_std\")",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "site_id": true,
+              "tenant_id": true,
+              "asset_id": true,
+              "snmp_module": false
+            },
+            "indexByName": {
+              "hostname": 0,
+              "instance": 1,
+              "snmp_module": 2,
+              "site_name": 3,
+              "vendor": 4,
+              "platform": 5,
+              "role": 6,
+              "Value": 7
+            },
+            "renameByName": {
+              "hostname": "设备名称",
+              "instance": "采集目标",
+              "snmp_module": "采集模块",
+              "site_name": "站点",
+              "vendor": "厂商",
+              "platform": "系统平台",
+              "role": "角色",
+              "Value": "SNMP 抓取"
+            }
+          }
+        }
+      ],
+      "description": "当前资产的身份信息与最近一次 SNMP 抓取结果，每个采集模块一行；抓取成功不等于设备业务面可达。"
+    },
+    {
+      "id": 2,
+      "title": "系统运行时长",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdhms",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3B82F6",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "max by (tenant_id, asset_id) (((last_over_time(sysUpTime{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[20m]) + (time() - timestamp(last_over_time(sysUpTime{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[20m]))) * 100) < 4294967296)) / 100",
+          "refId": "A",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "最高 CPU 部件使用率",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#22C55E",
+                "value": null
+              },
+              {
+                "color": "#F59E0B",
+                "value": 70
+              },
+              {
+                "color": "#F43F5E",
+                "value": 85
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "minVizWidth": 75,
+        "minVizHeight": 75
+      },
+      "targets": [
+        {
+          "expr": "topk(1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))))",
+          "instant": true,
+          "refId": "A",
+          "legendFormat": "{{sensor_name}} · {{group}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "最高内存池使用率",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#22C55E",
+                "value": null
+              },
+              {
+                "color": "#F59E0B",
+                "value": 75
+              },
+              {
+                "color": "#F43F5E",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "minVizWidth": 75,
+        "minVizHeight": 75
+      },
+      "targets": [
+        {
+          "expr": "topk(1, (nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "instant": true,
+          "refId": "A",
+          "legendFormat": "{{sensor_name}} · {{group}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "最高温度",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#A78BFA",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"}))))) or on() topk(1, (nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group=~\"(?i).*(transceiver|optical).*\"})))))",
+          "refId": "A",
+          "instant": true,
+          "legendFormat": "{{sensor_name}} · {{group}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "异常部件数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#22C55E",
+                "value": null
+              },
+              {
+                "color": "#F43F5E",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "sum(((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) (max by (tenant_id, asset_id, sensor_key) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == bool 1) + ((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) (max by (tenant_id, asset_id, sensor_key) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == bool 2))",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "description": "当前检测到告警或故障的硬件部件总数；一切正常时显示 0。"
+    },
+    {
+      "id": 7,
+      "title": "状态未知部件数",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#22C55E",
+                "value": null
+              },
+              {
+                "color": "#F59E0B",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "暂无采集数据",
+                  "color": "#64748B"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 28
+        },
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "expr": "sum((nexora_hw_component_state{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) (max by (tenant_id, asset_id, sensor_key) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))) == bool 3)",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "description": "暂无法判定健康状态的硬件部件数；全部识别正常时显示 0。"
+    },
+    {
+      "id": 901,
+      "title": "硬件部件趋势",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "title": "CPU 各部件使用率走势（最多10条）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 24,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "topk(10, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_cpu_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "各内存池使用率走势",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 24,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_memory_usage_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "板卡与环境温度走势",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 24,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_temperature_celsius{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\",group!~\"(?i).*(transceiver|optical).*\"})))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "title": "风扇转速百分比走势",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 24,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_fan_speed_percent{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "电源功率读数走势",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 24,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_power_watts{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "光模块收发功率走势（dBm）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: dBm",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class) ((nexora_hw_optical_power_dbm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"})))))",
+          "legendFormat": "{{sensor_name}} · {{group}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 904,
+      "title": "接口诊断",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "panels": [
+        {
+          "id": 23,
+          "title": "设备端口实时状态清单",
+          "type": "table",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 1
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "运行状态"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "1": {
+                            "text": "Up",
+                            "color": "#22C55E"
+                          },
+                          "2": {
+                            "text": "Down",
+                            "color": "#F43F5E"
+                          },
+                          "3": {
+                            "text": "Testing",
+                            "color": "#3B82F6"
+                          },
+                          "4": {
+                            "text": "Unknown",
+                            "color": "#64748B"
+                          },
+                          "5": {
+                            "text": "Dormant",
+                            "color": "#3B82F6"
+                          },
+                          "6": {
+                            "text": "Not present",
+                            "color": "#3B82F6"
+                          },
+                          "7": {
+                            "text": "Lower layer down",
+                            "color": "#F43F5E"
+                          }
+                        }
+                      },
+                      {
+                        "type": "special",
+                        "options": {
+                          "match": "null",
+                          "result": {
+                            "text": "暂无采集数据",
+                            "color": "#64748B"
+                          }
+                        }
+                      },
+                      {
+                        "type": "special",
+                        "options": {
+                          "match": "nan",
+                          "result": {
+                            "text": "暂无采集数据",
+                            "color": "#64748B"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "接口全称"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "打开接口详情",
+                        "url": "/d/nexora-interface-detail/interface-detail?var-site=${__data.fields[\"站点\"]}&var-vendor=${__data.fields[\"厂商\"]}&var-role=${__data.fields[\"角色\"]}&var-device=${__data.fields[\"设备名称\"]}&var-interface_role=${__data.fields[\"接口用途\"]}&var-interface=${__data.fields[\"接口全称\"]}&from=${__from}&to=${__to}",
+                        "targetBlank": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "角色"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "core": {
+                            "text": "核心层"
+                          },
+                          "Core": {
+                            "text": "核心层"
+                          },
+                          "core_switch": {
+                            "text": "核心层"
+                          },
+                          "core switch": {
+                            "text": "核心层"
+                          },
+                          "Core Switch": {
+                            "text": "核心层"
+                          },
+                          "核心": {
+                            "text": "核心层"
+                          },
+                          "核心层": {
+                            "text": "核心层"
+                          },
+                          "核心交换机": {
+                            "text": "核心层"
+                          },
+                          "distribution": {
+                            "text": "汇聚层"
+                          },
+                          "Distribution": {
+                            "text": "汇聚层"
+                          },
+                          "dist": {
+                            "text": "汇聚层"
+                          },
+                          "Dist": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation_switch": {
+                            "text": "汇聚层"
+                          },
+                          "aggregation switch": {
+                            "text": "汇聚层"
+                          },
+                          "distribution_switch": {
+                            "text": "汇聚层"
+                          },
+                          "distribution switch": {
+                            "text": "汇聚层"
+                          },
+                          "Aggregation Switch": {
+                            "text": "汇聚层"
+                          },
+                          "Distribution Switch": {
+                            "text": "汇聚层"
+                          },
+                          "汇聚": {
+                            "text": "汇聚层"
+                          },
+                          "汇聚层": {
+                            "text": "汇聚层"
+                          },
+                          "汇聚交换机": {
+                            "text": "汇聚层"
+                          },
+                          "access": {
+                            "text": "接入层"
+                          },
+                          "Access": {
+                            "text": "接入层"
+                          },
+                          "access_switch": {
+                            "text": "接入层"
+                          },
+                          "access switch": {
+                            "text": "接入层"
+                          },
+                          "Access Switch": {
+                            "text": "接入层"
+                          },
+                          "接入": {
+                            "text": "接入层"
+                          },
+                          "接入层": {
+                            "text": "接入层"
+                          },
+                          "接入交换机": {
+                            "text": "接入层"
+                          },
+                          "edge": {
+                            "text": "边缘设备"
+                          },
+                          "edge_device": {
+                            "text": "边缘设备"
+                          },
+                          "edge device": {
+                            "text": "边缘设备"
+                          },
+                          "Edge Device": {
+                            "text": "边缘设备"
+                          },
+                          "边缘": {
+                            "text": "边缘设备"
+                          },
+                          "边缘设备": {
+                            "text": "边缘设备"
+                          },
+                          "switch": {
+                            "text": "交换机"
+                          },
+                          "Switch": {
+                            "text": "交换机"
+                          },
+                          "交换机": {
+                            "text": "交换机"
+                          },
+                          "router": {
+                            "text": "路由器"
+                          },
+                          "Router": {
+                            "text": "路由器"
+                          },
+                          "路由器": {
+                            "text": "路由器"
+                          },
+                          "gateway": {
+                            "text": "网关"
+                          },
+                          "Gateway": {
+                            "text": "网关"
+                          },
+                          "网关": {
+                            "text": "网关"
+                          },
+                          "firewall": {
+                            "text": "防火墙"
+                          },
+                          "Firewall": {
+                            "text": "防火墙"
+                          },
+                          "防火墙": {
+                            "text": "防火墙"
+                          },
+                          "wireless_controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless_ac": {
+                            "text": "无线控制器"
+                          },
+                          "Wireless Controller": {
+                            "text": "无线控制器"
+                          },
+                          "wireless ac": {
+                            "text": "无线控制器"
+                          },
+                          "Wireless AC": {
+                            "text": "无线控制器"
+                          },
+                          "wlc": {
+                            "text": "无线控制器"
+                          },
+                          "WLC": {
+                            "text": "无线控制器"
+                          },
+                          "无线控制器": {
+                            "text": "无线控制器"
+                          },
+                          "无线AC": {
+                            "text": "无线控制器"
+                          },
+                          "无线接入控制器": {
+                            "text": "无线控制器"
+                          },
+                          "wireless_ap": {
+                            "text": "无线接入点"
+                          },
+                          "wireless ap": {
+                            "text": "无线接入点"
+                          },
+                          "Wireless AP": {
+                            "text": "无线接入点"
+                          },
+                          "access point": {
+                            "text": "无线接入点"
+                          },
+                          "Access Point": {
+                            "text": "无线接入点"
+                          },
+                          "ap": {
+                            "text": "无线接入点"
+                          },
+                          "AP": {
+                            "text": "无线接入点"
+                          },
+                          "无线AP": {
+                            "text": "无线接入点"
+                          },
+                          "无线接入点": {
+                            "text": "无线接入点"
+                          },
+                          "load_balancer": {
+                            "text": "负载均衡"
+                          },
+                          "load-balancer": {
+                            "text": "负载均衡"
+                          },
+                          "load balancer": {
+                            "text": "负载均衡"
+                          },
+                          "Load Balancer": {
+                            "text": "负载均衡"
+                          },
+                          "负载均衡": {
+                            "text": "负载均衡"
+                          },
+                          "waf": {
+                            "text": "WAF"
+                          },
+                          "WAF": {
+                            "text": "WAF"
+                          },
+                          "Web应用防火墙": {
+                            "text": "WAF"
+                          },
+                          "vpn": {
+                            "text": "VPN 网关"
+                          },
+                          "vpn_gateway": {
+                            "text": "VPN 网关"
+                          },
+                          "VPN Gateway": {
+                            "text": "VPN 网关"
+                          },
+                          "VPN 网关": {
+                            "text": "VPN 网关"
+                          },
+                          "VPN网关": {
+                            "text": "VPN 网关"
+                          },
+                          "sdwan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd_wan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sd-wan_edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "sdwan edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "SD-WAN Edge": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "SD-WAN 边缘": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "SD-WAN边缘": {
+                            "text": "SD-WAN 边缘"
+                          },
+                          "oob_switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "oob switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "OOB Switch": {
+                            "text": "带外管理交换机"
+                          },
+                          "带外管理交换机": {
+                            "text": "带外管理交换机"
+                          },
+                          "OOB管理交换机": {
+                            "text": "带外管理交换机"
+                          },
+                          "server_switch": {
+                            "text": "服务器交换机"
+                          },
+                          "server switch": {
+                            "text": "服务器交换机"
+                          },
+                          "Server Switch": {
+                            "text": "服务器交换机"
+                          },
+                          "服务器交换机": {
+                            "text": "服务器交换机"
+                          },
+                          "server": {
+                            "text": "服务器"
+                          },
+                          "Server": {
+                            "text": "服务器"
+                          },
+                          "host": {
+                            "text": "服务器"
+                          },
+                          "服务器": {
+                            "text": "服务器"
+                          },
+                          "主机": {
+                            "text": "服务器"
+                          },
+                          "application_server": {
+                            "text": "应用服务器"
+                          },
+                          "Application Server": {
+                            "text": "应用服务器"
+                          },
+                          "app": {
+                            "text": "应用服务器"
+                          },
+                          "应用服务器": {
+                            "text": "应用服务器"
+                          },
+                          "database_server": {
+                            "text": "数据库服务器"
+                          },
+                          "Database Server": {
+                            "text": "数据库服务器"
+                          },
+                          "database": {
+                            "text": "数据库服务器"
+                          },
+                          "db": {
+                            "text": "数据库服务器"
+                          },
+                          "数据库服务器": {
+                            "text": "数据库服务器"
+                          },
+                          "web_server": {
+                            "text": "Web 服务器"
+                          },
+                          "Web Server": {
+                            "text": "Web 服务器"
+                          },
+                          "web": {
+                            "text": "Web 服务器"
+                          },
+                          "Web服务器": {
+                            "text": "Web 服务器"
+                          },
+                          "file_server": {
+                            "text": "文件服务器"
+                          },
+                          "File Server": {
+                            "text": "文件服务器"
+                          },
+                          "file": {
+                            "text": "文件服务器"
+                          },
+                          "文件服务器": {
+                            "text": "文件服务器"
+                          },
+                          "middleware_server": {
+                            "text": "中间件服务器"
+                          },
+                          "Middleware Server": {
+                            "text": "中间件服务器"
+                          },
+                          "中间件服务器": {
+                            "text": "中间件服务器"
+                          },
+                          "backup_server": {
+                            "text": "备份服务器"
+                          },
+                          "Backup Server": {
+                            "text": "备份服务器"
+                          },
+                          "backup": {
+                            "text": "备份服务器"
+                          },
+                          "备份服务器": {
+                            "text": "备份服务器"
+                          },
+                          "vm": {
+                            "text": "虚拟机"
+                          },
+                          "virtual-machine": {
+                            "text": "虚拟机"
+                          },
+                          "virtual machine": {
+                            "text": "虚拟机"
+                          },
+                          "虚拟机": {
+                            "text": "虚拟机"
+                          },
+                          "hypervisor": {
+                            "text": "虚拟化宿主机"
+                          },
+                          "虚拟化宿主机": {
+                            "text": "虚拟化宿主机"
+                          },
+                          "storage": {
+                            "text": "存储设备"
+                          },
+                          "存储设备": {
+                            "text": "存储设备"
+                          },
+                          "patch_panel": {
+                            "text": "配线架"
+                          },
+                          "配线架": {
+                            "text": "配线架"
+                          },
+                          "pdu": {
+                            "text": "PDU"
+                          },
+                          "PDU": {
+                            "text": "PDU"
+                          },
+                          "电源分配单元": {
+                            "text": "PDU"
+                          },
+                          "ups": {
+                            "text": "UPS"
+                          },
+                          "UPS": {
+                            "text": "UPS"
+                          },
+                          "不间断电源": {
+                            "text": "UPS"
+                          },
+                          "other_network": {
+                            "text": "其他网络设备"
+                          },
+                          "其他网络设备": {
+                            "text": "其他网络设备"
+                          },
+                          "other": {
+                            "text": "其他"
+                          },
+                          "Other": {
+                            "text": "其他"
+                          },
+                          "其他": {
+                            "text": "其他"
+                          },
+                          "unassigned": {
+                            "text": "未分配"
+                          },
+                          "未分配": {
+                            "text": "未分配"
+                          },
+                          "unclassified": {
+                            "text": "未分类"
+                          },
+                          "未分类": {
+                            "text": "未分类"
+                          },
+                          "unknown": {
+                            "text": "未知"
+                          },
+                          "Unknown": {
+                            "text": "未知"
+                          },
+                          "未知": {
+                            "text": "未知"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "footer": {
+              "show": false
+            },
+            "enablePagination": true
+          },
+          "targets": [
+            {
+              "expr": "ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))",
+              "format": "table",
+              "instant": true,
+              "refId": "A"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true,
+                  "ifIndex": true,
+                  "asset_id": true,
+                  "nexora_asset_id": true,
+                  "nexora_hostname": true,
+                  "nexora_module": true,
+                  "nexora_platform": true,
+                  "nexora_role": true,
+                  "nexora_site_id": true,
+                  "nexora_site_name": true,
+                  "nexora_tenant_id": true,
+                  "nexora_vendor": true,
+                  "job": true,
+                  "tenant_id": true,
+                  "site_id": true,
+                  "platform": true,
+                  "sysName": true,
+                  "nexora_interface_role": true,
+                  "ifDescr": true,
+                  "snmp_module": true
+                },
+                "indexByName": {
+                  "site_name": 0,
+                  "hostname": 1,
+                  "instance": 2,
+                  "ifName": 3,
+                  "ifAlias": 4,
+                  "vendor": 5,
+                  "role": 6,
+                  "interface_role": 7,
+                  "utilization_warn_pct": 8,
+                  "utilization_high_pct": 9,
+                  "utilization_critical_pct": 10,
+                  "Value": 11
+                },
+                "renameByName": {
+                  "sysName": "设备名称",
+                  "hostname": "设备名称",
+                  "instance": "采集目标",
+                  "site_name": "站点",
+                  "ifName": "接口全称",
+                  "ifAlias": "接口描述",
+                  "vendor": "厂商",
+                  "role": "角色",
+                  "interface_role": "接口用途",
+                  "utilization_warn_pct": "预警阈值 (%)",
+                  "utilization_high_pct": "高位阈值 (%)",
+                  "utilization_critical_pct": "严重阈值 (%)",
+                  "Value": "运行状态"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 25,
+          "title": "设备接口流量走势",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 1
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 24,
+                "gradientMode": "opacity",
+                "showPoints": "never",
+                "spanNulls": true,
+                "axisCenteredZero": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": ".*入流量$"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#22D3EE"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": ".*出流量$"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#3B82F6"
+                    }
+                  },
+                  {
+                    "id": "custom.transform",
+                    "value": "negative-Y"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull",
+                "max",
+                "mean"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifInOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
+              "legendFormat": "{{hostname}} / {{ifName}} 入流量",
+              "refId": "A"
+            },
+            {
+              "expr": "sum by (asset_id, hostname, ifName) ((rate(ifHCOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval]) or on(tenant_id, asset_id, instance, ifIndex) rate(ifOutOctets{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"}[$__rate_interval])) * 8 * on(tenant_id, asset_id, instance, ifIndex) group_left(ifName, ifAlias, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) ((((max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)) * on(tenant_id, asset_id, instance, ifIndex) group_left(ifAlias) (max by (tenant_id, asset_id, instance, ifIndex, ifAlias) (ifAlias{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) (max by (tenant_id, asset_id, instance, ifIndex, ifName, interface_role, utilization_warn_pct, utilization_high_pct, utilization_critical_pct) (ifName{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1))) or on(tenant_id, asset_id, instance, ifIndex) max by (tenant_id, asset_id, instance, ifIndex) (ifOperStatus{job=\"network_snmp\",asset_id=\"$asset_id\",asset_id!=\"\"} * 0 + 1)))",
+              "legendFormat": "{{hostname}} / {{ifName}} 出流量",
+              "refId": "B"
+            }
+          ]
+        },
+        {
+          "id": 28,
+          "title": "光模块功率当前读数（dBm）",
+          "type": "table",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 9
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "光功率"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "suffix: dBm"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true,
+            "footer": {
+              "show": false
+            },
+            "enablePagination": true
+          },
+          "targets": [
+            {
+              "expr": "(nexora_hw_optical_power_dbm{asset_id=\"$asset_id\",asset_id!=\"\"}  * on(tenant_id, asset_id, sensor_key) group_left(sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (topk by (tenant_id, asset_id, sensor_key) (1, max by (tenant_id, asset_id, sensor_key, sensor_name, group, index, component_class, source_id, hostname, site_name, vendor, platform, ent_physical_index, measured_entity_type) (nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\",group=~\"$hardware_group\",sensor_name=~\"$sensor_name\",component_class=~\"$component_class\"}))))",
+              "format": "table",
+              "instant": true,
+              "refId": "A"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true,
+                  "tenant_id": true,
+                  "asset_id": true,
+                  "window": true,
+                  "sensor_key": true,
+                  "source_id": true,
+                  "source_type": true,
+                  "rule_version": true,
+                  "index": true,
+                  "ent_physical_index": true,
+                  "measured_entity_type": true,
+                  "measurement_type": true,
+                  "instance": true,
+                  "hostname": true,
+                  "site_name": true,
+                  "vendor": true,
+                  "platform": true
+                },
+                "indexByName": {
+                  "sensor_name": 0,
+                  "group": 1,
+                  "component_class": 2,
+                  "unit": 3,
+                  "Value": 4
+                },
+                "renameByName": {
+                  "sensor_name": "部件名称",
+                  "group": "分组",
+                  "component_class": "部件类别",
+                  "unit": "单位",
+                  "Value": "光功率"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "nexora",
+    "network",
+    "device"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (site_name) ((up{job=\"network_snmp\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\"})))",
+        "includeAll": true,
+        "label": "站点",
+        "multi": true,
+        "name": "site",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (site_name) ((up{job=\"network_snmp\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\"})))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query",
+        "regex": "/.*site_name=\"([^\"]+)\".*/"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(count by (vendor) ((up{job=\"network_snmp\",site_name=~\"$site\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\"})))",
+        "includeAll": true,
+        "label": "厂商",
+        "multi": true,
+        "name": "vendor",
+        "options": [],
+        "query": {
+          "query": "query_result(count by (vendor) ((up{job=\"network_snmp\",site_name=~\"$site\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\"})))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query",
+        "regex": "/.*vendor=\"([^\"]+)\".*/"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "query_result(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(count by (role) ((up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\"})), \"role_label\", \"其他角色：$1\", \"role\", \"(.+)\"), \"role_label\", \"PDU\", \"role\", \"^(pdu|PDU|电源分配单元)$\"), \"role_label\", \"SD-WAN 边缘\", \"role\", \"^(SD-WAN Edge|SD-WAN 边缘|sd-wan_edge|SD-WAN边缘|sd_wan_edge|sdwan edge|sdwan_edge)$\"), \"role_label\", \"UPS\", \"role\", \"^(ups|UPS|不间断电源)$\"), \"role_label\", \"VPN 网关\", \"role\", \"^(vpn|VPN Gateway|VPN 网关|vpn_gateway|VPN网关)$\"), \"role_label\", \"WAF\", \"role\", \"^(waf|WAF|Web应用防火墙)$\"), \"role_label\", \"Web 服务器\", \"role\", \"^(web|Web Server|web_server|Web服务器)$\"), \"role_label\", \"中间件服务器\", \"role\", \"^(Middleware Server|middleware_server|中间件服务器)$\"), \"role_label\", \"交换机\", \"role\", \"^(switch|Switch|交换机)$\"), \"role_label\", \"其他\", \"role\", \"^(other|Other|其他)$\"), \"role_label\", \"其他网络设备\", \"role\", \"^(other_network|其他网络设备)$\"), \"role_label\", \"备份服务器\", \"role\", \"^(backup|Backup Server|backup_server|备份服务器)$\"), \"role_label\", \"存储设备\", \"role\", \"^(storage|存储设备)$\"), \"role_label\", \"带外管理交换机\", \"role\", \"^(oob switch|OOB Switch|oob_switch|OOB管理交换机|带外管理交换机)$\"), \"role_label\", \"应用服务器\", \"role\", \"^(app|Application Server|application_server|应用服务器)$\"), \"role_label\", \"接入层\", \"role\", \"^(access|Access|access switch|Access Switch|access_switch|接入|接入交换机|接入层)$\"), \"role_label\", \"数据库服务器\", \"role\", \"^(database|Database Server|database_server|db|数据库服务器)$\"), \"role_label\", \"文件服务器\", \"role\", \"^(file|File Server|file_server|文件服务器)$\"), \"role_label\", \"无线接入点\", \"role\", \"^(access point|Access Point|ap|AP|wireless ap|Wireless AP|wireless_ap|无线AP|无线接入点)$\"), \"role_label\", \"无线控制器\", \"role\", \"^(wireless ac|Wireless AC|wireless controller|Wireless Controller|wireless_ac|wireless_controller|wlc|WLC|无线AC|无线接入控制器|无线控制器)$\"), \"role_label\", \"服务器\", \"role\", \"^(host|server|Server|主机|服务器)$\"), \"role_label\", \"服务器交换机\", \"role\", \"^(server switch|Server Switch|server_switch|服务器交换机)$\"), \"role_label\", \"未分类\", \"role\", \"^(unclassified|未分类)$\"), \"role_label\", \"未分配\", \"role\", \"^(unassigned|未分配)$\"), \"role_label\", \"未知\", \"role\", \"^(unknown|Unknown|未知)$\"), \"role_label\", \"核心层\", \"role\", \"^(core|Core|core switch|Core Switch|core_switch|核心|核心交换机|核心层)$\"), \"role_label\", \"汇聚层\", \"role\", \"^(aggregation|Aggregation|aggregation switch|Aggregation Switch|aggregation_switch|dist|Dist|distribution|Distribution|distribution switch|Distribution Switch|distribution_switch|汇聚|汇聚交换机|汇聚层)$\"), \"role_label\", \"网关\", \"role\", \"^(gateway|Gateway|网关)$\"), \"role_label\", \"虚拟化宿主机\", \"role\", \"^(hypervisor|虚拟化宿主机)$\"), \"role_label\", \"虚拟机\", \"role\", \"^(virtual machine|virtual-machine|vm|虚拟机)$\"), \"role_label\", \"负载均衡\", \"role\", \"^(load balancer|Load Balancer|load-balancer|load_balancer|负载均衡)$\"), \"role_label\", \"路由器\", \"role\", \"^(router|Router|路由器)$\"), \"role_label\", \"边缘设备\", \"role\", \"^(edge|edge device|Edge Device|edge_device|边缘|边缘设备)$\"), \"role_label\", \"配线架\", \"role\", \"^(patch_panel|配线架)$\"), \"role_label\", \"防火墙\", \"role\", \"^(firewall|Firewall|防火墙)$\"))",
+        "includeAll": true,
+        "label": "角色",
+        "multi": true,
+        "name": "role",
+        "options": [],
+        "query": {
+          "query": "query_result(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(count by (role) ((up{job=\"network_snmp\",site_name=~\"$site\",vendor=~\"$vendor\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\"})), \"role_label\", \"其他角色：$1\", \"role\", \"(.+)\"), \"role_label\", \"PDU\", \"role\", \"^(pdu|PDU|电源分配单元)$\"), \"role_label\", \"SD-WAN 边缘\", \"role\", \"^(SD-WAN Edge|SD-WAN 边缘|sd-wan_edge|SD-WAN边缘|sd_wan_edge|sdwan edge|sdwan_edge)$\"), \"role_label\", \"UPS\", \"role\", \"^(ups|UPS|不间断电源)$\"), \"role_label\", \"VPN 网关\", \"role\", \"^(vpn|VPN Gateway|VPN 网关|vpn_gateway|VPN网关)$\"), \"role_label\", \"WAF\", \"role\", \"^(waf|WAF|Web应用防火墙)$\"), \"role_label\", \"Web 服务器\", \"role\", \"^(web|Web Server|web_server|Web服务器)$\"), \"role_label\", \"中间件服务器\", \"role\", \"^(Middleware Server|middleware_server|中间件服务器)$\"), \"role_label\", \"交换机\", \"role\", \"^(switch|Switch|交换机)$\"), \"role_label\", \"其他\", \"role\", \"^(other|Other|其他)$\"), \"role_label\", \"其他网络设备\", \"role\", \"^(other_network|其他网络设备)$\"), \"role_label\", \"备份服务器\", \"role\", \"^(backup|Backup Server|backup_server|备份服务器)$\"), \"role_label\", \"存储设备\", \"role\", \"^(storage|存储设备)$\"), \"role_label\", \"带外管理交换机\", \"role\", \"^(oob switch|OOB Switch|oob_switch|OOB管理交换机|带外管理交换机)$\"), \"role_label\", \"应用服务器\", \"role\", \"^(app|Application Server|application_server|应用服务器)$\"), \"role_label\", \"接入层\", \"role\", \"^(access|Access|access switch|Access Switch|access_switch|接入|接入交换机|接入层)$\"), \"role_label\", \"数据库服务器\", \"role\", \"^(database|Database Server|database_server|db|数据库服务器)$\"), \"role_label\", \"文件服务器\", \"role\", \"^(file|File Server|file_server|文件服务器)$\"), \"role_label\", \"无线接入点\", \"role\", \"^(access point|Access Point|ap|AP|wireless ap|Wireless AP|wireless_ap|无线AP|无线接入点)$\"), \"role_label\", \"无线控制器\", \"role\", \"^(wireless ac|Wireless AC|wireless controller|Wireless Controller|wireless_ac|wireless_controller|wlc|WLC|无线AC|无线接入控制器|无线控制器)$\"), \"role_label\", \"服务器\", \"role\", \"^(host|server|Server|主机|服务器)$\"), \"role_label\", \"服务器交换机\", \"role\", \"^(server switch|Server Switch|server_switch|服务器交换机)$\"), \"role_label\", \"未分类\", \"role\", \"^(unclassified|未分类)$\"), \"role_label\", \"未分配\", \"role\", \"^(unassigned|未分配)$\"), \"role_label\", \"未知\", \"role\", \"^(unknown|Unknown|未知)$\"), \"role_label\", \"核心层\", \"role\", \"^(core|Core|core switch|Core Switch|core_switch|核心|核心交换机|核心层)$\"), \"role_label\", \"汇聚层\", \"role\", \"^(aggregation|Aggregation|aggregation switch|Aggregation Switch|aggregation_switch|dist|Dist|distribution|Distribution|distribution switch|Distribution Switch|distribution_switch|汇聚|汇聚交换机|汇聚层)$\"), \"role_label\", \"网关\", \"role\", \"^(gateway|Gateway|网关)$\"), \"role_label\", \"虚拟化宿主机\", \"role\", \"^(hypervisor|虚拟化宿主机)$\"), \"role_label\", \"虚拟机\", \"role\", \"^(virtual machine|virtual-machine|vm|虚拟机)$\"), \"role_label\", \"负载均衡\", \"role\", \"^(load balancer|Load Balancer|load-balancer|load_balancer|负载均衡)$\"), \"role_label\", \"路由器\", \"role\", \"^(router|Router|路由器)$\"), \"role_label\", \"边缘设备\", \"role\", \"^(edge|edge device|Edge Device|edge_device|边缘|边缘设备)$\"), \"role_label\", \"配线架\", \"role\", \"^(patch_panel|配线架)$\"), \"role_label\", \"防火墙\", \"role\", \"^(firewall|Firewall|防火墙)$\"))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query",
+        "regex": "/.*role=\"(?<value>[^\"]+)\",role_label=\"(?<text>[^\"]+)\".*/"
+      },
+      {
+        "allValue": null,
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "definition": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\"))",
+        "includeAll": false,
+        "label": "设备",
+        "multi": false,
+        "name": "asset_id",
+        "options": [],
+        "query": {
+          "query": "query_result(label_join(max by (tenant_id,asset_id,hostname,site_name,vendor,role) (up{job=\"network_snmp\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"} or nexora_hw_sensor_info{job=\"platform_hardware_inventory\",asset_id!=\"\",site_name=~\"$site\",vendor=~\"$vendor\",role=~\"$role\"}), \"device_label\", \" · \", \"hostname\", \"site_name\", \"vendor\"))",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query",
+        "regex": "/.*asset_id=\"(?<value>[^\"]+)\".*device_label=\"(?<text>[^\"]+)\".*/"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, group)",
+        "includeAll": true,
+        "label": "部件分组",
+        "multi": false,
+        "name": "hardware_group",
+        "options": [],
+        "query": {
+          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, group)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, sensor_name)",
+        "includeAll": true,
+        "label": "部件",
+        "multi": true,
+        "name": "sensor_name",
+        "options": [],
+        "query": {
+          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, sensor_name)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "definition": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, component_class)",
+        "includeAll": true,
+        "label": "部件类别",
+        "multi": false,
+        "name": "component_class",
+        "options": [],
+        "query": {
+          "query": "label_values(nexora_hw_sensor_info{asset_id=\"$asset_id\",asset_id!=\"\"}, component_class)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "02 网络设备详情",
+  "uid": "nexora-network-device",
+  "version": 33,
+  "description": "单台网络设备深度体检视图：集中呈现最近一次 SNMP 抓取状态、CPU/内存仪表盘、单板温度、风扇电源、光模块光功率及端口实时流量。"
+}

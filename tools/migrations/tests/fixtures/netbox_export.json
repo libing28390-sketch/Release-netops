@@ -1,0 +1,46 @@
+{
+  "sites": [
+    {
+      "id": 101,
+      "name": "Beijing DC1",
+      "slug": "bj-dc1",
+      "status": {"value": "active", "label": "Active"},
+      "physical_address": "100 Chang'an Ave, Beijing",
+      "time_zone": "Asia/Shanghai"
+    }
+  ],
+  "racks": [
+    {
+      "id": 201,
+      "name": "R01-A01",
+      "facility_id": "BJ-R01-A01",
+      "site": {"id": 101, "name": "Beijing DC1"},
+      "location": {"id": 301, "name": "Room-A"},
+      "u_height": 42,
+      "status": {"value": "active", "label": "Active"},
+      "description": "Core network rack"
+    }
+  ],
+  "devices": [
+    {
+      "id": 301,
+      "name": "BJ-Core-SW01",
+      "device_type": {
+        "model": "S6850-56HF",
+        "u_height": 1,
+        "manufacturer": {"name": "H3C"}
+      },
+      "role": {"name": "Core Switch", "slug": "switch"},
+      "platform": {"name": "Comware", "slug": "hp_comware"},
+      "serial": "00H3C998877",
+      "asset_tag": "001001",
+      "site": {"id": 101, "name": "Beijing DC1"},
+      "rack": {"id": 201, "name": "R01-A01"},
+      "position": 40,
+      "status": {"value": "active", "label": "Active"},
+      "primary_ip4": {"address": "10.10.1.1/24"},
+      "tags": [{"name": "core", "slug": "core"}, {"name": "netbox-sync", "slug": "netbox-sync"}],
+      "comments": "Migrated from NetBox"
+    }
+  ]
+}
