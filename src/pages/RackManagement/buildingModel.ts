@@ -1,6 +1,6 @@
 import type { RackSummary } from './types';
 import { locationTypeLabel } from './spatialTree';
-import { aggregateHealthStatus, deriveRackHealthStatus, type SiteHealthStatus } from './siteGeoResolver';
+import { aggregateHealthStatus, deriveRackHealthStatus, HEALTH_SEVERITY_RANK, type SiteHealthStatus } from './siteGeoResolver';
 
 export type BuildingLayoutSource = 'measured' | 'schematic';
 export type BuildingViewMode = 'overview' | 'cutaway' | 'exploded' | 'top';
@@ -680,6 +680,486 @@ export function buildBuildingTwinModel(params: {
     uUtilizationPct: calcUtilizationPct(totalUsedU, totalCapacityU),
     healthStatus,
     alertRoomCount,
+  };
+}
+
+export interface CampusBuildingNode {
+  id: string;
+  buildingId: string | null;
+  siteId: string;
+  siteName: string;
+  name: string;
+  code: string;
+  floorCount: number;
+  roomCount: number;
+  rackCount: number;
+  deviceCount: number;
+  usedU: number;
+  totalU: number;
+  uUtilizationPct: number | null;
+  ratedPowerW: number | null;
+  measuredPowerW: number | null;
+  powerW: number;
+  offlineCount: number;
+  healthStatus: BuildingHealthStatus;
+  alerting: boolean;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  height: number;
+}
+
+export interface CampusZoneNode {
+  id: string;
+  siteId: string;
+  siteName: string;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  buildingIds: string[];
+}
+
+export interface CampusTwinModel {
+  layoutSource: BuildingLayoutSource;
+  title: string;
+  subtitle: string;
+  campusWidth: number;
+  campusDepth: number;
+  maxHeight: number;
+  zones: CampusZoneNode[];
+  buildings: CampusBuildingNode[];
+  totalBuildings: number;
+  totalFloors: number;
+  totalRooms: number;
+  totalRacks: number;
+  totalDevices: number;
+  totalUsedU: number;
+  totalTotalU: number;
+  totalPowerW: number;
+  healthStatus: BuildingHealthStatus;
+}
+
+interface LocRackStats {
+  rackCount: number;
+  deviceCount: number;
+  usedU: number;
+  totalU: number;
+  ratedSum: number;
+  hasRated: boolean;
+  measuredSum: number;
+  hasMeasured: boolean;
+  offlineCount: number;
+  healthStatus: BuildingHealthStatus;
+}
+
+const CAMPUS_BUILDING_GAP_M = 11;
+const CAMPUS_ZONE_AVENUE_GAP_M = 18;
+const CAMPUS_ZONE_PAD_MARGIN_M = 4;
+const CAMPUS_PERIMETER_MARGIN_M = 6;
+const CAMPUS_FLOOR_HEIGHT_M = 3.2;
+
+function mergeHealthStatus(
+  current: BuildingHealthStatus,
+  next: BuildingHealthStatus,
+): BuildingHealthStatus {
+  return (HEALTH_SEVERITY_RANK[next] ?? 0) > (HEALTH_SEVERITY_RANK[current] ?? 0) ? next : current;
+}
+
+function computeBuildingFootprint(roomCount: number, rackCount: number): { width: number; depth: number } {
+  const safeRooms = Math.max(0, roomCount);
+  const safeRacks = Math.max(0, rackCount);
+  const sqrtRacks = Math.sqrt(safeRacks);
+  const rawWidth = 10 + Math.min(6, safeRooms * 1.1) + Math.min(4, sqrtRacks * 0.5);
+  const rawDepth = 8 + Math.min(4.8, safeRooms * 0.85) + Math.min(3.2, sqrtRacks * 0.4);
+  return {
+    width: round3(Math.max(10, Math.min(20, rawWidth))),
+    depth: round3(Math.max(8, Math.min(16, rawDepth))),
+  };
+}
+
+/**
+ * Build a lightweight, deterministic multi-building Campus Digital Twin model in O(locations + racks) time.
+ * Never calls buildBuildingTwinModel() or computes per-rack 3D coordinates.
+ * Maps 1:1 with listBuildingScopes() IDs and guarantees zero AABB overlap across all zones and buildings.
+ */
+export function buildCampusTwinModel(params: {
+  locations: BuildingLocationInput[];
+  racks: RackSummary[];
+  selectedSiteId?: string;
+  siteNameById?: Map<string, string>;
+  zh?: boolean;
+}): CampusTwinModel {
+  const { locations, racks, selectedSiteId, siteNameById, zh = true } = params;
+  const filteredLocs = selectedSiteId ? locations.filter((l) => l.site_id === selectedSiteId) : locations;
+
+  const locById = new Map<string, BuildingLocationInput>();
+  const childrenByParent = new Map<string, BuildingLocationInput[]>();
+  for (let i = 0; i < filteredLocs.length; i++) {
+    const loc = filteredLocs[i];
+    locById.set(loc.id, loc);
+    if (loc.parent_id) {
+      const list = childrenByParent.get(loc.parent_id);
+      if (list) list.push(loc);
+      else childrenByParent.set(loc.parent_id, [loc]);
+    }
+  }
+
+  // O(racks) single-pass deduplicated aggregation per direct location_id
+  const statsByLocId = new Map<string, LocRackStats>();
+  const seenRackIds = new Set<string>();
+  for (let i = 0; i < racks.length; i++) {
+    const rk = racks[i];
+    if (rk.id && seenRackIds.has(rk.id)) continue;
+    if (rk.id) seenRackIds.add(rk.id);
+    if (selectedSiteId && rk.site_id && rk.site_id !== selectedSiteId) continue;
+    if (!rk.location_id || !locById.has(rk.location_id)) continue;
+
+    let st = statsByLocId.get(rk.location_id);
+    if (!st) {
+      st = {
+        rackCount: 0,
+        deviceCount: 0,
+        usedU: 0,
+        totalU: 0,
+        ratedSum: 0,
+        hasRated: false,
+        measuredSum: 0,
+        hasMeasured: false,
+        offlineCount: 0,
+        healthStatus: 'unknown',
+      };
+      statsByLocId.set(rk.location_id, st);
+    }
+
+    st.rackCount += 1;
+    st.deviceCount += rk.device_count || 0;
+    st.usedU += Math.max(0, rk.used_u || 0);
+    st.totalU += Math.max(0, rk.total_u ?? 0);
+    st.offlineCount += rk.offline_device_count || 0;
+
+    const rated = readRackRatedPowerW(rk);
+    if (rated !== null) {
+      st.ratedSum += rated;
+      st.hasRated = true;
+    }
+    const measured = readRackMeasuredPowerW(rk);
+    if (measured !== null) {
+      st.measuredSum += measured;
+      st.hasMeasured = true;
+    }
+    st.healthStatus = mergeHealthStatus(st.healthStatus, deriveRackHealthStatus(rk));
+  }
+
+  const aggregateScopeNode = (
+    id: string,
+    buildingId: string | null,
+    siteId: string,
+    siteName: string,
+    name: string,
+    code: string,
+    scopeLocIds: Iterable<string>,
+  ): CampusBuildingNode => {
+    let explicitFloorCount = 0;
+    let roomCount = 0;
+    let rackCount = 0;
+    let deviceCount = 0;
+    let usedU = 0;
+    let totalU = 0;
+    let ratedSum = 0;
+    let hasRated = false;
+    let measuredSum = 0;
+    let hasMeasured = false;
+    let offlineCount = 0;
+    let healthStatus: BuildingHealthStatus = 'unknown';
+
+    for (const locId of scopeLocIds) {
+      const loc = locById.get(locId);
+      if (loc) {
+        if (loc.location_type === 'floor') {
+          explicitFloorCount += 1;
+        } else if (loc.location_type !== 'building') {
+          roomCount += 1;
+        }
+      }
+      const st = statsByLocId.get(locId);
+      if (st) {
+        rackCount += st.rackCount;
+        deviceCount += st.deviceCount;
+        usedU += st.usedU;
+        totalU += st.totalU;
+        if (st.hasRated) {
+          ratedSum += st.ratedSum;
+          hasRated = true;
+        }
+        if (st.hasMeasured) {
+          measuredSum += st.measuredSum;
+          hasMeasured = true;
+        }
+        offlineCount += st.offlineCount;
+        healthStatus = mergeHealthStatus(healthStatus, st.healthStatus);
+      }
+    }
+
+    const floorCount = Math.max(1, explicitFloorCount);
+    const ratedPowerW = hasRated ? ratedSum : null;
+    const measuredPowerW = hasMeasured ? measuredSum : null;
+    const alerting = healthStatus === 'critical' || healthStatus === 'warning';
+    const { width, depth } = computeBuildingFootprint(roomCount, rackCount);
+    const height = round3(Math.max(1, floorCount) * CAMPUS_FLOOR_HEIGHT_M);
+
+    return {
+      id,
+      buildingId,
+      siteId,
+      siteName,
+      name,
+      code,
+      floorCount,
+      roomCount,
+      rackCount,
+      deviceCount,
+      usedU,
+      totalU,
+      uUtilizationPct: calcUtilizationPct(usedU, totalU),
+      ratedPowerW,
+      measuredPowerW,
+      powerW: measuredPowerW ?? 0,
+      offlineCount,
+      healthStatus,
+      alerting,
+      x: 0,
+      z: 0,
+      width,
+      depth,
+      height,
+    };
+  };
+
+  // Group 1:1 with listBuildingScopes(): explicit building scopes + site fallback scopes
+  const buildingsBySite = new Map<string, { siteId: string; siteName: string; items: CampusBuildingNode[] }>();
+  const pushBuilding = (node: CampusBuildingNode) => {
+    let bucket = buildingsBySite.get(node.siteId);
+    if (!bucket) {
+      bucket = { siteId: node.siteId, siteName: node.siteName, items: [] };
+      buildingsBySite.set(node.siteId, bucket);
+    }
+    bucket.items.push(node);
+  };
+
+  const coveredLocIds = new Set<string>();
+  for (let i = 0; i < filteredLocs.length; i++) {
+    const bldg = filteredLocs[i];
+    if (bldg.location_type !== 'building') continue;
+    const subIds = collectSubtreeIds(bldg.id, childrenByParent);
+    for (const id of subIds) {
+      coveredLocIds.add(id);
+    }
+    const siteName = siteNameById?.get(bldg.site_id) || bldg.site_id || (zh ? '未归属站点' : 'Unassigned');
+    pushBuilding(
+      aggregateScopeNode(
+        `bldg:${bldg.id}`,
+        bldg.id,
+        bldg.site_id,
+        siteName,
+        bldg.name,
+        bldg.code || '',
+        subIds,
+      ),
+    );
+  }
+
+  const uncoveredBySite = new Map<string, string[]>();
+  for (let i = 0; i < filteredLocs.length; i++) {
+    const loc = filteredLocs[i];
+    if (coveredLocIds.has(loc.id)) continue;
+    const list = uncoveredBySite.get(loc.site_id);
+    if (list) list.push(loc.id);
+    else uncoveredBySite.set(loc.site_id, [loc.id]);
+  }
+  for (const [siteId, locIds] of uncoveredBySite.entries()) {
+    const siteName = siteNameById?.get(siteId) || siteId || (zh ? '未归属站点' : 'Unassigned');
+    pushBuilding(
+      aggregateScopeNode(
+        `site:${siteId}`,
+        null,
+        siteId,
+        siteName,
+        siteName,
+        '',
+        locIds,
+      ),
+    );
+  }
+
+  // Deterministic zone sort: siteName, then siteId
+  const sortedSiteBuckets = Array.from(buildingsBySite.values()).sort(
+    (a, b) => a.siteName.localeCompare(b.siteName, 'zh-Hans-CN') || compareStringsFast(a.siteId, b.siteId),
+  );
+
+  interface PlannedZone {
+    zone: CampusZoneNode;
+    localBuildings: Array<{ node: CampusBuildingNode; localX: number; localZ: number }>;
+  }
+
+  const plannedZones: PlannedZone[] = [];
+  for (let zi = 0; zi < sortedSiteBuckets.length; zi++) {
+    const bucket = sortedSiteBuckets[zi];
+    const items = bucket.items;
+    // Deterministic building sort within zone: code || name || id
+    items.sort((a, b) => {
+      const ka = a.code || a.name || a.id;
+      const kb = b.code || b.name || b.id;
+      return (
+        ka.localeCompare(kb, 'zh-Hans-CN') ||
+        compareStringsFast(a.name, b.name) ||
+        compareStringsFast(a.id, b.id)
+      );
+    });
+
+    const n = items.length;
+    const cols = Math.ceil(Math.sqrt(n));
+    const rows = Math.ceil(n / cols);
+    const colWidths = new Array<number>(cols).fill(0);
+    const rowDepths = new Array<number>(rows).fill(0);
+
+    for (let idx = 0; idx < n; idx++) {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      if (items[idx].width > colWidths[col]) colWidths[col] = items[idx].width;
+      if (items[idx].depth > rowDepths[row]) rowDepths[row] = items[idx].depth;
+    }
+
+    const colStartX = new Array<number>(cols).fill(0);
+    for (let c = 1; c < cols; c++) {
+      colStartX[c] = colStartX[c - 1] + colWidths[c - 1] + CAMPUS_BUILDING_GAP_M;
+    }
+    const rowStartZ = new Array<number>(rows).fill(0);
+    for (let r = 1; r < rows; r++) {
+      rowStartZ[r] = rowStartZ[r - 1] + rowDepths[r - 1] + CAMPUS_BUILDING_GAP_M;
+    }
+
+    const innerW = colStartX[cols - 1] + colWidths[cols - 1];
+    const innerD = rowStartZ[rows - 1] + rowDepths[rows - 1];
+    const zoneWidth = round3(innerW + CAMPUS_ZONE_PAD_MARGIN_M * 2);
+    const zoneDepth = round3(innerD + CAMPUS_ZONE_PAD_MARGIN_M * 2);
+
+    const localBuildings: Array<{ node: CampusBuildingNode; localX: number; localZ: number }> = new Array(n);
+    const buildingIds: string[] = new Array(n);
+    for (let idx = 0; idx < n; idx++) {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const localX = colStartX[col] + colWidths[col] / 2 - innerW / 2;
+      const localZ = rowStartZ[row] + rowDepths[row] / 2 - innerD / 2;
+      localBuildings[idx] = { node: items[idx], localX, localZ };
+      buildingIds[idx] = items[idx].id;
+    }
+
+    plannedZones.push({
+      zone: {
+        id: `zone:${bucket.siteId}`,
+        siteId: bucket.siteId,
+        siteName: bucket.siteName,
+        x: 0,
+        z: 0,
+        width: zoneWidth,
+        depth: zoneDepth,
+        buildingIds,
+      },
+      localBuildings,
+    });
+  }
+
+  // Place zones side-by-side along X with >= 16m main avenue gap, centered around (0, 0)
+  let totalZonesWidth = 0;
+  let maxZoneDepth = 0;
+  for (let i = 0; i < plannedZones.length; i++) {
+    totalZonesWidth += plannedZones[i].zone.width;
+    if (i > 0) totalZonesWidth += CAMPUS_ZONE_AVENUE_GAP_M;
+    if (plannedZones[i].zone.depth > maxZoneDepth) {
+      maxZoneDepth = plannedZones[i].zone.depth;
+    }
+  }
+
+  const zones: CampusZoneNode[] = new Array(plannedZones.length);
+  const buildings: CampusBuildingNode[] = [];
+  let cursorX = -totalZonesWidth / 2;
+
+  let totalFloors = 0;
+  let totalRooms = 0;
+  let totalRacks = 0;
+  let totalDevices = 0;
+  let totalUsedU = 0;
+  let totalTotalU = 0;
+  let totalPowerW = 0;
+  let maxHeight = 0;
+  let healthStatus: BuildingHealthStatus = 'unknown';
+
+  for (let i = 0; i < plannedZones.length; i++) {
+    const { zone, localBuildings } = plannedZones[i];
+    const zoneCenterX = round3(cursorX + zone.width / 2);
+    zone.x = zoneCenterX;
+    zone.z = 0;
+    zones[i] = zone;
+
+    for (let j = 0; j < localBuildings.length; j++) {
+      const { node, localX, localZ } = localBuildings[j];
+      node.x = round3(zoneCenterX + localX);
+      node.z = round3(localZ);
+      buildings.push(node);
+
+      totalFloors += node.floorCount;
+      totalRooms += node.roomCount;
+      totalRacks += node.rackCount;
+      totalDevices += node.deviceCount;
+      totalUsedU += node.usedU;
+      totalTotalU += node.totalU;
+      totalPowerW += node.powerW;
+      if (node.height > maxHeight) maxHeight = node.height;
+      healthStatus = mergeHealthStatus(healthStatus, node.healthStatus);
+    }
+
+    cursorX += zone.width + CAMPUS_ZONE_AVENUE_GAP_M;
+  }
+
+  const totalBuildings = buildings.length;
+  const campusWidth = zones.length > 0 ? round3(totalZonesWidth + CAMPUS_PERIMETER_MARGIN_M * 2) : 0;
+  const campusDepth = zones.length > 0 ? round3(maxZoneDepth + CAMPUS_PERIMETER_MARGIN_M * 2) : 0;
+
+  let title: string;
+  let subtitle: string;
+  if (selectedSiteId) {
+    const siteLabel = siteNameById?.get(selectedSiteId) || selectedSiteId;
+    title = zh ? `${siteLabel} · 园区总览` : `${siteLabel} · Campus Overview`;
+    subtitle = zh
+      ? `${totalBuildings} 栋建筑 · ${totalRacks} 个机柜`
+      : `${totalBuildings} buildings · ${totalRacks} racks`;
+  } else {
+    title = zh ? '全园区数字孪生总览' : 'Campus Digital Twin Overview';
+    subtitle = zh
+      ? `${zones.length} 个站点 · ${totalBuildings} 栋建筑 · ${totalRacks} 个机柜`
+      : `${zones.length} sites · ${totalBuildings} buildings · ${totalRacks} racks`;
+  }
+
+  return {
+    layoutSource: 'schematic',
+    title,
+    subtitle,
+    campusWidth,
+    campusDepth,
+    maxHeight: round3(maxHeight),
+    zones,
+    buildings,
+    totalBuildings,
+    totalFloors,
+    totalRooms,
+    totalRacks,
+    totalDevices,
+    totalUsedU,
+    totalTotalU,
+    totalPowerW,
+    healthStatus,
   };
 }
 

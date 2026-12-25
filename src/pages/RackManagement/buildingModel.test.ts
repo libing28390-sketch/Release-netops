@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { buildBuildingTwinModel, canExplodeBuilding, parseFloorOrder, resolveDefaultBuildingViewMode, type BuildingLocationInput } from './buildingModel';
+import {
+  buildBuildingTwinModel,
+  buildCampusTwinModel,
+  canExplodeBuilding,
+  listBuildingScopes,
+  parseFloorOrder,
+  resolveDefaultBuildingViewMode,
+  type BuildingLocationInput,
+  type CampusBuildingNode,
+  type CampusZoneNode,
+} from './buildingModel';
 import type { RackSummary } from './types';
 import { makeRackSummary } from '../../test/rackFixtures';
 
@@ -150,5 +160,294 @@ describe('buildingModel', () => {
     expect(model.floors[0].rackCount).toBe(1);
     expect(model.floors[0].rooms).toHaveLength(1);
     expect(model.floors[0].rooms[0].name).toBe('直属机房');
+  });
+});
+
+function aabbGap(
+  a: { x: number; z: number; width: number; depth: number },
+  b: { x: number; z: number; width: number; depth: number },
+): { gapX: number; gapZ: number; overlaps: boolean } {
+  const gapX = Math.abs(a.x - b.x) - (a.width + b.width) / 2;
+  const gapZ = Math.abs(a.z - b.z) - (a.depth + b.depth) / 2;
+  return { gapX, gapZ, overlaps: gapX < 0 && gapZ < 0 };
+}
+
+function assertStrictCampusSpacing(zones: CampusZoneNode[], buildings: CampusBuildingNode[]) {
+  // Zero zone overlap & >= 16m avenue gap between adjacent zone pads
+  for (let i = 0; i < zones.length; i++) {
+    for (let j = i + 1; j < zones.length; j++) {
+      const { gapX, overlaps } = aabbGap(zones[i], zones[j]);
+      expect(overlaps).toBe(false);
+      expect(gapX).toBeGreaterThanOrEqual(16);
+    }
+  }
+  // Zero building overlap across entire campus & >= 10m gap within the same zone
+  for (let i = 0; i < buildings.length; i++) {
+    for (let j = i + 1; j < buildings.length; j++) {
+      const a = buildings[i];
+      const b = buildings[j];
+      const { gapX, gapZ, overlaps } = aabbGap(a, b);
+      expect(overlaps).toBe(false);
+      const sep = Math.max(gapX, gapZ);
+      if (a.siteId === b.siteId) {
+        expect(sep).toBeGreaterThanOrEqual(10);
+      } else {
+        expect(gapX).toBeGreaterThanOrEqual(16);
+      }
+    }
+  }
+  // Every building stays strictly inside its zone pad
+  const zoneBySite = new Map(zones.map((z) => [z.siteId, z]));
+  for (const b of buildings) {
+    const z = zoneBySite.get(b.siteId)!;
+    expect(z).toBeDefined();
+    expect(Math.abs(b.x - z.x) + b.width / 2).toBeLessThanOrEqual(z.width / 2 + 1e-6);
+    expect(Math.abs(b.z - z.z) + b.depth / 2).toBeLessThanOrEqual(z.depth / 2 + 1e-6);
+  }
+}
+
+describe('buildCampusTwinModel', () => {
+  it('groups 6 buildings across 3 sites into deterministic non-overlapping zones matching listBuildingScopes IDs', () => {
+    const locations: BuildingLocationInput[] = [
+      // Site C (2 buildings)
+      { ...loc('b-c2', 'building', '武汉B栋', null, 'site-c'), code: 'WH-B' },
+      loc('f-c2-1', 'floor', '1F', 'b-c2', 'site-c'),
+      loc('rm-c2-1', 'server_room', '机房C2', 'f-c2-1', 'site-c'),
+      { ...loc('b-c1', 'building', '武汉A栋', null, 'site-c'), code: 'WH-A' },
+      loc('f-c1-1', 'floor', '1F', 'b-c1', 'site-c'),
+      loc('f-c1-2', 'floor', '2F', 'b-c1', 'site-c'),
+      loc('rm-c1-1', 'server_room', '机房C1', 'f-c1-1', 'site-c'),
+      // Site A (2 buildings)
+      { ...loc('b-a2', 'building', '北京2号楼', null, 'site-a'), code: 'BJ-02' },
+      loc('f-a2-1', 'floor', '1F', 'b-a2', 'site-a'),
+      loc('rm-a2-1', 'server_room', '机房A2', 'f-a2-1', 'site-a'),
+      { ...loc('b-a1', 'building', '北京1号楼', null, 'site-a'), code: 'BJ-01' },
+      loc('f-a1-1', 'floor', '1F', 'b-a1', 'site-a'),
+      loc('f-a1-2', 'floor', '2F', 'b-a1', 'site-a'),
+      loc('f-a1-3', 'floor', '3F', 'b-a1', 'site-a'),
+      loc('rm-a1-1', 'server_room', '机房A1-1', 'f-a1-1', 'site-a'),
+      loc('rm-a1-2', 'server_room', '机房A1-2', 'f-a1-2', 'site-a'),
+      // Site B (2 buildings)
+      { ...loc('b-b1', 'building', '上海主楼', null, 'site-b'), code: 'SH-01' },
+      loc('f-b1-1', 'floor', '1F', 'b-b1', 'site-b'),
+      loc('rm-b1-1', 'server_room', '机房B1', 'f-b1-1', 'site-b'),
+      { ...loc('b-b2', 'building', '上海辅楼', null, 'site-b'), code: 'SH-02' },
+      loc('f-b2-1', 'floor', '1F', 'b-b2', 'site-b'),
+      loc('rm-b2-1', 'server_room', '机房B2', 'f-b2-1', 'site-b'),
+    ];
+    const racks: RackSummary[] = [
+      makeRack({ id: 'rk-a1', name: 'A1-01', site_id: 'site-a', location_id: 'rm-a1-1', used_u: 21, total_u: 42, device_count: 5, power_capacity_watts: 6000, power_used_watts: 2400 }),
+      makeRack({ id: 'rk-a2', name: 'A1-02', site_id: 'site-a', location_id: 'rm-a1-2', used_u: 10, total_u: 42, device_count: 3, power_capacity_watts: 6000, power_used_watts: 1600, offline_device_count: 1, health_status: 'offline' }),
+      makeRack({ id: 'rk-b1', name: 'B1-01', site_id: 'site-b', location_id: 'rm-b1-1', used_u: 12, total_u: 42, device_count: 4, power_capacity_watts: 5000, power_used_watts: 1200, health_status: 'partial' }),
+      makeRack({ id: 'rk-c1', name: 'C1-01', site_id: 'site-c', location_id: 'rm-c1-1', used_u: 0, total_u: 42, device_count: 0, power_capacity_watts: 4000, power_used_watts: 0, status: 'maintenance', health_status: 'unknown' }),
+    ];
+    const siteNameById = new Map([
+      ['site-a', '北京核心园区'],
+      ['site-b', '上海容灾园区'],
+      ['site-c', '武汉研发园区'],
+    ]);
+
+    const model = buildCampusTwinModel({ locations, racks, siteNameById, zh: true });
+    const scopes = listBuildingScopes({ locations, racks, siteNameById, zh: true });
+
+    expect(model.layoutSource).toBe('schematic');
+    expect(model.zones).toHaveLength(3);
+    expect(model.buildings).toHaveLength(6);
+    expect(model.totalBuildings).toBe(6);
+    expect(model.totalFloors).toBe(9);
+    expect(model.totalRooms).toBe(7);
+    expect(model.totalRacks).toBe(4);
+    expect(model.totalDevices).toBe(12);
+    expect(model.totalUsedU).toBe(43);
+    expect(model.totalTotalU).toBe(168);
+    expect(model.totalPowerW).toBe(5200);
+    expect(model.healthStatus).toBe('critical');
+    expect(model.maxHeight).toBeCloseTo(3 * 3.2, 3);
+
+    // 1:1 scope ID parity with listBuildingScopes
+    expect(new Set(model.buildings.map((b) => b.id))).toEqual(new Set(scopes.map((s) => s.id)));
+
+    // Deterministic zone order (sorted by siteName) and building order inside each zone (by code)
+    expect(model.zones.map((z) => z.siteId)).toEqual(['site-a', 'site-b', 'site-c']);
+    expect(model.zones[0].buildingIds).toEqual(['bldg:b-a1', 'bldg:b-a2']);
+    expect(model.zones[1].buildingIds).toEqual(['bldg:b-b1', 'bldg:b-b2']);
+    expect(model.zones[2].buildingIds).toEqual(['bldg:b-c1', 'bldg:b-c2']);
+
+    // Centered around x = 0
+    const leftEdge = Math.min(...model.zones.map((z) => z.x - z.width / 2));
+    const rightEdge = Math.max(...model.zones.map((z) => z.x + z.width / 2));
+    expect(leftEdge + rightEdge).toBeCloseTo(0, 2);
+
+    // Detailed aggregation check per building
+    const bA1 = model.buildings.find((b) => b.id === 'bldg:b-a1')!;
+    expect(bA1).toMatchObject({
+      buildingId: 'b-a1',
+      siteId: 'site-a',
+      code: 'BJ-01',
+      floorCount: 3,
+      roomCount: 2,
+      rackCount: 2,
+      deviceCount: 8,
+      usedU: 31,
+      totalU: 84,
+      uUtilizationPct: 36.9,
+      ratedPowerW: 12000,
+      measuredPowerW: 4000,
+      powerW: 4000,
+      offlineCount: 1,
+      healthStatus: 'critical',
+      alerting: true,
+      height: 9.6,
+    });
+    const bB1 = model.buildings.find((b) => b.id === 'bldg:b-b1')!;
+    expect(bB1).toMatchObject({ healthStatus: 'warning', alerting: true });
+    const bC1 = model.buildings.find((b) => b.id === 'bldg:b-c1')!;
+    expect(bC1).toMatchObject({ healthStatus: 'maintenance', alerting: false, ratedPowerW: 4000, measuredPowerW: null, powerW: 0, uUtilizationPct: 0 });
+    const bC2 = model.buildings.find((b) => b.id === 'bldg:b-c2')!;
+    expect(bC2).toMatchObject({ healthStatus: 'unknown', alerting: false, uUtilizationPct: null, ratedPowerW: null, measuredPowerW: null, powerW: 0 });
+
+    assertStrictCampusSpacing(model.zones, model.buildings);
+  });
+
+  it('lays out a single-site multi-building ceil(sqrt(n)) grid with zero AABB overlap and clamped footprints', () => {
+    const locations: BuildingLocationInput[] = [];
+    const racks: RackSummary[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const bid = `b-${i}`;
+      locations.push({ ...loc(bid, 'building', `数据楼-${i}`, null, 'site-only'), code: `DC-0${i}` });
+      for (let f = 1; f <= i; f++) {
+        locations.push(loc(`f-${i}-${f}`, 'floor', `${f}F`, bid, 'site-only'));
+      }
+      for (let rm = 1; rm <= i * 2; rm++) {
+        const rid = `rm-${i}-${rm}`;
+        locations.push(loc(rid, 'server_room', `机房${rm}`, `f-${i}-1`, 'site-only'));
+      }
+      for (let r = 0; r < i * 10; r++) {
+        racks.push(makeRack({ id: `rk-${i}-${r}`, name: `R-${i}-${r}`, site_id: 'site-only', location_id: `rm-${i}-${(r % (i * 2)) + 1}` }));
+      }
+    }
+
+    const model = buildCampusTwinModel({
+      locations,
+      racks,
+      selectedSiteId: 'site-only',
+      siteNameById: new Map([['site-only', '单园区总部']]),
+    });
+
+    expect(model.zones).toHaveLength(1);
+    expect(model.zones[0].x).toBe(0);
+    expect(model.zones[0].z).toBe(0);
+    expect(model.buildings).toHaveLength(5);
+    // ceil(sqrt(5)) = 3 columns -> 2 distinct Z rows
+    const distinctRows = new Set(model.buildings.map((b) => b.z));
+    expect(distinctRows.size).toBe(2);
+    for (const b of model.buildings) {
+      expect(b.width).toBeGreaterThanOrEqual(10);
+      expect(b.width).toBeLessThanOrEqual(20);
+      expect(b.depth).toBeGreaterThanOrEqual(8);
+      expect(b.depth).toBeLessThanOrEqual(16);
+      expect(b.height).toBeCloseTo(Math.max(1, b.floorCount) * 3.2, 3);
+    }
+    assertStrictCampusSpacing(model.zones, model.buildings);
+  });
+
+  it('handles empty campus, single building, and site-level fallback without explicit building nodes', () => {
+    const empty = buildCampusTwinModel({ locations: [], racks: [], zh: false });
+    expect(empty).toMatchObject({
+      layoutSource: 'schematic',
+      zones: [],
+      buildings: [],
+      totalBuildings: 0,
+      totalFloors: 0,
+      totalRooms: 0,
+      totalRacks: 0,
+      totalDevices: 0,
+      totalUsedU: 0,
+      totalTotalU: 0,
+      totalPowerW: 0,
+      campusWidth: 0,
+      campusDepth: 0,
+      maxHeight: 0,
+      healthStatus: 'unknown',
+    });
+
+    const single = buildCampusTwinModel({
+      locations: [loc('b-solo', 'building', '独栋数据楼', null, 'site-solo')],
+      racks: [],
+      siteNameById: new Map([['site-solo', '独栋站点']]),
+    });
+    expect(single.zones).toHaveLength(1);
+    expect(single.buildings).toHaveLength(1);
+    expect(single.buildings[0]).toMatchObject({
+      id: 'bldg:b-solo',
+      buildingId: 'b-solo',
+      x: 0,
+      z: 0,
+      floorCount: 1,
+      roomCount: 0,
+      rackCount: 0,
+      height: 3.2,
+      healthStatus: 'unknown',
+    });
+
+    const siteFallback = buildCampusTwinModel({
+      locations: [loc('rm-orphan', 'server_room', '独立机房', null, 'site-fb')],
+      racks: [makeRack({ id: 'rk-fb', name: 'FB-01', site_id: 'site-fb', location_id: 'rm-orphan', used_u: 8, total_u: 42 })],
+      siteNameById: new Map([['site-fb', '分支站点']]),
+    });
+    expect(siteFallback.buildings).toHaveLength(1);
+    expect(siteFallback.buildings[0]).toMatchObject({
+      id: 'site:site-fb',
+      buildingId: null,
+      siteId: 'site-fb',
+      name: '分支站点',
+      floorCount: 1,
+      roomCount: 1,
+      rackCount: 1,
+      usedU: 8,
+      totalU: 42,
+      healthStatus: 'normal',
+    });
+  });
+
+  it('builds a 50-building 1,000-rack campus in O(locations + racks) with strict non-overlapping layout', () => {
+    const locations: BuildingLocationInput[] = [];
+    const roomIds: Array<{ rid: string; siteId: string }> = [];
+    for (let b = 0; b < 50; b++) {
+      const siteId = `site-${b % 5}`;
+      const bid = `b-${b}`;
+      locations.push({ ...loc(bid, 'building', `Building ${b}`, null, siteId), code: `B-${String(b).padStart(2, '0')}` });
+      locations.push(loc(`f-${b}-1`, 'floor', '1F', bid, siteId));
+      locations.push(loc(`f-${b}-2`, 'floor', '2F', bid, siteId));
+      const rid = `rm-${b}`;
+      locations.push(loc(rid, 'server_room', `Room ${b}`, `f-${b}-1`, siteId));
+      roomIds.push({ rid, siteId });
+    }
+    const racks = Array.from({ length: 1000 }, (_, i) => {
+      const target = roomIds[i % roomIds.length];
+      return makeRack({
+        id: `rk-campus-${i}`,
+        name: `R-${i}`,
+        site_id: target.siteId,
+        location_id: target.rid,
+        used_u: (i * 3) % 42,
+        total_u: 42,
+        device_count: 2,
+        power_used_watts: 1000,
+        health_status: i === 0 ? 'offline' : 'healthy',
+        offline_device_count: i === 0 ? 1 : 0,
+      });
+    });
+
+    const t0 = performance.now();
+    const model = buildCampusTwinModel({ locations, racks });
+    const elapsedMs = performance.now() - t0;
+
+    expect(model.totalBuildings).toBe(50);
+    expect(model.totalRacks).toBe(1000);
+    expect(model.zones).toHaveLength(5);
+    expect(model.healthStatus).toBe('critical');
+    expect(elapsedMs).toBeLessThan(50);
+    assertStrictCampusSpacing(model.zones, model.buildings);
   });
 });

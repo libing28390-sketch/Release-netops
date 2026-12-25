@@ -4,16 +4,17 @@ import { Html, OrbitControls, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
-  AlertTriangle, Box, Building2, CheckCircle2, Download, HelpCircle, Info,
+  AlertTriangle, ArrowLeft, Box, Building2, CheckCircle2, Download, HelpCircle, Info,
   Layers, LayoutGrid, Map as MapIcon, Maximize2, Minimize2, RotateCcw, Wrench,
 } from 'lucide-react';
 import {
-  buildBuildingTwinModel, canExplodeBuilding, listBuildingScopes, resolveDefaultBuildingViewMode,
+  buildBuildingTwinModel, buildCampusTwinModel, canExplodeBuilding, listBuildingScopes, resolveDefaultBuildingViewMode,
   type BuildingColorLens, type BuildingFloorTwinNode, type BuildingHealthStatus,
   type BuildingLocationInput, type BuildingRackTwinNode, type BuildingRoomTwinNode,
-  type BuildingTwinModel, type BuildingViewMode,
+  type BuildingTwinModel, type BuildingViewMode, type CampusBuildingNode, type CampusTwinModel,
 } from '../buildingModel';
 import { CurtainWall, FloorInlays, Planting, RoofDeck, SectionWalls } from './BuildingArchitecture';
+import { CampusOverviewScene } from './CampusOverviewScene';
 import type { RackSummary } from '../types';
 import { isWebGLAvailable } from '../Rack3D/utils/webgl';
 
@@ -45,6 +46,7 @@ const RACK_GLB_DEPTH_M = 1.014;
 const RACK_GLB_OFFSET_Y = 0.108;
 const INSTANCED_RACK_THRESHOLD = 24;
 const CAMERA_FOV = 28;
+const CAMPUS_SCOPE_ID = '__campus__';
 
 type SceneVector = [number, number, number];
 type TextureKey = 'raisedFloor' | 'rackDoor' | 'contact' | 'groundPlaza' | 'grass' | 'asphalt';
@@ -719,12 +721,88 @@ function SegmentedGroup<T extends string>({ options, value, onChange, activeCls 
   );
 }
 
+const Campus2DOverview: React.FC<{
+  campusModel: CampusTwinModel;
+  zh: boolean;
+  onSelectBuilding: (building: CampusBuildingNode) => void;
+}> = ({ campusModel, zh, onSelectBuilding }) => {
+  const buildingById = useMemo(
+    () => new Map(campusModel.buildings.map((b) => [b.id, b])),
+    [campusModel.buildings],
+  );
+  return (
+    <div className="flex-1 overflow-auto p-4">
+      <div className="mx-auto max-w-6xl space-y-4">
+        <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+          <Info size={12} />
+          <span>
+            {zh
+              ? '园区示意总览：按站点与楼栋自动聚合，点击任意楼栋进入单栋 3D/2D 孪生视图。'
+              : 'Schematic campus overview grouped by site and building. Click any building to enter its 3D/2D twin.'}
+          </span>
+        </div>
+        {campusModel.zones.map((zone) => {
+          const zoneBuildings = zone.buildingIds
+            .map((id) => buildingById.get(id))
+            .filter((b): b is CampusBuildingNode => Boolean(b));
+          return (
+            <div key={zone.id} className="overflow-hidden rounded-xl border" style={CARD_SURFACE_STYLE}>
+              <div className="flex items-center justify-between border-b px-3.5 py-2" style={CARD_BORDER_STYLE}>
+                <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>{zone.siteName}</span>
+                <span className="text-[11px] font-mono" style={{ color: 'var(--muted-text)' }}>
+                  {zoneBuildings.length}{zh ? '栋' : ' Bldgs'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                {zoneBuildings.map((b) => {
+                  const utilPct = b.uUtilizationPct ?? 0;
+                  const barCls = b.uUtilizationPct === null ? 'bg-slate-400' : utilPct >= 85 ? 'bg-rose-500' : utilPct >= 65 ? 'bg-amber-500' : 'bg-blue-600';
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => onSelectBuilding(b)}
+                      className={`flex flex-col justify-between rounded-lg border p-3 text-left transition-all hover:border-blue-500 hover:shadow-sm ${b.alerting ? 'border-rose-300 bg-rose-50/35 dark:border-rose-500/40 dark:bg-rose-950/20' : 'border-slate-200/90 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-900/40'}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">{b.name}</div>
+                          <div className="mt-1 text-[10px] font-mono text-slate-500">
+                            {b.floorCount}{zh ? '层' : 'F'} · {b.roomCount}{zh ? '间' : 'Rm'} · {b.rackCount}{zh ? '柜' : 'R'} · {b.deviceCount}{zh ? '设备' : 'dev'}
+                          </div>
+                        </div>
+                        <HealthStatusPill status={b.healthStatus} zh={zh} className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-semibold" />
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div className={`h-full rounded-full ${barCls}`} style={{ width: `${utilPct}%` }} />
+                      </div>
+                      <div className="mt-2 flex items-center justify-between text-[10px] font-mono text-slate-500">
+                        <span>{formatUtilLabel(b.uUtilizationPct, zh)} · {formatPowerLabel(b.measuredPowerW, b.ratedPowerW, zh)}</span>
+                        <span className="font-sans font-semibold text-blue-600">{zh ? '进入 →' : 'Open →'}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = ({
   locations, racks, selectedSiteId, selectedLocationId, siteNameById, zh = true,
   onSelectLocation, onDrillToRoomOverview, onDrillToRoom2D, onDrillToRoom3D, onNewRoom,
 }) => {
   const scopes = useMemo(() => listBuildingScopes({ locations, racks, selectedSiteId, siteNameById, zh }), [locations, racks, selectedSiteId, siteNameById, zh]);
   const [manualScopeId, setManualScopeId] = useState('');
+  const canShowCampus = scopes.length >= 2;
+  const isCampusMode = canShowCampus && (
+    manualScopeId === CAMPUS_SCOPE_ID
+    || (!selectedLocationId && (!manualScopeId || !scopes.some((s) => s.id === manualScopeId)))
+  );
   const activeScope = useMemo(() => {
     if (selectedLocationId) {
       const loc = locations.find((l) => l.id === selectedLocationId);
@@ -741,13 +819,21 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
         if (siteMatch) return siteMatch;
       }
     }
-    return (manualScopeId && scopes.find((s) => s.id === manualScopeId)) || scopes[0] || null;
+    return (manualScopeId && manualScopeId !== CAMPUS_SCOPE_ID && scopes.find((s) => s.id === manualScopeId)) || scopes[0] || null;
   }, [scopes, manualScopeId, selectedLocationId, locations]);
-  const model = useMemo(() => buildBuildingTwinModel({ locations, racks, selectedSiteId: activeScope?.siteId ?? selectedSiteId, selectedLocationId: activeScope?.buildingId ?? selectedLocationId, siteNameById, zh }), [locations, racks, activeScope, selectedSiteId, selectedLocationId, siteNameById, zh]);
+  const campusModel = useMemo(
+    () => (canShowCampus ? buildCampusTwinModel({ locations, racks, selectedSiteId, siteNameById, zh }) : null),
+    [canShowCampus, locations, racks, selectedSiteId, siteNameById, zh],
+  );
+  const model = useMemo(
+    () => (isCampusMode ? null : buildBuildingTwinModel({ locations, racks, selectedSiteId: activeScope?.siteId ?? selectedSiteId, selectedLocationId: activeScope?.buildingId ?? selectedLocationId, siteNameById, zh })),
+    [isCampusMode, locations, racks, activeScope, selectedSiteId, selectedLocationId, siteNameById, zh],
+  );
+  const floorCount = model?.floors.length ?? 0;
 
   const webglSupported = useMemo(() => isWebGLAvailable(), []);
   const [subView, setSubView] = useState<'3d' | '2d'>(webglSupported ? '3d' : '2d');
-  const [cameraView, setCameraView] = useState<BuildingViewMode>(() => resolveDefaultBuildingViewMode(model.floors.length));
+  const [cameraView, setCameraView] = useState<BuildingViewMode>(() => resolveDefaultBuildingViewMode(floorCount));
   const [lens, setLens] = useState<BuildingColorLens>('standard');
   const [activeFloorId, setActiveFloorId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
@@ -760,51 +846,70 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
   const rootContainerRef = useRef<HTMLDivElement>(null), canvasHostRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<any>(null), buildingGroupRef = useRef<THREE.Group>(null);
   const lastSyncedLocIdRef = useRef<string | undefined>(selectedLocationId);
-  const prevScopeKeyRef = useRef<string>(`${activeScope?.id ?? ''}:${model.floors.length}`);
+  const prevScopeKeyRef = useRef<string>(`${activeScope?.id ?? ''}:${floorCount}`);
 
   const unitBox = useMemo(() => new THREE.BoxGeometry(1, 1, 1), []);
   const proceduralTextures = useMemo(() => createBuildingProceduralTextures(), []);
   useEffect(() => () => { unitBox.dispose(); Object.values(proceduralTextures).forEach((tex) => tex?.dispose()); }, [unitBox, proceduralTextures]);
 
   useEffect(() => {
-    const scopeKey = `${activeScope?.id ?? ''}:${model.floors.length}`;
+    if (isCampusMode) return;
+    const scopeKey = `${activeScope?.id ?? ''}:${floorCount}`;
     if (prevScopeKeyRef.current !== scopeKey) {
       prevScopeKeyRef.current = scopeKey;
-      setCameraView(resolveDefaultBuildingViewMode(model.floors.length));
+      setCameraView(resolveDefaultBuildingViewMode(floorCount));
       setFocusNonce((n) => n + 1);
-    } else if (cameraView === 'exploded' && !canExplodeBuilding(model.floors.length)) {
-      setCameraView(resolveDefaultBuildingViewMode(model.floors.length));
+    } else if (cameraView === 'exploded' && !canExplodeBuilding(floorCount)) {
+      setCameraView(resolveDefaultBuildingViewMode(floorCount));
     }
-  }, [activeScope?.id, model.floors.length, cameraView]);
+  }, [isCampusMode, activeScope?.id, floorCount, cameraView]);
 
   useEffect(() => {
     if (selectedLocationId === lastSyncedLocIdRef.current) return;
+    if (selectedLocationId && isCampusMode) {
+      setManualScopeId('');
+      return;
+    }
     lastSyncedLocIdRef.current = selectedLocationId;
+    if (!model) return;
     if (!selectedLocationId || selectedLocationId === model.buildingId) { setSelectedRoomId(null); setActiveFloorId(null); return; }
     for (const floor of model.floors) {
       if (floor.locationId === selectedLocationId) { setActiveFloorId(floor.id); setSelectedRoomId(null); setFocusNonce((n) => n + 1); return; }
       const hit = floor.rooms.find((r) => r.locationId === selectedLocationId);
       if (hit) { setActiveFloorId(floor.id); setSelectedRoomId(hit.id); setFocusNonce((n) => n + 1); return; }
     }
-  }, [selectedLocationId, model.buildingId, model.floors]);
+  }, [selectedLocationId, isCampusMode, model]);
 
   const selectedRoom = useMemo(() => {
-    if (!selectedRoomId) return null;
+    if (!selectedRoomId || !model) return null;
     for (const fl of model.floors) { const hit = fl.rooms.find((r) => r.id === selectedRoomId); if (hit) return hit; }
     return null;
-  }, [model.floors, selectedRoomId]);
+  }, [model, selectedRoomId]);
   const emitLocationSync = useCallback((locId: string | null) => {
     if (!onSelectLocation || locId === null || locId === selectedLocationId) return;
     lastSyncedLocIdRef.current = locId; onSelectLocation(locId);
   }, [onSelectLocation, selectedLocationId]);
+  const handleReturnToCampus = useCallback(() => {
+    if (!canShowCampus) return;
+    setManualScopeId(CAMPUS_SCOPE_ID);
+    setActiveFloorId(null); setSelectedRoomId(null); setHoveredRoomId(null);
+    setFocusNonce((n) => n + 1);
+    if (selectedLocationId) emitLocationSync('');
+  }, [canShowCampus, selectedLocationId, emitLocationSync]);
+  const handleDrillToBuilding = useCallback((b: CampusBuildingNode) => {
+    setManualScopeId(b.id);
+    setActiveFloorId(null); setSelectedRoomId(null); setHoveredRoomId(null);
+    setFocusNonce((n) => n + 1);
+  }, []);
   const handleSelectFloor = useCallback((floorId: string | null) => {
     setActiveFloorId(floorId); setSelectedRoomId(null); setFocusNonce((n) => n + 1);
+    if (!model) return;
     if (floorId) {
       setCameraView((prev) => (prev === 'overview' ? 'cutaway' : prev));
       const fl = model.floors.find((f) => f.id === floorId); if (fl?.locationId) emitLocationSync(fl.locationId);
     }
     else if (selectedLocationId) emitLocationSync(model.buildingId ?? '');
-  }, [model.floors, model.buildingId, selectedLocationId, emitLocationSync]);
+  }, [model, selectedLocationId, emitLocationSync]);
   const handleSelectRoom = useCallback((room: BuildingRoomTwinNode, floorId: string) => {
     setActiveFloorId(floorId); setSelectedRoomId(room.id); emitLocationSync(room.locationId);
   }, [emitLocationSync]);
@@ -836,7 +941,7 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
 
   const handleExportBuildingGlb = async () => {
     const target = buildingGroupRef.current;
-    if (!target || exportingGlb) return;
+    if (!target || exportingGlb || !model) return;
     setExportingGlb(true); setExportError(false);
     try {
       target.updateMatrixWorld(true);
@@ -851,15 +956,17 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
     finally { setExportingGlb(false); }
   };
 
-  const elevatorFloors = useMemo(() => [...model.floors].reverse(), [model.floors]);
-  const explodeAllowed = canExplodeBuilding(model.floors.length);
-  const activeFloorIndex = useMemo(() => (activeFloorId ? model.floors.find((f) => f.id === activeFloorId)?.levelIndex ?? null : null), [activeFloorId, model.floors]);
-  const isSingleFloor = model.floors.length <= 1;
+  const elevatorFloors = useMemo(() => (model ? [...model.floors].reverse() : []), [model]);
+  const explodeAllowed = canExplodeBuilding(floorCount);
+  const activeFloorIndex = useMemo(() => (activeFloorId && model ? model.floors.find((f) => f.id === activeFloorId)?.levelIndex ?? null : null), [activeFloorId, model]);
+  const isSingleFloor = floorCount <= 1;
   const hideExteriorShell = cameraView !== 'overview' || Boolean(activeFloorId);
-  const cornerRoom = isSingleFloor && hideExteriorShell && model.floors[0]?.rooms.length === 1 ? model.floors[0].rooms[0] : null;
-  const visibleFloors = useMemo(() => (activeFloorIndex !== null ? model.floors.filter((f) => f.levelIndex <= activeFloorIndex) : model.floors), [model.floors, activeFloorIndex]);
+  const cornerRoom = model && isSingleFloor && hideExteriorShell && model.floors[0]?.rooms.length === 1 ? model.floors[0].rooms[0] : null;
+  const visibleFloors = useMemo(() => (!model ? [] : activeFloorIndex !== null ? model.floors.filter((f) => f.levelIndex <= activeFloorIndex) : model.floors), [model, activeFloorIndex]);
+  const campusUtilPct = useMemo(() => (campusModel && campusModel.totalTotalU > 0 ? Math.min(100, Math.round((campusModel.totalUsedU / campusModel.totalTotalU) * 1000) / 10) : null), [campusModel]);
+  const campusAlertBuildingCount = useMemo(() => (campusModel ? campusModel.buildings.filter((b) => b.alerting).length : 0), [campusModel]);
 
-  if (model.floors.length === 0) {
+  if (isCampusMode ? (!campusModel || campusModel.buildings.length === 0) : (!model || model.floors.length === 0)) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
         <Building2 size={36} className="text-slate-400" />
@@ -874,34 +981,62 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
     <div ref={rootContainerRef} className={`relative flex flex-1 flex-col overflow-hidden border ${isFullscreen ? 'fixed inset-0 z-50 rounded-none' : 'min-h-[520px] rounded-xl'}`} style={CARD_SURFACE_STYLE}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 shrink-0" style={CARD_SURFACE_STYLE}>
         <div className="flex items-center gap-2.5 min-w-0">
-          <SegmentedGroup<'3d' | '2d'> value={subView} onChange={setSubView} btnCls="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-40" options={[{ key: '3d', label: zh ? '3D 建筑' : '3D Building', icon: <Box size={12} />, disabled: !webglSupported }, { key: '2d', label: zh ? '2D 剖面' : '2D Section', icon: <Layers size={12} /> }]} />
+          <SegmentedGroup<'3d' | '2d'> value={subView} onChange={setSubView} btnCls="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-40" options={[
+            { key: '3d', label: isCampusMode ? (zh ? '3D 园区' : '3D Campus') : (zh ? '3D 建筑' : '3D Building'), icon: <Box size={12} />, disabled: !webglSupported },
+            { key: '2d', label: isCampusMode ? (zh ? '2D 园区' : '2D Campus') : (zh ? '2D 剖面' : '2D Section'), icon: <Layers size={12} /> },
+          ]} />
           <div className="flex items-center gap-2 truncate">
             {scopes.length > 1 ? (
-              <select aria-label={zh ? '切换楼栋或站点' : 'Switch building or site'} value={activeScope?.id || ''} onChange={(e) => {
+              <select aria-label={zh ? '切换楼栋或站点' : 'Switch building or site'} value={isCampusMode ? CAMPUS_SCOPE_ID : activeScope?.id || ''} onChange={(e) => {
+                if (e.target.value === CAMPUS_SCOPE_ID) { handleReturnToCampus(); return; }
                 const next = scopes.find((sc) => sc.id === e.target.value); if (!next) return;
                 setManualScopeId(next.id); if (selectedLocationId) emitLocationSync(next.buildingId ?? '');
                 setActiveFloorId(null); setSelectedRoomId(null); setHoveredRoomId(null); setFocusNonce((n) => n + 1);
               }} className="rounded-md border px-2 py-0.5 text-xs font-bold outline-none focus:border-blue-500" style={{ borderColor: 'var(--card-border)', background: 'var(--input-bg)', color: 'var(--heading-text)' }}>
+                {canShowCampus && (
+                  <option value={CAMPUS_SCOPE_ID}>
+                    {zh ? `园区总览 (${scopes.length}栋)` : `Campus Overview (${scopes.length})`}
+                  </option>
+                )}
                 {scopes.map((sc) => <option key={sc.id} value={sc.id}>{sc.label} ({sc.rackCount}{zh ? '柜' : 'R'})</option>)}
               </select>
-            ) : <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>{model.title}</span>}
-            <span className="text-[11px] font-mono" style={{ color: 'var(--muted-text)' }}>{model.floors.length}{zh ? '层' : 'F'} · {model.totalRacks}{zh ? '柜' : 'R'} · {formatUtilLabel(model.uUtilizationPct, zh)}</span>
-            {activeScope && activeScope.rackCount > model.totalRacks && <span className="text-[11px] text-amber-600">{activeScope.rackCount - model.totalRacks}{zh ? ' 柜未在模型中定位' : ' racks not placed'}</span>}
-            {model.alertRoomCount > 0 && <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600">{model.alertRoomCount} {zh ? '处告警' : 'alerts'}</span>}
+            ) : <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>{model?.title}</span>}
+            {!isCampusMode && canShowCampus && (
+              <button type="button" onClick={handleReturnToCampus} title={zh ? '返回多楼栋园区总览' : 'Back to campus overview'} className={TOOLBAR_BTN_CLS} style={BODY_BORDER_STYLE}>
+                <ArrowLeft size={11} />
+                <span>{zh ? '返回园区' : 'Campus'}</span>
+              </button>
+            )}
+            {isCampusMode && campusModel ? (
+              <>
+                <span className="text-[11px] font-mono" style={{ color: 'var(--muted-text)' }}>
+                  {campusModel.totalBuildings}{zh ? '栋' : 'B'} · {campusModel.totalFloors}{zh ? '层' : 'F'} · {campusModel.totalRacks}{zh ? '柜' : 'R'} · {formatUtilLabel(campusUtilPct, zh)}
+                </span>
+                {campusAlertBuildingCount > 0 && <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600">{campusAlertBuildingCount} {zh ? '栋告警' : 'alerting'}</span>}
+              </>
+            ) : model && (
+              <>
+                <span className="text-[11px] font-mono" style={{ color: 'var(--muted-text)' }}>{model.floors.length}{zh ? '层' : 'F'} · {model.totalRacks}{zh ? '柜' : 'R'} · {formatUtilLabel(model.uUtilizationPct, zh)}</span>
+                {activeScope && activeScope.rackCount > model.totalRacks && <span className="text-[11px] text-amber-600">{activeScope.rackCount - model.totalRacks}{zh ? ' 柜未在模型中定位' : ' racks not placed'}</span>}
+                {model.alertRoomCount > 0 && <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600">{model.alertRoomCount} {zh ? '处告警' : 'alerts'}</span>}
+              </>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {subView === '3d' && (
             <>
-              <SegmentedGroup<BuildingViewMode> value={cameraView} onChange={(mode) => { if ((mode === 'overview' || mode === 'exploded') && activeFloorId) handleSelectFloor(null); setCameraView(mode); setFocusNonce((n) => n + 1); }} activeCls="bg-slate-800 text-white dark:bg-blue-600" btnCls="px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40" options={[
-                { key: 'overview', label: zh ? '整体' : 'Overview' }, { key: 'cutaway', label: zh ? '剖切' : 'Cutaway' },
-                { key: 'exploded', label: zh ? '分层展开' : 'Explode', disabled: !explodeAllowed, title: !explodeAllowed ? (zh ? '单层楼栋无需分层展开' : 'Single-floor building does not need exploded view') : undefined },
-                { key: 'top', label: zh ? '顶视' : 'Top' },
-              ]} />
+              {!isCampusMode && (
+                <SegmentedGroup<BuildingViewMode> value={cameraView} onChange={(mode) => { if ((mode === 'overview' || mode === 'exploded') && activeFloorId) handleSelectFloor(null); setCameraView(mode); setFocusNonce((n) => n + 1); }} activeCls="bg-slate-800 text-white dark:bg-blue-600" btnCls="px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40" options={[
+                  { key: 'overview', label: zh ? '整体' : 'Overview' }, { key: 'cutaway', label: zh ? '剖切' : 'Cutaway' },
+                  { key: 'exploded', label: zh ? '分层展开' : 'Explode', disabled: !explodeAllowed, title: !explodeAllowed ? (zh ? '单层楼栋无需分层展开' : 'Single-floor building does not need exploded view') : undefined },
+                  { key: 'top', label: zh ? '顶视' : 'Top' },
+                ]} />
+              )}
               <SegmentedGroup<BuildingColorLens> value={lens} onChange={setLens} options={[{ key: 'standard', label: zh ? '标准' : 'Standard' }, { key: 'capacity', label: zh ? '容量' : 'Capacity' }, { key: 'power', label: zh ? '功耗' : 'Power' }, { key: 'alert', label: zh ? '告警' : 'Alert' }]} />
-              {exportError && <span role="alert" className="text-xs text-rose-600">{zh ? '模型导出失败' : 'Model export failed'}</span>}
-              <button type="button" title={zh ? '导出当前可见楼栋 3D 模型 (.glb)' : 'Export Visible Building 3D (.glb)'} onClick={handleExportBuildingGlb} disabled={exportingGlb} className={`${TOOLBAR_BTN_CLS} disabled:opacity-50`} style={BODY_BORDER_STYLE}><Download size={11} /><span>{exportingGlb ? (zh ? '导出中' : 'Exporting') : 'GLB'}</span></button>
-              <button type="button" title={zh ? '复位视角与楼层' : 'Reset view'} onClick={() => { handleSelectFloor(null); setCameraView(resolveDefaultBuildingViewMode(model.floors.length)); }} className={TOOLBAR_BTN_CLS} style={BODY_BORDER_STYLE}><RotateCcw size={11} /></button>
+              {!isCampusMode && exportError && <span role="alert" className="text-xs text-rose-600">{zh ? '模型导出失败' : 'Model export failed'}</span>}
+              {!isCampusMode && <button type="button" title={zh ? '导出当前可见楼栋 3D 模型 (.glb)' : 'Export Visible Building 3D (.glb)'} onClick={handleExportBuildingGlb} disabled={exportingGlb} className={`${TOOLBAR_BTN_CLS} disabled:opacity-50`} style={BODY_BORDER_STYLE}><Download size={11} /><span>{exportingGlb ? (zh ? '导出中' : 'Exporting') : 'GLB'}</span></button>}
+              <button type="button" title={isCampusMode ? (zh ? '复位园区视角' : 'Reset campus view') : (zh ? '复位视角与楼层' : 'Reset view')} onClick={() => { if (isCampusMode) { setFocusNonce((n) => n + 1); } else { handleSelectFloor(null); setCameraView(resolveDefaultBuildingViewMode(floorCount)); } }} className={TOOLBAR_BTN_CLS} style={BODY_BORDER_STYLE}><RotateCcw size={11} /></button>
             </>
           )}
           <button type="button" title={isFullscreen ? (zh ? '退出全屏' : 'Exit fullscreen') : zh ? '全屏查看' : 'Fullscreen'} onClick={toggleFullscreen} className={TOOLBAR_BTN_CLS} style={BODY_BORDER_STYLE}>{isFullscreen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}</button>
@@ -909,56 +1044,71 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
       </div>
 
       {subView === '2d' ? (
-        <Building2DCrossSection model={model} activeFloorId={activeFloorId} selectedRoomId={selectedRoomId} zh={zh} onSelectFloor={handleSelectFloor} onSelectRoom={handleSelectRoom}
-          onFocusFloor3D={(floorId, room) => {
-            setSubView('3d'); setActiveFloorId(floorId); setSelectedRoomId(room?.id ?? null); setCameraView('cutaway'); setFocusNonce((n) => n + 1);
-            const locId = room?.locationId ?? model.floors.find((f) => f.id === floorId)?.locationId; if (locId) onSelectLocation?.(locId);
-          }}
-          onDrillToRoomOverview={onDrillToRoomOverview} onDrillToRoom2D={onDrillToRoom2D} onDrillToRoom3D={onDrillToRoom3D} />
+        isCampusMode && campusModel ? (
+          <Campus2DOverview campusModel={campusModel} zh={zh} onSelectBuilding={handleDrillToBuilding} />
+        ) : model && (
+          <Building2DCrossSection model={model} activeFloorId={activeFloorId} selectedRoomId={selectedRoomId} zh={zh} onSelectFloor={handleSelectFloor} onSelectRoom={handleSelectRoom}
+            onFocusFloor3D={(floorId, room) => {
+              setSubView('3d'); setActiveFloorId(floorId); setSelectedRoomId(room?.id ?? null); setCameraView('cutaway'); setFocusNonce((n) => n + 1);
+              const locId = room?.locationId ?? model.floors.find((f) => f.id === floorId)?.locationId; if (locId) onSelectLocation?.(locId);
+            }}
+            onDrillToRoomOverview={onDrillToRoomOverview} onDrillToRoom2D={onDrillToRoom2D} onDrillToRoom3D={onDrillToRoom3D} />
+        )
       ) : (
         <div ref={canvasHostRef} className="relative flex-1 min-h-[460px] bg-gradient-to-b from-[#f4f7fb] to-[#e7edf4]">
-          <Canvas frameloop="demand" shadows="percentage" dpr={[1.35, 2]} gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.94 }} camera={{ position: [14, 13, 14], fov: CAMERA_FOV, near: 0.2, far: 750 }} onPointerMissed={() => setSelectedRoomId(null)}>
+          <Canvas frameloop="demand" shadows="percentage" dpr={[1.35, 2]} gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.94 }} camera={{ position: [14, 13, 14], fov: CAMERA_FOV, near: 0.2, far: 1500 }} onPointerMissed={() => { if (!isCampusMode) setSelectedRoomId(null); }}>
             <color attach="background" args={['#dce8f5']} />
-            <fog attach="fog" args={['#dce8f5', 30, 72]} />
             <BuildingPhotorealEnvironment />
             <ambientLight intensity={0.14} />
             <hemisphereLight args={['#f3f7fa', '#8f9ea8', 0.44]} />
-            <directionalLight position={[-15, 23, 14]} intensity={2.45} color="#fff4e2" castShadow shadow-mapSize-width={2048} shadow-mapSize-height={2048} shadow-camera-left={-26} shadow-camera-right={26} shadow-camera-top={26} shadow-camera-bottom={-26} shadow-camera-near={2} shadow-camera-far={95} shadow-bias={-0.00016} shadow-normalBias={0.017} shadow-radius={3} />
-            <directionalLight position={[16, 18, -14]} intensity={0.82} color="#bae6fd" />
-            <directionalLight position={[0, 10, -24]} intensity={0.26} color="#e0f2fe" />
-            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.22, 0]} receiveShadow><planeGeometry args={[180, 180]} /><meshStandardMaterial color="#e5ecf4" map={proceduralTextures.groundPlaza ?? undefined} roughness={0.92} metalness={0.02} /></mesh>
-            <BuildingCameraRig cameraView={cameraView} floorCount={model.floors.length} activeFloorIndex={activeFloorIndex} slabWidth={model.slabWidth} slabDepth={model.slabDepth} focusNonce={focusNonce} containerSize={containerSize} controlsRef={controlsRef} />
-            <group ref={buildingGroupRef} name="NEXORA_BUILDING_TWIN">
-              {visibleFloors.map((floor) => (
-                <ArchitecturalFloorSlab key={floor.id} floor={floor} slabWidth={model.slabWidth} slabDepth={model.slabDepth} cameraView={cameraView} isSingleFloor={isSingleFloor} isActiveFloor={activeFloorId === floor.id} anyFloorSelected={Boolean(activeFloorId)} lens={lens} selectedRoomId={selectedRoom?.id ?? null} hoveredRoomId={hoveredRoomId} zh={zh} unitBox={unitBox} textures={proceduralTextures} onSelectFloor={(fId) => handleSelectFloor(activeFloorId === fId ? null : fId)} onSelectRoom={handleSelectRoom} onHoverRoom={setHoveredRoomId} onDoubleClickRoom={(rm) => onDrillToRoom3D(rm.locationId)} />
-              ))}
-              {!hideExteriorShell && <BuildingArchitecturalShellExtras floorCount={model.floors.length} slabWidth={model.slabWidth} slabDepth={model.slabDepth} unitBox={unitBox} contact={proceduralTextures.contact} />}
-              {cameraView !== 'top' && <BuildingCampusGrounds slabWidth={model.slabWidth} slabDepth={model.slabDepth} title={model.title} unitBox={unitBox} textures={proceduralTextures} />}
-            </group>
-            <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.04} minDistance={4} maxDistance={Math.max(180, model.floors.length * 22)} />
+            {isCampusMode && campusModel ? (
+              <>
+                <CampusOverviewScene model={campusModel} lens={lens} zh={zh} focusNonce={focusNonce} containerSize={containerSize} controlsRef={controlsRef} unitBox={unitBox} textures={proceduralTextures} onSelectBuilding={handleDrillToBuilding} />
+                <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.06} minDistance={12} maxDistance={Math.max(260, Math.max(campusModel.campusWidth, campusModel.campusDepth) * 4.5)} />
+              </>
+            ) : model && (
+              <>
+                <fog attach="fog" args={['#dce8f5', 30, 72]} />
+                <directionalLight position={[-15, 23, 14]} intensity={2.45} color="#fff4e2" castShadow shadow-mapSize-width={2048} shadow-mapSize-height={2048} shadow-camera-left={-26} shadow-camera-right={26} shadow-camera-top={26} shadow-camera-bottom={-26} shadow-camera-near={2} shadow-camera-far={95} shadow-bias={-0.00016} shadow-normalBias={0.017} shadow-radius={3} />
+                <directionalLight position={[16, 18, -14]} intensity={0.82} color="#bae6fd" />
+                <directionalLight position={[0, 10, -24]} intensity={0.26} color="#e0f2fe" />
+                <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.22, 0]} receiveShadow><planeGeometry args={[180, 180]} /><meshStandardMaterial color="#e5ecf4" map={proceduralTextures.groundPlaza ?? undefined} roughness={0.92} metalness={0.02} /></mesh>
+                <BuildingCameraRig cameraView={cameraView} floorCount={model.floors.length} activeFloorIndex={activeFloorIndex} slabWidth={model.slabWidth} slabDepth={model.slabDepth} focusNonce={focusNonce} containerSize={containerSize} controlsRef={controlsRef} />
+                <group ref={buildingGroupRef} name="NEXORA_BUILDING_TWIN">
+                  {visibleFloors.map((floor) => (
+                    <ArchitecturalFloorSlab key={floor.id} floor={floor} slabWidth={model.slabWidth} slabDepth={model.slabDepth} cameraView={cameraView} isSingleFloor={isSingleFloor} isActiveFloor={activeFloorId === floor.id} anyFloorSelected={Boolean(activeFloorId)} lens={lens} selectedRoomId={selectedRoom?.id ?? null} hoveredRoomId={hoveredRoomId} zh={zh} unitBox={unitBox} textures={proceduralTextures} onSelectFloor={(fId) => handleSelectFloor(activeFloorId === fId ? null : fId)} onSelectRoom={handleSelectRoom} onHoverRoom={setHoveredRoomId} onDoubleClickRoom={(rm) => onDrillToRoom3D(rm.locationId)} />
+                  ))}
+                  {!hideExteriorShell && <BuildingArchitecturalShellExtras floorCount={model.floors.length} slabWidth={model.slabWidth} slabDepth={model.slabDepth} unitBox={unitBox} contact={proceduralTextures.contact} />}
+                  {cameraView !== 'top' && <BuildingCampusGrounds slabWidth={model.slabWidth} slabDepth={model.slabDepth} title={model.title} unitBox={unitBox} textures={proceduralTextures} />}
+                </group>
+                <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.04} minDistance={4} maxDistance={Math.max(180, model.floors.length * 22)} />
+              </>
+            )}
           </Canvas>
-          {cornerRoom && <div className="pointer-events-none absolute left-3 top-3 z-10 max-w-[calc(100%-185px)] overflow-hidden rounded-lg"><RoomTag room={cornerRoom} lens={lens} zh={zh} isSelectedRoom={selectedRoomId === cornerRoom.id} /></div>}
-          <div className="pointer-events-auto absolute right-3 top-3 z-20 flex w-[148px] flex-col gap-1.5 rounded-xl border border-slate-200/90 bg-white/92 p-2 shadow-lg backdrop-blur">
-            <div className="border-b border-slate-200/80 pb-1.5">
-              <div className="truncate text-[11px] font-bold text-slate-900" title={model.title}>{model.title}</div>
-              <div className="mt-0.5 text-[10px] font-mono text-slate-500">{model.floors.length}{zh ? '层' : 'F'} · {model.totalRacks}{zh ? '柜' : 'R'} · {model.uUtilizationPct !== null ? `${model.uUtilizationPct.toFixed(1)}%` : 'N/A'} {zh ? 'U位' : 'U'}</div>
-              <div className="mt-0.5 text-[10px] font-mono text-slate-400">{formatPowerLabel(model.totalMeasuredPowerW, model.totalRatedPowerW, zh)}</div>
+          {!isCampusMode && cornerRoom && <div className="pointer-events-none absolute left-3 top-3 z-10 max-w-[calc(100%-185px)] overflow-hidden rounded-lg"><RoomTag room={cornerRoom} lens={lens} zh={zh} isSelectedRoom={selectedRoomId === cornerRoom.id} /></div>}
+          {!isCampusMode && model && (
+            <div className="pointer-events-auto absolute right-3 top-3 z-20 flex w-[148px] flex-col gap-1.5 rounded-xl border border-slate-200/90 bg-white/92 p-2 shadow-lg backdrop-blur">
+              <div className="border-b border-slate-200/80 pb-1.5">
+                <div className="truncate text-[11px] font-bold text-slate-900" title={model.title}>{model.title}</div>
+                <div className="mt-0.5 text-[10px] font-mono text-slate-500">{model.floors.length}{zh ? '层' : 'F'} · {model.totalRacks}{zh ? '柜' : 'R'} · {model.uUtilizationPct !== null ? `${model.uUtilizationPct.toFixed(1)}%` : 'N/A'} {zh ? 'U位' : 'U'}</div>
+                <div className="mt-0.5 text-[10px] font-mono text-slate-400">{formatPowerLabel(model.totalMeasuredPowerW, model.totalRatedPowerW, zh)}</div>
+              </div>
+              <div className="flex max-h-[260px] flex-col gap-1 overflow-y-auto">
+                <button type="button" onClick={() => handleSelectFloor(null)} className={`rounded-lg px-2 py-1 text-left text-[10px] font-semibold transition-colors ${!activeFloorId ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{zh ? '整栋视图' : 'All Floors'}</button>
+                {elevatorFloors.map((fl) => {
+                  const active = activeFloorId === fl.id;
+                  return (
+                    <button key={fl.id} type="button" onClick={() => handleSelectFloor(active ? null : fl.id)} className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11px] font-bold transition-colors ${active ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-700 hover:bg-blue-50 hover:text-blue-600'}`}>
+                      <span>{fl.label}</span>
+                      <span className="flex items-center gap-1 text-[9px] font-mono opacity-80">{fl.rackCount}{zh ? '柜' : 'R'}{fl.alerting && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="flex max-h-[260px] flex-col gap-1 overflow-y-auto">
-              <button type="button" onClick={() => handleSelectFloor(null)} className={`rounded-lg px-2 py-1 text-left text-[10px] font-semibold transition-colors ${!activeFloorId ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{zh ? '整栋视图' : 'All Floors'}</button>
-              {elevatorFloors.map((fl) => {
-                const active = activeFloorId === fl.id;
-                return (
-                  <button key={fl.id} type="button" onClick={() => handleSelectFloor(active ? null : fl.id)} className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11px] font-bold transition-colors ${active ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-700 hover:bg-blue-50 hover:text-blue-600'}`}>
-                    <span>{fl.label}</span>
-                    <span className="flex items-center gap-1 text-[9px] font-mono opacity-80">{fl.rackCount}{zh ? '柜' : 'R'}{fl.alerting && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <BuildingColorLegend lens={lens} layoutSource={model.layoutSource} zh={zh} />
-          {selectedRoom && (
+          )}
+          <BuildingColorLegend lens={lens} layoutSource={isCampusMode && campusModel ? campusModel.layoutSource : model?.layoutSource ?? 'schematic'} zh={zh} />
+          {!isCampusMode && selectedRoom && (
             <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-slate-200 bg-white/96 px-3.5 py-2 shadow-xl backdrop-blur">
               <div>
                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900"><span>{selectedRoom.name}</span><span className="rounded bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-blue-700">{selectedRoom.typeLabel}</span></div>
