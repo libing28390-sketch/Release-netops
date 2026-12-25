@@ -210,15 +210,28 @@
     ],
     "glb_path": "assets/build/glb/h3c_s6850_family.glb",
     "public_path": "/assets/3d/h3c_s6850_family.glb",
-    "thumbnail_path": null,
+    "thumbnail_path": "/assets/3d/thumbnails/h3c_s6850_family_thumb.webp",
     "source_blend": "assets/source/blender/h3c_s6850_family.blend",
     "source_refs": [
       "https://www.h3c.com/cn/Products_And_Solution/InterConnect/Products/Switches/Products/Data_Center_Switch/Access_Switch/S6800/S6850/"
     ],
     "data_confidence": "verified_official",
-    "version": "1.0.0",
+    "version": "3.1.0",
     "status": "approved",
-    "render_strategy": "glb"
+    "render_strategy": "glb",
+    "asset_version": "1ffd0e6a",
+    "mount_reference": "front_rail",
+    "floor_offset_y": 0,
+    "width_class": "full_19in",
+    "airflow_direction": "front_to_back",
+    "slot_schema_version": null,
+    "accepted_fru_keys": [],
+    "lod_paths": {
+      "lod1": "/assets/3d/lod1/h3c_s6850_family.glb",
+      "lod2": "/assets/3d/lod2/h3c_s6850_family.glb"
+    },
+    "front_image_path": "/assets/3d/thumbnails/h3c_s6850_family_front.webp",
+    "rear_image_path": "/assets/3d/thumbnails/h3c_s6850_family_rear.webp"
   },
   {
     "asset_key": "h3c_s6805_family",
@@ -804,18 +817,32 @@
     "front_orientation": "front",
     "lod": [
       "LOD0",
-      "LOD1"
+      "LOD1",
+      "LOD2"
     ],
     "glb_path": "assets/build/glb/rack_42u_600x1000.glb",
     "public_path": "/assets/3d/rack_42u_600x1000.glb",
-    "thumbnail_path": null,
+    "thumbnail_path": "/assets/3d/thumbnails/rack_42u_600x1000_thumb.webp",
     "source_blend": "assets/source/blender/rack_42u_600x1000.blend",
     "source_refs": [],
     "data_confidence": "verified_manual",
-    "version": "1.0.0",
+    "version": "3.1.0",
     "status": "approved",
     "render_strategy": "glb",
-    "asset_kind": "rack"
+    "asset_kind": "rack",
+    "asset_version": "0bd8cf14",
+    "mount_reference": "rack_u1_floor",
+    "floor_offset_y": -0.108,
+    "width_class": "rack_600",
+    "airflow_direction": "none",
+    "slot_schema_version": null,
+    "accepted_fru_keys": [],
+    "lod_paths": {
+      "lod1": "/assets/3d/lod1/rack_42u_600x1000.glb",
+      "lod2": "/assets/3d/lod2/rack_42u_600x1000.glb"
+    },
+    "front_image_path": "/assets/3d/thumbnails/rack_42u_600x1000_front.webp",
+    "rear_image_path": "/assets/3d/thumbnails/rack_42u_600x1000_rear.webp"
   },
   {
     "asset_key": "generic_patch_panel_cat6_24p",
@@ -2878,14 +2905,30 @@
     ],
     "glb_path": "assets/build/glb/cisco_catalyst_9300_24p.glb",
     "public_path": "/assets/3d/cisco_catalyst_9300_24p.glb",
-    "thumbnail_path": null,
+    "thumbnail_path": "/assets/3d/thumbnails/cisco_catalyst_9300_24p_thumb.webp",
     "source_refs": [
       "https://www.cisco.com/c/en/us/products/switches/catalyst-9300-series-switches/index.html"
     ],
     "data_confidence": "verified_official",
-    "version": "2.0.0",
+    "version": "3.1.0",
     "status": "approved",
-    "render_strategy": "glb"
+    "render_strategy": "glb",
+    "asset_version": "355c0e6d",
+    "mount_reference": "front_rail",
+    "floor_offset_y": 0,
+    "width_class": "full_19in",
+    "airflow_direction": "front_to_back",
+    "slot_schema_version": "3.1",
+    "accepted_fru_keys": [
+      "fru_cisco_nm8x",
+      "fru_cisco_nm_blank"
+    ],
+    "lod_paths": {
+      "lod1": "/assets/3d/lod1/cisco_catalyst_9300_24p.glb",
+      "lod2": "/assets/3d/lod2/cisco_catalyst_9300_24p.glb"
+    },
+    "front_image_path": "/assets/3d/thumbnails/cisco_catalyst_9300_24p_front.webp",
+    "rear_image_path": "/assets/3d/thumbnails/cisco_catalyst_9300_24p_rear.webp"
   },
   {
     "asset_key": "cisco_catalyst_9300_48p",
@@ -2994,14 +3037,34 @@
     ],
     "glb_path": "assets/build/glb/cisco_catalyst_9407r_chassis_10u.glb",
     "public_path": "/assets/3d/cisco_catalyst_9407r_chassis_10u.glb",
-    "thumbnail_path": null,
+    "thumbnail_path": "/assets/3d/thumbnails/cisco_catalyst_9407r_chassis_10u_thumb.webp",
     "source_refs": [
       "https://www.cisco.com/c/en/us/products/switches/catalyst-9400-series-switches/index.html"
     ],
     "data_confidence": "verified_official",
-    "version": "2.0.0",
+    "version": "3.1.0",
     "status": "approved",
-    "render_strategy": "glb"
+    "render_strategy": "glb",
+    "asset_version": "5309a74e",
+    "mount_reference": "front_rail",
+    "floor_offset_y": 0,
+    "width_class": "full_19in",
+    "airflow_direction": "side_to_side",
+    "slot_schema_version": "3.1",
+    "accepted_fru_keys": [
+      "fru_cisco_c9400_sup",
+      "fru_cisco_c9400_lc48ux",
+      "fru_cisco_c9400_lc48s",
+      "fru_cisco_c9400_lc36cq",
+      "fru_cisco_c9400_blank",
+      "fru_cisco_c9400_psu"
+    ],
+    "lod_paths": {
+      "lod1": "/assets/3d/lod1/cisco_catalyst_9407r_chassis_10u.glb",
+      "lod2": "/assets/3d/lod2/cisco_catalyst_9407r_chassis_10u.glb"
+    },
+    "front_image_path": "/assets/3d/thumbnails/cisco_catalyst_9407r_chassis_10u_front.webp",
+    "rear_image_path": "/assets/3d/thumbnails/cisco_catalyst_9407r_chassis_10u_rear.webp"
   },
   {
     "asset_key": "huawei_ce12800_chassis_8u",

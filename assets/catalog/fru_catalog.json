@@ -1,0 +1,2221 @@
+{
+  "schema_version": "3.1",
+  "catalog_version": "rackvision-v3.1",
+  "spec": "docs/plans/rackvision_3d_blender_asset_and_slot_spec.md",
+  "notes": [
+    "fru_key == GLB filename stem == asset_key of the FRU GLB; fru_type == fru_key without the \"fru_\" prefix and matches SLOT_*_ANCHOR extras.accepted_fru_types.",
+    "host_slots maps a compatible host asset_key to the slot_ids (anchor node name = <slot_id>_ANCHOR) the FRU may occupy; empty means any slot of matching slot_kind.",
+    "compatible_host_kinds is used by skeleton FRUs that have no concrete host asset yet.",
+    "Dimensions, model_hint and port profiles that are not backed by an official datasheet stay pending_verification / tbd. No fabricated mechanical data.",
+    "asset_version / lod_paths / image paths are written by scripts/sync-rackvision-v3-manifest.mjs from built v3.1 GLBs; status flips to approved only via its --approve flag."
+  ],
+  "frus": [
+    {
+      "fru_key": "fru_cisco_nm8x",
+      "fru_type": "cisco_nm8x",
+      "vendor": "cisco",
+      "family": "Catalyst 9300 Network Module",
+      "display_name": "Catalyst 9300 NM-8X (8x 10G SFP+ uplink)",
+      "category": "fru_network_module",
+      "slot_kind": "subslot",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": "C9300-NM-8X",
+      "port_profile": {
+        "port_count": 8,
+        "media": "sfp_plus"
+      },
+      "compatible_host_keys": [
+        "cisco_catalyst_9300_24p",
+        "cisco_catalyst_9300_48p"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9300_24p": [
+          "SUBSLOT_1"
+        ],
+        "cisco_catalyst_9300_48p": [
+          "SUBSLOT_1"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_nm8x.glb",
+      "public_path": "/assets/3d/fru_cisco_nm8x.glb",
+      "thumbnail_path": null,
+      "asset_version": "08041697",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_nm_blank",
+      "fru_type": "cisco_nm_blank",
+      "vendor": "cisco",
+      "family": "Catalyst 9300 Network Module",
+      "display_name": "Catalyst 9300 network module blank cover",
+      "category": "fru_blank",
+      "slot_kind": "subslot",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "cisco_catalyst_9300_24p",
+        "cisco_catalyst_9300_48p"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9300_24p": [
+          "SUBSLOT_1"
+        ],
+        "cisco_catalyst_9300_48p": [
+          "SUBSLOT_1"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_nm_blank.glb",
+      "public_path": "/assets/3d/fru_cisco_nm_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": "d48b6111",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_nm2q",
+      "fru_type": "cisco_nm2q",
+      "vendor": "cisco",
+      "family": "Catalyst 9300 Network Module",
+      "display_name": "Catalyst 9300 NM-2Q (2x 40G QSFP+ uplink)",
+      "category": "fru_network_module",
+      "slot_kind": "subslot",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": "C9300-NM-2Q",
+      "port_profile": {
+        "port_count": 2,
+        "media": "qsfp_plus"
+      },
+      "compatible_host_keys": [
+        "cisco_catalyst_9300_24p",
+        "cisco_catalyst_9300_48p"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9300_24p": [
+          "SUBSLOT_1"
+        ],
+        "cisco_catalyst_9300_48p": [
+          "SUBSLOT_1"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_nm2q.glb",
+      "public_path": "/assets/3d/fru_cisco_nm2q.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_cisco_c9400_sup",
+      "fru_type": "cisco_c9400_sup",
+      "vendor": "cisco",
+      "family": "Catalyst 9400 Modular Chassis",
+      "display_name": "Catalyst 9400 supervisor engine",
+      "category": "fru_supervisor",
+      "slot_kind": "mpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": "C9400-SUP-1",
+      "port_profile": null,
+      "compatible_host_keys": [
+        "cisco_catalyst_9407r_chassis_10u"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9407r_chassis_10u": [
+          "SLOT_03",
+          "SLOT_04"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_c9400_sup.glb",
+      "public_path": "/assets/3d/fru_cisco_c9400_sup.glb",
+      "thumbnail_path": null,
+      "asset_version": "d243eecf",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_c9400_lc48ux",
+      "fru_type": "cisco_c9400_lc48ux",
+      "vendor": "cisco",
+      "family": "Catalyst 9400 Modular Chassis",
+      "display_name": "Catalyst 9400 48-port UPOE line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": "C9400-LC-48UX",
+      "port_profile": {
+        "port_count": 48,
+        "media": "rj45"
+      },
+      "compatible_host_keys": [
+        "cisco_catalyst_9407r_chassis_10u"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9407r_chassis_10u": [
+          "SLOT_01",
+          "SLOT_02",
+          "SLOT_05",
+          "SLOT_06",
+          "SLOT_07"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_c9400_lc48ux.glb",
+      "public_path": "/assets/3d/fru_cisco_c9400_lc48ux.glb",
+      "thumbnail_path": null,
+      "asset_version": "c967157c",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_c9400_lc48s",
+      "fru_type": "cisco_c9400_lc48s",
+      "vendor": "cisco",
+      "family": "Catalyst 9400 Modular Chassis",
+      "display_name": "Catalyst 9400 48-port 1G SFP line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": "C9400-LC-48S",
+      "port_profile": {
+        "port_count": 48,
+        "media": "sfp"
+      },
+      "compatible_host_keys": [
+        "cisco_catalyst_9407r_chassis_10u"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9407r_chassis_10u": [
+          "SLOT_01",
+          "SLOT_02",
+          "SLOT_05",
+          "SLOT_06",
+          "SLOT_07"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_c9400_lc48s.glb",
+      "public_path": "/assets/3d/fru_cisco_c9400_lc48s.glb",
+      "thumbnail_path": null,
+      "asset_version": "3fe068db",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_c9400_lc36cq",
+      "fru_type": "cisco_c9400_lc36cq",
+      "vendor": "cisco",
+      "family": "Catalyst 9400 Modular Chassis",
+      "display_name": "Catalyst 9400 36-port 100G QSFP28 line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 36,
+        "media": "qsfp28"
+      },
+      "compatible_host_keys": [
+        "cisco_catalyst_9407r_chassis_10u"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9407r_chassis_10u": [
+          "SLOT_01",
+          "SLOT_02",
+          "SLOT_05",
+          "SLOT_06",
+          "SLOT_07"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_c9400_lc36cq.glb",
+      "public_path": "/assets/3d/fru_cisco_c9400_lc36cq.glb",
+      "thumbnail_path": null,
+      "asset_version": "a8e463c9",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_c9400_blank",
+      "fru_type": "cisco_c9400_blank",
+      "vendor": "cisco",
+      "family": "Catalyst 9400 Modular Chassis",
+      "display_name": "Catalyst 9400 slot blank cover",
+      "category": "fru_blank",
+      "slot_kind": "blank",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [
+        "cisco_catalyst_9407r_chassis_10u"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9407r_chassis_10u": [
+          "SLOT_01",
+          "SLOT_02",
+          "SLOT_03",
+          "SLOT_04",
+          "SLOT_05",
+          "SLOT_06",
+          "SLOT_07"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_c9400_blank.glb",
+      "public_path": "/assets/3d/fru_cisco_c9400_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": "3071fed9",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_cisco_c9400_psu",
+      "fru_type": "cisco_c9400_psu",
+      "vendor": "cisco",
+      "family": "Catalyst 9400 Modular Chassis",
+      "display_name": "Catalyst 9400 hot-swap AC power supply",
+      "category": "fru_psu",
+      "slot_kind": "psu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": "C9400-PWR-3200AC",
+      "port_profile": null,
+      "compatible_host_keys": [
+        "cisco_catalyst_9407r_chassis_10u"
+      ],
+      "compatible_host_kinds": [],
+      "host_slots": {
+        "cisco_catalyst_9407r_chassis_10u": [
+          "PSU_1",
+          "PSU_2",
+          "PSU_3",
+          "PSU_4"
+        ]
+      },
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_cisco_c9400_psu.glb",
+      "public_path": "/assets/3d/fru_cisco_c9400_psu.glb",
+      "thumbnail_path": null,
+      "asset_version": "1948c17a",
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "approved",
+      "render_strategy": "glb",
+      "skeleton": false
+    },
+    {
+      "fru_key": "fru_std_network_mpu",
+      "fru_type": "std_network_mpu",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard chassis main processing / supervisor card",
+      "category": "fru_supervisor",
+      "slot_kind": "mpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_mpu.glb",
+      "public_path": "/assets/3d/fru_std_network_mpu.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_lpu_48xrj45",
+      "fru_type": "std_network_lpu_48xrj45",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 48x RJ45 line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 48,
+        "media": "rj45"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_lpu_48xrj45.glb",
+      "public_path": "/assets/3d/fru_std_network_lpu_48xrj45.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_lpu_24xrj45",
+      "fru_type": "std_network_lpu_24xrj45",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 24x RJ45 line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 24,
+        "media": "rj45"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_lpu_24xrj45.glb",
+      "public_path": "/assets/3d/fru_std_network_lpu_24xrj45.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_lpu_48xsfp_plus",
+      "fru_type": "std_network_lpu_48xsfp_plus",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 48x SFP+ line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 48,
+        "media": "sfp_plus"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_lpu_48xsfp_plus.glb",
+      "public_path": "/assets/3d/fru_std_network_lpu_48xsfp_plus.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_lpu_24xsfp28",
+      "fru_type": "std_network_lpu_24xsfp28",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 24x SFP28 line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 24,
+        "media": "sfp28"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_lpu_24xsfp28.glb",
+      "public_path": "/assets/3d/fru_std_network_lpu_24xsfp28.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_lpu_36xqsfp28",
+      "fru_type": "std_network_lpu_36xqsfp28",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 36x QSFP28 line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 36,
+        "media": "qsfp28"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_lpu_36xqsfp28.glb",
+      "public_path": "/assets/3d/fru_std_network_lpu_36xqsfp28.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_lpu_24xqsfp28",
+      "fru_type": "std_network_lpu_24xqsfp28",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 24x QSFP28 line card",
+      "category": "fru_line_card",
+      "slot_kind": "lpu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 24,
+        "media": "qsfp28"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_lpu_24xqsfp28.glb",
+      "public_path": "/assets/3d/fru_std_network_lpu_24xqsfp28.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_network_sfu",
+      "fru_type": "std_network_sfu",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard switch fabric unit",
+      "category": "fru_fabric",
+      "slot_kind": "sfu",
+      "is_blank": false,
+      "orientation": "vertical",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_network_sfu.glb",
+      "public_path": "/assets/3d/fru_std_network_sfu.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nm_4xsfp_plus",
+      "fru_type": "std_nm_4xsfp_plus",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 4x SFP+ uplink sub-card",
+      "category": "fru_network_module",
+      "slot_kind": "subslot",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 4,
+        "media": "sfp_plus"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nm_4xsfp_plus.glb",
+      "public_path": "/assets/3d/fru_std_nm_4xsfp_plus.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nm_8xsfp_plus",
+      "fru_type": "std_nm_8xsfp_plus",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 8x SFP+ uplink sub-card",
+      "category": "fru_network_module",
+      "slot_kind": "subslot",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 8,
+        "media": "sfp_plus"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nm_8xsfp_plus.glb",
+      "public_path": "/assets/3d/fru_std_nm_8xsfp_plus.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nm_2xqsfp28",
+      "fru_type": "std_nm_2xqsfp28",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard 2x QSFP28 uplink sub-card",
+      "category": "fru_network_module",
+      "slot_kind": "subslot",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 2,
+        "media": "qsfp28"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nm_2xqsfp28.glb",
+      "public_path": "/assets/3d/fru_std_nm_2xqsfp28.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nm_blank",
+      "fru_type": "std_nm_blank",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard uplink sub-card blank cover",
+      "category": "fru_blank",
+      "slot_kind": "subslot",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nm_blank.glb",
+      "public_path": "/assets/3d/fru_std_nm_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_psu_ac",
+      "fru_type": "std_psu_ac",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard AC hot-swap PSU",
+      "category": "fru_psu",
+      "slot_kind": "psu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box",
+        "network_chassis",
+        "security",
+        "router"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_psu_ac.glb",
+      "public_path": "/assets/3d/fru_std_psu_ac.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_psu_dc",
+      "fru_type": "std_psu_dc",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard DC hot-swap PSU",
+      "category": "fru_psu",
+      "slot_kind": "psu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box",
+        "network_chassis",
+        "security",
+        "router"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_psu_dc.glb",
+      "public_path": "/assets/3d/fru_std_psu_dc.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_fan_tray",
+      "fru_type": "std_fan_tray",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard hot-swap fan tray",
+      "category": "fru_fan",
+      "slot_kind": "fan",
+      "is_blank": false,
+      "orientation": "vertical",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_box",
+        "network_chassis",
+        "server",
+        "storage"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_fan_tray.glb",
+      "public_path": "/assets/3d/fru_std_fan_tray.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_blank_slot",
+      "fru_type": "std_blank_slot",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard slot blank cover",
+      "category": "fru_blank",
+      "slot_kind": "blank",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "network_chassis",
+        "router",
+        "security"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_blank_slot.glb",
+      "public_path": "/assets/3d/fru_std_blank_slot.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_router_nim",
+      "fru_type": "std_router_nim",
+      "vendor": "generic",
+      "family": "Standard network FRU",
+      "display_name": "Standard router interface module (NIM/SIC)",
+      "category": "fru_network_module",
+      "slot_kind": "nim_ehwic",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "router"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_router_nim.glb",
+      "public_path": "/assets/3d/fru_std_router_nim.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_drive_caddy_sff",
+      "fru_type": "std_drive_caddy_sff",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard 2.5\" SFF drive caddy",
+      "category": "fru_drive_caddy",
+      "slot_kind": "drive_bay",
+      "is_blank": false,
+      "orientation": "vertical",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_drive_caddy_sff.glb",
+      "public_path": "/assets/3d/fru_std_drive_caddy_sff.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_drive_caddy_lff",
+      "fru_type": "std_drive_caddy_lff",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard 3.5\" LFF drive caddy",
+      "category": "fru_drive_caddy",
+      "slot_kind": "drive_bay",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_drive_caddy_lff.glb",
+      "public_path": "/assets/3d/fru_std_drive_caddy_lff.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_drive_caddy_blank",
+      "fru_type": "std_drive_caddy_blank",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard drive bay blank",
+      "category": "fru_blank",
+      "slot_kind": "drive_bay",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_drive_caddy_blank.glb",
+      "public_path": "/assets/3d/fru_std_drive_caddy_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_server_psu",
+      "fru_type": "std_server_psu",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard server hot-swap PSU",
+      "category": "fru_psu",
+      "slot_kind": "psu",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "server",
+        "storage"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_server_psu.glb",
+      "public_path": "/assets/3d/fru_std_server_psu.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_pcie_riser",
+      "fru_type": "std_pcie_riser",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard PCIe riser / card",
+      "category": "fru_pcie",
+      "slot_kind": "pcie",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "server"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_pcie_riser.glb",
+      "public_path": "/assets/3d/fru_std_pcie_riser.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_ocp_nic",
+      "fru_type": "std_ocp_nic",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard OCP NIC mezzanine",
+      "category": "fru_pcie",
+      "slot_kind": "ocp_nic",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "server"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_ocp_nic.glb",
+      "public_path": "/assets/3d/fru_std_ocp_nic.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_blade_compute",
+      "fru_type": "std_blade_compute",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard blade compute node",
+      "category": "fru_blade",
+      "slot_kind": "blade",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "blade_enclosure"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_blade_compute.glb",
+      "public_path": "/assets/3d/fru_std_blade_compute.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_blade_blank",
+      "fru_type": "std_blade_blank",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard blade slot blank",
+      "category": "fru_blank",
+      "slot_kind": "blade",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "blade_enclosure"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_blade_blank.glb",
+      "public_path": "/assets/3d/fru_std_blade_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_storage_ctrl",
+      "fru_type": "std_storage_ctrl",
+      "vendor": "generic",
+      "family": "Standard compute FRU",
+      "display_name": "Standard storage controller canister",
+      "category": "fru_controller",
+      "slot_kind": "ctrl",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "storage"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_storage_ctrl.glb",
+      "public_path": "/assets/3d/fru_std_storage_ctrl.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nic_4xge",
+      "fru_type": "std_nic_4xge",
+      "vendor": "generic",
+      "family": "Standard security FRU",
+      "display_name": "Standard 4x GE NIC expansion card",
+      "category": "fru_network_module",
+      "slot_kind": "nic_bay",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 4,
+        "media": "rj45"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "security"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nic_4xge.glb",
+      "public_path": "/assets/3d/fru_std_nic_4xge.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nic_4xsfp_plus",
+      "fru_type": "std_nic_4xsfp_plus",
+      "vendor": "generic",
+      "family": "Standard security FRU",
+      "display_name": "Standard 4x SFP+ NIC expansion card",
+      "category": "fru_network_module",
+      "slot_kind": "nic_bay",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 4,
+        "media": "sfp_plus"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "security"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nic_4xsfp_plus.glb",
+      "public_path": "/assets/3d/fru_std_nic_4xsfp_plus.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_nic_blank",
+      "fru_type": "std_nic_blank",
+      "vendor": "generic",
+      "family": "Standard security FRU",
+      "display_name": "Standard NIC bay blank",
+      "category": "fru_blank",
+      "slot_kind": "nic_bay",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "rear",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "security"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_nic_blank.glb",
+      "public_path": "/assets/3d/fru_std_nic_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_ups_power_module",
+      "fru_type": "std_ups_power_module",
+      "vendor": "generic",
+      "family": "Standard UPS FRU",
+      "display_name": "Standard tower UPS power module",
+      "category": "fru_ups_module",
+      "slot_kind": "ups_power_mod",
+      "is_blank": false,
+      "orientation": "vertical",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_ups"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_ups_power_module.glb",
+      "public_path": "/assets/3d/fru_std_ups_power_module.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_ups_bypass_module",
+      "fru_type": "std_ups_bypass_module",
+      "vendor": "generic",
+      "family": "Standard UPS FRU",
+      "display_name": "Standard tower UPS bypass module",
+      "category": "fru_ups_module",
+      "slot_kind": "ups_bypass",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_ups"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_ups_bypass_module.glb",
+      "public_path": "/assets/3d/fru_std_ups_bypass_module.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_ups_ctrl_module",
+      "fru_type": "std_ups_ctrl_module",
+      "vendor": "generic",
+      "family": "Standard UPS FRU",
+      "display_name": "Standard tower UPS control module",
+      "category": "fru_ups_module",
+      "slot_kind": "ups_ctrl",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_ups"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_ups_ctrl_module.glb",
+      "public_path": "/assets/3d/fru_std_ups_ctrl_module.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_ups_blank_module",
+      "fru_type": "std_ups_blank_module",
+      "vendor": "generic",
+      "family": "Standard UPS FRU",
+      "display_name": "Standard tower UPS power slot blank",
+      "category": "fru_blank",
+      "slot_kind": "ups_power_mod",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_ups"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_ups_blank_module.glb",
+      "public_path": "/assets/3d/fru_std_ups_blank_module.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_battery_shelf",
+      "fru_type": "std_battery_shelf",
+      "vendor": "generic",
+      "family": "Standard UPS FRU",
+      "display_name": "Standard battery shelf",
+      "category": "fru_battery",
+      "slot_kind": "battery_shelf",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_battery"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_battery_shelf.glb",
+      "public_path": "/assets/3d/fru_std_battery_shelf.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_battery_cell",
+      "fru_type": "std_battery_cell",
+      "vendor": "generic",
+      "family": "Standard UPS FRU",
+      "display_name": "Standard battery block",
+      "category": "fru_battery",
+      "slot_kind": "battery_cell",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_battery"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_battery_cell.glb",
+      "public_path": "/assets/3d/fru_std_battery_cell.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_odf_tray_12f",
+      "fru_type": "std_odf_tray_12f",
+      "vendor": "generic",
+      "family": "Standard ODF FRU",
+      "display_name": "Standard ODF splice/patch tray (12 fibres)",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 12,
+        "media": "lc_duplex"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_odf_tray_12f.glb",
+      "public_path": "/assets/3d/fru_std_odf_tray_12f.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_odf_tray_24f",
+      "fru_type": "std_odf_tray_24f",
+      "vendor": "generic",
+      "family": "Standard ODF FRU",
+      "display_name": "Standard ODF splice/patch tray (24 fibres)",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 24,
+        "media": "lc_duplex"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_odf_tray_24f.glb",
+      "public_path": "/assets/3d/fru_std_odf_tray_24f.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_odf_tray_48f",
+      "fru_type": "std_odf_tray_48f",
+      "vendor": "generic",
+      "family": "Standard ODF FRU",
+      "display_name": "Standard ODF splice/patch tray (48 fibres)",
+      "category": "fru_odf_tray",
+      "slot_kind": "odf_tray",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 48,
+        "media": "lc_duplex"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_odf_tray_48f.glb",
+      "public_path": "/assets/3d/fru_std_odf_tray_48f.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_odf_tray_blank",
+      "fru_type": "std_odf_tray_blank",
+      "vendor": "generic",
+      "family": "Standard ODF FRU",
+      "display_name": "Standard ODF tray blank",
+      "category": "fru_blank",
+      "slot_kind": "odf_tray",
+      "is_blank": true,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": false,
+      "model_hint": null,
+      "port_profile": null,
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "room_odf",
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_odf_tray_blank.glb",
+      "public_path": "/assets/3d/fru_std_odf_tray_blank.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    },
+    {
+      "fru_key": "fru_std_mpo_cassette",
+      "fru_type": "std_mpo_cassette",
+      "vendor": "generic",
+      "family": "Standard ODF FRU",
+      "display_name": "Standard MPO/MTP cassette",
+      "category": "fru_odf_tray",
+      "slot_kind": "cassette",
+      "is_blank": false,
+      "orientation": "horizontal",
+      "connection_face": "front",
+      "hot_swappable": true,
+      "model_hint": null,
+      "port_profile": {
+        "port_count": 12,
+        "media": "mpo12"
+      },
+      "compatible_host_keys": [],
+      "compatible_host_kinds": [
+        "rack_odf"
+      ],
+      "host_slots": {},
+      "slot_dims_m": null,
+      "dimension_status": "pending_verification",
+      "mount_reference": "anchor_origin",
+      "lod": [
+        "LOD0"
+      ],
+      "glb_path": "assets/build/glb/fru_std_mpo_cassette.glb",
+      "public_path": "/assets/3d/fru_std_mpo_cassette.glb",
+      "thumbnail_path": null,
+      "asset_version": null,
+      "lod_paths": {
+        "lod1": null,
+        "lod2": null
+      },
+      "front_image_path": null,
+      "rear_image_path": null,
+      "source_refs": [],
+      "data_confidence": "tbd",
+      "version": "3.1.0",
+      "status": "draft",
+      "render_strategy": "procedural_until_glb_approved",
+      "skeleton": true
+    }
+  ]
+}

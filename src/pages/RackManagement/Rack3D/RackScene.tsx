@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useStore, useThree } from '@react-three/fiber';
 import { OrbitControls, Grid, Html } from '@react-three/drei';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RackVM, RackDisplayMode, RackDeviceVM } from '../types';
-import { RackAssetFrame } from './RackAssetFrame';
+import { RackAssetFrame, RackGlbMetadata } from './RackAssetFrame';
 import { RackDeviceItem } from './RackDeviceItem';
 import { CameraController, CameraPreset, DeviceFocusTarget } from './CameraController';
 import { RackCableLayer, CableMode, TopologyLinkItem } from './RackCableLayer';
@@ -50,7 +50,8 @@ const SingleRackBayStaging: React.FC<{
   rackWidth: number;
   rackDepth: number;
   showBayContext: boolean;
-}> = React.memo(({ rackHeight, rackWidth, rackDepth, showBayContext }) => {
+  floorY?: number;
+}> = React.memo(({ rackHeight, rackWidth, rackDepth, showBayContext, floorY = -1.07 }) => {
   const { floorMap, floorRoughness, perfTex, shadowTex, lightPoolTex, skyTex } = useMemo(() => {
     const base = getRaisedFloorPbrTextures();
     const map = base.map.clone();
@@ -69,7 +70,6 @@ const SingleRackBayStaging: React.FC<{
     };
   }, []);
   useEffect(() => () => { floorMap.dispose(); floorRoughness.dispose(); }, [floorMap, floorRoughness]);
-  const floorY = -1.07;
   const trayY = rackHeight + 2.35;
   return (
     <group>
@@ -184,6 +184,92 @@ const SingleRackBayStaging: React.FC<{
   );
 });
 
+export interface CanvasResizeSyncDeps {
+  storeSize: { width: number; height: number };
+  gl: {
+    setSize: (w: number, h: number, updateStyle?: boolean) => void;
+    domElement?: { style?: { width?: string; height?: string; display?: string } };
+  };
+  camera: THREE.Camera;
+  setSize: (w: number, h: number) => void;
+  invalidate: () => void;
+}
+
+/** Synchronize R3F store size, WebGL drawing buffer, camera aspect, and fluid canvas CSS box. */
+export function applyCanvasSizeSync(
+  rect: { width: number; height: number },
+  deps: CanvasResizeSyncDeps,
+  force = false,
+): boolean {
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  const sizeChanged = Math.abs(deps.storeSize.width - w) > 0.5 || Math.abs(deps.storeSize.height - h) > 0.5;
+  const style = deps.gl.domElement?.style;
+  const styleLocked = Boolean(style && (style.width !== '100%' || style.height !== '100%' || style.display !== 'block'));
+  if (!force && !sizeChanged && !styleLocked) return false;
+  if (deps.camera instanceof THREE.PerspectiveCamera) {
+    deps.camera.aspect = w / h;
+    deps.camera.updateProjectionMatrix();
+  }
+  if (force || sizeChanged) {
+    deps.setSize(w, h);
+    deps.gl.setSize(w, h, false);
+  }
+  if (style) {
+    style.width = '100%';
+    style.height = '100%';
+    style.display = 'block';
+  }
+  deps.invalidate();
+  return true;
+}
+
+/** Keep WebGL viewport & R3F demand loop synchronized when sidebars collapse/expand. */
+const CanvasResizeSync: React.FC<{ containerRef: React.RefObject<HTMLDivElement | null> }> = ({ containerRef }) => {
+  const store = useStore();
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let rafId = 0;
+    const syncNow = (force = false) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const { gl, camera, size, setSize, invalidate } = store.getState();
+      applyCanvasSizeSync(rect, { storeSize: size, gl, camera, setSize, invalidate }, force);
+    };
+    const scheduleSync = (force = false) => {
+      syncNow(force);
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncNow(false);
+      });
+    };
+    scheduleSync(true);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync(false)) : null;
+    const parent = el.parentElement;
+    const grandParent = parent?.parentElement;
+    if (ro) {
+      ro.observe(el);
+      if (parent) ro.observe(parent);
+      if (grandParent) ro.observe(grandParent);
+    }
+    const onResize = () => scheduleSync(false);
+    const onTransitionEnd = () => scheduleSync(true);
+    window.addEventListener('resize', onResize);
+    parent?.addEventListener('transitionend', onTransitionEnd);
+    grandParent?.addEventListener('transitionend', onTransitionEnd);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', onResize);
+      parent?.removeEventListener('transitionend', onTransitionEnd);
+      grandParent?.removeEventListener('transitionend', onTransitionEnd);
+    };
+  }, [containerRef, store]);
+  return null;
+};
+
 /** Offline Studio HDRI reflection map — kept active in BOTH Eco and High modes for 100% PBR brightness parity! */
 const StudioEnvironment: React.FC<{ lightingMode: SingleRackLightingMode }> = ({ lightingMode }) => {
   const { gl, scene } = useThree();
@@ -274,7 +360,10 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
   const rackDepth = (rackVM.depthMm / 1000) * RACK_TOTAL_DEPTH_DEFAULT;
   const centerY = rackHeight / 2;
   const controlsRef = useRef<any>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const [spacePanning, setSpacePanning] = useState(false);
+  const [rackGlbMeta, setRackGlbMeta] = useState<RackGlbMetadata | null>(null);
+  const floorY = rackGlbMeta?.isV3 && rackGlbMeta.floorOffsetY < 0 ? rackGlbMeta.floorOffsetY * 10 : -1.07;
   // Hold Spacebar anywhere outside inputs to temporarily switch Left-Drag into Pan mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -313,9 +402,14 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
     return s;
   }, [rackVM.validDevices]);
   return (
-    <div className={`w-full h-full relative select-none ${isPanActive ? 'cursor-grab active:cursor-grabbing' : ''}`}>
+    <div
+      ref={containerRef}
+      className={`w-full h-full min-w-0 relative select-none [&_canvas]:!w-full [&_canvas]:!h-full [&_canvas]:block ${isPanActive ? 'cursor-grab active:cursor-grabbing' : ''}`}
+    >
       <Canvas
         frameloop={showAirflow ? 'always' : 'demand'}
+        resize={{ scroll: false, debounce: { scroll: 0, resize: 0 } }}
+        style={{ width: '100%', height: '100%', display: 'block' }}
         camera={{ position: [14, centerY + 4, 21], fov: 42, near: 0.03, far: 1000 }}
         gl={{
           antialias: true,
@@ -327,10 +421,14 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
         }}
         dpr={graphicsMode === 'eco' ? [1, 1] : [1, 1.75]}
         onCreated={({ gl }) => {
+          gl.domElement.style.width = '100%';
+          gl.domElement.style.height = '100%';
+          gl.domElement.style.display = 'block';
           gl.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); console.warn('WebGL context lost, awaiting restoration...'); });
         }}
       >
         {/* Offline Studio IBL (active in BOTH Eco & High for metallic parity) + Independent Lighting Rig */}
+        <CanvasResizeSync containerRef={containerRef} />
         <StudioEnvironment lightingMode={lightingMode} />
         <hemisphereLight
           args={[
@@ -376,7 +474,7 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
           dampingFactor={0.08}
         />
         {/* Datacenter Raised Floor Bay Staging + Studio Sky Dome & Overhead Tray Drops */}
-        <SingleRackBayStaging rackHeight={rackHeight} rackWidth={rackWidth} rackDepth={rackDepth} showBayContext={showBayContext} />
+        <SingleRackBayStaging rackHeight={rackHeight} rackWidth={rackWidth} rackDepth={rackDepth} showBayContext={showBayContext} floorY={floorY} />
         {/* Native Y-Up PBR 42U Cabinet */}
         <RackAssetFrame
           name={rackVM.name}
@@ -387,6 +485,7 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
           isDoorOpen={isDoorOpen}
           showULabels={showULabels}
           occupiedUs={occupiedUs}
+          onRackGlbLoaded={setRackGlbMeta}
           zh={zh}
         />
         {/* Installed Devices */}

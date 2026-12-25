@@ -28,6 +28,7 @@ import { RackScene, SceneInteractionMode, SingleRackLightingMode } from './RackS
 import { CameraPreset, DeviceFocusTarget } from './CameraController';
 import { RackDeviceTooltip } from './RackDeviceTooltip';
 import { CableMode, TopologyLinkItem } from './RackCableLayer';
+import { getDeviceFocusZones } from './RackDeviceItem';
 import { API } from '../constants';
 import { authHeaders } from '../helpers';
 import { normalizeRackTopologyLinks, RawTopologyLinkItem } from './topology';
@@ -134,41 +135,41 @@ const RackLayerMenuPanel: React.FC<RackLayerMenuPanelProps> = React.memo(({
         </button>
       </div>
     </div>
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{zh ? '设施' : 'Infra'}</span>
-      <div className="flex items-center gap-1">
+    <div className="flex items-start justify-between gap-2">
+      <span className="shrink-0 pt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">{zh ? '设施' : 'Infra'}</span>
+      <div className="flex flex-wrap justify-end gap-1">
         <button
           type="button"
           onClick={onTogglePowerCords}
-          className={`rounded-md px-2 py-1 text-[10px] font-medium ${showPowerCords ? 'bg-red-600/20 text-red-300' : 'bg-slate-800 text-slate-400'}`}
+          className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium ${showPowerCords ? 'bg-red-600/20 text-red-300' : 'bg-slate-800 text-slate-400'}`}
         >
-          {zh ? '背面供电线' : 'PSU Cords'}
+          {zh ? '供电线' : 'PSU Cords'}
         </button>
         <button
           type="button"
           onClick={onToggleBlankingPanels}
-          className={`rounded-md px-2 py-1 text-[10px] font-medium ${showBlankingPanels ? 'bg-cyan-600/20 text-cyan-300' : 'bg-slate-800 text-slate-400'}`}
+          className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium ${showBlankingPanels ? 'bg-cyan-600/20 text-cyan-300' : 'bg-slate-800 text-slate-400'}`}
         >
           {zh ? '盲板' : 'Blanking'}
         </button>
         <button
           type="button"
           onClick={onToggleAirflow}
-          className={`rounded-md px-2 py-1 text-[10px] font-medium ${showAirflow ? 'bg-sky-600/20 text-sky-300' : 'bg-slate-800 text-slate-400'}`}
+          className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium ${showAirflow ? 'bg-sky-600/20 text-sky-300' : 'bg-slate-800 text-slate-400'}`}
         >
           {zh ? '冷热气流' : 'Airflow'}
         </button>
         <button
           type="button"
           onClick={onToggleBayContext}
-          className={`rounded-md px-2 py-1 text-[10px] font-medium ${showBayContext ? 'bg-cyan-600/20 text-cyan-300' : 'bg-slate-800 text-slate-400'}`}
+          className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium ${showBayContext ? 'bg-cyan-600/20 text-cyan-300' : 'bg-slate-800 text-slate-400'}`}
         >
           {zh ? '机房环境' : 'Bay Env'}
         </button>
         <button
           type="button"
           onClick={onToggleCabinetLights}
-          className={`rounded-md px-2 py-1 text-[10px] font-medium ${cabinetLightsOn ? 'bg-amber-500/20 text-amber-200' : 'bg-slate-800 text-slate-400'}`}
+          className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium ${cabinetLightsOn ? 'bg-amber-500/20 text-amber-200' : 'bg-slate-800 text-slate-400'}`}
         >
           {zh ? '柜内灯' : 'Cab LED'}
         </button>
@@ -242,22 +243,24 @@ const RackLayerMenuPanel: React.FC<RackLayerMenuPanelProps> = React.memo(({
         <button
           type="button"
           onClick={() => onDisplayModeChange('role')}
-          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition-all ${
+          className={`flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-all ${
             displayMode === 'role' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-slate-200'
           }`}
           title={zh ? '设备角色' : 'Device role'}
         >
           <Tag size={11} />
+          <span>{zh ? '角色' : 'Role'}</span>
         </button>
         <button
           type="button"
           onClick={() => onDisplayModeChange('power')}
-          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition-all ${
+          className={`flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-all ${
             displayMode === 'power' ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-slate-200'
           }`}
           title={zh ? '额定功耗热力' : 'Power Heatmap'}
         >
           <Zap size={11} />
+          <span>{zh ? '功耗' : 'Power'}</span>
         </button>
       </div>
     </div>
@@ -318,6 +321,28 @@ class ThreeErrorBoundary extends React.Component<
 }
 
 type DeviceMacroSpot = 'left' | 'middle' | 'right' | 'rear' | 'full';
+
+// Share concurrent topology requests (e.g. React StrictMode double-mount) without caching stale errors.
+const topologyLinksInFlight = new Map<string, Promise<{ rawLinks: RawTopologyLinkItem[]; truncated: boolean }>>();
+
+function fetchRackTopologyLinks(url: string): Promise<{ rawLinks: RawTopologyLinkItem[]; truncated: boolean }> {
+  const existing = topologyLinksInFlight.get(url);
+  if (existing) return existing;
+  const req = fetch(url, { headers: authHeaders() })
+    .then(async res => {
+      if (!res.ok) throw new Error('Topology fetch failed');
+      const data = await res.json();
+      const rawLinks = Array.isArray(data) ? data : (data?.links || []);
+      return { rawLinks, truncated: Boolean(data?.truncated) };
+    })
+    .finally(() => {
+      if (topologyLinksInFlight.get(url) === req) {
+        topologyLinksInFlight.delete(url);
+      }
+    });
+  topologyLinksInFlight.set(url, req);
+  return req;
+}
 
 export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selectedDeviceId, onSelectDevice, onFallbackTo2D, isFullscreen, onToggleFullscreen, zh}) => {
   const [webglSupported, setWebglSupported] = useState<boolean | null>(null);
@@ -388,6 +413,34 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
     setFocusedDeviceId(device.id);
     setActiveSpot(spot);
     recentSpotFocusRef.current = { deviceId: device.id, ts: Date.now() };
+    const zoneKey = spot === 'left' ? 'leds' : spot === 'middle' ? 'ports' : spot === 'right' ? 'uplinks' : spot === 'rear' ? 'psu' : null;
+    const zone = zoneKey ? getDeviceFocusZones(device.id)?.[zoneKey] : undefined;
+    if (zone) {
+      const dir = zone.face === 'rear' ? -1 : 1;
+      const spotLabel = spot === 'left'
+        ? (zh ? '左侧灯/铭牌' : 'Left LEDs')
+        : spot === 'middle'
+          ? (zh ? '中段端口区' : 'Mid Ports')
+          : spot === 'right'
+            ? (zh ? '右侧上联口' : 'Right Uplinks')
+            : zone.face === 'front'
+              ? (zh ? '电源/风扇' : 'PSU/Fan')
+              : (zh ? '背面电源/风扇' : 'Rear PSU/Fan');
+      setFocusTarget({
+        centerX: zone.center[0],
+        centerY: zone.center[1],
+        // Offset by half of tiny depth + CameraController's 0.14 constant so deviceFaceZ matches zone.center[2]
+        centerZ: zone.center[2] - dir * 0.145,
+        width: w,
+        height: h,
+        depth: 0.01,
+        face: zone.face,
+        distance: Math.max(0.62, zone.distanceM * 10),
+        spotLabel,
+        timestamp: Date.now(),
+      });
+      return;
+    }
     if (spot === 'left') {
       setFocusTarget({ ...base, centerX: -w * 0.36, face: 'front', distance: Math.max(1.18, 1.18 + tallFactor * 0.55), spotLabel: zh ? '左侧灯/铭牌' : 'Left LEDs', });
     } else if (spot === 'middle') {
@@ -430,6 +483,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
       lastAutoFocusedDeviceIdRef.current = null;
       return;
     }
+    setShowLayerMenu(false);
     // Avoid hijacking the camera on background rackVM polling refreshes when the
     // same device remains selected, or right after a double-click spot macro.
     if (lastAutoFocusedDeviceIdRef.current === selectedDeviceId) return;
@@ -460,6 +514,10 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
   }, [selectedDeviceId, rackVM.validDevices, zh]);
   useEffect(() => { setWebglSupported(isWebGLAvailable()); }, []);
   // Fetch topology links for inter-device cabling
+  const handleSelectDevice = (deviceId: string) => {
+    setShowLayerMenu(false);
+    onSelectDevice(deviceId);
+  };
   useEffect(() => {
     let cancelled = false;
     async function loadTopology() {
@@ -467,13 +525,10 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
       try {
         const params = new URLSearchParams({ limit: '500', rack_id: rackVM.id });
         if (rackVM.siteId) params.set('site_id', rackVM.siteId);
-        const res = await fetch(`${API}/topology/links?${params.toString()}`, {headers: authHeaders()});
-        if (!res.ok) throw new Error('Topology fetch failed');
-        const data = await res.json();
+        const { rawLinks, truncated } = await fetchRackTopologyLinks(`${API}/topology/links?${params.toString()}`);
         if (cancelled) return;
-        const rawLinks = Array.isArray(data) ? data : (data?.links || []);
         setRawTopologyLinks(rawLinks);
-        setTopologyTruncated(Boolean(data?.truncated));
+        setTopologyTruncated(truncated);
         setTopologyStatus('ready');
       } catch {
         if (cancelled) return;
@@ -527,16 +582,16 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
   }
   return (
     <ThreeErrorBoundary onFallback={onFallbackTo2D} zh={zh}>
-      <div className="w-full h-full relative overflow-hidden flex flex-col select-none" style={{ background: '#090d16' }} >
-        {/* Docked Single-Row 3D Control Bar (outer header handles 2D switch, search, and U/power totals) */}
-        <div className="shrink-0 z-20 flex flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-slate-800/90 bg-slate-950/95 px-2.5 py-1.5 text-slate-200">
-        <div className="flex shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap">
-          <span className="flex shrink-0 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-cyan-300">
-            <Eye size={11} />
+      <div className="w-full h-full min-w-0 relative overflow-hidden flex flex-col select-none" style={{ background: '#090d16' }} >
+        {/* Docked 3D Control Bar (wraps cleanly on narrow panes instead of clipping behind horizontal scroll) */}
+        <div className="shrink-0 z-20 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-slate-800/90 bg-slate-950/95 px-2.5 py-1.5 text-slate-200">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[10px] font-bold text-cyan-300">
+            <Eye size={11} className="shrink-0" />
             {zh ? '只读' : 'Read-only'}
           </span>
           <span
-            className="max-w-[13rem] shrink-0 truncate rounded-lg border border-slate-600/70 bg-slate-900/80 px-2 py-1 text-[10px] font-semibold text-slate-200"
+            className="inline-flex shrink-0 whitespace-nowrap items-center rounded-lg border border-slate-600/70 bg-slate-900/80 px-2 py-1 text-[10px] font-semibold text-slate-200"
             title={zh ? rackProfile.descriptionZh : rackProfile.descriptionEn}
           >
             {zh ? rackProfile.labelZh : rackProfile.labelEn}
@@ -752,8 +807,8 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
             onGraphicsModeChange={handleGraphicsModeChange}
           />
         )}
-        {/* 3D Scene Viewport */}
-        <div className={`relative flex-1 min-h-0 w-full transition-[padding] duration-200 ${showLayerMenu ? 'pr-72' : ''}`}>
+        {/* 3D Scene Viewport — keep full-bleed so floating layer panel never carves a right-side black void */}
+        <div className="relative flex-1 min-h-0 min-w-0 w-full">
           {/* One-Click Local Macro Inspection Bar (top-center single sleek line — never collides with bottom tooltip/legend) */}
           {focusTarget && focusedDevice && (
             <div
@@ -809,7 +864,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
             graphicsMode={graphicsMode}
             lightingMode={lightingMode}
             cabinetLightsOn={cabinetLightsOn}
-            onSelectDevice={onSelectDevice}
+            onSelectDevice={handleSelectDevice}
             onDoubleClickDevice={handleDoubleClickDevice}
             onHoverDevice={handleHoverDevice}
             cameraPreset={cameraPreset}
@@ -905,7 +960,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
         {activeTooltipDevice && (
           <RackDeviceTooltip
             device={activeTooltipDevice}
-            onOpenDetail={onSelectDevice}
+            onOpenDetail={handleSelectDevice}
             collapsed={tooltipCollapsed}
             onToggleCollapsed={() => setTooltipCollapsed(v => !v)}
             onMouseEnter={() => {

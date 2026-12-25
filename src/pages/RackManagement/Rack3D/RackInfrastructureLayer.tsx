@@ -1,9 +1,177 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { RackVM } from '../types';
+import { RackDeviceVM, RackVM } from '../types';
 import { U_HEIGHT_3D } from '../adapters/rackViewModel';
 import { getPduMeterTexture, getRackSmartHeaderTexture } from './roomTextures';
+
+export interface PowerInletAnchor {
+  psuId: string;
+  feedPreference: 'A' | 'B';
+  position: [number, number, number];
+}
+
+export interface LocalPowerInletAnchor {
+  psuId: string;
+  feedPreference: 'A' | 'B';
+  localPosition: [number, number, number];
+}
+
+const devicePowerInletRegistry = new Map<string, PowerInletAnchor[]>();
+const deviceV3EarBoltsRegistry = new Set<string>();
+const infraListeners = new Set<() => void>();
+let infraRegistryVersion = 0;
+
+function notifyInfraRegistry(): void {
+  infraRegistryVersion += 1;
+  infraListeners.forEach(listener => listener());
+}
+
+function subscribeInfraRegistry(listener: () => void): () => void {
+  infraListeners.add(listener);
+  return () => { infraListeners.delete(listener); };
+}
+
+function getInfraRegistryVersion(): number {
+  return infraRegistryVersion;
+}
+
+export function registerDevicePowerInlets(deviceId: string, inlets: PowerInletAnchor[], sourceKey = 'base'): void {
+  const existing = (devicePowerInletRegistry.get(deviceId) || []).filter(item => !item.psuId.startsWith(`${sourceKey}::`));
+  const tagged = inlets.map(item => ({ ...item, psuId: `${sourceKey}::${item.psuId}` }));
+  const next = [...existing, ...tagged];
+  if (next.length > 0) devicePowerInletRegistry.set(deviceId, next);
+  else devicePowerInletRegistry.delete(deviceId);
+  notifyInfraRegistry();
+}
+
+export function unregisterDevicePowerInlets(deviceId: string, sourceKey?: string): void {
+  if (!sourceKey) {
+    if (devicePowerInletRegistry.delete(deviceId)) notifyInfraRegistry();
+    return;
+  }
+  const prev = devicePowerInletRegistry.get(deviceId);
+  if (!prev) return;
+  const next = prev.filter(item => !item.psuId.startsWith(`${sourceKey}::`));
+  if (next.length === prev.length) return;
+  if (next.length > 0) devicePowerInletRegistry.set(deviceId, next);
+  else devicePowerInletRegistry.delete(deviceId);
+  notifyInfraRegistry();
+}
+
+export function getDevicePowerInlets(deviceId: string): PowerInletAnchor[] {
+  return (devicePowerInletRegistry.get(deviceId) || []).map(item => ({
+    ...item,
+    psuId: item.psuId.includes('::') ? item.psuId.split('::').slice(1).join('::') : item.psuId,
+  }));
+}
+
+export function registerDeviceV3Status(deviceId: string, isV3: boolean): void {
+  const had = deviceV3EarBoltsRegistry.has(deviceId);
+  if (isV3 && !had) {
+    deviceV3EarBoltsRegistry.add(deviceId);
+    notifyInfraRegistry();
+  } else if (!isV3 && had) {
+    deviceV3EarBoltsRegistry.delete(deviceId);
+    notifyInfraRegistry();
+  }
+}
+
+export function unregisterDeviceV3Status(deviceId: string): void {
+  if (deviceV3EarBoltsRegistry.delete(deviceId)) notifyInfraRegistry();
+}
+
+export function hasDeviceV3EarBolts(deviceId: string): boolean {
+  return deviceV3EarBoltsRegistry.has(deviceId);
+}
+
+export function clearInfraAnchorRegistry(): void {
+  devicePowerInletRegistry.clear();
+  deviceV3EarBoltsRegistry.clear();
+  notifyInfraRegistry();
+}
+
+function getRelativePosition(root: THREE.Object3D, node: THREE.Object3D): [number, number, number] {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relPos = new THREE.Vector3().setFromMatrixPosition(node.matrixWorld).applyMatrix4(invRoot);
+  return [relPos.x, relPos.y, relPos.z];
+}
+
+export function extractPowerInletAnchorsFromScene(
+  root: THREE.Object3D,
+  options?: { defaultPsuId?: string },
+): LocalPowerInletAnchor[] {
+  const anchors: LocalPowerInletAnchor[] = [];
+  root.traverse(obj => {
+    const ud = obj.userData as Record<string, unknown> | undefined;
+    const meta = ud?.extras && typeof ud.extras === 'object' ? (ud.extras as Record<string, unknown>) : (ud || {});
+    const componentType = String(meta.component_type || ud?.component_type || '').toLowerCase();
+    const upper = String(obj.name || '').toUpperCase();
+    const isPowerInlet = componentType === 'power_inlet_anchor' || /^POWER_INLET_.+_ANCHOR$/.test(upper);
+    if (!isPowerInlet) return;
+    const nameMatch = upper.match(/^POWER_INLET_(.+)_ANCHOR$/);
+    const psuId = String(meta.psu_id || ud?.psu_id || options?.defaultPsuId || nameMatch?.[1] || `PSU_${anchors.length + 1}`).trim();
+    const rawFeed = String(meta.feed_preference || ud?.feed_preference || '').toUpperCase();
+    let feedPreference: 'A' | 'B';
+    if (rawFeed === 'A' || rawFeed === 'B') {
+      feedPreference = rawFeed;
+    } else {
+      const numMatch = psuId.match(/(\d+)$/);
+      const num = numMatch ? parseInt(numMatch[1], 10) : anchors.length + 1;
+      feedPreference = num % 2 === 0 ? 'B' : 'A';
+    }
+    anchors.push({ psuId, feedPreference, localPosition: getRelativePosition(root, obj) });
+  });
+  return anchors;
+}
+
+export interface PowerCordEndpointSpec {
+  id: string;
+  start: [number, number, number];
+  end: [number, number, number];
+  color: string;
+  feed: 'A' | 'B';
+}
+
+export function resolveDevicePowerEndpoints(
+  dev: Pick<RackDeviceVM, 'id' | 'coordinates'>,
+  registeredInlets: PowerInletAnchor[],
+  pduX: number,
+  pduZ: number,
+): PowerCordEndpointSpec[] {
+  if (registeredInlets.length > 0) {
+    return registeredInlets.map((inlet, index) => {
+      const isB = inlet.feedPreference === 'B';
+      const targetX = isB ? pduX : -pduX;
+      return {
+        id: `${dev.id}-${inlet.psuId || `inlet-${index}`}`,
+        start: inlet.position,
+        end: [targetX, inlet.position[1], pduZ - 0.25],
+        color: isB ? '#2563eb' : '#dc2626',
+        feed: inlet.feedPreference,
+      };
+    });
+  }
+  const rearZ = dev.coordinates.centerZ - dev.coordinates.depth / 2 - 0.14;
+  const y = dev.coordinates.centerY;
+  return [
+    {
+      id: `${dev.id}-psu-a`,
+      start: [-1.77, y, rearZ],
+      end: [-pduX, y, pduZ - 0.25],
+      color: '#dc2626',
+      feed: 'A',
+    },
+    {
+      id: `${dev.id}-psu-b`,
+      start: [1.33, y, rearZ],
+      end: [pduX, y, pduZ - 0.25],
+      color: '#2563eb',
+      feed: 'B',
+    },
+  ];
+}
 
 interface RackInfrastructureLayerProps {
   rackVM: RackVM;
@@ -38,10 +206,13 @@ const RackSmartCabinetDetails: React.FC<{
   );
   const pduATex = useMemo(() => getPduMeterTexture('A', kw), [kw]);
   const pduBTex = useMemo(() => getPduMeterTexture('B', kw), [kw]);
-  // 4 brushed-steel M6 mounting screws per device (top/bottom on left & right rack ears)
+  const infraVersion = useSyncExternalStore(subscribeInfraRegistry, getInfraRegistryVersion);
+  // 4 brushed-steel M6 mounting screws per device (top/bottom on left & right rack ears).
+  // Skip v3.1 GLB devices that already model native rack-ear bolts.
   const screwPositions = useMemo(() => {
     const pts: Array<[number, number, number]> = [];
     rackVM.validDevices.forEach(dev => {
+      if (hasDeviceV3EarBolts(dev.id)) return;
       const zFace = dev.coordinates.centerZ + (dev.face === 'rear' ? -1 : 1) * (dev.coordinates.depth / 2 + 0.165);
       const yOff = Math.min(0.14, dev.coordinates.height * 0.3);
       for (const sx of [-2.28, 2.28]) {
@@ -50,7 +221,7 @@ const RackSmartCabinetDetails: React.FC<{
       }
     });
     return pts;
-  }, [rackVM.validDevices]);
+  }, [rackVM.validDevices, infraVersion]);
   useEffect(() => {
     const mesh = screwRef.current;
     if (!mesh || !screwPositions.length) return;
@@ -113,6 +284,7 @@ const RackSmartCabinetDetails: React.FC<{
  * left & right 0U vertical smart PDUs, plus rear steel lacing support bars.
  */
 const RearDualPowerCords: React.FC<{rackVM: RackVM; rackWidth: number; rackDepth: number;}> = ({ rackVM, rackWidth, rackDepth }) => {
+  const infraVersion = useSyncExternalStore(subscribeInfraRegistry, getInfraRegistryVersion);
   const { cords, lacingYs } = useMemo(() => {
     const pduX = Math.max(2.38, rackWidth / 2 - 0.46);
     const pduZ = -rackDepth * 0.33;
@@ -123,46 +295,32 @@ const RearDualPowerCords: React.FC<{rackVM: RackVM; rackWidth: number; rackDepth
       if (role.includes('patch_panel') || role.includes('patch panel') || role.includes('配线')) {
         return;
       }
-      const rearZ = dev.coordinates.centerZ - dev.coordinates.depth / 2 - 0.14;
       const y = dev.coordinates.centerY;
       if (idx % 3 === 0) ys.push(y - 0.18);
-      // Feed A (Red): Left PSU C14 inlet (-1.77) -> Left 0U A-PDU (-pduX)
-      const aStart = new THREE.Vector3(-1.77, y, rearZ);
-      const aEnd = new THREE.Vector3(-pduX, y, pduZ - 0.25);
-      const aCurve = new THREE.CatmullRomCurve3([
-        aStart,
-        new THREE.Vector3(-1.77, y - 0.02, rearZ - 0.48),
-        new THREE.Vector3(-pduX - 0.08, y - 0.04, rearZ - 0.36),
-        new THREE.Vector3(-pduX, y - 0.01, pduZ - 0.56),
-        aEnd,
-      ]);
-      list.push({
-        id: `${dev.id}-psu-a`,
-        geo: new THREE.TubeGeometry(aCurve, 22, 0.032, 7, false),
-        color: '#dc2626',
-        plugStart: [aStart.x, aStart.y, aStart.z],
-        plugEnd: [aEnd.x, aEnd.y, aEnd.z],
-      });
-      // Feed B (Blue): Right PSU C14 inlet (+1.33) -> Right 0U B-PDU (+pduX)
-      const bStart = new THREE.Vector3(1.33, y, rearZ);
-      const bEnd = new THREE.Vector3(pduX, y, pduZ - 0.25);
-      const bCurve = new THREE.CatmullRomCurve3([
-        bStart,
-        new THREE.Vector3(1.33, y - 0.02, rearZ - 0.48),
-        new THREE.Vector3(pduX + 0.08, y - 0.04, rearZ - 0.36),
-        new THREE.Vector3(pduX, y - 0.01, pduZ - 0.56),
-        bEnd,
-      ]);
-      list.push({
-        id: `${dev.id}-psu-b`,
-        geo: new THREE.TubeGeometry(bCurve, 22, 0.032, 7, false),
-        color: '#2563eb',
-        plugStart: [bStart.x, bStart.y, bStart.z],
-        plugEnd: [bEnd.x, bEnd.y, bEnd.z],
+      const endpoints = resolveDevicePowerEndpoints(dev, getDevicePowerInlets(dev.id), pduX, pduZ);
+      endpoints.forEach(ep => {
+        const startVec = new THREE.Vector3(...ep.start);
+        const endVec = new THREE.Vector3(...ep.end);
+        const sideSign = ep.feed === 'B' ? 1 : -1;
+        const bendZ = Math.min(startVec.z, endVec.z) - 0.34;
+        const curve = new THREE.CatmullRomCurve3([
+          startVec,
+          new THREE.Vector3(startVec.x, startVec.y - 0.02, startVec.z - 0.42),
+          new THREE.Vector3(endVec.x + sideSign * 0.08, startVec.y - 0.04, bendZ),
+          new THREE.Vector3(endVec.x, endVec.y - 0.01, pduZ - 0.56),
+          endVec,
+        ]);
+        list.push({
+          id: ep.id,
+          geo: new THREE.TubeGeometry(curve, 22, 0.032, 7, false),
+          color: ep.color,
+          plugStart: ep.start,
+          plugEnd: ep.end,
+        });
       });
     });
     return { cords: list, lacingYs: ys };
-  }, [rackVM.validDevices, rackWidth, rackDepth]);
+  }, [rackVM.validDevices, rackWidth, rackDepth, infraVersion]);
   useEffect(() => () => cords.forEach(c => c.geo.dispose()), [cords]);
   return (
     <group>

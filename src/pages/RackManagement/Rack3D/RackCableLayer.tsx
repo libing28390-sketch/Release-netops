@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
@@ -7,6 +7,176 @@ import { RACK_INNER_WIDTH } from '../adapters/rackViewModel';
 import { resolveHardwareFaceplateSpec, resolveSlotPortCoordinates } from './deviceSlotSpec';
 
 export type CableMode = 'select' | 'all' | 'off';
+
+export interface PortAnchorEntry {
+  key: string;
+  name: string;
+  slot?: number;
+  subslot?: number;
+  portIndex?: number;
+  stackPortId?: string;
+  media?: string;
+  connectionFace?: 'front' | 'rear';
+  position: [number, number, number];
+  isQsfp: boolean;
+  isStack: boolean;
+}
+
+export interface LocalPortAnchorEntry extends Omit<PortAnchorEntry, 'position'> {
+  localPosition: [number, number, number];
+}
+
+const devicePortAnchorRegistry = new Map<string, PortAnchorEntry[]>();
+const portAnchorListeners = new Set<() => void>();
+let portAnchorRegistryVersion = 0;
+
+function notifyPortAnchorRegistry(): void {
+  portAnchorRegistryVersion += 1;
+  portAnchorListeners.forEach(listener => listener());
+}
+
+function subscribePortAnchorRegistry(listener: () => void): () => void {
+  portAnchorListeners.add(listener);
+  return () => { portAnchorListeners.delete(listener); };
+}
+
+function getPortAnchorRegistryVersion(): number {
+  return portAnchorRegistryVersion;
+}
+
+export function registerDevicePortAnchors(deviceId: string, anchors: PortAnchorEntry[], sourceKey = 'base'): void {
+  const prefix = `${sourceKey}::`;
+  const existing = (devicePortAnchorRegistry.get(deviceId) || []).filter(item => !item.key.startsWith(prefix));
+  const tagged = anchors.map(item => ({ ...item, key: `${prefix}${item.key}` }));
+  const next = [...existing, ...tagged];
+  if (next.length > 0) devicePortAnchorRegistry.set(deviceId, next);
+  else devicePortAnchorRegistry.delete(deviceId);
+  notifyPortAnchorRegistry();
+}
+
+export function unregisterDevicePortAnchors(deviceId: string, sourceKey?: string): void {
+  if (!sourceKey) {
+    if (devicePortAnchorRegistry.delete(deviceId)) notifyPortAnchorRegistry();
+    return;
+  }
+  const prev = devicePortAnchorRegistry.get(deviceId);
+  if (!prev) return;
+  const prefix = `${sourceKey}::`;
+  const next = prev.filter(item => !item.key.startsWith(prefix));
+  if (next.length === prev.length) return;
+  if (next.length > 0) devicePortAnchorRegistry.set(deviceId, next);
+  else devicePortAnchorRegistry.delete(deviceId);
+  notifyPortAnchorRegistry();
+}
+
+export function getDevicePortAnchors(deviceId: string): PortAnchorEntry[] {
+  return devicePortAnchorRegistry.get(deviceId) || [];
+}
+
+export function clearPortAnchorRegistry(): void {
+  devicePortAnchorRegistry.clear();
+  notifyPortAnchorRegistry();
+}
+
+export function extractPortAnchorsFromScene(
+  root: THREE.Object3D,
+  options?: { defaultSlot?: number; defaultFace?: 'front' | 'rear' },
+): LocalPortAnchorEntry[] {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const anchors: LocalPortAnchorEntry[] = [];
+  root.traverse(obj => {
+    const ud = obj.userData as Record<string, unknown> | undefined;
+    const meta = ud?.extras && typeof ud.extras === 'object' ? (ud.extras as Record<string, unknown>) : (ud || {});
+    const componentType = String(meta.component_type || ud?.component_type || '').toLowerCase();
+    const upper = String(obj.name || '').toUpperCase();
+    const isStack = componentType === 'stack_port_anchor' || /^STACK_PORT_.+_ANCHOR$/.test(upper) || String(meta.media || '').toLowerCase() === 'stack_dedicated';
+    const isPort = componentType === 'port_anchor' || /^PORT_ANCHOR_/.test(upper);
+    if (!isStack && !isPort) return;
+    const relPos = new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld).applyMatrix4(invRoot);
+    const rawMedia = meta.media != null ? String(meta.media).toLowerCase() : undefined;
+    const rawFace = String(meta.connection_face || ud?.connection_face || '').toLowerCase();
+    let connectionFace: 'front' | 'rear' | undefined = rawFace === 'rear' ? 'rear' : rawFace === 'front' ? 'front' : undefined;
+    if (!connectionFace) {
+      if (upper.includes('_REAR_')) connectionFace = 'rear';
+      else if (upper.includes('_FRONT_')) connectionFace = 'front';
+      else if (isStack) connectionFace = 'rear';
+      else connectionFace = options?.defaultFace;
+    }
+    let slot = Number.isFinite(Number(meta.slot)) ? Number(meta.slot) : undefined;
+    let subslot = Number.isFinite(Number(meta.subslot)) ? Number(meta.subslot) : undefined;
+    let portIndex = Number.isFinite(Number(meta.port_index)) ? Number(meta.port_index) : undefined;
+    let stackPortId: string | undefined;
+    if (isStack) {
+      const stackMatch = upper.match(/^STACK_PORT_(.+)_ANCHOR$/);
+      stackPortId = String(meta.stack_port_id || stackMatch?.[1] || `${anchors.length + 1}`).trim();
+      const numMatch = stackPortId.match(/(\d+)$/);
+      if (portIndex == null && numMatch) portIndex = parseInt(numMatch[1], 10);
+    } else {
+      const nameMatch = upper.match(/^PORT_ANCHOR_(?:FRONT|REAR)_S?(\d+)_P?(\d+)$/);
+      if (nameMatch) {
+        if (slot == null) slot = parseInt(nameMatch[1], 10);
+        if (portIndex == null) portIndex = parseInt(nameMatch[2], 10);
+      } else {
+        const trailing = upper.match(/_(\d+)$/);
+        if (portIndex == null && trailing) portIndex = parseInt(trailing[1], 10);
+      }
+      if (slot == null) slot = options?.defaultSlot;
+    }
+    const isQsfp = Boolean(
+      (rawMedia && /(?:qsfp|osfp)/i.test(rawMedia)) || /(?:QSFP|OSFP)/i.test(upper),
+    );
+    anchors.push({
+      key: `${obj.name || 'anchor'}#${obj.uuid}`,
+      name: obj.name || '',
+      slot,
+      subslot,
+      portIndex,
+      stackPortId,
+      media: rawMedia,
+      connectionFace,
+      localPosition: [relPos.x, relPos.y, relPos.z],
+      isQsfp,
+      isStack,
+    });
+  });
+  return anchors;
+}
+
+export function lookupPortAnchorForInterface(
+  anchors: PortAnchorEntry[],
+  interfaceName: string,
+  face?: 'front' | 'rear',
+): PortAnchorEntry | null {
+  if (!anchors.length) return null;
+  const raw = String(interfaceName || '').trim();
+  const stackMatch = raw.match(/stack[-_ ]?(?:wise|port)?[-_ ]?(\d+)$/i);
+  if (stackMatch) {
+    const num = parseInt(stackMatch[1], 10);
+    const byId = anchors.find(a => a.isStack && (a.stackPortId === String(num) || a.portIndex === num));
+    if (byId) return byId;
+  }
+  const slotPortMatch = raw.match(/(\d+)\/\d+\/(\d+)$/);
+  const trailingMatch = raw.match(/(\d+)$/);
+  if (!trailingMatch) return null;
+  const slot = slotPortMatch ? parseInt(slotPortMatch[1], 10) : undefined;
+  const portNum = parseInt(trailingMatch[1], 10);
+  const isHighSpeed = /(?:qsfp|fge|hge|40ge|100ge|40g|100g|fortygig|hundredgig)/i.test(raw);
+  const faceMatches = (a: PortAnchorEntry) => !face || !a.connectionFace || a.connectionFace === face;
+  const nonStack = anchors.filter(a => !a.isStack);
+  if (slot != null) {
+    const exact = nonStack.find(a => a.slot === slot && a.portIndex === portNum && faceMatches(a));
+    if (exact) return exact;
+  }
+  const byPortFace = nonStack.find(a => a.portIndex === portNum && faceMatches(a));
+  if (byPortFace) return byPortFace;
+  if (isHighSpeed && portNum <= 8) {
+    const shifted = 49 + portNum - 1;
+    const byShifted = nonStack.find(a => a.portIndex === shifted && faceMatches(a));
+    if (byShifted) return byShifted;
+  }
+  return null;
+}
 
 export interface TopologyLinkItem {
   id: string;
@@ -389,6 +559,7 @@ function isS6800Device(device: RackDeviceVM): boolean {
 }
 
 export const RackCableLayer: React.FC<RackCableLayerProps> = ({rackVM, selectedDeviceId, cableMode = 'select', links = [], showPreviewWhenEmpty = false,}) => {
+  const portAnchorVersion = useSyncExternalStore(subscribePortAnchorRegistry, getPortAnchorRegistryVersion);
   // Build device lookup map by ID and Name
   const deviceMap = useMemo(() => {
     const map = new Map<string, RackDeviceVM>();
@@ -458,30 +629,32 @@ export const RackCableLayer: React.FC<RackCableLayerProps> = ({rackVM, selectedD
         // Handle pull-out offset
         const srcPullOffset = srcDev.id === selectedDeviceId ? 0.6 : 0;
         const dstPullOffset = dstDev && dstDev.id === selectedDeviceId ? 0.6 : 0;
-        // Exact Physical Port Coordinate for Source (slot-aware for modular chassis & vendor box switches)
+        // Exact Physical Port Coordinate for Source: prefer mounted v3.1 PORT_ANCHOR_* / STACK_PORT_*_ANCHOR
         const srcIsS6800 = isS6800Device(srcDev);
-        const srcSpec = resolveHardwareFaceplateSpec({ vendor: srcDev.vendor, model: srcDev.model, role: srcDev.role, assetKey: srcDev.assetKey, heightU: srcDev.heightU, });
-        const srcSlotCoords = !srcIsS6800 && (srcSpec.formFactor === 'chassis' || srcSpec.vendorStyle !== 'generic')
+        const srcAnchor = lookupPortAnchorForInterface(getDevicePortAnchors(srcDev.id), link.local_interface, srcDev.face);
+        const srcSpec = srcAnchor ? null : resolveHardwareFaceplateSpec({ vendor: srcDev.vendor, model: srcDev.model, role: srcDev.role, assetKey: srcDev.assetKey, heightU: srcDev.heightU, });
+        const srcSlotCoords = !srcAnchor && srcSpec && !srcIsS6800 && (srcSpec.formFactor === 'chassis' || srcSpec.vendorStyle !== 'generic')
           ? resolveSlotPortCoordinates(srcSpec, link.local_interface, srcDev.coordinates.height)
           : null;
-        const srcIsQsfp = srcSlotCoords ? srcSlotCoords.isQsfp : isS6800QsfpInterface(link.local_interface, srcIsS6800);
-        const srcCoords = srcSlotCoords || getPortPhysicalCoordinates( link.local_interface, true, srcIsS6800, srcDev.role, srcDev.coordinates.width, );
-        const startX = srcCoords.x;
-        const startY = srcDev.coordinates.centerY + srcCoords.yOffset;
-        const startZ = srcDev.coordinates.centerZ + srcDev.coordinates.depth / 2 + getPortConnectorOffset(link.local_interface, srcIsS6800) + srcPullOffset;
+        const srcIsQsfp = srcAnchor ? srcAnchor.isQsfp : srcSlotCoords ? srcSlotCoords.isQsfp : isS6800QsfpInterface(link.local_interface, srcIsS6800);
+        const srcCoords = srcAnchor ? null : (srcSlotCoords || getPortPhysicalCoordinates( link.local_interface, true, srcIsS6800, srcDev.role, srcDev.coordinates.width, ));
+        const startX = srcAnchor ? srcAnchor.position[0] : srcCoords!.x;
+        const startY = srcAnchor ? srcAnchor.position[1] : (srcDev.coordinates.centerY + srcCoords!.yOffset);
+        const startZ = srcAnchor ? (srcAnchor.position[2] + srcPullOffset) : (srcDev.coordinates.centerZ + srcDev.coordinates.depth / 2 + getPortConnectorOffset(link.local_interface, srcIsS6800) + srcPullOffset);
         // Exact Physical Port Coordinate for Destination
         const dstIsS6800 = Boolean(dstDev && isS6800Device(dstDev));
-        const dstSpec = dstDev
+        const dstAnchor = dstDev ? lookupPortAnchorForInterface(getDevicePortAnchors(dstDev.id), link.remote_interface, dstDev.face) : null;
+        const dstSpec = dstDev && !dstAnchor
           ? resolveHardwareFaceplateSpec({ vendor: dstDev.vendor, model: dstDev.model, role: dstDev.role, assetKey: dstDev.assetKey, heightU: dstDev.heightU, })
           : null;
         const dstSlotCoords = dstDev && dstSpec && !dstIsS6800 && (dstSpec.formFactor === 'chassis' || dstSpec.vendorStyle !== 'generic')
           ? resolveSlotPortCoordinates(dstSpec, link.remote_interface, dstDev.coordinates.height)
           : null;
-        const dstIsQsfp = dstSlotCoords ? dstSlotCoords.isQsfp : isS6800QsfpInterface(link.remote_interface, dstIsS6800);
-        const dstCoords = dstSlotCoords || getPortPhysicalCoordinates( link.remote_interface, true, dstIsS6800, dstDev?.role, dstDev?.coordinates.width, );
-        const endX = dstDev ? dstCoords.x : -1.8;
-        const endY = dstDev ? (dstDev.coordinates.centerY + dstCoords.yOffset) : (rackVM.totalU * 0.4445);
-        const endZ = dstDev ? dstDev.coordinates.centerZ + dstDev.coordinates.depth / 2 + getPortConnectorOffset(link.remote_interface, dstIsS6800) + dstPullOffset : startZ;
+        const dstIsQsfp = dstAnchor ? dstAnchor.isQsfp : dstSlotCoords ? dstSlotCoords.isQsfp : isS6800QsfpInterface(link.remote_interface, dstIsS6800);
+        const dstCoords = dstAnchor ? null : (dstSlotCoords || getPortPhysicalCoordinates( link.remote_interface, true, dstIsS6800, dstDev?.role, dstDev?.coordinates.width, ));
+        const endX = dstDev ? (dstAnchor ? dstAnchor.position[0] : dstCoords!.x) : -1.8;
+        const endY = dstDev ? (dstAnchor ? dstAnchor.position[1] : (dstDev.coordinates.centerY + dstCoords!.yOffset)) : (rackVM.totalU * 0.4445);
+        const endZ = dstDev ? (dstAnchor ? (dstAnchor.position[2] + dstPullOffset) : (dstDev.coordinates.centerZ + dstDev.coordinates.depth / 2 + getPortConnectorOffset(link.remote_interface, dstIsS6800) + dstPullOffset)) : startZ;
         // Standard professional vertical cable raceway.  Choose the side
         // nearest the physical receptacles so QSFPs leave on the right and
         // SFP/RJ45 banks leave on the left.  Both ends of the current rack
@@ -598,7 +771,7 @@ export const RackCableLayer: React.FC<RackCableLayerProps> = ({rackVM, selectedD
         dstTrayY: number;
         visibleTrunkZ: number;
       }>;
-  }, [effectiveLinks, laneOffsets, deviceMap, selectedDeviceId, cableMode, rackVM.totalU]);
+  }, [effectiveLinks, laneOffsets, deviceMap, selectedDeviceId, cableMode, rackVM.totalU, portAnchorVersion]);
   // If in 'select' mode, highlight the primary connection
   const highlightedCables = activeCables.filter(c => c.isHighlighted);
   const primaryCable = highlightedCables.find(c => c.link.link_kind === 'aggregation') || highlightedCables[0] || null;
