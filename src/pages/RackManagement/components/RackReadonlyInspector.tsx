@@ -96,7 +96,9 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({dev
     { label: zh ? '位置' : 'Placement', value: `${uRange}${hasKnownUPlacement ? ` · ${device.heightU}U` : ''}` },
     { label: zh ? '安装方式' : 'Mount kind', value: mountKindLabel[device.mountKind || 'unknown'] || device.mountKind || '—' },
     { label: zh ? '安装位置' : 'Position', value: positionLabel[device.position || 'unknown'] || device.position || '—' },
-    { label: zh ? '安装面' : 'Face', value: device.face === 'front' ? (zh ? '前面板' : 'Front') : (zh ? '后面板' : 'Rear') },
+    ...(device.position !== device.face
+      ? [{ label: zh ? '安装面' : 'Face', value: device.face === 'front' ? (zh ? '前面板' : 'Front') : (zh ? '后面板' : 'Rear') }]
+      : []),
     {
       label: zh ? '位置状态' : 'Placement status',
       value: device.placementStatus
@@ -139,7 +141,7 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({dev
             </p>
           </div>
         </div>
-        <span className={`rounded-full border px-2 py-1 text-[10px] font-semibold ${healthStyle[device.healthStatus]}`}>
+        <span className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-semibold ${healthStyle[device.healthStatus]}`}>
           {healthLabel[device.healthStatus]}
         </span>
       </div>
@@ -147,7 +149,7 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({dev
         {fields.map(({ label, value, title }) => (
           <div key={label} title={title} className="rounded-lg border p-2" style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)' }}>
             <div className="mb-1 text-[10px] font-semibold" style={{ color: 'var(--muted-text)' }}>{label}</div>
-            <div className="break-all font-medium" style={{ color: 'var(--body-text)' }}>{value}</div>
+            <div className="break-words font-medium" style={{ color: 'var(--body-text)' }}>{value}</div>
           </div>
         ))}
       </div>

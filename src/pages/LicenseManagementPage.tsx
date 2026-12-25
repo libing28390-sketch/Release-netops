@@ -265,7 +265,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                   {tier === 'commercial'
                     ? isZh ? '商业授权生效中' : 'Commercial Active'
                     : tier === 'trial'
-                      ? isZh ? '7 天全功能免费试用' : '7-Day Free Trial'
+                      ? isZh ? '30 天全功能免费试用' : '30-Day Free Trial'
                       : isZh ? '基础免费版 · 高级已锁定' : 'Basic (Free) · Paid Locked'}
                 </span>
                 {lic?.license_id && (
@@ -297,7 +297,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                 {tier === 'commercial'
                   ? lic?.company || lic?.customer_id || 'Enterprise Customer'
                   : tier === 'trial'
-                    ? isZh ? '初次部署 7 天全功能免费体验' : 'Initial 7-Day Full-Feature Trial'
+                    ? isZh ? '初次部署 30 天全功能免费体验' : 'Initial 30-Day Full-Feature Trial'
                     : isZh ? '基础免费版 (Basic)' : 'Basic Free Edition'}
               </div>
               <p className={`mt-1.5 text-xs leading-relaxed ${tier === 'commercial' ? 'text-slate-300' : 'text-[var(--muted-text)]'}`}>

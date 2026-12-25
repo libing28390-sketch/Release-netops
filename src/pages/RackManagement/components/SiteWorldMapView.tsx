@@ -137,7 +137,7 @@ const SiteMetricsGrid: React.FC<{
   <div className={`${compact ? 'mt-2 gap-x-2 gap-y-1 text-[10px]' : 'mt-2.5 gap-x-3 gap-y-1.5 text-[10.5px]'} grid grid-cols-2`}>
     {[
       [compact ? (zh ? '机柜/设备' : 'Racks/Dev') : (zh ? '机柜 / 设备' : 'Racks / Dev'), compact ? `${rackCount}/${deviceCount}` : `${rackCount} / ${deviceCount}`],
-      [compact ? (zh ? 'U利用率' : 'U Util') : (zh ? 'U位利用率' : 'U Util'), totalU > 0 ? `${usedU}/${totalU}U (${formatUtil(uUtilizationPct, totalU, zh)})` : formatUtil(null, 0, zh)],
+      [compact ? (zh ? 'U利用率' : 'U Util') : (zh ? 'U位利用率' : 'U Util'), totalU > 0 ? `${usedU}/${totalU} (${formatUtil(uUtilizationPct, totalU, zh)})` : formatUtil(null, 0, zh)],
       [zh ? '额定功率' : (compact ? 'Rated' : 'Rated Power'), formatPower(ratedPowerW, zh)],
       [zh ? '实测功率' : 'Measured', formatPower(measuredPowerW, zh)],
     ].map(([k, v]) => (
@@ -818,7 +818,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="rounded-md border px-2 py-0.5 text-[9.5px] shadow-sm backdrop-blur-sm" style={{ background: theme.footerBg, borderColor: theme.footerBorder, color: theme.footerText }}>
+            <div className="whitespace-nowrap rounded-md border px-2 py-1 text-[9.5px] leading-tight shadow-sm backdrop-blur-sm" style={{ background: theme.footerBg, borderColor: theme.footerBorder, color: theme.footerText }}>
               {`DataV.GeoAtlas · ${CHINA_SOURCE_META?.reviewNumber || 'GS(2024)0650'}${zh ? '号' : ''}`}
             </div>
             {hoveredProvinceName && mapScope === 'china' && (() => {

@@ -241,7 +241,7 @@ export const RackElevation: React.FC<RackElevationProps> = ({
     }
     return h;
   }, [collapseEmpty, finalSegments, totalU]);
-  const uUtilPct = Math.round(((layout.total_used || 0) / Math.max(1, totalU)) * 100);
+  const uUtilPct = Math.round(((layout.total_used || 0) / Math.max(1, totalU)) * 1000) / 10;
   const powerUsed = (layout as any).power_used_watts ?? layout.devices.reduce((s, d) => s + (d.power_watts || 0), 0);
   const powerCapacity = (layout as any).power_capacity_watts ?? 0;
   const outerFrameW = RACK_W + LABEL_W * 2;
@@ -318,7 +318,7 @@ export const RackElevation: React.FC<RackElevationProps> = ({
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2 text-[9.5px] font-mono whitespace-nowrap">
-              <span className="text-slate-300">{layout.total_used}/{totalU}U ({uUtilPct}%)</span>
+              <span className="text-slate-300">{layout.total_used}/{totalU} ({uUtilPct}%)</span>
               <span className="text-amber-300 flex items-center gap-0.5 font-semibold"> <Zap size={9} />{powerCapacity > 0 ? `${powerUsed}/${powerCapacity}W` : `${powerUsed}W`} </span>
             </div>
           </div>
@@ -416,7 +416,7 @@ export const RackElevation: React.FC<RackElevationProps> = ({
                       >
                         <span className="text-[10px] font-medium text-slate-400 hover:text-cyan-300 flex items-center gap-1.5">
                           <ChevronsUpDown size={12} className="text-cyan-400" />
-                          {zh ? `U${seg.uStart}–U${seg.uEnd} · ${seg.count}U 空闲（点击展开）` : `U${seg.uStart}–U${seg.uEnd} · ${seg.count}U free (expand)`}
+                          {zh ? `U${seg.uStart}–U${seg.uEnd} · 空闲 ${seg.count}（点击展开）` : `U${seg.uStart}–U${seg.uEnd} · ${seg.count} free (expand)`}
                         </span>
                       </div>
                     );
@@ -508,7 +508,7 @@ export const RackElevation: React.FC<RackElevationProps> = ({
         <div className="w-full">
           <div className="h-3.5 rounded-b-lg border-x-2 border-b-2 border-slate-700 bg-gradient-to-b from-slate-800 to-slate-950 flex items-center justify-between px-4">
             <span className="h-1 w-10 rounded-full bg-slate-700" />
-            <span className="text-[8px] font-mono text-slate-500">EIA-310 · {totalU}U</span>
+            <span className="text-[8px] font-mono text-slate-500">EIA-310 · {totalU}</span>
             <span className="h-1 w-10 rounded-full bg-slate-700" />
           </div>
           <div className="flex items-center justify-between px-6">

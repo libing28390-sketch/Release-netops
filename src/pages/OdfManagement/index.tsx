@@ -49,7 +49,7 @@ const CAPACITY_PRESETS = [
   { label: '720 芯 (15×48)', trays: 15, perTray: 48, model: 'GPX147-720F' },
 ];
 const DEFAULT_FRAME_FORM = {
-  name: '', frame_code: '', site_id: '', vendor: 'Huawei', model: 'GPX147-576F',
+  name: '', frame_code: '', site_id: '', vendor: '', model: '',
   floor: '', room: '', row: '', tray_count: 12, ports_per_tray: 48,
   connector_type: 'LC/UPC', fiber_mode: 'mixed', remarks: '',
 };
@@ -469,8 +469,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
 
   const openCreateFrameModal = () => {
     setEditingFrame(null); setFrameModalError('');
-    const code = `ODF-${String(frames.length + 1).padStart(2, '0')}`;
-    setFrameForm({ ...DEFAULT_FRAME_FORM, name: code, frame_code: code, site_id: siteFilter || sites[0]?.id || '', floor: '1F', room: zh ? '核心机房' : 'Core Room', row: 'ODF-A' });
+    setFrameForm({ ...DEFAULT_FRAME_FORM, name: '', frame_code: '', site_id: siteFilter || sites[0]?.id || '', floor: '', room: '', row: '' });
     setShowFrameModal(true);
   };
   const openEditFrameModal = (frame: OdfFrameSummary) => {
@@ -775,7 +774,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
             {activeView !== 'trace' && (
               <button type="button" onClick={handleExportCsv} disabled={!currentFrameDetail}
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-slate-500/10 disabled:cursor-not-allowed disabled:opacity-45"
-                style={ODF_STYLES.borderedBody} title={zh ? '导出当前 ODF 跳纤台账 CSV' : 'Export current ODF cross-connects CSV'}>
+                style={ODF_STYLES.borderedBody} title={!currentFrameDetail ? (zh ? '请先在左侧选择一台 ODF 配线架后再导出 CSV' : 'Select an ODF frame first to export CSV') : (zh ? '导出当前 ODF 跳纤台账 CSV' : 'Export current ODF cross-connects CSV')}>
                 <Download size={12} />CSV
               </button>
             )}
@@ -788,16 +787,18 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
         </div>
       )}
       <div className="flex min-h-0 flex-1 gap-2.5 overflow-hidden">
-        <OdfResourceTree
-          sites={sites} frames={frames} selectedFrameId={selectedFrameId} selectedFrameDetail={currentFrameDetail}
-          activeView={activeView} selectedTrayNo={selectedTrayNo} siteFilter={siteFilter}
-          onSiteFilterChange={nextSite => { setSiteFilter(nextSite); onNavigateDcim?.(buildDcimOdfPath({ ...(selectedFrameId ? { frameId: selectedFrameId } : { tab: 'frames' }), query: nextSite ? { siteId: nextSite } : undefined })); }}
-          searchQuery={keyword} onSearchQueryChange={setKeyword} collapsed={treeCollapsed} onToggleCollapse={() => setTreeCollapsed(c => !c)}
-          loading={loading} detailLoading={detailLoading} onSelectFrame={handleSelectFrame} onSelectOverview={handleBackToOverview}
-          onSelectTray={handleSelectTray} onEditTray={openEditTrayModal} onEditFrame={openEditFrameModal} onDeleteFrame={openDeleteFrameModal}
-          onCreateFrame={openCreateFrameModal} hideFrameFooter={activeView === 'trace'} zh={zh}
-        />
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border" style={ODF_STYLES.card}>
+        {activeView !== 'trace' && (
+          <OdfResourceTree
+            sites={sites} frames={frames} selectedFrameId={selectedFrameId} selectedFrameDetail={currentFrameDetail}
+            activeView={activeView} selectedTrayNo={selectedTrayNo} siteFilter={siteFilter}
+            onSiteFilterChange={nextSite => { setSiteFilter(nextSite); onNavigateDcim?.(buildDcimOdfPath({ ...(selectedFrameId ? { frameId: selectedFrameId } : { tab: 'frames' }), query: nextSite ? { siteId: nextSite } : undefined })); }}
+            searchQuery={keyword} onSearchQueryChange={setKeyword} collapsed={treeCollapsed} onToggleCollapse={() => setTreeCollapsed(c => !c)}
+            loading={loading} detailLoading={detailLoading} onSelectFrame={handleSelectFrame} onSelectOverview={handleBackToOverview}
+            onSelectTray={handleSelectTray} onEditTray={openEditTrayModal} onEditFrame={openEditFrameModal} onDeleteFrame={openDeleteFrameModal}
+            onCreateFrame={openCreateFrameModal} hideFrameFooter={false} zh={zh}
+          />
+        )}
+        <section aria-label={zh ? 'ODF 工作区' : 'ODF Workspace'} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border" style={ODF_STYLES.card}>
           {activeView === 'trace' ? (
             <div ref={workspaceScrollRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3" data-odf-view="trace"><OpticalPathTracePanel sites={sites} zh={zh} /></div>
           ) : activeView === 'ledger' ? (
@@ -882,7 +883,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
               )}
             </div>
           )}
-        </main>
+        </section>
         {currentFrameDetail && (
           <PortDetailDrawer
             port={selectedPort?.frame_id === currentFrameDetail.id ? selectedPort : null} frameDetail={currentFrameDetail} activeTray={selectedPortTray}
@@ -915,14 +916,14 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
               </div>
             )}
             <div className="grid grid-cols-2 gap-2.5 text-xs">
-              {renderFrameInput('name', zh ? '名称 *' : 'Name *')}
-              {renderFrameInput('frame_code', zh ? '资产编号' : 'Frame Code')}
+              {renderFrameInput('name', zh ? '名称 *' : 'Name *', zh ? '例如 ODF-01' : 'e.g. ODF-01')}
+              {renderFrameInput('frame_code', zh ? '资产编号' : 'Frame Code', 'ODF-01')}
               <label className="block"><span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '所属站点' : 'Site'}</span><select value={frameForm.site_id} onChange={e => setFrameForm(f => ({ ...f, site_id: e.target.value }))} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={ODF_STYLES.input}>{sites.map(s => <option key={s.id} value={s.id}>{getDisplaySiteName(s) || s.site_code}</option>)}</select></label>
-              {renderFrameInput('vendor', zh ? '厂商' : 'Vendor')}
-              {renderFrameInput('model', zh ? '型号' : 'Model')}
+              {renderFrameInput('vendor', zh ? '厂商' : 'Vendor', zh ? '例如 Huawei' : 'e.g. Huawei')}
+              {renderFrameInput('model', zh ? '型号' : 'Model', 'GPX147-576F')}
               <label className="block"><span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '接口类型' : 'Connector'}</span><select value={frameForm.connector_type} onChange={e => setFrameForm(f => ({ ...f, connector_type: e.target.value }))} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={ODF_STYLES.input}>{CONNECTORS.map(c => <option key={c} value={c}>{c}</option>)}</select></label>
-              <label className="block"><span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '光纤模式' : 'Fiber Mode'}</span><select value={frameForm.fiber_mode} onChange={e => setFrameForm(f => ({ ...f, fiber_mode: e.target.value }))} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={ODF_STYLES.input}><option value="mixed">{zh ? '混合（下 2/3 OS2 单模 + 上 1/3 OM4 多模）' : 'Mixed (OS2 + OM4)'}</option><option value="OS2">{zh ? 'OS2 单模' : 'OS2 Single-mode'}</option><option value="OM4">{zh ? 'OM4 多模' : 'OM4 Multi-mode'}</option><option value="OM3">{zh ? 'OM3 多模' : 'OM3 Multi-mode'}</option></select></label>
-              {renderFrameInput('room', zh ? '机房 / 区域' : 'Room')}
+              <label className="block"><span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '光纤模式' : 'Fiber Mode'}</span><select value={frameForm.fiber_mode} onChange={e => setFrameForm(f => ({ ...f, fiber_mode: e.target.value }))} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={ODF_STYLES.input}><option value="mixed">{zh ? '混合（OS2 + OM4）' : 'Mixed (OS2 + OM4)'}</option><option value="OS2">{zh ? 'OS2 单模' : 'OS2 Single-mode'}</option><option value="OM4">{zh ? 'OM4 多模' : 'OM4 Multi-mode'}</option><option value="OM3">{zh ? 'OM3 多模' : 'OM3 Multi-mode'}</option></select></label>
+              {renderFrameInput('room', zh ? '机房 / 区域' : 'Room', zh ? '例如 核心机房' : 'e.g. Core Room')}
               {renderFrameInput('floor', zh ? '楼层' : 'Floor', '1F')}
               {renderFrameInput('row', zh ? '列号' : 'Row', 'ODF-A')}
             </div>

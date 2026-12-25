@@ -6,6 +6,8 @@ export const RACK_INNER_WIDTH = 4.826;
 export const RACK_TOTAL_DEPTH_DEFAULT = 10.0;
 export const CHASSIS_DEPTH_FULL = 8.4;
 export const CHASSIS_DEPTH_HALF = 4.2;
+export const HALF_WIDTH_CHASSIS_3D = 2.15;
+export const HALF_WIDTH_OFFSET_3D = 1.1;
 
 export interface HealthInfo {
   status?: string;
@@ -111,21 +113,34 @@ export function calculateDeviceCoordinates(
   isFullDepth: boolean,
   rackDepth: number = RACK_TOTAL_DEPTH_DEFAULT,
   rackWidth: number = RACK_OUTER_WIDTH_DEFAULT,
+  widthClass?: string,
+  horizontalSlot?: string,
+  depthMm?: number | null,
 ): RackDeviceCoordinates {
   const h = Math.max(0.01, heightU * U_HEIGHT_3D - 0.02);
   const centerY = (startU - 1 + heightU / 2) * U_HEIGHT_3D;
   const safeRackWidth = Math.max(0.1, rackWidth);
-  const width = Math.max( 0.1, safeRackWidth * (RACK_INNER_WIDTH / RACK_OUTER_WIDTH_DEFAULT) - 0.04, );
+  const isHalfWidth = String(widthClass || '').trim().toLowerCase() === 'half_width';
+  const slotNorm = String(horizontalSlot || '').trim().toLowerCase();
+  const width = isHalfWidth
+    ? HALF_WIDTH_CHASSIS_3D
+    : Math.max(0.1, safeRackWidth * (RACK_INNER_WIDTH / RACK_OUTER_WIDTH_DEFAULT) - 0.04);
+  const centerX = isHalfWidth
+    ? (slotNorm === 'left' ? -HALF_WIDTH_OFFSET_3D : slotNorm === 'right' ? HALF_WIDTH_OFFSET_3D : 0)
+    : 0;
   const safeRackDepth = Math.max(0.1, rackDepth);
   const fullDepth = safeRackDepth * (CHASSIS_DEPTH_FULL / RACK_TOTAL_DEPTH_DEFAULT);
   const halfDepth = safeRackDepth * (CHASSIS_DEPTH_HALF / RACK_TOTAL_DEPTH_DEFAULT);
-  const depth = isFullDepth ? fullDepth : halfDepth;
+  const explicitDepthDm = depthMm != null && Number.isFinite(Number(depthMm)) && Number(depthMm) > 0
+    ? Math.min(fullDepth, Math.max(0.4, Number(depthMm) / 100))
+    : null;
+  const depth = isFullDepth ? fullDepth : (explicitDepthDm ?? halfDepth);
   let centerZ = 0;
   if (!isFullDepth) {
-    const offset = (fullDepth - halfDepth) / 2;
+    const offset = (fullDepth - depth) / 2;
     centerZ = face === 'front' ? offset : -offset;
   }
-  return { centerY, height: h, depth, centerZ, width };
+  return { centerX, centerY, height: h, depth, centerZ, width };
 }
 
 /**
@@ -146,9 +161,11 @@ export function normalizeRackToVM(
   const globalIssues: string[] = [];
   let ratedPowerTotal = 0;
   const normalizedDevices: RackDeviceVM[] = [];
-  // Track U-occupancy for conflict detection
+  // Track U-occupancy for conflict detection (supports left/right half-width slots)
   const frontOccupancy = new Map<number, string>();
   const rearOccupancy = new Map<number, string>();
+  const frontHalfOccupancy = new Map<string, string>();
+  const rearHalfOccupancy = new Map<string, string>();
   for (const raw of rawDevices) {
     const issues: string[] = [];
     const mountKind = String(raw.mount_kind || raw.default_mount_kind || 'u_mount').trim().toLowerCase();
@@ -173,6 +190,19 @@ export function normalizeRackToVM(
       issues.push(`未知朝向 '${raw.position}'，已默认按前面板处理`);
     }
     const isFullDepth = position === 'full_depth' || String(raw.depth_class || '').trim().toLowerCase() === 'full' || parseBooleanFlag(raw.is_full_depth);
+    const widthClass = String(raw.width_class || '').trim().toLowerCase() || undefined;
+    const rawHorizontalSlot = String(raw.horizontal_slot || '').trim().toLowerCase();
+    const horizontalSlot = rawHorizontalSlot === 'left' || rawHorizontalSlot === 'right' || rawHorizontalSlot === 'center'
+      ? rawHorizontalSlot
+      : position === 'left_half'
+        ? 'left'
+        : position === 'right_half'
+          ? 'right'
+          : undefined;
+    const isHalfWidthSideBySide = widthClass === 'half_width' && (horizontalSlot === 'left' || horizontalSlot === 'right');
+    const depthMm = raw.depth_mm != null && Number.isFinite(Number(raw.depth_mm)) && Number(raw.depth_mm) > 0
+      ? Number(raw.depth_mm)
+      : null;
     if (isUMount) {
       // Check U bounds only for standard U-mounted devices. Non-U equipment
       // must not be coerced into U1 or consume cabinet capacity.
@@ -192,19 +222,47 @@ export function normalizeRackToVM(
       if (issues.length === 0) {
         for (let u = startU; u <= endU; u++) {
           if (face === 'front' || isFullDepth) {
-            const conflictName = frontOccupancy.get(u);
-            if (conflictName) {
-              issues.push(`前面板 U${u} 与已上架设备 '${conflictName}' 空间重叠`);
+            if (isHalfWidthSideBySide) {
+              const fullConflict = frontOccupancy.get(u);
+              const halfKey = `${u}:${horizontalSlot}`;
+              const halfConflict = frontHalfOccupancy.get(halfKey);
+              if (fullConflict && !fullConflict.startsWith('__half__:')) {
+                issues.push(`前面板 U${u} 与已上架设备 '${fullConflict}' 空间重叠`);
+              } else if (halfConflict) {
+                issues.push(`前面板 U${u} (${horizontalSlot}) 与已上架设备 '${halfConflict}' 空间重叠`);
+              } else {
+                frontHalfOccupancy.set(halfKey, raw.name);
+                frontOccupancy.set(u, `__half__:${raw.name}`);
+              }
             } else {
-              frontOccupancy.set(u, raw.name);
+              const conflictName = frontOccupancy.get(u);
+              if (conflictName) {
+                issues.push(`前面板 U${u} 与已上架设备 '${conflictName.replace(/^__half__:/, '')}' 空间重叠`);
+              } else {
+                frontOccupancy.set(u, raw.name);
+              }
             }
           }
           if (face === 'rear' || isFullDepth) {
-            const conflictName = rearOccupancy.get(u);
-            if (conflictName) {
-              issues.push(`后面板 U${u} 与已上架设备 '${conflictName}' 空间重叠`);
+            if (isHalfWidthSideBySide) {
+              const fullConflict = rearOccupancy.get(u);
+              const halfKey = `${u}:${horizontalSlot}`;
+              const halfConflict = rearHalfOccupancy.get(halfKey);
+              if (fullConflict && !fullConflict.startsWith('__half__:')) {
+                issues.push(`后面板 U${u} 与已上架设备 '${fullConflict}' 空间重叠`);
+              } else if (halfConflict) {
+                issues.push(`后面板 U${u} (${horizontalSlot}) 与已上架设备 '${halfConflict}' 空间重叠`);
+              } else {
+                rearHalfOccupancy.set(halfKey, raw.name);
+                rearOccupancy.set(u, `__half__:${raw.name}`);
+              }
             } else {
-              rearOccupancy.set(u, raw.name);
+              const conflictName = rearOccupancy.get(u);
+              if (conflictName) {
+                issues.push(`后面板 U${u} 与已上架设备 '${conflictName.replace(/^__half__:/, '')}' 空间重叠`);
+              } else {
+                rearOccupancy.set(u, raw.name);
+              }
             }
           }
         }
@@ -266,7 +324,17 @@ export function normalizeRackToVM(
     // included in validDevices and therefore cannot crash the renderer.
     const clampedStartU = Math.max(1, Math.min(totalU, startU || 1));
     const clampedHeightU = Math.max(1, Math.min(totalU - clampedStartU + 1, heightU));
-    const coordinates = calculateDeviceCoordinates( clampedStartU, clampedHeightU, face, isFullDepth, rackDepthScene, rackWidthScene, );
+    const coordinates = calculateDeviceCoordinates(
+      clampedStartU,
+      clampedHeightU,
+      face,
+      isFullDepth,
+      rackDepthScene,
+      rackWidthScene,
+      widthClass,
+      horizontalSlot,
+      depthMm,
+    );
     const isValid = issues.length === 0;
     normalizedDevices.push({
       id: raw.id,
@@ -300,6 +368,9 @@ export function normalizeRackToVM(
       assetAvailable: raw.asset_available,
       assetRenderStrategy: raw.asset_render_strategy || undefined,
       isFullDepth,
+      depthMm,
+      widthClass,
+      horizontalSlot,
       serialNumber: stackMemberSn || raw.serial_number || raw.physical_serial_number || raw.network_sn || '',
       lifecycleStatus: raw.status || 'active',
       healthStatus,
@@ -343,6 +414,7 @@ export function normalizeRackToVM(
     widthMm,
     depthMm,
     heightMm,
+    mountForm: (rackData as Rack).mount_form || undefined,
     usedU,
     availableU,
     ratedPowerTotalWatts: ratedPowerTotal,

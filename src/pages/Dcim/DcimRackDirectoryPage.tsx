@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Building2, Columns3, HardDrive, LayoutGrid, List, MapPin, Plus, RefreshCw, Search, Server, Zap } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Box, Building2, Columns3, Download, FileText, HardDrive, LayoutGrid, List, MapPin, Pencil, Plus, RefreshCw, Search, Server, Trash2, Upload, Zap } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import Pagination from '../../components/Pagination';
 import { ActionButton } from '../../components/ui/ActionIconButton';
@@ -7,10 +7,15 @@ import { apiRequest } from '../../api/http';
 import { API } from '../RackManagement/constants';
 import { fetchJson } from '../RackManagement/helpers';
 import { useRackReadModel } from '../RackManagement/hooks/useRackReadModel';
-import type { RackSummary } from '../RackManagement/types';
+import type { RackSummary, RackSummaryPage, RackType } from '../RackManagement/types';
 import { buildDcimRackDetailPath, buildDcimRacksPath, buildDcimRoomDetailPath, buildDcimRoomsPath, type DcimParsedSubView } from '../../domain/dcimRoutes';
+import { downloadRackImportTemplate, exportRacksWorkbook, parseAndPreviewRackImport, requestRackImport, type RackImportPayload } from '../RackManagement/rackWorkbookIO';
+import type { RackImportPreviewRow } from '../RackManagement/components/RackImportPreviewDialog';
 
 import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
+import { RackFormModal } from './RackFormModal';
+
+const RackImportPreviewDialog = React.lazy(() => import('../RackManagement/components/RackImportPreviewDialog'));
 
 // Lazy-loaded ONLY when drilling into a specific rack (/dcim/racks/:rackId/*) so directory view
 // never eagerly loads WebGL / Three.js / single-rack 3D models (T34).
@@ -43,11 +48,35 @@ function navigatePath(path: string, onNavigateDcim?: (path: string) => void) {
   }
 }
 
-function formatRatedPower(rack: RackSummary): string {
-  const watts = Number(rack.power_capacity_watts || rack.power_capacity_w || 0);
-  if (!Number.isFinite(watts) || watts <= 0) return '—';
+function formatWattsShort(watts: number): string {
   if (watts >= 1000) return `${(watts / 1000).toFixed(1)} kW`;
   return `${Math.round(watts)} W`;
+}
+
+function getPowerSummary(rack: RackSummary, zh: boolean): { primary: string; secondary: string | null; isUnsetRated: boolean } {
+  const ratedWatts = Number(rack.power_capacity_watts || rack.power_capacity_w || 0);
+  const usedWatts = Number(rack.power_used_watts || 0);
+  const hasRated = Number.isFinite(ratedWatts) && ratedWatts > 0;
+  const hasUsed = Number.isFinite(usedWatts) && usedWatts > 0;
+  if (hasRated) {
+    return {
+      primary: formatWattsShort(ratedWatts),
+      secondary: hasUsed ? (zh ? `已用 ${formatWattsShort(usedWatts)}` : `Used ${formatWattsShort(usedWatts)}`) : null,
+      isUnsetRated: false,
+    };
+  }
+  if (hasUsed) {
+    return {
+      primary: zh ? `汇总 ${formatWattsShort(usedWatts)}` : `Est. ${formatWattsShort(usedWatts)}`,
+      secondary: zh ? '未设额定' : 'Rated unset',
+      isUnsetRated: true,
+    };
+  }
+  return {
+    primary: zh ? '未设额定' : 'Unset',
+    secondary: null,
+    isUnsetRated: true,
+  };
 }
 
 function formatUtilPct(pct: number | null | undefined, totalU: number): string {
@@ -70,7 +99,21 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
   const isSingleRackRoute = Boolean(initialRackId && initialSubView !== 'directory');
   const [sites, setSites] = useState<SiteOption[]>([]);
   const [locations, setLocations] = useState<SpatialLocationOption[]>([]);
+  const [rackTypes, setRackTypes] = useState<RackType[]>([]);
+  const rackTypesLoadedRef = useRef(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const importButtonRef = useRef<HTMLButtonElement>(null);
+  const [importStage, setImportStage] = useState<'reading' | 'previewing' | 'importing' | null>(null);
+  const [importPending, setImportPending] = useState<{ racks: RackImportPayload[]; rows: RackImportPreviewRow[] } | null>(null);
+  const [importError, setImportError] = useState('');
+  const [ioNotice, setIoNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [showQuickRoomModal, setShowQuickRoomModal] = useState(false);
+  const [showRackFormModal, setShowRackFormModal] = useState(false);
+  const [editingRack, setEditingRack] = useState<RackSummary | null>(null);
+  const [deletingRack, setDeletingRack] = useState<RackSummary | null>(null);
+  const [deleteSaving, setDeleteSaving] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [siteFilter, setSiteFilter] = useState(initialSiteId);
   const [roomFilter, setRoomFilter] = useState(initialRoomId);
   const [placementFilter, setPlacementFilter] = useState<'all' | 'located' | 'unlocated'>('all');
@@ -109,6 +152,141 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
   });
   const locationById = useMemo(() => { const map = new Map<string, SpatialLocationOption>(); for (const loc of locations) map.set(loc.id, loc); return map; }, [locations]);
   const siteNameById = useMemo(() => { const map = new Map<string, string>(); for (const s of sites) map.set(s.id, s.site_name); return map; }, [sites]);
+  const siteById = useMemo(() => { const map = new Map<string, SiteOption>(); for (const s of sites) map.set(s.id, s); return map; }, [sites]);
+  const loadRackTypes = useCallback(async (): Promise<RackType[]> => {
+    const list = await fetchJson<RackType[]>(`${API}/rack-types`);
+    const safeList = Array.isArray(list) ? list : [];
+    setRackTypes(safeList);
+    rackTypesLoadedRef.current = true;
+    return safeList;
+  }, []);
+  const openCreateRackModal = useCallback(() => {
+    if (!rackTypesLoadedRef.current) {
+      void loadRackTypes().catch(() => {});
+    }
+    setEditingRack(null);
+    setShowRackFormModal(true);
+  }, [loadRackTypes]);
+  const openEditRackModal = useCallback((rack: RackSummary) => {
+    if (!rackTypesLoadedRef.current) {
+      void loadRackTypes().catch(() => {});
+    }
+    setEditingRack(rack);
+    setShowRackFormModal(true);
+  }, [loadRackTypes]);
+  const openDeleteRackModal = useCallback((rack: RackSummary) => {
+    setDeleteError('');
+    setDeletingRack(rack);
+  }, []);
+  const confirmDeleteRack = useCallback(async () => {
+    if (!deletingRack || deleteSaving) return;
+    setDeleteError('');
+    setDeleteSaving(true);
+    try {
+      await apiRequest(`${API}/racks/${encodeURIComponent(deletingRack.id)}`, { method: 'DELETE' });
+      const deletedName = deletingRack.name;
+      setDeletingRack(null);
+      setIoNotice({ tone: 'ok', text: zh ? `已删除机柜「${deletedName}」。` : `Deleted rack "${deletedName}".` });
+      reloadSummaries();
+    } catch (err: any) {
+      const msg = err?.detail?.message || err?.detail || err?.message || (zh ? '删除机柜失败。' : 'Failed to delete rack.');
+      setDeleteError(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setDeleteSaving(false);
+    }
+  }, [deletingRack, deleteSaving, zh, reloadSummaries]);
+  const handleDownloadTemplate = useCallback(async () => {
+    setIoNotice(null);
+    try {
+      const effectiveRackTypes = rackTypesLoadedRef.current ? rackTypes : await loadRackTypes().catch(() => rackTypes);
+      await downloadRackImportTemplate({
+        zh,
+        locations,
+        locationById,
+        siteOptions: sites,
+        siteById,
+        rackTypes: effectiveRackTypes,
+      });
+    } catch (err: any) {
+      setIoNotice({ tone: 'err', text: zh ? `下载导入模板失败：${err?.message || '未知错误'}` : `Template download failed: ${err?.message || 'unknown error'}` });
+    }
+  }, [zh, locations, locationById, sites, siteById, rackTypes, loadRackTypes]);
+  const handleImportFile = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || importStage) return;
+    setIoNotice(null);
+    setImportError('');
+    setImportStage('reading');
+    try {
+      const pending = await parseAndPreviewRackImport({
+        file,
+        zh,
+        rackTypes,
+        rackTypesLoaded: rackTypesLoadedRef.current,
+        loadRackTypes,
+        onPreviewStage: () => setImportStage('previewing'),
+      });
+      setImportPending(pending);
+    } catch (err: any) {
+      setIoNotice({ tone: 'err', text: zh ? `导入预览失败：${err?.message || '请求失败'}` : `Import preview failed: ${err?.message || 'request failed'}` });
+    } finally {
+      setImportStage(null);
+    }
+  }, [importStage, zh, rackTypes, loadRackTypes]);
+  const confirmRackImport = useCallback(async () => {
+    if (!importPending || importStage) return;
+    setImportError('');
+    setImportStage('importing');
+    try {
+      const result = await requestRackImport(false, importPending.racks, zh);
+      const count = Array.isArray(result.data) ? result.data.length : importPending.racks.length;
+      setImportPending(null);
+      setIoNotice({ tone: 'ok', text: zh ? `导入完成：成功导入 ${count} 台机柜。` : `Import complete: ${count} racks imported.` });
+      reloadSummaries();
+    } catch (err: any) {
+      setImportError(err?.message || (zh ? '导入失败，请重试。' : 'Import failed. Try again.'));
+    } finally {
+      setImportStage(null);
+    }
+  }, [importPending, importStage, zh, reloadSummaries]);
+  const handleExportRacks = useCallback(async () => {
+    if (exporting) return;
+    setIoNotice(null);
+    setExporting(true);
+    try {
+      const effectiveRackTypes = rackTypesLoadedRef.current ? rackTypes : await loadRackTypes().catch(() => rackTypes);
+      const allItems: RackSummary[] = [];
+      let curPage = 1;
+      const exportPageSize = 500;
+      while (true) {
+        const qs = new URLSearchParams({
+          page: String(curPage),
+          page_size: String(exportPageSize),
+        });
+        if (keyword) qs.set('keyword', keyword);
+        if (siteFilter) qs.set('site_id', siteFilter);
+        if (placementFilter === 'unlocated') qs.set('unassigned_only', 'true');
+        else if (roomFilter) qs.set('location_id', roomFilter);
+        const pageResp = await fetchJson<RackSummaryPage>(`${API}/racks/summary?${qs.toString()}`);
+        const batch = Array.isArray(pageResp?.items) ? pageResp.items : [];
+        allItems.push(...batch);
+        if (allItems.length >= Number(pageResp?.total ?? batch.length) || batch.length < exportPageSize) break;
+        curPage += 1;
+      }
+      const filtered = placementFilter === 'located' ? allItems.filter((r) => Boolean(r.location_id)) : allItems;
+      if (filtered.length === 0) {
+        setIoNotice({ tone: 'err', text: zh ? '当前筛选条件下没有可导出的机柜。' : 'No racks match the current filters to export.' });
+        return;
+      }
+      const count = await exportRacksWorkbook({ zh, racks: filtered, locationById, siteById, rackTypes: effectiveRackTypes });
+      setIoNotice({ tone: 'ok', text: zh ? `已导出 ${count} 台机柜清单 (.xlsx)。` : `Exported ${count} racks (.xlsx).` });
+    } catch (err: any) {
+      setIoNotice({ tone: 'err', text: zh ? `导出机柜失败：${err?.message || '请求失败'}` : `Rack export failed: ${err?.message || 'request failed'}` });
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, rackTypes, loadRackTypes, keyword, siteFilter, placementFilter, roomFilter, zh, locationById, siteById]);
   const roomOptions = useMemo(() => {
     return locations.filter((loc) => {
       if (siteFilter && loc.site_id !== siteFilter) return false;
@@ -165,6 +343,14 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
   }
   return (
     <div className="flex flex-col gap-4 p-4 md:p-5">
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        className="hidden"
+        disabled={Boolean(importStage || importPending)}
+        onChange={handleImportFile}
+      />
       <PageHero
         icon={HardDrive}
         title={zh ? '机柜目录与管理' : 'Rack Directory & Management'}
@@ -175,7 +361,33 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <ActionButton variant="primary" size="sm" onClick={() => setShowQuickRoomModal(true)} > <Plus size={13} /> {zh ? '一键建机房' : 'New Room'} </ActionButton>
+            <ActionButton variant="default" size="sm" onClick={() => void handleDownloadTemplate()}>
+              <FileText size={13} />
+              {zh ? '下载模板' : 'Template'}
+            </ActionButton>
+            <ActionButton
+              ref={importButtonRef}
+              variant="default"
+              size="sm"
+              disabled={Boolean(importStage || importPending)}
+              onClick={() => importInputRef.current?.click()}
+            >
+              <Upload size={13} />
+              {importStage === 'reading'
+                ? (zh ? '读取中…' : 'Reading…')
+                : importStage === 'previewing'
+                  ? (zh ? '校验中…' : 'Validating…')
+                  : (zh ? '导入机柜' : 'Import')}
+            </ActionButton>
+            <ActionButton variant="default" size="sm" disabled={exporting} onClick={() => void handleExportRacks()}>
+              <Download size={13} />
+              {exporting ? (zh ? '导出中…' : 'Exporting…') : (zh ? '导出机柜' : 'Export')}
+            </ActionButton>
+            <ActionButton variant="primary" size="sm" onClick={openCreateRackModal}>
+              <Plus size={13} />
+              {zh ? '新建机柜' : 'New Rack'}
+            </ActionButton>
+            <ActionButton variant="default" size="sm" onClick={() => setShowQuickRoomModal(true)} > <Plus size={13} /> {zh ? '一键建机房' : 'New Room'} </ActionButton>
             <ActionButton variant="default" size="sm" onClick={() => navigatePath(buildDcimRoomsPath(siteFilter ? { siteId: siteFilter } : undefined), onNavigateDcim)} >
               <Building2 size={13} />
               {zh ? '进入机房空间' : 'Open Rooms'}
@@ -187,6 +399,24 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
           </div>
         }
       />
+      {ioNotice && (
+        <div
+          role={ioNotice.tone === 'err' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+            ioNotice.tone === 'err'
+              ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {ioNotice.tone === 'err' && <AlertTriangle size={14} className="shrink-0" />}
+            {ioNotice.text}
+          </span>
+          <button type="button" onClick={() => setIoNotice(null)} className="shrink-0 text-[11px] font-medium opacity-75 hover:opacity-100">
+            {zh ? '关闭' : 'Dismiss'}
+          </button>
+        </div>
+      )}
       {/* Filter Bar */}
       <div
         className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border p-3 shadow-sm"
@@ -328,7 +558,7 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono">{rack.device_count ?? 0}</td>
-                      <td className="px-3 py-2.5 text-right font-mono"> {rack.total_u}U / {rack.used_u}U / {rack.available_u}U </td>
+                      <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap"> {rack.total_u} / {rack.used_u} / {rack.available_u} </td>
                       <td className="px-3 py-2.5 text-right font-mono"> {formatUtilPct(rack.u_utilization_pct, rack.total_u)} </td>
                       <td className="px-3 py-2.5">
                         {isLocated ? (
@@ -344,11 +574,26 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        <div className="flex items-center gap-1"> <Zap size={11} className="text-amber-500" /> <span>{formatRatedPower(rack)}</span> </div>
-                        <div className="text-[11px]" style={{ color: 'var(--muted-text)' }}> {rack.width_mm || 600}×{rack.depth_mm || 1000}mm </div>
+                        {(() => {
+                          const power = getPowerSummary(rack, zh);
+                          return (
+                            <>
+                              <div className="flex items-center gap-1 whitespace-nowrap">
+                                <Zap size={11} className={power.isUnsetRated ? 'text-slate-400' : 'text-amber-500'} />
+                                <span className={power.isUnsetRated ? 'font-medium' : 'font-semibold'} style={{ color: 'var(--heading-text)' }}>{power.primary}</span>
+                                {power.secondary && (
+                                  <span className="rounded bg-slate-500/10 px-1 py-0.5 text-[9.5px]" style={{ color: 'var(--muted-text)' }}>
+                                    {power.secondary}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px]" style={{ color: 'var(--muted-text)' }}> {rack.width_mm || 600}×{rack.depth_mm || 1000}mm </div>
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => openRackElevation(rack)}
@@ -381,6 +626,26 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
                               {zh ? '机房' : 'Room'}
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => openEditRackModal(rack)}
+                            className="inline-flex items-center rounded-md border p-1 hover:border-cyan-500 hover:text-cyan-600"
+                            style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                            title={zh ? '编辑机柜' : 'Edit rack'}
+                            aria-label={zh ? `编辑机柜 ${rack.name}` : `Edit rack ${rack.name}`}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDeleteRackModal(rack)}
+                            className="inline-flex items-center rounded-md border p-1 hover:border-rose-500 hover:text-rose-600"
+                            style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                            title={zh ? '删除机柜' : 'Delete rack'}
+                            aria-label={zh ? `删除机柜 ${rack.name}` : `Delete rack ${rack.name}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -428,14 +693,22 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
                         </div>
                       </div>
                       <div className="rounded-lg bg-slate-500/5 px-2.5 py-1.5">
-                        <div style={{ color: 'var(--muted-text)' }}>{zh ? '额定功耗' : 'Rated Power'}</div>
-                        <div className="mt-0.5 font-semibold" style={{ color: 'var(--heading-text)' }}> {formatRatedPower(rack)} </div>
+                        <div style={{ color: 'var(--muted-text)' }}>{zh ? '功耗' : 'Power'}</div>
+                        {(() => {
+                          const power = getPowerSummary(rack, zh);
+                          return (
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1 font-semibold" style={{ color: 'var(--heading-text)' }}>
+                              <span>{power.primary}</span>
+                              {power.secondary && <span className="text-[9.5px] font-normal" style={{ color: 'var(--muted-text)' }}>{power.secondary}</span>}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                     <div className="mt-3">
                       <div className="flex items-center justify-between text-[11px]">
                         <span style={{ color: 'var(--muted-text)' }}>
-                          {rack.used_u}U / {rack.total_u}U ({zh ? `剩 ${rack.available_u}U` : `${rack.available_u}U free`})
+                          {rack.used_u} / {rack.total_u} ({zh ? `剩 ${rack.available_u}` : `${rack.available_u} free`})
                         </span>
                         <span className="font-mono font-semibold" style={{ color: 'var(--heading-text)' }}> {formatUtilPct(rack.u_utilization_pct, rack.total_u)} </span>
                       </div>
@@ -464,6 +737,26 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
                     >
                       <Box size={12} />
                       {zh ? '单柜 3D' : '3D Rack'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditRackModal(rack)}
+                      className="inline-flex items-center justify-center rounded-md border p-1.5 hover:border-cyan-500 hover:text-cyan-600"
+                      style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                      title={zh ? '编辑机柜' : 'Edit rack'}
+                      aria-label={zh ? `编辑机柜 ${rack.name}` : `Edit rack ${rack.name}`}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openDeleteRackModal(rack)}
+                      className="inline-flex items-center justify-center rounded-md border p-1.5 hover:border-rose-500 hover:text-rose-600"
+                      style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                      title={zh ? '删除机柜' : 'Delete rack'}
+                      aria-label={zh ? `删除机柜 ${rack.name}` : `Delete rack ${rack.name}`}
+                    >
+                      <Trash2 size={12} />
                     </button>
                   </div>
                 </div>
@@ -499,6 +792,93 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
           }
         }}
       />
+      <RackFormModal
+        open={showRackFormModal}
+        zh={zh}
+        editingRack={editingRack}
+        sites={sites}
+        locations={locations}
+        rackTypes={rackTypes}
+        defaultSiteId={siteFilter}
+        defaultRoomId={roomFilter}
+        onClose={() => setShowRackFormModal(false)}
+        onSaved={(message) => {
+          setIoNotice({ tone: 'ok', text: message });
+          reloadSummaries();
+        }}
+      />
+      {deletingRack && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={zh ? '确认删除机柜' : 'Confirm Delete Rack'}
+          onClick={() => { if (!deleteSaving) { setDeletingRack(null); setDeleteError(''); } }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border p-5 shadow-2xl"
+            style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
+          >
+            <h3 className="text-base font-bold" style={{ color: 'var(--heading-text)' }}>
+              {zh ? '确认删除机柜' : 'Confirm Delete Rack'}
+            </h3>
+            <p className="text-xs leading-5" style={{ color: 'var(--body-text)' }}>
+              {zh
+                ? `即将删除机柜「${deletingRack.name}」。若柜内仍挂载设备，后端将拒绝删除并保留现有资产。此操作不可撤销。`
+                : `You are about to delete rack "${deletingRack.name}". Deletion is blocked if devices remain installed. This cannot be undone.`}
+            </p>
+            {(deletingRack.device_count || 0) > 0 && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  {zh
+                    ? `检测到该机柜当前仍有 ${deletingRack.device_count} 台已上架设备，请先下架设备后再删除。`
+                    : `${deletingRack.device_count} installed device(s) detected. Remove them before deleting this rack.`}
+                </span>
+              </div>
+            )}
+            {deleteError && (
+              <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleteSaving}
+                onClick={() => { setDeletingRack(null); setDeleteError(''); }}
+                className="rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-slate-500/10"
+                style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+              >
+                {zh ? '取消' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={deleteSaving}
+                onClick={() => void confirmDeleteRack()}
+                className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deleteSaving ? (zh ? '删除中…' : 'Deleting…') : (zh ? '确认删除' : 'Delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {importPending && (
+        <React.Suspense fallback={null}>
+          <RackImportPreviewDialog
+            isOpen
+            rows={importPending.rows}
+            language={zh ? 'zh' : 'en'}
+            saving={importStage === 'importing'}
+            error={importError}
+            returnFocusRef={importButtonRef}
+            onClose={() => { if (importStage !== 'importing') { setImportPending(null); setImportError(''); } }}
+            onConfirm={() => void confirmRackImport()}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

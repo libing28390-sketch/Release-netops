@@ -29,9 +29,13 @@
     }
   },
   "registry": {
-    "reusable_asset_entries": 88,
+    "reusable_asset_entries": 154,
     "exact_sku_mappings": 120,
-    "glb_files_present_at_generation": 0
+    "glb_files_present_at_generation": 0,
+    "v3_schema_version": "3.1",
+    "v3_approved_host_assets": 61,
+    "v3_approved_fru_assets": 8,
+    "v3_approved_prefab_assets": 34
   },
   "quality_rules": {
     "unknown_dimensions": "pending_verification",

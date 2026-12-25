@@ -46,12 +46,12 @@ const LicenseBanner: React.FC<LicenseBannerProps> = ({ language }) => {
             ? isZh
               ? lic.error_code === 'LICENSE_EXPIRED'
                 ? '商业授权已到期，已自动降级为基础免费版（限 50 台设备），高级模块已锁定。'
-                : '7 天全功能免费试用已结束，当前运行于基础免费版（限 50 台设备），高级模块已锁定。'
+                : '30 天全功能免费试用已结束，当前运行于基础免费版（限 50 台设备），高级模块已锁定。'
               : 'Trial/License ended. Running in Basic (Free, up to 50 devices); paid modules are locked.'
             : isTrial
               ? isZh
                 ? `全功能免费试用中 · 剩余 ${days} 天（到期后自动切回基础免费版，高级模块将锁定）`
-                : `7-Day Free Trial active · ${days} day(s) remaining`
+                : `30-Day Free Trial active · ${days} day(s) remaining`
               : isZh
                 ? `商业授权将在 ${days} 天后到期，请提前续费以避免高级模块锁定。`
                 : `Commercial license expires in ${days} day(s).`}

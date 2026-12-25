@@ -14,7 +14,10 @@
     "source_row": 4,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_cat6_rj45",
+    "prefab_glb": "/assets/3d/cable_cat6_rj45.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_cat6_rj45_thumb.webp"
   },
   {
     "catalog_key": "cable__cat6a_rj45",
@@ -31,7 +34,10 @@
     "source_row": 5,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_cat6a_rj45",
+    "prefab_glb": "/assets/3d/cable_cat6a_rj45.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_cat6a_rj45_thumb.webp"
   },
   {
     "catalog_key": "cable__lc_lc_os2",
@@ -48,7 +54,10 @@
     "source_row": 6,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_lc_lc_os2",
+    "prefab_glb": "/assets/3d/cable_lc_lc_os2.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_lc_lc_os2_thumb.webp"
   },
   {
     "catalog_key": "cable__lc_lc_om3",
@@ -65,7 +74,10 @@
     "source_row": 7,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_lc_lc_om3",
+    "prefab_glb": "/assets/3d/cable_lc_lc_om3.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_lc_lc_om3_thumb.webp"
   },
   {
     "catalog_key": "cable__lc_lc_om4",
@@ -82,7 +94,10 @@
     "source_row": 8,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_lc_lc_om4",
+    "prefab_glb": "/assets/3d/cable_lc_lc_om4.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_lc_lc_om4_thumb.webp"
   },
   {
     "catalog_key": "cable__lc_sc",
@@ -99,7 +114,10 @@
     "source_row": 9,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_lc_sc",
+    "prefab_glb": "/assets/3d/cable_lc_sc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_lc_sc_thumb.webp"
   },
   {
     "catalog_key": "cable__mpo12_mpo12",
@@ -116,7 +134,10 @@
     "source_row": 10,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_mpo12_mpo12",
+    "prefab_glb": "/assets/3d/cable_mpo12_mpo12.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_mpo12_mpo12_thumb.webp"
   },
   {
     "catalog_key": "cable__mpo16_mpo16",
@@ -133,7 +154,10 @@
     "source_row": 11,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_mpo16_mpo16",
+    "prefab_glb": "/assets/3d/cable_mpo16_mpo16.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_mpo16_mpo16_thumb.webp"
   },
   {
     "catalog_key": "cable__10g_sfp_dac",
@@ -150,7 +174,10 @@
     "source_row": 12,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_10g_sfp_dac",
+    "prefab_glb": "/assets/3d/cable_10g_sfp_dac.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_10g_sfp_dac_thumb.webp"
   },
   {
     "catalog_key": "cable__10g_sfp_aoc",
@@ -167,7 +194,10 @@
     "source_row": 13,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_10g_sfp_aoc",
+    "prefab_glb": "/assets/3d/cable_10g_sfp_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_10g_sfp_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__25g_sfp28_dac",
@@ -184,7 +214,10 @@
     "source_row": 14,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_25g_sfp28_dac",
+    "prefab_glb": "/assets/3d/cable_25g_sfp28_dac.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_25g_sfp28_dac_thumb.webp"
   },
   {
     "catalog_key": "cable__25g_sfp28_aoc",
@@ -201,7 +234,10 @@
     "source_row": 15,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_25g_sfp28_aoc",
+    "prefab_glb": "/assets/3d/cable_25g_sfp28_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_25g_sfp28_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__40g_qsfp_dac",
@@ -218,7 +254,10 @@
     "source_row": 16,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_40g_qsfp_dac",
+    "prefab_glb": "/assets/3d/cable_40g_qsfp_dac.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_40g_qsfp_dac_thumb.webp"
   },
   {
     "catalog_key": "cable__40g_qsfp_aoc",
@@ -235,7 +274,10 @@
     "source_row": 17,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_40g_qsfp_aoc",
+    "prefab_glb": "/assets/3d/cable_40g_qsfp_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_40g_qsfp_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__100g_qsfp28_dac",
@@ -252,7 +294,10 @@
     "source_row": 18,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_100g_qsfp28_dac",
+    "prefab_glb": "/assets/3d/cable_100g_qsfp28_dac.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_100g_qsfp28_dac_thumb.webp"
   },
   {
     "catalog_key": "cable__100g_qsfp28_aoc",
@@ -269,7 +314,10 @@
     "source_row": 19,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_100g_qsfp28_aoc",
+    "prefab_glb": "/assets/3d/cable_100g_qsfp28_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_100g_qsfp28_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__200g_qsfp56_aoc",
@@ -286,7 +334,10 @@
     "source_row": 20,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_200g_qsfp56_aoc",
+    "prefab_glb": "/assets/3d/cable_200g_qsfp56_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_200g_qsfp56_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__400g_qsfp_dd_aoc",
@@ -303,7 +354,10 @@
     "source_row": 21,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_400g_qsfp_dd_aoc",
+    "prefab_glb": "/assets/3d/cable_400g_qsfp_dd_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_400g_qsfp_dd_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__400g_qsfp112_aoc",
@@ -320,7 +374,10 @@
     "source_row": 22,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_400g_qsfp112_aoc",
+    "prefab_glb": "/assets/3d/cable_400g_qsfp112_aoc.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_400g_qsfp112_aoc_thumb.webp"
   },
   {
     "catalog_key": "cable__800g_osfp",
@@ -337,7 +394,10 @@
     "source_row": 23,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_800g_osfp",
+    "prefab_glb": "/assets/3d/cable_800g_osfp.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_800g_osfp_thumb.webp"
   },
   {
     "catalog_key": "cable__100g_qsfp28_4_25g_sfp28",
@@ -354,7 +414,10 @@
     "source_row": 24,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_100g_qsfp28_4x25g_sfp28",
+    "prefab_glb": "/assets/3d/cable_100g_qsfp28_4x25g_sfp28.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_100g_qsfp28_4x25g_sfp28_thumb.webp"
   },
   {
     "catalog_key": "cable__400g_qsfp_dd_4_100g_qsfp28",
@@ -371,7 +434,10 @@
     "source_row": 25,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "cable_400g_qsfp_dd_4x100g_qsfp28",
+    "prefab_glb": "/assets/3d/cable_400g_qsfp_dd_4x100g_qsfp28.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/cable_400g_qsfp_dd_4x100g_qsfp28_thumb.webp"
   },
   {
     "catalog_key": "cable__1g_sfp",
@@ -388,7 +454,10 @@
     "source_row": 26,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_1g_sfp",
+    "prefab_glb": "/assets/3d/optic_1g_sfp.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_1g_sfp_thumb.webp"
   },
   {
     "catalog_key": "cable__10g_sfp",
@@ -405,7 +474,10 @@
     "source_row": 27,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_10g_sfp_plus",
+    "prefab_glb": "/assets/3d/optic_10g_sfp_plus.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_10g_sfp_plus_thumb.webp"
   },
   {
     "catalog_key": "cable__25g_sfp28",
@@ -422,7 +494,10 @@
     "source_row": 28,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_25g_sfp28",
+    "prefab_glb": "/assets/3d/optic_25g_sfp28.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_25g_sfp28_thumb.webp"
   },
   {
     "catalog_key": "cable__40g_qsfp",
@@ -439,7 +514,10 @@
     "source_row": 29,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_40g_qsfp_plus",
+    "prefab_glb": "/assets/3d/optic_40g_qsfp_plus.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_40g_qsfp_plus_thumb.webp"
   },
   {
     "catalog_key": "cable__100g_qsfp28",
@@ -456,7 +534,10 @@
     "source_row": 30,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_100g_qsfp28",
+    "prefab_glb": "/assets/3d/optic_100g_qsfp28.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_100g_qsfp28_thumb.webp"
   },
   {
     "catalog_key": "cable__200g_qsfp56",
@@ -473,7 +554,10 @@
     "source_row": 31,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_200g_qsfp56",
+    "prefab_glb": "/assets/3d/optic_200g_qsfp56.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_200g_qsfp56_thumb.webp"
   },
   {
     "catalog_key": "cable__400g_qsfp_dd",
@@ -490,7 +574,10 @@
     "source_row": 32,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_400g_qsfp_dd",
+    "prefab_glb": "/assets/3d/optic_400g_qsfp_dd.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_400g_qsfp_dd_thumb.webp"
   },
   {
     "catalog_key": "cable__400g_qsfp112",
@@ -507,7 +594,10 @@
     "source_row": 33,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_400g_qsfp112",
+    "prefab_glb": "/assets/3d/optic_400g_qsfp112.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_400g_qsfp112_thumb.webp"
   },
   {
     "catalog_key": "cable__800g_osfp__2",
@@ -524,7 +614,10 @@
     "source_row": 34,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "optic_800g_osfp",
+    "prefab_glb": "/assets/3d/optic_800g_osfp.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/optic_800g_osfp_thumb.webp"
   },
   {
     "catalog_key": "cable__c13_c14",
@@ -541,7 +634,10 @@
     "source_row": 35,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "pwr_c13_c14",
+    "prefab_glb": "/assets/3d/pwr_c13_c14.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/pwr_c13_c14_thumb.webp"
   },
   {
     "catalog_key": "cable__c19_c20",
@@ -558,7 +654,10 @@
     "source_row": 36,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "pwr_c19_c20",
+    "prefab_glb": "/assets/3d/pwr_c19_c20.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/pwr_c19_c20_thumb.webp"
   },
   {
     "catalog_key": "cable__c13",
@@ -575,6 +674,9 @@
     "source_row": 37,
     "source_title": "Nexora cable and optic asset catalog",
     "source_url": null,
-    "source_version": "unknown"
+    "source_version": "unknown",
+    "asset_key": "pwr_gb_3prong_c13",
+    "prefab_glb": "/assets/3d/pwr_gb_3prong_c13.glb",
+    "thumbnail_path": "/assets/3d/thumbnails/pwr_gb_3prong_c13_thumb.webp"
   }
 ]

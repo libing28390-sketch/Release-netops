@@ -30,6 +30,21 @@ import { useDisposeThree } from './utils/webgl';
 
 export const STANDARD_U_HEIGHT_M = 0.04445;
 export const HEIGHT_MISMATCH_TOLERANCE_U = 0.5;
+export const HALF_WIDTH_OFFSET_M = 0.11;
+export const HALF_WIDTH_OFFSET_DM = HALF_WIDTH_OFFSET_M * 10;
+export const DUAL_FACE_CLEARANCE_MARGIN_M = 0.04;
+
+/** Default cache-busting hashes for approved FRU modules (syncs with fru_catalog.json). */
+export const DEFAULT_FRU_VERSIONS: Record<string, string> = {
+  fru_cisco_nm8x: '08041697',
+  fru_cisco_nm_blank: 'd48b6111',
+  fru_cisco_c9400_sup: 'd243eecf',
+  fru_cisco_c9400_lc48ux: 'c967157c',
+  fru_cisco_c9400_lc48s: '3fe068db',
+  fru_cisco_c9400_lc36cq: 'a8e463c9',
+  fru_cisco_c9400_blank: '3071fed9',
+  fru_cisco_c9400_psu: '1948c17a',
+};
 
 export type GlbMountReference = 'center_full_depth' | 'front_rail' | 'rear_rail' | string | null;
 
@@ -67,6 +82,7 @@ export interface GlbSlotAnchor {
   slotNumber?: number;
   connectionFace: 'front' | 'rear';
   defaultFruKey?: string;
+  defaultFruVersion?: string;
   localPosition: [number, number, number];
   localQuaternion: [number, number, number, number];
   localScale: [number, number, number];
@@ -74,8 +90,10 @@ export interface GlbSlotAnchor {
 }
 
 export interface GlbPlacementTransform {
+  centerX: number;
   centerY: number;
   centerZ: number;
+  localOffsetX: number;
   localOffsetZ: number;
   rotationY: number;
   scale: [number, number, number];
@@ -159,28 +177,66 @@ export function checkGlbHeightMismatch(params: {
   };
 }
 
+export function checkDualFaceClearance(
+  frontDepthM: number,
+  rearDepthM: number,
+  rackDepthMm = 1000,
+  rackRailFaceZ?: number | null,
+): { fits: boolean; clearanceM: number; maxCombinedDepthM: number } {
+  const safeRackDepthMm = Number.isFinite(rackDepthMm) && rackDepthMm > 0 ? rackDepthMm : 1000;
+  // Standard 1000mm rack has 0.840m rail-to-rail span; reserving 0.040m gives 0.800m (§2.3).
+  // When per-rack GLB extras.railFaceZ is provided (0.420 / 0.510 / 0.360), span = 2 * railFaceZ.
+  const railSpanM = rackRailFaceZ != null && Number.isFinite(rackRailFaceZ) && rackRailFaceZ > 0
+    ? rackRailFaceZ * 2
+    : safeRackDepthMm * 0.00084;
+  const maxCombinedDepthM = Math.max(0.1, Number((railSpanM - DUAL_FACE_CLEARANCE_MARGIN_M).toFixed(4)));
+  const combined = Math.max(0, frontDepthM) + Math.max(0, rearDepthM);
+  const clearanceM = Number((railSpanM - combined).toFixed(4));
+  return {
+    fits: combined <= maxCombinedDepthM + 1e-6,
+    clearanceM,
+    maxCombinedDepthM,
+  };
+}
+
 export function computeGlbPlacementTransform(params: {
   isV3: boolean;
   mountReference: GlbMountReference;
   railFaceZ: number;
+  rackRailFaceZ?: number | null;
   nativeHeightM: number;
   width: number;
   height: number;
   depth: number;
+  centerX?: number;
   centerY: number;
   centerZ: number;
   face: 'front' | 'rear';
+  widthClass?: string | null;
+  horizontalSlot?: 'left' | 'right' | 'center' | string | null;
+  depthM?: number | null;
 }): GlbPlacementTransform {
   const rotationY = params.face === 'rear' ? Math.PI : 0;
+  const centerX = Number.isFinite(Number(params.centerX)) ? Number(params.centerX) : 0;
+  const isHalfWidth = String(params.widthClass || '').trim().toLowerCase() === 'half_width';
+  const slotNorm = String(params.horizontalSlot || '').trim().toLowerCase();
+  const localOffsetX = centerX === 0 && isHalfWidth
+    ? (slotNorm === 'left' ? -HALF_WIDTH_OFFSET_DM : slotNorm === 'right' ? HALF_WIDTH_OFFSET_DM : 0)
+    : 0;
   const isRailMounted = params.mountReference === 'front_rail' || params.mountReference === 'rear_rail';
   if (params.isV3 || isRailMounted) {
     const dir = params.face === 'rear' ? -1 : 1;
-    const targetRackRailZ = params.centerZ + dir * (params.depth / 2);
+    const hasExplicitRackRail = params.rackRailFaceZ != null && Number.isFinite(params.rackRailFaceZ) && params.rackRailFaceZ > 0;
+    const targetRackRailZ = hasExplicitRackRail
+      ? dir * (params.rackRailFaceZ as number) * 10
+      : params.centerZ + dir * (params.depth / 2);
     const railFaceDm = Math.max(0, params.railFaceZ) * 10;
     const localOffsetZ = (targetRackRailZ - dir * railFaceDm) - params.centerZ;
     return {
+      centerX,
       centerY: params.centerY,
       centerZ: params.centerZ,
+      localOffsetX,
       localOffsetZ,
       rotationY,
       scale: [10, 10, 10],
@@ -190,8 +246,10 @@ export function computeGlbPlacementTransform(params: {
   const sy = Math.max(0.2, params.height / Math.max(0.02, params.nativeHeightM));
   const sz = 10 * Math.max(0.2, params.depth / 8.4);
   return {
+    centerX,
     centerY: params.centerY,
     centerZ: params.centerZ,
+    localOffsetX,
     localOffsetZ: 0,
     rotationY,
     scale: [sx, sy, sz],
@@ -208,7 +266,7 @@ export function transformGlbLocalToRackSpace(
   const cosY = Math.cos(t.rotationY);
   const sinY = Math.sin(t.rotationY);
   return [
-    sx * cosY + sz * sinY,
+    t.centerX + t.localOffsetX + (sx * cosY + sz * sinY),
     t.centerY + sy,
     t.centerZ + t.localOffsetZ + (-sx * sinY + sz * cosY),
   ];
@@ -268,6 +326,9 @@ export function extractSlotAnchorsFromScene(root: THREE.Object3D): GlbSlotAnchor
     const defaultFruKey = typeof meta.default_fru_key === 'string' && meta.default_fru_key.trim()
       ? meta.default_fru_key.trim()
       : undefined;
+    const defaultFruVersion = typeof meta.default_fru_version === 'string' && meta.default_fru_version.trim()
+      ? meta.default_fru_version.trim()
+      : (defaultFruKey ? DEFAULT_FRU_VERSIONS[defaultFruKey.replace(/\.glb$/i, '')] : undefined);
     const localMatrix = new THREE.Matrix4().multiplyMatrices(invRoot, obj.matrixWorld);
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
@@ -280,6 +341,7 @@ export function extractSlotAnchorsFromScene(root: THREE.Object3D): GlbSlotAnchor
       slotNumber,
       connectionFace,
       defaultFruKey,
+      defaultFruVersion,
       localPosition: [pos.x, pos.y, pos.z],
       localQuaternion: [quat.x, quat.y, quat.z, quat.w],
       localScale: [scale.x, scale.y, scale.z],
@@ -294,11 +356,11 @@ export function normalizeSlotKey(value: string): string {
 }
 
 export function resolveFruUrlForAnchor(
-  anchor: Pick<GlbSlotAnchor, 'slotId' | 'nodeName' | 'slotNumber' | 'defaultFruKey'>,
+  anchor: Pick<GlbSlotAnchor, 'slotId' | 'nodeName' | 'slotNumber' | 'defaultFruKey' | 'defaultFruVersion'>,
   slotAssignments?: Record<string, string | SlotAssignmentEntry | null> | SlotAssignmentEntry[] | null,
 ): string | null {
   const appendVersion = (url: string, version?: string | null): string => {
-    if (!version || url.includes('?v=')) return url;
+    if (!version || /[?&]v=/.test(url)) return url;
     return `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(version)}`;
   };
   const keyToUrl = (keyOrUrl: string, version?: string | null): string | null => {
@@ -307,11 +369,15 @@ export function resolveFruUrlForAnchor(
     const lower = trimmed.toLowerCase();
     if (lower === 'empty' || lower === 'none' || lower === 'unpopulated') return null;
     if (trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed)) {
-      return appendVersion(trimmed, version);
+      const baseName = trimmed.split('?')[0].split('/').pop()?.replace(/\.glb$/i, '') || '';
+      return appendVersion(trimmed, version || DEFAULT_FRU_VERSIONS[baseName]);
     }
     const clean = trimmed.replace(/\.glb$/i, '');
-    return appendVersion(`/assets/3d/${clean}.glb`, version);
+    return appendVersion(`/assets/3d/${clean}.glb`, version || DEFAULT_FRU_VERSIONS[clean]);
   };
+  const defaultFallback = (): string | null => (
+    anchor.defaultFruKey ? keyToUrl(anchor.defaultFruKey, anchor.defaultFruVersion) : null
+  );
   const targetNorm = normalizeSlotKey(anchor.slotId);
   const nodeNorm = normalizeSlotKey(anchor.nodeName.replace(/_ANCHOR$/i, ''));
   let assigned: string | SlotAssignmentEntry | null | undefined;
@@ -337,14 +403,14 @@ export function resolveFruUrlForAnchor(
     if (typeof assigned === 'string') return keyToUrl(assigned);
     const hasExplicitAsset = Boolean(assigned.asset_url || assigned.asset_key || assigned.fru_key);
     if (!hasExplicitAsset && assigned.status === 'default_or_unknown') {
-      return anchor.defaultFruKey ? keyToUrl(anchor.defaultFruKey) : null;
+      return defaultFallback();
     }
     if (assigned.asset_available === false || assigned.available === false) return null;
     if (assigned.asset_url) return keyToUrl(assigned.asset_url, assigned.asset_version);
     const key = assigned.asset_key || assigned.fru_key;
     return key ? keyToUrl(key, assigned.asset_version) : null;
   }
-  return anchor.defaultFruKey ? keyToUrl(anchor.defaultFruKey) : null;
+  return defaultFallback();
 }
 
 function parseStatusLedMeta(objectName: string, meta: Record<string, unknown>, fallbackModuleId?: string): {
@@ -400,10 +466,15 @@ interface RackGlbDeviceProps {
   width: number;
   height: number;
   depth: number;
+  centerX?: number;
   centerY: number;
   centerZ: number;
   deviceHeightU: number;
   face: RackDeviceVM['face'];
+  widthClass?: string;
+  horizontalSlot?: string;
+  depthMm?: number | null;
+  rackRailFaceZ?: number | null;
   healthStatus: RackDeviceVM['healthStatus'];
   connectedPortNumbers: number[];
   hardwareSensors?: ExtendedHardwareSensors | null;
@@ -435,6 +506,8 @@ interface RackGlbSceneState {
   declaredHeightU: number | null;
   mountReference: GlbMountReference;
   railFaceZ: number;
+  widthClass: string | null;
+  depthM: number | null;
   slotAnchors: GlbSlotAnchor[];
 }
 
@@ -712,10 +785,15 @@ const RackGlbDevice: React.FC<RackGlbDeviceProps> = ({
   width,
   height,
   depth,
+  centerX,
   centerY,
   centerZ,
   deviceHeightU,
   face,
+  widthClass,
+  horizontalSlot,
+  depthMm,
+  rackRailFaceZ,
   healthStatus,
   connectedPortNumbers,
   hardwareSensors,
@@ -734,6 +812,12 @@ const RackGlbDevice: React.FC<RackGlbDeviceProps> = ({
     const mountReference = typeof extras.mountReference === 'string' ? extras.mountReference.trim().toLowerCase() : null;
     const rawRailZ = Number(extras.railFaceZ);
     const railFaceZ = Number.isFinite(rawRailZ) && rawRailZ >= 0 ? rawRailZ : 0.42;
+    const glbWidthClass = typeof extras.widthClass === 'string' && extras.widthClass.trim()
+      ? extras.widthClass.trim().toLowerCase()
+      : null;
+    const dims = Array.isArray(extras.dimensionsM) && extras.dimensionsM.length === 3 ? extras.dimensionsM : null;
+    const rawDepthM = dims ? Number(dims[2]) : Number.NaN;
+    const depthM = Number.isFinite(rawDepthM) && rawDepthM > 0 ? rawDepthM : null;
     const connectedPorts = new Set(connectedPortsKey ? connectedPortsKey.split(',').map(Number).filter(Number.isFinite) : []);
     const leds = collectAndCloneLeds(clonedScene, face, connectedPorts, isV3);
     const slotAnchors = isV3 ? extractSlotAnchorsFromScene(clonedScene) : [];
@@ -742,7 +826,7 @@ const RackGlbDevice: React.FC<RackGlbDeviceProps> = ({
     const nativeSize = new THREE.Vector3();
     nativeBox.getSize(nativeSize);
     const nativeHeightM = Number.isFinite(nativeSize.y) && nativeSize.y > 0.01 ? nativeSize.y : 0.04355;
-    return { scene: clonedScene, leds, nativeHeightM, isV3, declaredHeightU, mountReference, railFaceZ, slotAnchors };
+    return { scene: clonedScene, leds, nativeHeightM, isV3, declaredHeightU, mountReference, railFaceZ, widthClass: glbWidthClass, depthM, slotAnchors };
   }, [scene, face, connectedPortsKey]);
   const heightCheck = React.useMemo(
     () => checkGlbHeightMismatch({
@@ -757,15 +841,20 @@ const RackGlbDevice: React.FC<RackGlbDeviceProps> = ({
       isV3: sceneState.isV3,
       mountReference: sceneState.mountReference,
       railFaceZ: sceneState.railFaceZ,
+      rackRailFaceZ,
       nativeHeightM: sceneState.nativeHeightM,
       width,
       height,
       depth,
+      centerX,
       centerY,
       centerZ,
       face,
+      widthClass: widthClass || sceneState.widthClass,
+      horizontalSlot,
+      depthM: sceneState.depthM ?? (depthMm != null && depthMm > 0 ? depthMm / 1000 : null),
     }),
-    [sceneState.isV3, sceneState.mountReference, sceneState.railFaceZ, sceneState.nativeHeightM, width, height, depth, centerY, centerZ, face],
+    [sceneState.isV3, sceneState.mountReference, sceneState.railFaceZ, sceneState.nativeHeightM, sceneState.widthClass, sceneState.depthM, width, height, depth, centerX, centerY, centerZ, face, widthClass, horizontalSlot, depthMm, rackRailFaceZ],
   );
   const onGlbMetaRef = useRef(onGlbMeta);
   onGlbMetaRef.current = onGlbMeta;
@@ -854,7 +943,7 @@ const RackGlbDevice: React.FC<RackGlbDeviceProps> = ({
     : null, [showLabel, label.vendor, label.model, label.name]);
   if (heightCheck.mismatched) return null;
   return (
-    <group position={[0, 0, placement.localOffsetZ]} rotation={[0, placement.rotationY, 0]} scale={placement.scale}>
+    <group position={[placement.localOffsetX, 0, placement.localOffsetZ]} rotation={[0, placement.rotationY, 0]} scale={placement.scale}>
       <primitive object={sceneState.scene} />
       {sceneState.slotAnchors.map(anchor => {
         const fruUrl = resolveFruUrlForAnchor(anchor, slotAssignments);
@@ -908,6 +997,7 @@ class RackGlbErrorBoundary extends React.Component<RackGlbErrorBoundaryProps, Ra
 
 interface RackDeviceItemProps {
   device: RackDeviceVM;
+  rackRailFaceZ?: number | null;
   isSelected: boolean;
   isPulledOut?: boolean;
   isAnySelected?: boolean;
@@ -927,6 +1017,7 @@ function isS6800Identity(device: RackDeviceVM): boolean {
 
 export const RackDeviceItem: React.FC<RackDeviceItemProps> = ({
   device,
+  rackRailFaceZ,
   isSelected,
   isPulledOut = false,
   isAnySelected = false,
@@ -1147,10 +1238,15 @@ export const RackDeviceItem: React.FC<RackDeviceItemProps> = ({
                 width={coordinates.width}
                 height={coordinates.height}
                 depth={coordinates.depth}
+                centerX={coordinates.centerX}
                 centerY={coordinates.centerY}
                 centerZ={coordinates.centerZ}
                 deviceHeightU={device.heightU}
                 face={face}
+                widthClass={device.widthClass}
+                horizontalSlot={device.horizontalSlot}
+                depthMm={device.depthMm}
+                rackRailFaceZ={rackRailFaceZ}
                 healthStatus={healthStatus}
                 connectedPortNumbers={connectedPortNumbers}
                 hardwareSensors={device.physicalPortProfile?.hardware_sensors as ExtendedHardwareSensors | null | undefined}
@@ -1194,7 +1290,7 @@ export const RackDeviceItem: React.FC<RackDeviceItemProps> = ({
   };
   return (
     <group
-      position={[0, coordinates.centerY, coordinates.centerZ]}
+      position={[coordinates.centerX ?? 0, coordinates.centerY, coordinates.centerZ]}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onPointerOver={handlePointerOver}

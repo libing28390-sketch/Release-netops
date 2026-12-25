@@ -270,7 +270,7 @@ def get_links(
             _enforce_topology_site_scope(conn, _user, str(site_id))
         if normalized_rack_id:
             rack = conn.execute(
-                '''SELECT r.id, r.site_id, r.tenant_id, r.rack_code, s.tenant_id AS site_tenant_id
+                '''SELECT r.id, r.site_id, COALESCE(s.tenant_id, 'tenant-default') AS tenant_id, r.rack_code, s.tenant_id AS site_tenant_id
                      FROM racks r LEFT JOIN sites s ON s.id = r.site_id
                     WHERE r.id = ? OR r.rack_code = ?
                     LIMIT 1''',
@@ -279,7 +279,7 @@ def get_links(
             if not rack:
                 raise HTTPException(status_code=404, detail='Rack not found')
             if isinstance(_user, dict):
-                rack_scope_service.enforce_loaded_rack(_user, dict(rack), 'view')
+                rack_scope_service.enforce_loaded_rack(_user, dict(rack), 'view', conn=conn)
             device_ids = [
                 str(row['id'])
                 for row in conn.execute(

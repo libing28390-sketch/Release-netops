@@ -4,7 +4,7 @@ import { Canvas, useStore, useThree } from '@react-three/fiber';
 import { OrbitControls, Grid, Html } from '@react-three/drei';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RackVM, RackDisplayMode, RackDeviceVM } from '../types';
-import { RackAssetFrame, RackGlbMetadata } from './RackAssetFrame';
+import { RackAssetFrame, RackGlbMetadata, resolveRackAssetSpec } from './RackAssetFrame';
 import { RackDeviceItem } from './RackDeviceItem';
 import { CameraController, CameraPreset, DeviceFocusTarget } from './CameraController';
 import { RackCableLayer, CableMode, TopologyLinkItem } from './RackCableLayer';
@@ -364,6 +364,15 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
   const [spacePanning, setSpacePanning] = useState(false);
   const [rackGlbMeta, setRackGlbMeta] = useState<RackGlbMetadata | null>(null);
   const floorY = rackGlbMeta?.isV3 && rackGlbMeta.floorOffsetY < 0 ? rackGlbMeta.floorOffsetY * 10 : -1.07;
+  const rackRailFaceZ = useMemo(() => {
+    if (rackGlbMeta?.railFaceZ && rackGlbMeta.railFaceZ > 0) return rackGlbMeta.railFaceZ;
+    return resolveRackAssetSpec({
+      totalU: rackVM.totalU,
+      widthMm: rackVM.widthMm,
+      depthMm: rackVM.depthMm,
+      mountForm: rackVM.mountForm,
+    }).defaultRailFaceZ;
+  }, [rackGlbMeta?.railFaceZ, rackVM.totalU, rackVM.widthMm, rackVM.depthMm, rackVM.mountForm]);
   // Hold Spacebar anywhere outside inputs to temporarily switch Left-Drag into Pan mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -475,12 +484,15 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
         />
         {/* Datacenter Raised Floor Bay Staging + Studio Sky Dome & Overhead Tray Drops */}
         <SingleRackBayStaging rackHeight={rackHeight} rackWidth={rackWidth} rackDepth={rackDepth} showBayContext={showBayContext} floorY={floorY} />
-        {/* Native Y-Up PBR 42U Cabinet */}
+        {/* Spec-Matched Native Y-Up PBR Cabinet (all 7 specs) */}
         <RackAssetFrame
           name={rackVM.name}
           totalU={rackVM.totalU}
           widthMm={rackVM.widthMm}
           depthMm={rackVM.depthMm}
+          mountForm={rackVM.mountForm}
+          rackAssetUrl={rackVM.rackAssetUrl}
+          rackAssetVersion={rackVM.rackAssetVersion}
           showDoor={showDoor}
           isDoorOpen={isDoorOpen}
           showULabels={showULabels}
@@ -494,6 +506,7 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
             <RackDeviceItem
               key={device.id}
               device={device}
+              rackRailFaceZ={rackRailFaceZ}
               isSelected={device.id === selectedDeviceId}
               isPulledOut={device.id === pulledOutDeviceId}
               isAnySelected={Boolean(selectedDeviceId)}
@@ -525,6 +538,7 @@ export const RackScene: React.FC<RackSceneProps> = React.memo(({
           occupiedUs={occupiedUs}
           rackWidth={rackWidth}
           rackDepth={rackDepth}
+          rackGlbMeta={rackGlbMeta}
           showPowerCords={showPowerCords}
           showBlankingPanels={showBlankingPanels}
           showAirflow={showAirflow}

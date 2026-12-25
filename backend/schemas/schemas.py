@@ -483,11 +483,11 @@ class RackCreate(BaseModel):
     total_u: _TotalU = 42
     description: str = ''
     status: Annotated[str, AfterValidator(lambda v: _v_enum(v, _RACK_STATUSES, f'status must be one of {_RACK_STATUSES}'))] = 'active'
-    power_capacity_watts: int = 0
+    power_capacity_watts: int = Field(default=0, ge=0, le=1000000)
     placement_strategy: _PlacementStrategy = 'bottom_first'
     rack_type_id: Optional[str] = ''
-    width_mm: Optional[int] = 600
-    depth_mm: Optional[int] = 1000
+    width_mm: Optional[int] = Field(default=600, gt=0, le=5000)
+    depth_mm: Optional[int] = Field(default=1000, gt=0, le=5000)
     allow_front_rear_mount: Optional[bool] = True
     mount_policy: _OptMountPolicy = None
     site_id: Optional[str] = None
@@ -500,10 +500,10 @@ class RackCreate(BaseModel):
     row_name: Optional[str] = ''
     used_u: Optional[int] = 0
     available_u: Optional[int] = 42
-    power_capacity_w: Optional[int] = 5000
+    power_capacity_w: Optional[int] = Field(default=5000, ge=0, le=1000000)
     current_power_w: Optional[int] = 0
     power_utilization: Optional[float] = 0.0
-    max_weight_kg: Optional[int] = None
+    max_weight_kg: Optional[int] = Field(default=None, ge=0, le=100000)
     current_weight_kg: Optional[int] = 0
     cooling_zone: Optional[str] = ''
     remarks: Optional[str] = ''

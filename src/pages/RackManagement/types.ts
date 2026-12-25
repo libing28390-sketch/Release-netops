@@ -184,6 +184,9 @@ export interface RackDevice {
   device_role: string;
   is_full_depth: number;
   depth_class?: 'half' | 'full' | 'unknown' | string;
+  depth_mm?: number | null;
+  width_class?: 'full_19in' | 'half_width' | string;
+  horizontal_slot?: 'left' | 'right' | 'center' | string;
   power_watts?: number;
   physical_port_profile?: DevicePhysicalPortProfile | null;
   stack_member_id?: string | null;
@@ -310,7 +313,7 @@ export interface DeviceTelemetryVM {
   powerSource: 'RATED' | 'TELEMETRY' | 'ESTIMATED' | 'NONE';
 }
 
-export interface RackDeviceCoordinates { centerY: number; height: number; depth: number; centerZ: number; width: number;}
+export interface RackDeviceCoordinates { centerX?: number; centerY: number; height: number; depth: number; centerZ: number; width: number;}
 
 export interface RackDeviceVM {
   id: string;
@@ -346,6 +349,9 @@ export interface RackDeviceVM {
   assetAvailable?: boolean;
   assetRenderStrategy?: string;
   isFullDepth: boolean;
+  depthMm?: number | null;
+  widthClass?: 'full_19in' | 'half_width' | string;
+  horizontalSlot?: 'left' | 'right' | 'center' | string;
   serialNumber: string;
   lifecycleStatus: string;
   healthStatus: DeviceHealthStatus;
@@ -374,6 +380,9 @@ export interface RackVM {
   widthMm: number;
   depthMm: number;
   heightMm: number;
+  mountForm?: string;
+  rackAssetUrl?: string | null;
+  rackAssetVersion?: string | null;
   usedU: number;
   availableU: number;
   ratedPowerTotalWatts: number;

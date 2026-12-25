@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { LayoutGrid, Server, Layers, Eye, Zap, RefreshCw, X, AlertTriangle, FileText, Upload, Building2 } from 'lucide-react';
+import { LayoutGrid, Server, Layers, Eye, Zap, RefreshCw, X, AlertTriangle, FileText, Upload, Download, Building2 } from 'lucide-react';
 import { apiRequest } from '../../api/http';
 import PageHero from '../../components/PageHero';
 import { ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
@@ -23,7 +23,7 @@ import { Rack3DOverviewPanel, RackRoomLayoutPanel } from './components/RackPlanO
 import { useRackSpatialCrud } from './hooks/useRackSpatialCrud';
 import { defaultPositionForMountKind, useRackInstallWorkflow } from './hooks/useRackInstallWorkflow';
 import { useRackPlacementOps } from './hooks/useRackPlacementOps';
-import { downloadRackImportTemplate, exportRackElevationPng, parseAndPreviewRackImport, requestRackImport, type RackImportPayload } from './rackWorkbookIO';
+import { downloadRackImportTemplate, exportRacksWorkbook, exportRackElevationPng, parseAndPreviewRackImport, requestRackImport, type RackImportPayload } from './rackWorkbookIO';
 import { useRackReadModel } from './hooks/useRackReadModel';
 import type { SpatialPlan, SpatialPlanLayout } from './spatialCoordinates';
 import type { RoomBusinessView, RoomCameraPreset, RoomLayerVisibility, RoomThemeMode } from './Rack3D/DataCenterRoomScene';
@@ -688,7 +688,30 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [drawerVisible]);
-  const handleDownloadTemplate = () => void downloadRackImportTemplate({ zh, locations, locationById, siteOptions, siteById, rackTypes });
+  const handleDownloadTemplate = async () => {
+    setError('');
+    try {
+      const effectiveRackTypes = rackTypesLoadedRef.current ? rackTypes : await loadRackTypes().catch(() => rackTypes);
+      await downloadRackImportTemplate({ zh, locations, locationById, siteOptions, siteById, rackTypes: effectiveRackTypes });
+    } catch (err: any) {
+      setError(zh ? `下载导入模板失败：${err?.message || '未知错误'}` : `Template download failed: ${err?.message || 'unknown error'}`);
+    }
+  };
+  const handleExportRacks = async () => {
+    setError('');
+    setRackImportNotice('');
+    try {
+      if (!racks.length) {
+        setError(zh ? '当前没有可导出的机柜。' : 'No racks available to export.');
+        return;
+      }
+      const effectiveRackTypes = rackTypesLoadedRef.current ? rackTypes : await loadRackTypes().catch(() => rackTypes);
+      const count = await exportRacksWorkbook({ zh, racks, locationById, siteById, rackTypes: effectiveRackTypes });
+      setRackImportNotice(zh ? `已导出 ${count} 台机柜清单 (.xlsx)。` : `Exported ${count} racks (.xlsx).`);
+    } catch (err: any) {
+      setError(zh ? `导出机柜失败：${err?.message || '未知错误'}` : `Rack export failed: ${err?.message || 'unknown error'}`);
+    }
+  };
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -923,7 +946,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
               </div>
             )}
             <ActionIconGroup label={zh ? '机柜工具' : 'Rack tools'}>
-              <ActionIconButton icon={FileText} label={zh ? '下载导入模板' : 'Download import template'} variant="accent" onClick={handleDownloadTemplate} />
+              <ActionIconButton icon={FileText} label={zh ? '下载导入模板' : 'Download import template'} variant="accent" onClick={() => void handleDownloadTemplate()} />
               <ActionIconButton
                 ref={rackImportButtonRef}
                 icon={Upload}
@@ -932,6 +955,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
                 disabled={Boolean(rackImportStage || rackImportPending)}
                 onClick={() => fileInputRef.current?.click()}
               />
+              <ActionIconButton icon={Download} label={zh ? '导出机柜清单' : 'Export racks'} variant="accent" onClick={() => void handleExportRacks()} />
             </ActionIconGroup>
           </div>
         )}

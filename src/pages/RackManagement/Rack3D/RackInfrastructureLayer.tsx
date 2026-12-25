@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { RackDeviceVM, RackVM } from '../types';
 import { U_HEIGHT_3D } from '../adapters/rackViewModel';
 import { getPduMeterTexture, getRackSmartHeaderTexture } from './roomTextures';
+import type { RackGlbMetadata, RackPdu0uAnchor } from './RackAssetFrame';
 
 export interface PowerInletAnchor {
   psuId: string;
@@ -134,20 +135,63 @@ export interface PowerCordEndpointSpec {
   feed: 'A' | 'B';
 }
 
+export interface ResolvedPdu0uCoords {
+  feedAX: number;
+  feedAZ: number;
+  feedBX: number;
+  feedBZ: number;
+  fromGlbAnchors: boolean;
+}
+
+/** Resolve left/right 0U PDU anchor coordinates in RackScene decimeter space across all 7 rack specs. */
+export function resolvePdu0uCoordinates(
+  rackWidth: number,
+  rackDepth: number,
+  pdu0uAnchors?: RackPdu0uAnchor[] | null,
+): ResolvedPdu0uCoords {
+  const defaultX = Math.max(2.38, rackWidth / 2 - 0.46);
+  const defaultZ = -rackDepth * 0.33;
+  const list = pdu0uAnchors || [];
+  const anchorA = list.find(a => a.feed === 'A');
+  const anchorB = list.find(a => a.feed === 'B');
+  if (!anchorA && !anchorB) {
+    return {
+      feedAX: -defaultX,
+      feedAZ: defaultZ,
+      feedBX: defaultX,
+      feedBZ: defaultZ,
+      fromGlbAnchors: false,
+    };
+  }
+  return {
+    feedAX: anchorA ? anchorA.localPositionM[0] * 10 : -defaultX,
+    feedAZ: anchorA ? anchorA.localPositionM[2] * 10 : defaultZ,
+    feedBX: anchorB ? anchorB.localPositionM[0] * 10 : defaultX,
+    feedBZ: anchorB ? anchorB.localPositionM[2] * 10 : defaultZ,
+    fromGlbAnchors: true,
+  };
+}
+
 export function resolveDevicePowerEndpoints(
   dev: Pick<RackDeviceVM, 'id' | 'coordinates'>,
   registeredInlets: PowerInletAnchor[],
   pduX: number,
   pduZ: number,
+  pduCoords?: ResolvedPdu0uCoords,
 ): PowerCordEndpointSpec[] {
+  const feedAX = pduCoords ? pduCoords.feedAX : -pduX;
+  const feedAZ = pduCoords ? pduCoords.feedAZ : pduZ;
+  const feedBX = pduCoords ? pduCoords.feedBX : pduX;
+  const feedBZ = pduCoords ? pduCoords.feedBZ : pduZ;
   if (registeredInlets.length > 0) {
     return registeredInlets.map((inlet, index) => {
       const isB = inlet.feedPreference === 'B';
-      const targetX = isB ? pduX : -pduX;
+      const targetX = isB ? feedBX : feedAX;
+      const targetZ = (isB ? feedBZ : feedAZ) - 0.25;
       return {
         id: `${dev.id}-${inlet.psuId || `inlet-${index}`}`,
         start: inlet.position,
-        end: [targetX, inlet.position[1], pduZ - 0.25],
+        end: [targetX, inlet.position[1], targetZ],
         color: isB ? '#2563eb' : '#dc2626',
         feed: inlet.feedPreference,
       };
@@ -159,14 +203,14 @@ export function resolveDevicePowerEndpoints(
     {
       id: `${dev.id}-psu-a`,
       start: [-1.77, y, rearZ],
-      end: [-pduX, y, pduZ - 0.25],
+      end: [feedAX, y, feedAZ - 0.25],
       color: '#dc2626',
       feed: 'A',
     },
     {
       id: `${dev.id}-psu-b`,
       start: [1.33, y, rearZ],
-      end: [pduX, y, pduZ - 0.25],
+      end: [feedBX, y, feedBZ - 0.25],
       color: '#2563eb',
       feed: 'B',
     },
@@ -178,6 +222,7 @@ interface RackInfrastructureLayerProps {
   occupiedUs: Set<number>;
   rackWidth: number;
   rackDepth: number;
+  rackGlbMeta?: RackGlbMetadata | null;
   showPowerCords?: boolean;
   showBlankingPanels?: boolean;
   showAirflow?: boolean;
@@ -196,7 +241,8 @@ const RackSmartCabinetDetails: React.FC<{
   rackWidth: number;
   rackDepth: number;
   cabinetLightsOn: boolean;
-}> = ({ rackVM, rackWidth, rackDepth, cabinetLightsOn }) => {
+  rackGlbMeta?: RackGlbMetadata | null;
+}> = ({ rackVM, rackWidth, rackDepth, cabinetLightsOn, rackGlbMeta }) => {
   const screwRef = useRef<THREE.InstancedMesh>(null);
   const rackHeight = rackVM.totalU * U_HEIGHT_3D;
   const kw = Math.max(0, (rackVM.ratedPowerTotalWatts || 0) / 1000);
@@ -235,8 +281,8 @@ const RackSmartCabinetDetails: React.FC<{
     });
     mesh.instanceMatrix.needsUpdate = true;
   }, [screwPositions]);
-  const pduX = Math.max(2.38, rackWidth / 2 - 0.46);
-  const pduRearFaceZ = -rackDepth * 0.33 - 0.34;
+  const pduCoords = resolvePdu0uCoordinates(rackWidth, rackDepth, rackGlbMeta?.pdu0uAnchors);
+  const isOpenFrame = Boolean(rackGlbMeta?.isOpenFrame);
   const meterY = Math.min(rackHeight - 2.2, Math.max(4.5, rackHeight * 0.48));
   return (
     <group>
@@ -245,8 +291,8 @@ const RackSmartCabinetDetails: React.FC<{
         <mesh position={[0, 0, -0.04]}> <boxGeometry args={[rackWidth * 0.88, 0.56, 0.1]} /> <meshStandardMaterial color="#111927" roughness={0.32} metalness={0.78} /> </mesh>
         <mesh position={[0, 0, 0.018]}> <planeGeometry args={[rackWidth * 0.84, 0.48]} /> <meshBasicMaterial map={headerTex} toneMapped={false} /> </mesh>
       </group>
-      {/* Dual Interior Vertical Cabinet Cool-White LED Strip Bars (controlled by Cabinet Light switch!) */}
-      {[-1, 1].map(side => (
+      {/* Dual Interior Vertical Cabinet Cool-White LED Strip Bars (enclosed racks only) */}
+      {!isOpenFrame && [-1, 1].map(side => (
         <mesh
           key={`int-led-${side}`}
           position={[side * (rackWidth / 2 - 0.24), rackHeight / 2, rackDepth * 0.445]}
@@ -266,11 +312,11 @@ const RackSmartCabinetDetails: React.FC<{
         </instancedMesh>
       )}
       {/* Rear Dual 0U Smart PDU Digital OLED Amp Meters (Feed-A Red / Feed-B Blue) */}
-      <group position={[-pduX, meterY, pduRearFaceZ]} rotation={[0, Math.PI, 0]}>
+      <group position={[pduCoords.feedAX, meterY, pduCoords.feedAZ - 0.34]} rotation={[0, Math.PI, 0]}>
         <mesh position={[0, 0, -0.04]}> <boxGeometry args={[0.42, 0.86, 0.1]} /> <meshStandardMaterial color="#181f2b" roughness={0.35} metalness={0.75} /> </mesh>
         <mesh position={[0, 0, 0.015]}> <planeGeometry args={[0.36, 0.78]} /> <meshBasicMaterial map={pduATex} toneMapped={false} /> </mesh>
       </group>
-      <group position={[pduX, meterY, pduRearFaceZ]} rotation={[0, Math.PI, 0]}>
+      <group position={[pduCoords.feedBX, meterY, pduCoords.feedBZ - 0.34]} rotation={[0, Math.PI, 0]}>
         <mesh position={[0, 0, -0.04]}> <boxGeometry args={[0.42, 0.86, 0.1]} /> <meshStandardMaterial color="#181f2b" roughness={0.35} metalness={0.75} /> </mesh>
         <mesh position={[0, 0, 0.015]}> <planeGeometry args={[0.36, 0.78]} /> <meshBasicMaterial map={pduBTex} toneMapped={false} /> </mesh>
       </group>
@@ -283,11 +329,17 @@ const RackSmartCabinetDetails: React.FC<{
  * PSU-1 (A-Feed Red) and PSU-2 (B-Feed Blue) C14 inlets cleanly to the cabinet's
  * left & right 0U vertical smart PDUs, plus rear steel lacing support bars.
  */
-const RearDualPowerCords: React.FC<{rackVM: RackVM; rackWidth: number; rackDepth: number;}> = ({ rackVM, rackWidth, rackDepth }) => {
+const RearDualPowerCords: React.FC<{
+  rackVM: RackVM;
+  rackWidth: number;
+  rackDepth: number;
+  rackGlbMeta?: RackGlbMetadata | null;
+}> = ({ rackVM, rackWidth, rackDepth, rackGlbMeta }) => {
   const infraVersion = useSyncExternalStore(subscribeInfraRegistry, getInfraRegistryVersion);
   const { cords, lacingYs } = useMemo(() => {
     const pduX = Math.max(2.38, rackWidth / 2 - 0.46);
     const pduZ = -rackDepth * 0.33;
+    const pduCoords = resolvePdu0uCoordinates(rackWidth, rackDepth, rackGlbMeta?.pdu0uAnchors);
     const list: Array<{ id: string; geo: THREE.TubeGeometry; color: string; plugStart: [number, number, number]; plugEnd: [number, number, number]; }> = [];
     const ys: number[] = [];
     rackVM.validDevices.forEach((dev, idx) => {
@@ -297,17 +349,18 @@ const RearDualPowerCords: React.FC<{rackVM: RackVM; rackWidth: number; rackDepth
       }
       const y = dev.coordinates.centerY;
       if (idx % 3 === 0) ys.push(y - 0.18);
-      const endpoints = resolveDevicePowerEndpoints(dev, getDevicePowerInlets(dev.id), pduX, pduZ);
+      const endpoints = resolveDevicePowerEndpoints(dev, getDevicePowerInlets(dev.id), pduX, pduZ, pduCoords);
       endpoints.forEach(ep => {
         const startVec = new THREE.Vector3(...ep.start);
         const endVec = new THREE.Vector3(...ep.end);
         const sideSign = ep.feed === 'B' ? 1 : -1;
+        const targetPduZ = ep.feed === 'B' ? pduCoords.feedBZ : pduCoords.feedAZ;
         const bendZ = Math.min(startVec.z, endVec.z) - 0.34;
         const curve = new THREE.CatmullRomCurve3([
           startVec,
           new THREE.Vector3(startVec.x, startVec.y - 0.02, startVec.z - 0.42),
           new THREE.Vector3(endVec.x + sideSign * 0.08, startVec.y - 0.04, bendZ),
-          new THREE.Vector3(endVec.x, endVec.y - 0.01, pduZ - 0.56),
+          new THREE.Vector3(endVec.x, endVec.y - 0.01, targetPduZ - 0.56),
           endVec,
         ]);
         list.push({
@@ -320,7 +373,7 @@ const RearDualPowerCords: React.FC<{rackVM: RackVM; rackWidth: number; rackDepth
       });
     });
     return { cords: list, lacingYs: ys };
-  }, [rackVM.validDevices, rackWidth, rackDepth, infraVersion]);
+  }, [rackVM.validDevices, rackWidth, rackDepth, rackGlbMeta?.pdu0uAnchors, infraVersion]);
   useEffect(() => () => cords.forEach(c => c.geo.dispose()), [cords]);
   return (
     <group>
@@ -347,7 +400,7 @@ const RearDualPowerCords: React.FC<{rackVM: RackVM; rackWidth: number; rackDepth
  * Tool-less 1U Anti-Dust Blanking Panels (Cold-Aisle Thermal Containment)
  * rendered via a single InstancedMesh for all unoccupied U positions.
  */
-const RackBlankingPanels: React.FC<{totalU: number; occupiedUs: Set<number>; rackDepth: number;}> = ({ totalU, occupiedUs, rackDepth }) => {
+const RackBlankingPanels: React.FC<{totalU: number; occupiedUs: Set<number>; rackDepth: number; railFaceZ?: number | null;}> = ({ totalU, occupiedUs, rackDepth, railFaceZ }) => {
   const panelRef = useRef<THREE.InstancedMesh>(null);
   const clipRef = useRef<THREE.InstancedMesh>(null);
   const emptyUs = useMemo(() => { const out: number[] = []; for (let u = 1; u <= totalU; u++) { if (!occupiedUs.has(u)) out.push(u); } return out; }, [totalU, occupiedUs]);
@@ -356,7 +409,7 @@ const RackBlankingPanels: React.FC<{totalU: number; occupiedUs: Set<number>; rac
     const clip = clipRef.current;
     if (!panel || !clip || emptyUs.length === 0) return;
     const dummy = new THREE.Object3D();
-    const frontZ = rackDepth * 0.42 + 0.04;
+    const frontZ = (railFaceZ && railFaceZ > 0 ? railFaceZ * 10 : rackDepth * 0.42) + 0.04;
     emptyUs.forEach((u, idx) => {
       const y = (u - 0.5) * U_HEIGHT_3D;
       dummy.position.set(0, y, frontZ);
@@ -372,7 +425,7 @@ const RackBlankingPanels: React.FC<{totalU: number; occupiedUs: Set<number>; rac
     });
     panel.instanceMatrix.needsUpdate = true;
     clip.instanceMatrix.needsUpdate = true;
-  }, [emptyUs, rackDepth]);
+  }, [emptyUs, rackDepth, railFaceZ]);
   if (!emptyUs.length) return null;
   return (
     <group>
@@ -391,7 +444,7 @@ const RackBlankingPanels: React.FC<{totalU: number; occupiedUs: Set<number>; rac
 /**
  * Single-Rack Animated Front Cold-Air Intake & Rear Hot-Air Exhaust Flow Layer.
  */
-const RackAirflowLayer: React.FC<{ rackVM: RackVM; rackDepth: number }> = ({ rackVM, rackDepth }) => {
+const RackAirflowLayer: React.FC<{ rackVM: RackVM; rackDepth: number; railFaceZ?: number | null }> = ({ rackVM, rackDepth, railFaceZ }) => {
   const coldRef = useRef<THREE.InstancedMesh>(null);
   const hotRef = useRef<THREE.InstancedMesh>(null);
   const lastTickRef = useRef(0);
@@ -408,7 +461,7 @@ const RackAirflowLayer: React.FC<{ rackVM: RackVM; rackDepth: number }> = ({ rac
     return { cold, hot };
   }, [rackVM.validDevices]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
-  const frontZ = rackDepth * 0.42;
+  const frontZ = railFaceZ && railFaceZ > 0 ? railFaceZ * 10 : rackDepth * 0.42;
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
     if (t - lastTickRef.current < 0.035) return;
@@ -461,20 +514,21 @@ export const RackInfrastructureLayer: React.FC<RackInfrastructureLayerProps> = (
   occupiedUs,
   rackWidth,
   rackDepth,
+  rackGlbMeta,
   showPowerCords = true,
   showBlankingPanels = false,
   showAirflow = false,
   cabinetLightsOn = true,
 }) => (
   <group>
-    <RackSmartCabinetDetails rackVM={rackVM} rackWidth={rackWidth} rackDepth={rackDepth} cabinetLightsOn={cabinetLightsOn} />
+    <RackSmartCabinetDetails rackVM={rackVM} rackWidth={rackWidth} rackDepth={rackDepth} cabinetLightsOn={cabinetLightsOn} rackGlbMeta={rackGlbMeta} />
     {showPowerCords && (
-      <RearDualPowerCords rackVM={rackVM} rackWidth={rackWidth} rackDepth={rackDepth} />
+      <RearDualPowerCords rackVM={rackVM} rackWidth={rackWidth} rackDepth={rackDepth} rackGlbMeta={rackGlbMeta} />
     )}
     {showBlankingPanels && (
-      <RackBlankingPanels totalU={rackVM.totalU} occupiedUs={occupiedUs} rackDepth={rackDepth} />
+      <RackBlankingPanels totalU={rackVM.totalU} occupiedUs={occupiedUs} rackDepth={rackDepth} railFaceZ={rackGlbMeta?.railFaceZ} />
     )}
-    {showAirflow && <RackAirflowLayer rackVM={rackVM} rackDepth={rackDepth} />}
+    {showAirflow && <RackAirflowLayer rackVM={rackVM} rackDepth={rackDepth} railFaceZ={rackGlbMeta?.railFaceZ} />}
   </group>
 );
 

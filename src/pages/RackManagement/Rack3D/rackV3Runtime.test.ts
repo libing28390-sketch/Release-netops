@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  checkDualFaceClearance,
   checkGlbHeightMismatch,
   clearDeviceFocusZonesRegistry,
   computeGlbPlacementTransform,
@@ -8,6 +9,7 @@ import {
   extractFocusZonesFromScene,
   extractSlotAnchorsFromScene,
   getDeviceFocusZones,
+  HALF_WIDTH_OFFSET_DM,
   isNexoraV3Asset,
   registerDeviceFocusZones,
   resolveFruUrlForAnchor,
@@ -29,9 +31,11 @@ import {
   registerDevicePowerInlets,
   registerDeviceV3Status,
   resolveDevicePowerEndpoints,
+  resolvePdu0uCoordinates,
 } from './RackInfrastructureLayer';
-import { extractRackGlbMetadata } from './RackAssetFrame';
+import { extractRackGlbMetadata, resolveRackAssetSpec } from './RackAssetFrame';
 import { applyCanvasSizeSync } from './RackScene';
+import { normalizeRackToVM } from '../adapters/rackViewModel';
 
 afterEach(() => {
   clearPortAnchorRegistry();
@@ -193,9 +197,15 @@ describe('SLOT_*_ANCHOR extraction and FRU resolution fallback', () => {
     const anchors = extractSlotAnchorsFromScene(root);
     expect(anchors.map(a => a.slotId)).toEqual(['SLOT_03', 'SUBSLOT_1']);
 
-    // Falls back to default_fru_key when backend supplies no slot_assignments
-    expect(resolveFruUrlForAnchor(anchors[0], null)).toBe('/assets/3d/fru_cisco_c9400_sup.glb');
-    expect(resolveFruUrlForAnchor(anchors[1], null)).toBe('/assets/3d/fru_cisco_nm_blank.glb');
+    // Falls back to default_fru_key with cache-busting ?v=<hash> when backend supplies no slot_assignments
+    expect(resolveFruUrlForAnchor(anchors[0], null)).toBe('/assets/3d/fru_cisco_c9400_sup.glb?v=d243eecf');
+    expect(resolveFruUrlForAnchor(anchors[1], null)).toBe('/assets/3d/fru_cisco_nm_blank.glb?v=d48b6111');
+    expect(
+      resolveFruUrlForAnchor(
+        { slotId: 'SUBSLOT_1', nodeName: 'SUBSLOT_1_ANCHOR', defaultFruKey: 'fru_cisco_nm8x' },
+        null,
+      ),
+    ).toBe('/assets/3d/fru_cisco_nm8x.glb?v=08041697');
 
     // Explicit backend object assignment with version overrides default_fru_key
     expect(
@@ -207,12 +217,12 @@ describe('SLOT_*_ANCHOR extraction and FRU resolution fallback', () => {
     // Explicit empty assignment suppresses mounting
     expect(resolveFruUrlForAnchor(anchors[1], { SUBSLOT_1: 'empty' })).toBeNull();
 
-    // Backend-resolver array shape: available=false suppresses, default_or_unknown falls back to default_fru_key
+    // Backend-resolver array shape: available=false suppresses, default_or_unknown falls back to default_fru_key with ?v=
     expect(
       resolveFruUrlForAnchor(anchors[0], [
         { slot_id: 'SLOT_03', status: 'default_or_unknown', fru_key: null, asset_url: null, available: false },
       ]),
-    ).toBe('/assets/3d/fru_cisco_c9400_sup.glb');
+    ).toBe('/assets/3d/fru_cisco_c9400_sup.glb?v=d243eecf');
     expect(
       resolveFruUrlForAnchor(anchors[0], [
         { slot_id: 'SLOT_03', status: 'populated', fru_key: 'fru_cisco_c9400_sup', asset_url: '/assets/3d/fru_cisco_c9400_sup.glb?v=3.1.0', available: true },
@@ -434,5 +444,265 @@ describe('cabinet v3.1 metadata and focusZones extraction', () => {
       },
     );
     expect(noop).toBe(false);
+  });
+});
+
+describe('Phase 2: 7-rack spec resolution, ?v= cache busting, 0U PDU anchors, dual-face & half-width', () => {
+  it('resolves all 7 rack specs deterministically with ?v= cache busting and open-frame door skip', () => {
+    const cases = [
+      { input: { totalU: 42, widthMm: 600, depthMm: 1000 }, key: 'rack_42u_600x1000', open: false, doors: true, version: 'bcc5f2d3' },
+      { input: { totalU: 42, widthMm: 600, depthMm: 1200 }, key: 'rack_42u_600x1200', open: false, doors: true, version: 'e7aaf3bf' },
+      { input: { totalU: 42, widthMm: 800, depthMm: 1000 }, key: 'rack_42u_800x1000', open: false, doors: true, version: 'dd63a88e' },
+      { input: { totalU: 42, widthMm: 800, depthMm: 1200 }, key: 'rack_42u_800x1200', open: false, doors: true, version: 'bae7bdf9' },
+      { input: { totalU: 47, widthMm: 600, depthMm: 1200 }, key: 'rack_47u_600x1200', open: false, doors: true, version: 'c61d4d32' },
+      { input: { totalU: 47, widthMm: 800, depthMm: 1200 }, key: 'rack_47u_800x1200', open: false, doors: true, version: 'c65d4fff' },
+      { input: { totalU: 42, widthMm: 600, depthMm: 800, mountForm: 'open_frame' }, key: 'rack_42u_open_frame', open: true, doors: false, version: 'b2ca0d77' },
+    ];
+    for (const c of cases) {
+      const resolved = resolveRackAssetSpec(c.input);
+      expect(resolved.assetKey).toBe(c.key);
+      expect(resolved.isOpenFrame).toBe(c.open);
+      expect(resolved.hasDoors).toBe(c.doors);
+      expect(resolved.url).toBe(`/assets/3d/${c.key}.glb?v=${c.version}`);
+    }
+    const withCustomVer = resolveRackAssetSpec({
+      totalU: 47,
+      widthMm: 800,
+      depthMm: 1200,
+      rackAssetVersion: 'deadbeef',
+    });
+    expect(withCustomVer.url).toBe('/assets/3d/rack_47u_800x1200.glb?v=deadbeef');
+  });
+
+  it('extracts PDU_0U anchors and suppresses doors on open-frame rack GLBs', () => {
+    const openRack = new THREE.Scene();
+    openRack.userData = { nexoraAssetSpec: '3.1', assetKey: 'rack_42u_open_frame', isOpenFrame: true, floorOffsetY: -0.06 };
+    const pduA = new THREE.Object3D();
+    pduA.name = 'PDU_0U_A_ANCHOR';
+    pduA.position.set(-0.27, 0.9, -0.28);
+    pduA.userData = { slot_kind: 'pdu_0u', feed_preference: 'A' };
+    const pduB = new THREE.Object3D();
+    pduB.name = 'PDU_0U_B_ANCHOR';
+    pduB.position.set(0.27, 0.9, -0.28);
+    pduB.userData = { slot_kind: 'pdu_0u', feed_preference: 'B' };
+    openRack.add(pduA, pduB);
+
+    const meta = extractRackGlbMetadata(openRack);
+    expect(meta.isOpenFrame).toBe(true);
+    expect(meta.hasBuiltInDoors).toBe(false);
+    expect(meta.pdu0uAnchors).toHaveLength(2);
+
+    const coords = resolvePdu0uCoordinates(6.0, 8.0, meta.pdu0uAnchors);
+    expect(coords.fromGlbAnchors).toBe(true);
+    expect(coords.feedAX).toBeCloseTo(-2.7, 4);
+    expect(coords.feedBX).toBeCloseTo(2.7, 4);
+    expect(coords.feedAZ).toBeCloseTo(-2.8, 4);
+
+    const endpoints = resolveDevicePowerEndpoints(
+      { id: 'sw-open', coordinates: { centerY: 10, centerZ: 0, width: 4.786, height: 0.4355, depth: 6.72 } },
+      [],
+      2.54,
+      -2.64,
+      coords,
+    );
+    expect(endpoints[0].end[0]).toBeCloseTo(-2.7, 4);
+    expect(endpoints[1].end[0]).toBeCloseTo(2.7, 4);
+  });
+
+  it('supports dual-face same-U short-depth mounting without interpenetration', () => {
+    expect(checkDualFaceClearance(0.32, 0.28, 1000).fits).toBe(true);
+    expect(checkDualFaceClearance(0.32, 0.28, 1000).clearanceM).toBeCloseTo(0.24, 4);
+    expect(checkDualFaceClearance(0.45, 0.42, 1000).fits).toBe(false);
+    expect(checkDualFaceClearance(0.45, 0.42, 1200).fits).toBe(true);
+
+    const frontT = computeGlbPlacementTransform({
+      isV3: true,
+      mountReference: 'front_rail',
+      railFaceZ: 0.42,
+      nativeHeightM: 0.04355,
+      width: 4.786,
+      height: 0.4245,
+      depth: 3.0,
+      centerY: 10,
+      centerZ: 2.7,
+      face: 'front',
+      depthM: 0.30,
+    });
+    const rearT = computeGlbPlacementTransform({
+      isV3: true,
+      mountReference: 'rear_rail',
+      railFaceZ: 0.42,
+      nativeHeightM: 0.04355,
+      width: 4.786,
+      height: 0.4245,
+      depth: 2.5,
+      centerY: 10,
+      centerZ: -2.95,
+      face: 'rear',
+      depthM: 0.25,
+    });
+    // Front device spans [+1.2dm, +4.2dm]; rear device spans [-4.2dm, -1.7dm] -> 2.9dm clear gap.
+    const frontEarZ = transformGlbLocalToRackSpace([0, 0, 0.42], frontT)[2];
+    const frontTailZ = transformGlbLocalToRackSpace([0, 0, 0.42 - 0.30], frontT)[2];
+    const rearEarZ = transformGlbLocalToRackSpace([0, 0, 0.42], rearT)[2];
+    const rearTailZ = transformGlbLocalToRackSpace([0, 0, 0.42 - 0.25], rearT)[2];
+    expect(frontEarZ).toBeCloseTo(4.2, 4);
+    expect(frontTailZ).toBeCloseTo(1.2, 4);
+    expect(rearEarZ).toBeCloseTo(-4.2, 4);
+    expect(rearTailZ).toBeCloseTo(-1.7, 4);
+    expect(frontTailZ).toBeGreaterThan(rearTailZ);
+
+    // Honors per-rack extras.railFaceZ (0.510 for 1200mm deep, 0.360 for open frame)
+    const deep1200T = computeGlbPlacementTransform({
+      isV3: true,
+      mountReference: 'front_rail',
+      railFaceZ: 0.42,
+      rackRailFaceZ: 0.51,
+      nativeHeightM: 0.04355,
+      width: 4.786,
+      height: 0.4245,
+      depth: 4.2,
+      centerY: 10,
+      centerZ: 2.1,
+      face: 'front',
+    });
+    expect(transformGlbLocalToRackSpace([0, 0, 0.42], deep1200T)[2]).toBeCloseTo(5.1, 4);
+
+    const openFrameRearT = computeGlbPlacementTransform({
+      isV3: true,
+      mountReference: 'rear_rail',
+      railFaceZ: 0.42,
+      rackRailFaceZ: 0.36,
+      nativeHeightM: 0.04355,
+      width: 4.786,
+      height: 0.4245,
+      depth: 2.5,
+      centerY: 10,
+      centerZ: -2.1,
+      face: 'rear',
+    });
+    expect(transformGlbLocalToRackSpace([0, 0, 0.42], openFrameRearT)[2]).toBeCloseTo(-3.6, 4);
+    expect(checkDualFaceClearance(0.35, 0.30, 800, 0.36).fits).toBe(true);
+    expect(checkDualFaceClearance(0.40, 0.35, 800, 0.36).fits).toBe(false);
+  });
+
+  it('supports half-width side-by-side mounting at x = +/-0.110m in both transform and RackVM', () => {
+    const leftT = computeGlbPlacementTransform({
+      isV3: true,
+      mountReference: 'front_rail',
+      railFaceZ: 0.42,
+      nativeHeightM: 0.04355,
+      width: 2.15,
+      height: 0.4245,
+      depth: 4.2,
+      centerY: 8,
+      centerZ: 2.1,
+      face: 'front',
+      widthClass: 'half_width',
+      horizontalSlot: 'left',
+    });
+    const rightT = computeGlbPlacementTransform({
+      isV3: true,
+      mountReference: 'front_rail',
+      railFaceZ: 0.42,
+      nativeHeightM: 0.04355,
+      width: 2.15,
+      height: 0.4245,
+      depth: 4.2,
+      centerY: 8,
+      centerZ: 2.1,
+      face: 'front',
+      widthClass: 'half_width',
+      horizontalSlot: 'right',
+    });
+    expect(leftT.localOffsetX).toBeCloseTo(-HALF_WIDTH_OFFSET_DM, 4);
+    expect(rightT.localOffsetX).toBeCloseTo(HALF_WIDTH_OFFSET_DM, 4);
+    expect(transformGlbLocalToRackSpace([0, 0, 0.42], leftT)[0]).toBeCloseTo(-1.1, 4);
+    expect(transformGlbLocalToRackSpace([0, 0, 0.42], rightT)[0]).toBeCloseTo(1.1, 4);
+
+    const vm = normalizeRackToVM({
+      id: 'rack-half',
+      name: 'R-01',
+      datacenter: 'DC1',
+      room: 'M1',
+      row: 'A',
+      total_u: 42,
+      width_mm: 800,
+      depth_mm: 1200,
+      description: '',
+      status: 'active',
+      front_used: 1,
+      rear_used: 1,
+      total_used: 1,
+      available_u: 41,
+      devices: [
+        {
+          id: 'hw-left',
+          name: 'Compact-FW-L',
+          rack_id: 'rack-half',
+          device_type_id: 'dt-1',
+          start_u: 10,
+          position: 'front',
+          height_u: 1,
+          status: 'active',
+          serial_number: 'SN-L',
+          asset_id: 'a-1',
+          model: 'Compact-1U',
+          vendor: 'generic',
+          u_height: 1,
+          device_role: 'firewall',
+          is_full_depth: 0,
+          depth_class: 'half',
+          width_class: 'half_width',
+          horizontal_slot: 'left',
+        },
+        {
+          id: 'hw-right',
+          name: 'Compact-FW-R',
+          rack_id: 'rack-half',
+          device_type_id: 'dt-1',
+          start_u: 10,
+          position: 'front',
+          height_u: 1,
+          status: 'active',
+          serial_number: 'SN-R',
+          asset_id: 'a-2',
+          model: 'Compact-1U',
+          vendor: 'generic',
+          u_height: 1,
+          device_role: 'firewall',
+          is_full_depth: 0,
+          depth_class: 'half',
+          width_class: 'half_width',
+          horizontal_slot: 'right',
+        },
+        {
+          id: 'rear-patch',
+          name: 'Rear-Short-PDU',
+          rack_id: 'rack-half',
+          device_type_id: 'dt-2',
+          start_u: 10,
+          position: 'rear',
+          height_u: 1,
+          status: 'active',
+          serial_number: 'SN-P',
+          asset_id: 'a-3',
+          model: '1U-PDU',
+          vendor: 'generic',
+          u_height: 1,
+          device_role: 'pdu',
+          is_full_depth: 0,
+          depth_class: 'half',
+          depth_mm: 180,
+        },
+      ],
+    });
+    expect(vm.validDevices).toHaveLength(3);
+    expect(vm.invalidDevices).toHaveLength(0);
+    const leftDev = vm.validDevices.find(d => d.id === 'hw-left')!;
+    const rightDev = vm.validDevices.find(d => d.id === 'hw-right')!;
+    expect(leftDev.coordinates.centerX).toBeCloseTo(-1.1, 4);
+    expect(rightDev.coordinates.centerX).toBeCloseTo(1.1, 4);
+    expect(leftDev.coordinates.width).toBeCloseTo(2.15, 4);
   });
 });

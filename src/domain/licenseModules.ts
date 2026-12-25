@@ -149,8 +149,8 @@ export function formatLicenseErrorMessage(code: string | null | undefined, fallb
   switch (code) {
     case 'LICENSE_TRIAL_EXPIRED':
       return isZh
-        ? '7 天全功能免费试用已结束，高级模块已锁定；基础免费版（限 50 台设备）仍可正常使用。'
-        : '7-day full-feature trial has ended. Paid modules are locked; Basic (Free, up to 50 devices) remains active.';
+        ? '30 天全功能免费试用已结束，高级模块已锁定；基础免费版（限 50 台设备）仍可正常使用。'
+        : '30-day full-feature trial has ended. Paid modules are locked; Basic (Free, up to 50 devices) remains active.';
     case 'LICENSE_EXPIRED':
       return isZh
         ? '商业授权已到期，系统已自动降级为基础免费版（限 50 台设备），高级模块已锁定。'

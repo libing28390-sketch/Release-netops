@@ -271,9 +271,9 @@ function resolveRackBadgeContent(
   }
   if (businessView === 'capacity') {
     const totalU = rack.total_u || 0, pct = totalU > 0 ? Math.round(((rack.used_u || 0) / totalU) * 100) : null;
-    return { badgeMetric: totalU > 0 ? `${rack.used_u}/${totalU}U (${pct}%)` : (zh ? '无U位' : 'N/A'), metricColor: pct === null ? 'text-slate-400' : pct >= 85 ? tone('text-rose-600', 'text-rose-300') : pct >= 60 ? tone('text-amber-700', 'text-amber-300') : tone('text-sky-700', 'text-sky-300') };
+    return { badgeMetric: totalU > 0 ? `${rack.used_u}/${totalU} (${pct}%)` : (zh ? '无U位' : 'N/A'), metricColor: pct === null ? 'text-slate-400' : pct >= 85 ? tone('text-rose-600', 'text-rose-300') : pct >= 60 ? tone('text-amber-700', 'text-amber-300') : tone('text-sky-700', 'text-sky-300') };
   }
-  return { badgeMetric: `${rack.used_u}/${rack.total_u}U`, metricColor: tone('text-slate-500', 'text-slate-400') };
+  return { badgeMetric: `${rack.used_u}/${rack.total_u}`, metricColor: tone('text-slate-500', 'text-slate-400') };
 }
 
 const resolveRackPillClass = (isSelected: boolean, isHovered: boolean, isSchematic: boolean, isLight: boolean) =>

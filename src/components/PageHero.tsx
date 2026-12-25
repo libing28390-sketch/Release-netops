@@ -45,7 +45,7 @@ const PageHero: React.FC<PageHeroProps> = ({icon: Icon, title, subtitle, eyebrow
       className={`flex-shrink-0 px-6 ${compact ? 'py-3' : 'pt-5 pb-4'} border-b ${className ?? ''}`}
       style={{background: 'var(--header-bg)', borderColor: 'var(--header-border)',}}
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         {/* Left: icon tile + title block */}
         <div className={`flex items-center min-w-0 ${compact ? 'gap-3' : 'gap-3.5'}`}>
           <div
@@ -72,7 +72,7 @@ const PageHero: React.FC<PageHeroProps> = ({icon: Icon, title, subtitle, eyebrow
         </div>
         {/* Right: actions area */}
         {actions && (
-          <div className="flex items-center gap-2 flex-shrink-0"> {actions} </div>
+          <div className="flex flex-wrap items-center gap-2 min-w-0"> {actions} </div>
         )}
       </div>
       {extras && (

@@ -305,7 +305,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
             : siteLabel,
           ownLocName: loc?.name,
           siteLabel,
-          typeLabel: locTypeMeta ? (zh ? locTypeMeta.zh : locTypeMeta.en) : zh ? '传统机房' : 'Legacy',
+          typeLabel: locTypeMeta ? (zh ? locTypeMeta.zh : locTypeMeta.en) : zh ? '未分配机房' : 'Unassigned',
           rows: [],
         };
         groupMap.set(groupKey, grp);
@@ -319,8 +319,8 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
               ? `${MOUNT_FORM_BADGE[rack.mount_form].zh}设备区`
               : `${MOUNT_FORM_BADGE[rack.mount_form].en} Zone`
             : zh
-              ? '主设备区'
-              : 'Main Row';
+              ? '默认区域'
+              : 'Default Area';
       // Item 4: Deduplicate when rowLabel just repeats the room/location name
       const isDuplicateRoomName =
         rawRowLabel === grp.locationName ||
@@ -619,7 +619,9 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                 grp.rows.flatMap((row) =>
                   row.racks.map((rack) => {
                     const totalU = Math.max(1, rack.total_u || 42);
-                    const pct = Math.min(100, Math.round((rack.used_u / totalU) * 100));
+                    const pct = rack.u_utilization_pct != null && Number.isFinite(rack.u_utilization_pct)
+                      ? Math.min(100, Number(rack.u_utilization_pct.toFixed(1)))
+                      : Math.min(100, Math.round((rack.used_u / totalU) * 1000) / 10);
                     const mountBadge = rack.mount_form ? MOUNT_FORM_BADGE[rack.mount_form] : undefined;
                     const isOffline = (rack.offline_device_count ?? 0) > 0 || rack.health_status === 'offline';
                     const isWarn = isRackAlerting(rack, layoutsByRackId[rack.id]) && !isOffline;
@@ -653,7 +655,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
-                            <span className="font-mono text-[11px]" style={{ color: 'var(--body-text)' }}> {rack.used_u}/{totalU}U ({pct}%) </span>
+                            <span className="font-mono text-[11px]" style={{ color: 'var(--body-text)' }}> {rack.used_u}/{totalU} ({pct}%) </span>
                           </div>
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--body-text)' }}> {rack.device_count} </td>
@@ -759,7 +761,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                         <span className="text-[11px]" style={{ color: 'var(--muted-text)' }}> {grp.siteLabel} </span>
                       )}
                       <span className="text-[11px] font-mono" style={{ color: 'var(--muted-text)' }}>
-                        {`· ${grpRacksCount}${zh ? '柜' : ' racks'} · ${grpUsedU}/${grpTotalU}U${grpPowerW > 0 ? ` · ${(grpPowerW / 1000).toFixed(1)}kW` : ''}`}
+                        {`· ${grpRacksCount}${zh ? '柜' : ' racks'} · ${grpUsedU}/${grpTotalU}${grpPowerW > 0 ? ` · ${(grpPowerW / 1000).toFixed(1)}kW` : ''}`}
                       </span>
                     </button>
                   ) : (
@@ -815,7 +817,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                           <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                             <span>{row.rowLabel}</span>
                             <span className="font-mono text-[10px] font-normal" style={{ color: 'var(--muted-text)' }}>
-                              {row.racks.length}{zh ? '柜' : ''} · {row.usedU}/{row.totalU}U
+                              {row.racks.length}{zh ? '柜' : ''} · {row.usedU}/{row.totalU}
                             </span>
                           </div>
                         )}
@@ -868,16 +870,16 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                                 <div className="flex items-center justify-between gap-2 border-b pb-1" style={{ borderColor: 'var(--card-border)' }}>
                                   <span className="truncate text-[11px] font-bold" style={{ color: 'var(--heading-text)' }}> {rack.name} </span>
                                   <span className="shrink-0 font-mono text-[10px]" style={{ color: 'var(--muted-text)' }}>
-                                    {rack.used_u}/{totalU}U
+                                    {rack.used_u}/{totalU}
                                     {rack.power_used_watts > 0 ? ` · ${rack.power_used_watts}W` : ''}
                                   </span>
                                 </div>
                                 <div className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
-                                  {zh ? `剩余 ${freeU}U` : `${freeU}U free`}
+                                  {zh ? `剩余 ${freeU}` : `${freeU} free`}
                                   {maxFreeU !== null
                                     ? zh
-                                      ? ` · 最大连续 ${maxFreeU}U`
-                                      : ` · Max contiguous ${maxFreeU}U`
+                                      ? ` · 最大连续 ${maxFreeU}`
+                                      : ` · Max contiguous ${maxFreeU}`
                                     : ''}
                                 </div>
                                 <div className="mt-1.5 space-y-1">
@@ -1050,7 +1052,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                                   ) : null}
                                   {/* Top right U badge on hover */}
                                   <span className="pointer-events-none absolute right-0.5 top-1 rounded bg-slate-800/80 px-1 text-[8px] font-mono text-white opacity-0 transition-opacity group-hover/rack:opacity-100">
-                                    {totalU}U
+                                    {totalU}
                                   </span>
                                 </div>
                                 {/* Subtle titanium leveling feet */}
@@ -1072,8 +1074,8 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                                   )}
                                 </div>
                                 <div className="flex items-center justify-between text-[8.5px] font-mono" style={{ color: 'var(--muted-text)' }}>
-                                  <span>{rack.used_u}/{totalU}U</span>
-                                  <span>{Math.min(100, Math.round((rack.used_u / totalU) * 100))}%</span>
+                                  <span>{rack.used_u}/{totalU}</span>
+                                  <span>{rack.u_utilization_pct != null && Number.isFinite(rack.u_utilization_pct) ? Number(rack.u_utilization_pct.toFixed(1)) : Math.min(100, Math.round((rack.used_u / totalU) * 1000) / 10)}%</span>
                                 </div>
                                 <div className="h-[2.5px] w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                                   <div

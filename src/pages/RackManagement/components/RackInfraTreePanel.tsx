@@ -289,7 +289,7 @@ export const RackInfraTreePanel: React.FC<RackInfraTreePanelProps> = React.memo(
                           }`} />
                           <span className="truncate">{row.rack.name}</span>
                         </span>
-                        <span className="shrink-0 font-mono text-[9.5px] group-hover:hidden" style={{ color: 'var(--muted-text)' }}>{row.rack.used_u}/{row.rack.total_u}U</span>
+                        <span className="shrink-0 font-mono text-[9.5px] group-hover:hidden" style={{ color: 'var(--muted-text)' }}>{row.rack.used_u}/{row.rack.total_u}</span>
                       </div>
                     </button>
                     <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">

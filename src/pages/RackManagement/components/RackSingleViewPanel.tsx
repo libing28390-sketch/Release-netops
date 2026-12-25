@@ -70,7 +70,7 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
         ) : (
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium">
             <span className="shrink-0 whitespace-nowrap" style={{ color: 'var(--muted-text)' }}>
-              {layout.total_used}U / {layout.total_u}U ({layout.available_u}U {zh ? '可用' : 'free'})
+              {layout.total_used} / {layout.total_u} ({layout.available_u} {zh ? '可用' : 'free'})
             </span>
             {(layout as any).power_capacity_watts > 0 && (
               <span className={`shrink-0 whitespace-nowrap flex items-center gap-1 ${((layout as any).power_utilization_pct ?? 0) > 80 ? 'text-red-500' : ((layout as any).power_utilization_pct ?? 0) > 60 ? 'text-amber-500' : 'text-emerald-500'}`}>

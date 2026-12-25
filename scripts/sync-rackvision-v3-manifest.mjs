@@ -201,6 +201,9 @@ for (const key of glbKeys) {
     const v3 = buildV3(existing, HERO_SEED[key], d, key);
     const scalars = { thumbnail_path: d.thumbnail_path, lod: d.lod };
     if (d.version) scalars.version = d.version;
+    if (entry.height_u == null && typeof d.extras.heightU === 'number' && Number.isFinite(d.extras.heightU)) {
+      scalars.height_u = d.extras.heightU;
+    }
     if (flags.has('approve') && entry.status !== 'approved') { scalars.status = 'approved'; scalars.render_strategy = 'glb'; }
     patchRegistryEntry(key, scalars, v3);
     (regLines.join(EOL) === before ? report.unchanged : report.synced).push({ key, kind: 'asset', asset_version: d.asset_version, lod: d.lod, thumbnail: !!d.thumbnail_path });

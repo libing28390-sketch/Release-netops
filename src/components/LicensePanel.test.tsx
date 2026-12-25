@@ -15,7 +15,7 @@ const sysInfo = (edition: string, license: Record<string, unknown>) => ({
 });
 const makeLic = (overrides: Record<string, unknown> = {}) => ({
   valid: true, tier: 'trial', trial_active: true, trial_expired: false, days_remaining: 6,
-  license_id: 'NX-TRIAL-7D', customer_id: '7-Day Free Trial', company: '7-Day Free Trial', edition: 'Trial',
+  license_id: 'NX-TRIAL-30D', customer_id: '30-Day Free Trial', company: '30-Day Free Trial', edition: 'Trial',
   expiration_date: '2026-12-29T00:00:00Z', expire_at: '2026-12-29T00:00:00Z', trial_expires_at: '2026-12-29T00:00:00Z',
   current_version: '1.10.0', machine_id: 'NXM-TESTFINGERPRINT001',
   modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim', 'ai', 'ipam', 'topology', 'automation', 'pam', 'enterprise'],
@@ -58,7 +58,7 @@ describe('LicensePanel and LicenseModuleGuard', () => {
       return jsonResponse(sysInfo('Trial', trialLic));
     });
     render(<LicensePanel language="zh" resolvedTheme="light" currentRole="Administrator" />);
-    expect(await screen.findByText(/7 天全功能免费试用中/)).toBeTruthy();
+    expect(await screen.findByText(/30 天全功能免费试用中/)).toBeTruthy();
     expect(screen.getByText('NXM-TESTFINGERPRINT001')).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText(/nexora-license-v1/), { target: { value: '{"format":"nexora-license-v1","alg":"Ed25519","payload":"a","signature":"b"}' } });
     fireEvent.click(screen.getByRole('button', { name: /验证并激活授权/ }));

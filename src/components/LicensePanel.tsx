@@ -245,8 +245,8 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
                       : `Commercial License Active · ${lic?.edition || 'Enterprise'}`
                     : tier === 'trial'
                       ? isZh
-                        ? `7 天全功能免费试用中 · 剩余 ${lic?.days_remaining ?? 0} 天`
-                        : `7-Day Free Trial Active · ${lic?.days_remaining ?? 0} day(s) left`
+                        ? `30 天全功能免费试用中 · 剩余 ${lic?.days_remaining ?? 0} 天`
+                        : `30-Day Free Trial Active · ${lic?.days_remaining ?? 0} day(s) left`
                       : isZh
                         ? '基础免费版 · 高级模块已锁定'
                         : 'Basic (Free) Tier · Paid Modules Locked'}

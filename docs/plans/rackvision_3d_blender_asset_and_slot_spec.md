@@ -1,6 +1,6 @@
 # Nexora RackVision 3D 资产、独立厂商外观与全量 Slot 统一规范（v3.1）
 
-> **文档状态**：v3.1 — **Phase 0 + Phase 1 已验收闭环（2026-12-25）**，Phase 2–5 待按阶段推进  
+> **文档状态**：v3.1 — **Phase 0 + Phase 1 + Phase 2 + Phase 3 已验收闭环（2026-12-25）**，Phase 4–5 待按阶段推进  
 > **适用范围**：Blender 5.3.1 源工程建模、PBR 贴图烘焙、2D 正反图与缩略图自动出图、glTF 2.0 (`.glb`) 导出、`assets/catalog/` 资产目录、`backend/services/rack_asset_resolver.py` 解析器及 `src/pages/RackManagement/` 3D/2D 渲染与装配层。  
 > **取代对象**：旧版 Three.js 离线拼接脚本 [build-rackvision-v2-glbs.mjs](../../scripts/build-rackvision-v2-glbs.mjs)（`rackvision_spec: "v2_yup_merged"`）及离线演示目录 [public/assets/3d/modular_demo/](../../public/assets/3d/modular_demo)（`schema_version: "1.1"`, `+Z up / +Y front`）。
 
@@ -494,5 +494,31 @@ scripts/blender/                     # 模块化 bpy 建模、烘焙、出图、
    PYTHONPATH=backend .venv/Scripts/python.exe -m pytest backend/tests/rackvision/test_rack_asset_resolver_v3.py backend/tests/rackvision/test_placement_api.py backend/tests/rackvision/test_catalog_import.py
    ```
    > 说明：`assets/build/glb/` 被 `.gitignore`（`build/`）忽略，新开发机运行前可从 `public/assets/3d/` 复制镜像或由 Blender 脚本重新导出；本地 `.blend` 源工程（`assets/source/blender/**`）与临时贴图（`assets/source/textures/v3/**`）按 §3.1 未提交至 Git 仓库，可在新开发机运行 `scripts/blender/build_all_phase1.py` 一键重建。
-2. **下一阶段入口**：Phase 2 — 其余 6 款全量机柜（`42U 600×1200` / `800×1000` / `800×1200`、`47U 600×1200` / `800×1200`、`42U 开放架`）与机柜内附件，接着推进 Phase 3–5。
+2. **下一阶段入口**：Phase 3 — 全量网络厂商（交换机 + 路由器）与 34 项线缆/光模块 Prefab。
+
+---
+
+## 15. Phase 2 完成状态（全量 7 款机柜与机柜附件，2026-12-25）
+
+| 层级 | 状态 | 关键产物 / 校验结果 |
+| :--- | :---: | :--- |
+| **全量 7 款机柜 GLB（LOD0–2 + 缩略图）** | ✅ | `scripts/blender/{build_rack,build_racks_phase2}.py` 生成全部 7 款原生规格机柜：`rack_42u_600x1000`（`bcc5f2d3`，已修薄 L 型内导轨支架）、`rack_42u_600x1200`（`e7aaf3bf`）、`rack_42u_800x1000`（`dd63a88e`）、`rack_42u_800x1200`（`bae7bdf9`）、`rack_47u_600x1200`（`c61d4d32`）、`rack_47u_800x1200`（`c65d4fff`）、`rack_42u_open_frame`（`b2ca0d77`，无门无侧板，`railFaceZ=0.360`） |
+| **机柜配电与切换附件（11 件，LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_rack_power.py` 覆盖 1U/0U/智能计量/可控 PDU、ATS/STS 与 1U DC 配电（`rack__1u_8_c13_pdu`、`rack__1u_6_8_pdu`、`generic_pdu_0u`、`rack__0u_16_c13_pdu`、`rack__0u_24_c13_pdu`、`rack__0u_32_c13_c19_pdu`、`rack__pdu_metered`、`rack__pdu_switched`、`rack__ats`、`rack__sts`、`rack__1u_dc_power_distribution_unit`） |
+| **机柜结构/理线/运维/动环附件（20 件，LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_rack_accessories.py` 覆盖盲板（1U/2U/4U）、固定/半宽/抽拉托盘、D 型环/梳齿/毛刷/左右垂直理线槽、1U LCD KVM（`DRAWER_TRAY` + `HINGE_LCD`）、IP KVM、温湿度/漏水/门磁传感器、顶部 4 风扇单元（`ROT_FAN_01..04`）与后装接地铜排（`rear_rail`） |
+| **目录同步与门禁** | ✅ | 6 款新增规范机柜与 31 款附件全部登记为 `approved`，`sync-rackvision-v3-manifest.mjs --check`、`validate-rackvision-v3-glbs.mjs`（严格校验 + 字节一致性）、`validate_rackvision_catalog.py`（106 条资产 + 49 条 FRU）全绿 |
+| **前后端运行时与 §14.2 清理** | ✅ | `RackAssetFrame.tsx` 切换为 7 款规格解析并全量附带 `?v=<hash>`、`RackDeviceItem.tsx` 补齐 `default_fru_key` 缓存哈希（含 `fru_cisco_nm8x?v=08041697`）与按柜 `railFaceZ` 对位、双面共 U 与半宽并排（`±0.110m`）；`RackInfrastructureLayer.tsx` 对接 `PDU_0U_*` 锚点并适配开放式机架；`rack_asset_resolver.py` 新增 `resolve_rack_asset()` 与 Phase 2 全品类附件解析 |
+| **既有无关失败排查记录** | ℹ️ | `backend/tests/rackvision/test_layout_contract.py:94`（`KeyError: 'front_color'`）根因为提交 `9054e65c` 移除 `get_rack_layouts_batch()` 中不存在的 `dt.front_color` 列后遗留的旧断言，按范围边界留待独立修复 |
+
+---
+
+## 16. Phase 3 完成状态（全量网络厂商交换机/路由器与 34 项线缆/光模块，2026-12-25）
+
+| 层级 | 状态 | 关键产物 / 校验结果 |
+| :--- | :---: | :--- |
+| **34 项线缆与光模块 Prefab（LOD0 + 缩略图）** | ✅ | `scripts/blender/build_cables_optics.py` 产出铜缆（2）、光纤跳线（6）、DAC/AOC（12）、一分四分支线（2）、独立光模块（9，均内嵌 `PORT_ANCHOR_FRONT_OPTIC_1` 供二次插接）、电源线（3）；全部 `mount_reference="anchor_origin"`、260–868 面、21.0–65.9 KiB，与 `cables_optics.json` 34/34 一一映射 |
+| **6 款遗留厂商交换机 + 4 款 Generic 多 U 交换机（LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_switches_phase3.py` 完成 `zte_campus_family`（11U）、`zte_zxr10_5960_family`（1U）、`maipu_campus_family`（1U）、`maipu_dc_family`（2U）、`dptech_campus_family`（1U）、`dptech_dc_family`（1U）独立工业外观（`dimension_status="pending_verification"`），以及 `generic_switch_2u/3u/4u/8u`（`generic_standard`）根除多 U 拉伸 |
+| **10 款路由器家族（LOD0–2 + 缩略图）** | ✅ | `scripts/blender/build_routers_phase3.py` 完成 `cisco_isr_4300_1u`、`cisco_asr_1001x_1u`、`huawei_ar6200_1u`、`huawei_ne40e_chassis_8u`、`h3c_msr3600_1u`、`h3c_cr16000_chassis_8u`、`ruijie_rsr30_1u`（均 `pending_verification`）及 `generic_router_1u/2u/4u`（`generic_standard`） |
+| **目录同步与解析器支持** | ✅ | `asset_registry.json` 增至 **154** 条（全部 54 项 Phase 3 资产经 `sync-rackvision-v3-manifest.mjs --approve --from-glb` 同步为 `approved`），`cables_optics.json` 增补 `asset_key`/`prefab_glb`/`thumbnail_path`；`rack_asset_resolver.py` 补齐 ZTE/Maipu/DPtech 厂商别名、路由器中文别名、非 generic 框式路由器 `>=4U` 弹性匹配与家族打分规则（并修复 `generic_switch_8u` 误匹配 6U 未知路由器问题） |
+| **CI 锁文件修复** | ✅ | 修复提交 `3abaf521` 在 npm 11 下误删 9 个 `mongoose/mongodb -> gcp-metadata@7.0.1` 可选对等依赖导致的 Docker (`npm 10`) `EUSAGE` 失败（提交 `0f4fed54`） |
+
 

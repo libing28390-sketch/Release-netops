@@ -46,5 +46,31 @@ describe('fetchDeviceTelemetry', () => {
     const result = await loadDeviceTelemetry('SW-CORE-01', 'device-right');
     expect(result).toEqual({ status: 'empty', data: null, reason: 'no_recent_samples' });
   });
+  it('deduplicates concurrent in-flight registry and realtime telemetry fetches', async () => {
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        return { ok: true, json: async () => ({ items: [{ id: 'device-right', hostname: 'sw-core-01' }] }) };
+      })
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        return {
+          ok: true,
+          json: async () => ({
+            device: { hostname: 'sw-core-01' },
+            latest_interfaces: [{ interface_name: 'GigabitEthernet1/0/1', status: 'up', ts: new Date().toISOString() }],
+          }),
+        };
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const { loadDeviceTelemetry } = await import('../snmpTelemetry');
+    const [a, b] = await Promise.all([
+      loadDeviceTelemetry('SW-CORE-01', 'device-right'),
+      loadDeviceTelemetry('SW-CORE-01', 'device-right'),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(a.status).toBe('ready');
+    expect(b.status).toBe('ready');
+  });
 });
 

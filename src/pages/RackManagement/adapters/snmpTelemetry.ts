@@ -41,10 +41,12 @@ export type DeviceTelemetryLoadResult =
   | { status: 'empty'; data: null; reason: 'not_registered' | 'no_recent_samples' }
   | { status: 'error'; data: null; message: string };
 
-// In-memory cache to avoid duplicate requests during hover / select
+// In-memory cache and in-flight deduplication to avoid duplicate requests during hover / select / StrictMode mounts
 const telemetryCache = new Map<string, { data: DeviceTelemetryResult; expiresAt: number }>();
+const telemetryInFlight = new Map<string, Promise<DeviceTelemetryLoadResult>>();
 let networkDevicesCache: any[] | null = null;
 let networkDevicesExpiresAt = 0;
+let networkDevicesInFlight: Promise<any[]> | null = null;
 
 /**
  * Fetch list of network devices from monitoring API
@@ -54,17 +56,28 @@ async function getNetworkDevices(): Promise<any[]> {
   if (networkDevicesCache && now < networkDevicesExpiresAt) {
     return networkDevicesCache;
   }
+  if (networkDevicesInFlight) {
+    return networkDevicesInFlight;
+  }
   // The monitoring list contract caps page_size at 100. Rack inspectors only
   // need a bounded registry page to resolve the selected device; asking for
   // 200 made every inspector fall into the telemetry-error state with HTTP
   // 422 before interface lights could be populated.
-  const res = await fetch('/api/monitoring/network-devices?page_size=100', { headers: authHeaders(), });
-  if (!res.ok) throw new Error(`Network device registry request failed (${res.status})`);
-  const payload = await res.json();
-  const items = Array.isArray(payload?.items) ? payload.items : (Array.isArray(payload) ? payload : []);
-  networkDevicesCache = items;
-  networkDevicesExpiresAt = now + 60000; // Cache 1 minute
-  return items;
+  const request = (async () => {
+    const res = await fetch('/api/monitoring/network-devices?page_size=100', { headers: authHeaders(), });
+    if (!res.ok) throw new Error(`Network device registry request failed (${res.status})`);
+    const payload = await res.json();
+    const items = Array.isArray(payload?.items) ? payload.items : (Array.isArray(payload) ? payload : []);
+    networkDevicesCache = items;
+    networkDevicesExpiresAt = Date.now() + 60000; // Cache 1 minute
+    return items;
+  })().finally(() => {
+    if (networkDevicesInFlight === request) {
+      networkDevicesInFlight = null;
+    }
+  });
+  networkDevicesInFlight = request;
+  return request;
 }
 
 /**
@@ -156,6 +169,11 @@ export async function loadDeviceTelemetry(
   if (cached && Date.now() < cached.expiresAt) {
     return { status: 'ready', data: cached.data };
   }
+  const existing = telemetryInFlight.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+  const request = (async (): Promise<DeviceTelemetryLoadResult> => {
   try {
     const networkDevices = await getNetworkDevices();
     const lowerName = deviceName.toLowerCase().trim();
@@ -250,6 +268,13 @@ export async function loadDeviceTelemetry(
     console.warn(`[snmpTelemetry] Failed to load telemetry for ${deviceName}:`, err);
     return { status: 'error', data: null, message: err instanceof Error ? err.message : 'Telemetry request failed', };
   }
+  })().finally(() => {
+    if (telemetryInFlight.get(cacheKey) === request) {
+      telemetryInFlight.delete(cacheKey);
+    }
+  });
+  telemetryInFlight.set(cacheKey, request);
+  return request;
 }
 
 /** Backward-compatible data-only helper for existing callers. */

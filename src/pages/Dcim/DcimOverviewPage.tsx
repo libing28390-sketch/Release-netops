@@ -581,30 +581,43 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                 <span className="text-[22px] font-bold leading-none tabular-nums" style={{ color: 'var(--heading-text)' }}>{counts.racks}</span>
                 <span className="text-[10.5px]" style={{ color: 'var(--muted-text)' }}>{zh ? '台' : 'racks'}</span>
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[10px]" style={{ color: 'var(--muted-text)' }}>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-1.5 text-[10px]" style={{ color: 'var(--muted-text)' }}>
                 <span>{zh ? `${counts.sites}站·${counts.buildings}楼·${counts.rooms}房` : `${counts.sites}S·${counts.buildings}B·${counts.rooms}R`}</span>
-                {counts.unlocated_racks > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => navigatePath(buildDcimRacksPath(siteQuery), onNavigateDcim)}
-                    className="font-semibold text-amber-600 hover:underline dark:text-amber-400"
-                  >
-                    {zh ? `待定位 ${counts.unlocated_racks}` : `${counts.unlocated_racks} unloc`}
-                  </button>
-                )}
+                <span>{zh ? `已定位 ${counts.located_racks}/${counts.racks}` : `Located ${counts.located_racks}/${counts.racks}`}</span>
               </div>
+              <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-500/15">
+                <div className="h-full rounded-full bg-cyan-500 transition-all" style={{ width: `${counts.racks > 0 ? Math.min(100, (counts.located_racks / counts.racks) * 100) : 0}%` }} />
+              </div>
+              {counts.unlocated_racks > 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigatePath(buildDcimRacksPath(siteQuery), onNavigateDcim)}
+                  className="mt-1 text-[10px] font-semibold text-amber-600 hover:underline dark:text-amber-400"
+                >
+                  {zh ? `待定位 ${counts.unlocated_racks} 台` : `${counts.unlocated_racks} unlocated`}
+                </button>
+              )}
             </div>
             <div className="border-b p-3" style={{ borderColor: 'var(--card-border)' }}>
               <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted-text)' }}>
                 <span>{zh ? '已上架设备' : 'Mounted Dev'}</span>
                 <span className="rounded-md bg-indigo-500/10 p-1 text-indigo-500"><Server size={12} /></span>
               </div>
-              <div className="mt-1 text-[22px] font-bold leading-none tabular-nums" style={{ color: 'var(--heading-text)' }}>{counts.mounted_devices}</div>
-              <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[10px]" style={{ color: 'var(--muted-text)' }}>
-                <span>{zh ? `已定位 ${counts.located_racks}/${counts.racks}` : `Located ${counts.located_racks}/${counts.racks}`}</span>
+              <div className="mt-1 flex items-baseline gap-1">
+                <span className="text-[22px] font-bold leading-none tabular-nums" style={{ color: 'var(--heading-text)' }}>{counts.mounted_devices}</span>
+                <span className="text-[10.5px]" style={{ color: 'var(--muted-text)' }}>{zh ? '台' : 'units'}</span>
               </div>
-              <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-500/15">
-                <div className="h-full rounded-full bg-indigo-500 transition-all" style={{ width: `${counts.racks > 0 ? Math.min(100, (counts.located_racks / counts.racks) * 100) : 0}%` }} />
+              <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[10px] tabular-nums" style={{ color: 'var(--muted-text)' }}>
+                <span>
+                  {counts.racks > 0
+                    ? (zh ? `分布于 ${counts.racks} 台机柜` : `Across ${counts.racks} rack(s)`)
+                    : (zh ? '暂无机柜' : 'No racks yet')}
+                </span>
+              </div>
+              <div className="mt-1 text-[10px] tabular-nums" style={{ color: 'var(--muted-text)' }}>
+                {counts.racks > 0
+                  ? (zh ? `柜均 ${(counts.mounted_devices / counts.racks).toFixed(1)} 台` : `Avg ${(counts.mounted_devices / counts.racks).toFixed(1)} / rack`)
+                  : '—'}
               </div>
             </div>
             <div className="border-r p-3" style={{ borderColor: 'var(--card-border)' }}>
@@ -614,7 +627,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
               </div>
               <div className="mt-1 text-[22px] font-bold leading-none tabular-nums" style={{ color: 'var(--heading-text)' }}>{formatPct(u_capacity.utilization_pct)}</div>
               <div className="mt-1.5 truncate text-[10px] tabular-nums" style={{ color: 'var(--muted-text)' }}>
-                {`${u_capacity.used_u} / ${u_capacity.total_u}U`}
+                {`${u_capacity.used_u} / ${u_capacity.total_u}`}
               </div>
               <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-500/15">
                 <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${u_capacity.total_u > 0 ? Math.min(100, (u_capacity.used_u / u_capacity.total_u) * 100) : 0}%` }} />
