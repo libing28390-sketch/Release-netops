@@ -33,8 +33,53 @@ def upgrade(cursor, use_pg: bool = True) -> None:
         )
 
         cursor.execute(
-            f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1"
+            f"""
+            SELECT data_type
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = '{table_name}'
+              AND column_name = 'version'
+            """
         )
+        version_col = cursor.fetchone()
+        if version_col is None:
+            cursor.execute(
+                f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1"
+            )
+        elif str(version_col[0]).lower() not in ("integer", "smallint", "bigint"):
+            cursor.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM {table_name}
+                WHERE version IS NOT NULL
+                  AND btrim(version::text) <> ''
+                  AND btrim(version::text) !~ '^[1-9][0-9]*$'
+                """
+            )
+            bad_count = int(cursor.fetchone()[0])
+            if bad_count > 0:
+                raise RuntimeError(
+                    f"Cannot convert {table_name}.version ({version_col[0]}) to INTEGER: "
+                    f"found {bad_count} non-empty non-integer value(s)"
+                )
+            cursor.execute(f"ALTER TABLE {table_name} ALTER COLUMN version DROP DEFAULT")
+            cursor.execute(
+                f"""
+                ALTER TABLE {table_name}
+                ALTER COLUMN version TYPE INTEGER USING (
+                    CASE
+                        WHEN version IS NOT NULL AND btrim(version::text) ~ '^[1-9][0-9]*$'
+                            THEN btrim(version::text)::integer
+                        ELSE 1
+                    END
+                )
+                """
+            )
+            cursor.execute(
+                f"UPDATE {table_name} SET version = 1 WHERE version IS NULL OR version < 1"
+            )
+            cursor.execute(f"ALTER TABLE {table_name} ALTER COLUMN version SET DEFAULT 1")
+            cursor.execute(f"ALTER TABLE {table_name} ALTER COLUMN version SET NOT NULL")
         cursor.execute(
             f"""
             DO $$
