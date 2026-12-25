@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Html } from '@react-three/drei';
+import { Html, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { AlertTriangle, CheckCircle2, HelpCircle, Wrench } from 'lucide-react';
@@ -34,6 +34,37 @@ export interface CampusOverviewSceneProps {
 const CAMERA_FOV = 28;
 const PLINTH_HEIGHT = 0.28;
 const ROAD_DASH_COLOR = '#f2b824';
+const CAMPUS_VEHICLE_URLS = {
+  bmwX5: '/assets/campus-vehicles/bmw_x5_g05.glb?v=2',
+  teslaModel3: '/assets/campus-vehicles/tesla_model_3.glb?v=2',
+} as const;
+
+class CampusVehicleErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    return this.state.hasError ? null : this.props.children;
+  }
+}
+
+const CampusParkedVehicle: React.FC<{
+  url: string;
+  position: [number, number, number];
+  rotation?: [number, number, number];
+}> = ({ url, position, rotation = [0, 0, 0] }) => {
+  const { scene } = useGLTF(url);
+  const { invalidate } = useThree();
+  const cloned = useMemo(() => scene.clone(true), [scene]);
+  useEffect(() => {
+    invalidate();
+  }, [cloned, invalidate]);
+  return <primitive object={cloned} position={position} rotation={rotation} />;
+};
 
 const HEALTH_STYLE: Record<
   BuildingHealthStatus,
@@ -110,10 +141,10 @@ function resolveBuildingLensColors(
     }
     return { accent: '#94a3b8', glass: '#4a5c70' };
   }
-  // Standard architectural lens
-  if (b.healthStatus === 'critical') return { accent: '#e11d48', glass: '#2b5575' };
-  if (b.healthStatus === 'warning') return { accent: '#d97706', glass: '#2b5575' };
-  return { accent: '#38bdf8', glass: '#2c5a7c' };
+  // Standard architectural lens (aligned with BuildingArchitecture.tsx curtain wall glass)
+  if (b.healthStatus === 'critical') return { accent: '#e11d48', glass: '#244d63' };
+  if (b.healthStatus === 'warning') return { accent: '#d97706', glass: '#244d63' };
+  return { accent: '#38bdf8', glass: '#255068' };
 }
 
 function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
@@ -132,6 +163,8 @@ interface BoxTransform {
   sx: number;
   sy: number;
   sz: number;
+  rx?: number;
+  ry?: number;
   color?: string;
 }
 
@@ -168,7 +201,7 @@ const StaticInstancedBoxes: React.FC<{
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         _dummy.position.set(it.x, it.y, it.z);
-        _dummy.rotation.set(0, 0, 0);
+        _dummy.rotation.set(it.rx ?? 0, it.ry ?? 0, 0);
         _dummy.scale.set(it.sx, it.sy, it.sz);
         _dummy.updateMatrix();
         mesh.setMatrixAt(i, _dummy.matrix);
@@ -505,16 +538,75 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       dashes.push({ x: eastX, y: 0.044, z, sx: 0.095, sy: 0.008, sz: 1.35 });
     }
 
-    // Curbs & entrance crosswalk stripes
+    // Unified campus visitor parking lot along the south-east main entrance road (6 yellow-lined stalls)
+    const parkSlotCount = 6;
+    const parkPitchX = 2.85;
+    const parkDepthZ = 5.3;
+    const parkTotalW = parkSlotCount * parkPitchX;
+    const parkCenterX = Math.min(apronW / 2 - parkTotalW / 2, Math.max(4.2 + parkTotalW / 2, 12.6));
+    const parkStartX = parkCenterX - parkTotalW / 2;
+    const parkCenterZ = southZ + (roadW + 0.4) / 2 + parkDepthZ / 2 + 0.22;
+    const parkMinX = parkStartX - 0.8;
+    const parkMaxX = parkStartX + parkTotalW + 0.8;
+
+    roads.push({
+      x: parkCenterX,
+      y: 0.022,
+      z: parkCenterZ,
+      sx: parkTotalW + 0.7,
+      sy: 0.032,
+      sz: parkDepthZ + 0.44,
+    });
+    // Yellow #f2b824 stall divider lines + rear boundary line
+    for (let s = 0; s <= parkSlotCount; s++) {
+      dashes.push({
+        x: parkStartX + s * parkPitchX,
+        y: 0.044,
+        z: parkCenterZ,
+        sx: 0.095,
+        sy: 0.008,
+        sz: parkDepthZ,
+      });
+    }
+    dashes.push({
+      x: parkCenterX,
+      y: 0.044,
+      z: parkCenterZ + parkDepthZ / 2,
+      sx: parkTotalW + 0.1,
+      sy: 0.008,
+      sz: 0.095,
+    });
+
+    // Curbs, entrance crosswalk stripes & parking wheel stops
+    const southRoadHalf = southRoadLen / 2;
     const curbs: BoxTransform[] = [
-      { x: 0, y: 0.045, z: southZ + (roadW + 0.4) / 2 + 0.08, sx: southRoadLen, sy: 0.07, sz: 0.16 },
+      { x: (-southRoadHalf + parkMinX) / 2, y: 0.045, z: southZ + (roadW + 0.4) / 2 + 0.08, sx: Math.max(0.4, parkMinX - (-southRoadHalf)), sy: 0.07, sz: 0.16 },
+      { x: (parkMaxX + southRoadHalf) / 2, y: 0.045, z: southZ + (roadW + 0.4) / 2 + 0.08, sx: Math.max(0.4, southRoadHalf - parkMaxX), sy: 0.07, sz: 0.16 },
+      { x: parkCenterX, y: 0.055, z: parkCenterZ + parkDepthZ / 2 + 0.24, sx: parkTotalW + 0.9, sy: 0.08, sz: 0.16 },
+      { x: parkStartX - 0.38, y: 0.055, z: parkCenterZ + 0.1, sx: 0.16, sy: 0.08, sz: parkDepthZ + 0.5 },
+      { x: parkStartX + parkTotalW + 0.38, y: 0.055, z: parkCenterZ + 0.1, sx: 0.16, sy: 0.08, sz: parkDepthZ + 0.5 },
       { x: 0, y: 0.045, z: northZ - roadW / 2 - 0.08, sx: northRoadLen + 0.3, sy: 0.07, sz: 0.16 },
       { x: westX - roadW / 2 - 0.08, y: 0.045, z: 0, sx: 0.16, sy: 0.07, sz: sideRoadLen + roadW * 2 },
       { x: eastX + roadW / 2 + 0.08, y: 0.045, z: 0, sx: 0.16, sy: 0.07, sz: sideRoadLen + roadW * 2 },
     ];
+    for (let s = 0; s < parkSlotCount; s++) {
+      curbs.push({
+        x: parkStartX + (s + 0.5) * parkPitchX,
+        y: 0.068,
+        z: parkCenterZ + parkDepthZ / 2 - 0.52,
+        sx: 1.85,
+        sy: 0.08,
+        sz: 0.16,
+      });
+    }
     for (let dz = -1.2; dz <= 1.21; dz += 0.48) {
       curbs.push({ x: 0, y: 0.045, z: southZ + dz, sx: 2.3, sy: 0.008, sz: 0.2 });
     }
+
+    const parkedVehicles = {
+      bmwPos: [parkStartX + 1.5 * parkPitchX, 0.042, parkCenterZ] as [number, number, number],
+      teslaPos: [parkStartX + 3.5 * parkPitchX, 0.042, parkCenterZ + 0.12] as [number, number, number],
+    };
 
     // Zone pads & thin architectural outlines
     const zonePads: BoxTransform[] = [];
@@ -530,25 +622,49 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       );
     }
 
-    // Perimeter green lawn buffers strictly outside the ring road
+    // Perimeter green lawn buffers strictly outside the ring road (split cleanly around the south parking lot)
     const grassW = 4.2;
+    const southGrassZ = southZ + (roadW + 0.4) / 2 + grassW / 2 + 0.4;
     const grassBeds: BoxTransform[] = [
       { x: 0, y: 0.012, z: northZ - roadW / 2 - grassW / 2 - 0.4, sx: northRoadLen + grassW * 2, sy: 0.04, sz: grassW },
-      { x: 0, y: 0.012, z: southZ + (roadW + 0.4) / 2 + grassW / 2 + 0.4, sx: southRoadLen, sy: 0.04, sz: grassW * 0.72 },
       { x: westX - roadW / 2 - grassW / 2 - 0.4, y: 0.012, z: 0, sx: grassW, sy: 0.04, sz: sideRoadLen + roadW * 2 },
       { x: eastX + roadW / 2 + grassW / 2 + 0.4, y: 0.012, z: 0, sx: grassW, sy: 0.04, sz: sideRoadLen + roadW * 2 },
     ];
+    if (parkMinX - (-southRoadHalf) > 1.5) {
+      grassBeds.push({
+        x: (-southRoadHalf + parkMinX - 0.3) / 2,
+        y: 0.012,
+        z: southGrassZ,
+        sx: parkMinX - 0.3 - (-southRoadHalf),
+        sy: 0.04,
+        sz: grassW * 0.72,
+      });
+    }
+    if (southRoadHalf - parkMaxX > 1.5) {
+      grassBeds.push({
+        x: (parkMaxX + 0.3 + southRoadHalf) / 2,
+        y: 0.012,
+        z: southGrassZ,
+        sx: southRoadHalf - (parkMaxX + 0.3),
+        sy: 0.04,
+        sz: grassW * 0.72,
+      });
+    }
 
-    // Low-poly instanced perimeter trees (capped <= 48 trees for <2.2K tris total)
+    // Low-poly instanced perimeter trees & manicured roadside hedges (capped <= 72 trees for low polycount)
     const rand = makeSeededRand(2026);
     const treePalette = ['#597b4c', '#6a8e58', '#4d6f43', '#759862'];
+    const hedgePalette = ['#4b7044', '#587f4e', '#44683e'];
     const trunks: BoxTransform[] = [];
     const canopies: BoxTransform[] = [];
+    const hedges: BoxTransform[] = [];
+    const lampPoles: BoxTransform[] = [];
+    const lampHeads: BoxTransform[] = [];
     const addTree = (tx: number, tz: number) => {
-      if (trunks.length >= 48) return;
-      const sc = 0.85 + rand() * 0.55;
-      const jitterX = (rand() - 0.5) * 0.9;
-      const jitterZ = (rand() - 0.5) * 0.9;
+      if (trunks.length >= 72) return;
+      const sc = 0.9 + rand() * 0.55;
+      const jitterX = (rand() - 0.5) * 0.7;
+      const jitterZ = (rand() - 0.5) * 0.7;
       const x = tx + jitterX;
       const z = tz + jitterZ;
       trunks.push({ x, y: 0.68 * sc, z, sx: sc, sy: sc, sz: sc });
@@ -556,43 +672,132 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
         x,
         y: 2.05 * sc,
         z,
-        sx: sc * (0.95 + rand() * 0.25),
-        sy: sc * (1.05 + rand() * 0.25),
-        sz: sc * (0.95 + rand() * 0.25),
+        sx: sc * (1.0 + rand() * 0.25),
+        sy: sc * (1.08 + rand() * 0.22),
+        sz: sc * (1.0 + rand() * 0.25),
         color: treePalette[Math.floor(rand() * treePalette.length)],
       });
     };
 
-    const treeSpacing = Math.max(9.5, (apronW + apronD) / 14);
-    const northTreeZ = northZ - roadW / 2 - grassW * 0.5 - 0.4;
-    const southTreeZ = southZ + (roadW + 0.4) / 2 + grassW * 0.36 + 0.4;
-    const westTreeX = westX - roadW / 2 - grassW * 0.5 - 0.4;
-    const eastTreeX = eastX + roadW / 2 + grassW * 0.5 + 0.4;
+    // Roadside manicured shrub hedges flanking the main road and parking lot
+    const addHedge = (x: number, z: number, sx: number, sz: number) => {
+      hedges.push({
+        x,
+        y: 0.34,
+        z,
+        sx,
+        sy: 0.56,
+        sz,
+        color: hedgePalette[hedges.length % hedgePalette.length],
+      });
+    };
+    const southHedgeZ = southZ + (roadW + 0.4) / 2 + 0.78;
+    const northHedgeZ = northZ - roadW / 2 - 0.78;
+    for (let x = -apronW / 2 - 1; x <= apronW / 2 + 1; x += 6.2) {
+      addHedge(x, northHedgeZ, 3.8, 0.72);
+      if (Math.abs(x) > 3.6 && (x < parkMinX - 1.6 || x > parkMaxX + 1.6)) {
+        addHedge(x, southHedgeZ, 3.8, 0.72);
+      }
+    }
+    // Flanking hedges along left/right edges of the parking lot
+    addHedge(parkStartX - 0.9, parkCenterZ, 0.72, parkDepthZ - 0.4);
+    addHedge(parkStartX + parkTotalW + 0.9, parkCenterZ, 0.72, parkDepthZ - 0.4);
+
+    // Instanced campus streetlights along south avenue & perimeter roads
+    const addLamp = (x: number, z: number, dirX: number, dirZ: number) => {
+      // Base + pole + cantilevered arm + housing
+      lampPoles.push(
+        { x, y: 0.14, z, sx: 0.24, sy: 0.28, sz: 0.24 },
+        { x, y: 1.65, z, sx: 0.11, sy: 3.1, sz: 0.11 },
+        {
+          x: x + dirX * 0.42,
+          y: 3.16,
+          z: z + dirZ * 0.42,
+          sx: dirX !== 0 ? 0.92 : 0.12,
+          sy: 0.08,
+          sz: dirZ !== 0 ? 0.92 : 0.12,
+        },
+        {
+          x: x + dirX * 0.78,
+          y: 3.14,
+          z: z + dirZ * 0.78,
+          sx: dirX !== 0 ? 0.42 : 0.28,
+          sy: 0.07,
+          sz: dirZ !== 0 ? 0.42 : 0.28,
+        },
+      );
+      lampHeads.push({
+        x: x + dirX * 0.78,
+        y: 3.095,
+        z: z + dirZ * 0.78,
+        sx: dirX !== 0 ? 0.32 : 0.22,
+        sy: 0.025,
+        sz: dirZ !== 0 ? 0.32 : 0.22,
+      });
+    };
+
+    const lampStep = Math.max(10.5, apronW / 7);
+    const southInnerLampZ = southZ - (roadW + 0.4) / 2 - 0.35;
+    const northOuterLampZ = northZ - roadW / 2 - 0.45;
+    for (let x = -apronW / 2 + 2; x <= apronW / 2 - 2; x += lampStep) {
+      if (Math.abs(x) > 2.8) addLamp(x, southInnerLampZ, 0, 1);
+      addLamp(x, northOuterLampZ, 0, 1);
+    }
+    const sideLampStep = Math.max(11, apronD / 4);
+    for (let z = -apronD / 2 + 3; z <= apronD / 2 - 3; z += sideLampStep) {
+      addLamp(westX - roadW / 2 - 0.45, z, 1, 0);
+      addLamp(eastX + roadW / 2 + 0.45, z, -1, 0);
+    }
+
+    const treeSpacing = Math.max(7.2, (apronW + apronD) / 20);
+    const northTreeZ = northZ - roadW / 2 - grassW * 0.56 - 0.4;
+    const southTreeZ = southZ + (roadW + 0.4) / 2 + grassW * 0.42 + 0.4;
+    const westTreeX = westX - roadW / 2 - grassW * 0.52 - 0.4;
+    const eastTreeX = eastX + roadW / 2 + grassW * 0.52 + 0.4;
 
     for (let x = -apronW / 2 - 2; x <= apronW / 2 + 2; x += treeSpacing) {
       addTree(x, northTreeZ);
-      if (Math.abs(x) > 4.5) addTree(x, southTreeZ);
+      if (Math.abs(x) > 4.2 && (x < parkMinX - 1.2 || x > parkMaxX + 1.2)) addTree(x, southTreeZ);
     }
     for (let z = -apronD / 2 + 2; z <= apronD / 2 - 2; z += treeSpacing) {
       addTree(westTreeX, z);
       addTree(eastTreeX, z);
     }
 
-    return { roads, dashes, curbs, zonePads, zoneBorders, grassBeds, trunks, canopies };
+    return {
+      roads,
+      dashes,
+      curbs,
+      zonePads,
+      zoneBorders,
+      grassBeds,
+      trunks,
+      canopies,
+      hedges,
+      lampPoles,
+      lampHeads,
+      parkedVehicles,
+    };
   }, [apronW, apronD, model.zones]);
 
-  // Precompute static per-building instance transforms (plinths, floor slabs, corner piers, HVAC, contact shadows)
+  // Precompute static per-building instance transforms aligned with BuildingArchitecture.tsx
   const buildingGeometryData = useMemo(() => {
     const contactTransforms: BoxTransform[] = [];
     const plinthTransforms: BoxTransform[] = [];
     const slabTransforms: BoxTransform[] = [];
     const pierTransforms: BoxTransform[] = [];
+    const graphiteTransforms: BoxTransform[] = [];
+    const timberTransforms: BoxTransform[] = [];
+    const solarTransforms: BoxTransform[] = [];
     const hvacTransforms: BoxTransform[] = [];
 
     for (const b of model.buildings) {
       const floors = Math.max(1, b.floorCount);
       const bodyH = Math.max(2.4, b.height - PLINTH_HEIGHT);
       const floorH = bodyH / floors;
+      const halfW = b.width / 2;
+      const halfD = b.depth / 2;
+      const roofTopY = PLINTH_HEIGHT + bodyH;
 
       contactTransforms.push({
         x: b.x,
@@ -603,64 +808,201 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
         sz: b.depth * 1.48,
       });
 
-      plinthTransforms.push({
-        x: b.x,
-        y: PLINTH_HEIGHT / 2,
-        z: b.z,
-        sx: b.width + 0.72,
-        sy: PLINTH_HEIGHT,
-        sz: b.depth + 0.72,
-      });
+      // Plinth + entrance steps (matches BuildingDigitalTwinView BUILDING_PLINTH)
+      plinthTransforms.push(
+        {
+          x: b.x,
+          y: PLINTH_HEIGHT / 2,
+          z: b.z,
+          sx: b.width + 0.72,
+          sy: PLINTH_HEIGHT,
+          sz: b.depth + 0.72,
+        },
+        {
+          x: b.x,
+          y: 0.09,
+          z: b.z + halfD + 0.52,
+          sx: Math.min(4.6, b.width * 0.4),
+          sy: 0.14,
+          sz: 0.85,
+        },
+      );
 
+      // Pearl folded floor fascias & dark graphite thermal-break bands
       for (let f = 0; f <= floors; f++) {
         const isRoof = f === floors;
+        const y = PLINTH_HEIGHT + f * floorH;
         slabTransforms.push({
           x: b.x,
-          y: PLINTH_HEIGHT + f * floorH,
+          y: isRoof ? y + 0.04 : y,
           z: b.z,
-          sx: b.width + (isRoof ? 0.34 : 0.2),
-          sy: isRoof ? 0.28 : 0.17,
-          sz: b.depth + (isRoof ? 0.34 : 0.2),
+          sx: b.width + (isRoof ? 0.62 : 0.48),
+          sy: isRoof ? 0.34 : 0.28,
+          sz: b.depth + (isRoof ? 0.62 : 0.48),
         });
-      }
-
-      const halfW = b.width / 2 - 0.04;
-      const halfD = b.depth / 2 - 0.04;
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          pierTransforms.push({
-            x: b.x + sx * halfW,
-            y: PLINTH_HEIGHT + bodyH / 2,
-            z: b.z + sz * halfD,
-            sx: 0.28,
-            sy: bodyH + 0.1,
-            sz: 0.28,
+        if (f > 0) {
+          graphiteTransforms.push({
+            x: b.x,
+            y: y - 0.19,
+            z: b.z,
+            sx: b.width + 0.26,
+            sy: 0.14,
+            sz: b.depth + 0.26,
           });
         }
       }
 
-      const roofY = PLINTH_HEIGHT + bodyH + 0.14;
-      hvacTransforms.push(
+      // Rooftop parapet rim (4 pearl walls) + graphite coping
+      const parapetY = roofTopY + 0.34;
+      const parapetT = 0.2;
+      slabTransforms.push(
+        { x: b.x, y: parapetY, z: b.z + halfD + 0.12, sx: b.width + 0.44, sy: 0.3, sz: parapetT },
+        { x: b.x, y: parapetY, z: b.z - halfD - 0.12, sx: b.width + 0.44, sy: 0.3, sz: parapetT },
+        { x: b.x - halfW - 0.12, y: parapetY, z: b.z, sx: parapetT, sy: 0.3, sz: b.depth + 0.06 },
+        { x: b.x + halfW + 0.12, y: parapetY, z: b.z, sx: parapetT, sy: 0.3, sz: b.depth + 0.06 },
+      );
+
+      // Corner pearl cladding piers
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          pierTransforms.push({
+            x: b.x + sx * (halfW - 0.02),
+            y: PLINTH_HEIGHT + bodyH / 2,
+            z: b.z + sz * (halfD - 0.02),
+            sx: 0.34,
+            sy: bodyH + 0.14,
+            sz: 0.34,
+          });
+        }
+      }
+
+      // Vertical curtain-wall mullions (front/back & left/right)
+      const frontCols = Math.max(3, Math.min(6, Math.round(b.width / 2.2)));
+      for (let c = 1; c < frontCols; c++) {
+        const mx = b.x - halfW + (c / frontCols) * b.width;
+        graphiteTransforms.push(
+          { x: mx, y: PLINTH_HEIGHT + bodyH / 2, z: b.z + halfD - 0.02, sx: 0.11, sy: bodyH - 0.12, sz: 0.14 },
+          { x: mx, y: PLINTH_HEIGHT + bodyH / 2, z: b.z - halfD + 0.02, sx: 0.11, sy: bodyH - 0.12, sz: 0.14 },
+        );
+      }
+      const sideCols = Math.max(2, Math.min(4, Math.round(b.depth / 2.6)));
+      for (let c = 1; c < sideCols; c++) {
+        const mz = b.z - halfD + (c / sideCols) * b.depth;
+        graphiteTransforms.push(
+          { x: b.x - halfW + 0.02, y: PLINTH_HEIGHT + bodyH / 2, z: mz, sx: 0.14, sy: bodyH - 0.12, sz: 0.11 },
+          { x: b.x + halfW - 0.02, y: PLINTH_HEIGHT + bodyH / 2, z: mz, sx: 0.14, sy: bodyH - 0.12, sz: 0.11 },
+        );
+      }
+
+      // 1F front-left dark NEXORA fascia bay + front-center entrance canopy (matches single building)
+      graphiteTransforms.push(
         {
-          x: b.x - b.width * 0.14,
-          y: roofY + 0.36,
-          z: b.z - b.depth * 0.14,
-          sx: Math.max(1.8, b.width * 0.42),
-          sy: 0.72,
-          sz: Math.max(1.4, b.depth * 0.34),
+          x: b.x - halfW * 0.44,
+          y: PLINTH_HEIGHT + floorH * 0.48,
+          z: b.z + halfD + 0.03,
+          sx: Math.max(1.8, b.width * 0.3),
+          sy: Math.max(1.4, floorH * 0.72),
+          sz: 0.14,
         },
         {
-          x: b.x + b.width * 0.22,
-          y: roofY + 0.22,
-          z: b.z - b.depth * 0.12,
-          sx: Math.max(1.2, b.width * 0.24),
-          sy: 0.44,
-          sz: Math.max(1.0, b.depth * 0.26),
+          x: b.x,
+          y: PLINTH_HEIGHT + Math.min(2.3, floorH * 0.78),
+          z: b.z + halfD + 0.68,
+          sx: Math.min(3.4, b.width * 0.32),
+          sy: 0.12,
+          sz: 1.32,
+        },
+      );
+
+      // Signature champagne/timber vertical louver screen wrapping front-right corner on all floors (matches BuildingArchitecture.tsx)
+      const louverStartY = PLINTH_HEIGHT + 0.24;
+      const louverH = Math.max(1.6, roofTopY - louverStartY - 0.18);
+      const louverCenterY = louverStartY + louverH / 2;
+      const louverSpanW = b.width * 0.28;
+      const louverStartX = b.x + halfW - 0.42 - louverSpanW;
+      const bladeCount = 5;
+      for (let k = 0; k < bladeCount; k++) {
+        const lx = louverStartX + ((k + 0.5) / bladeCount) * louverSpanW;
+        timberTransforms.push({
+          x: lx,
+          y: louverCenterY,
+          z: b.z + halfD + 0.11,
+          sx: 0.13,
+          sy: louverH,
+          sz: 0.24,
+          ry: -0.32,
+        });
+      }
+      // 2 wrap-around louver blades on right side near front corner
+      for (let k = 0; k < 2; k++) {
+        timberTransforms.push({
+          x: b.x + halfW + 0.11,
+          y: louverCenterY,
+          z: b.z + halfD - 0.65 - k * 0.48,
+          sx: 0.24,
+          sy: louverH,
+          sz: 0.13,
+          ry: -0.32,
+        });
+      }
+
+      // Rooftop tilted solar panel arrays on front half (matches RoofDeck)
+      const solarY = roofTopY + 0.44;
+      const solarZ = b.z + b.depth * 0.19;
+      const arrayW = Math.max(1.6, b.width * 0.34);
+      const arrayD = Math.max(1.3, b.depth * 0.28);
+      for (const side of [-1, 1]) {
+        solarTransforms.push({
+          x: b.x + side * (arrayW * 0.58 + 0.35),
+          y: solarY,
+          z: solarZ,
+          sx: arrayW,
+          sy: 0.12,
+          sz: arrayD,
+          rx: 0.182,
+        });
+      }
+
+      // Rooftop HVAC chiller bank on rear half (matches RoofDeck + rooftop_hvac)
+      const hvacBaseY = roofTopY + 0.22;
+      hvacTransforms.push(
+        {
+          x: b.x - b.width * 0.04,
+          y: hvacBaseY + 0.44,
+          z: b.z - b.depth * 0.2,
+          sx: Math.max(2.0, b.width * 0.42),
+          sy: 0.84,
+          sz: Math.max(1.3, b.depth * 0.28),
+        },
+        {
+          x: b.x + b.width * 0.32,
+          y: hvacBaseY + 0.28,
+          z: b.z - b.depth * 0.2,
+          sx: Math.max(1.0, b.width * 0.16),
+          sy: 0.52,
+          sz: Math.max(1.0, b.depth * 0.22),
+        },
+        {
+          x: b.x - b.width * 0.34,
+          y: hvacBaseY + 0.28,
+          z: b.z - b.depth * 0.2,
+          sx: Math.max(1.0, b.width * 0.16),
+          sy: 0.52,
+          sz: Math.max(1.0, b.depth * 0.22),
         },
       );
     }
 
-    return { contactTransforms, plinthTransforms, slabTransforms, pierTransforms, hvacTransforms };
+    return {
+      contactTransforms,
+      plinthTransforms,
+      slabTransforms,
+      pierTransforms,
+      graphiteTransforms,
+      timberTransforms,
+      solarTransforms,
+      hvacTransforms,
+    };
   }, [model.buildings]);
 
   // Interactive glass core & lens accent strip InstancedMeshes (updated on model / lens / hover)
@@ -688,17 +1030,18 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       if (isHovered) _color.lerp(_hoverTint, 0.38);
       coreMesh.setColorAt(i, _color);
 
-      // Crown lens accent strip (index 2*i)
-      _dummy.position.set(b.x, PLINTH_HEIGHT + bodyH - 0.18, b.z);
-      _dummy.scale.set(b.width + 0.38, 0.24, b.depth + 0.38);
+      // Crown lens accent strip (index 2*i) — subtle cyan hairline in standard mode, bolder in lens modes
+      const accentH = lens === 'standard' && !b.alerting && !isHovered ? 0.1 : 0.22;
+      _dummy.position.set(b.x, PLINTH_HEIGHT + bodyH - 0.16, b.z);
+      _dummy.scale.set(b.width + 0.66, accentH, b.depth + 0.66);
       _dummy.updateMatrix();
       accentMesh.setMatrixAt(i * 2, _dummy.matrix);
       _color.set(isHovered ? '#38bdf8' : colors.accent);
       accentMesh.setColorAt(i * 2, _color);
 
-      // Front entrance accent strip (index 2*i + 1)
-      _dummy.position.set(b.x, PLINTH_HEIGHT + 0.2, b.z + b.depth / 2 + 0.08);
-      _dummy.scale.set(Math.min(b.width * 0.52, 4.8), 0.16, 0.12);
+      // 1F entrance cyan accent bar (index 2*i + 1)
+      _dummy.position.set(b.x - b.width * 0.22, PLINTH_HEIGHT + 0.22, b.z + b.depth / 2 + 0.12);
+      _dummy.scale.set(Math.max(1.6, b.width * 0.28), 0.1, 0.08);
       _dummy.updateMatrix();
       accentMesh.setMatrixAt(i * 2 + 1, _dummy.matrix);
       accentMesh.setColorAt(i * 2 + 1, _color);
@@ -715,11 +1058,10 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
     invalidate();
   }, [model.buildings, lens, hoveredIndex, invalidate]);
 
-  // Building name plate atlas specs (1 draw call for all buildings)
+  // Building name plate atlas specs placed cleanly on the front plaza so the rooftop solar/HVAC silhouette stays unobstructed
   const buildingSignSpecs = useMemo<AtlasQuadSpec[]>(() => {
     return model.buildings.map((b) => {
-      const bodyH = Math.max(2.4, b.height - PLINTH_HEIGHT);
-      const plateW = Math.max(4.4, Math.min(b.width * 0.94, 10.2));
+      const plateW = Math.max(4.4, Math.min(b.width * 0.82, 8.8));
       const plateH = plateW * 0.25;
       const accentColor = resolveBuildingLensColors(b, lens).accent;
       const statusColor = HEALTH_STYLE[b.healthStatus].color;
@@ -731,9 +1073,9 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
         width: plateW,
         height: plateH,
         x: b.x,
-        y: PLINTH_HEIGHT + bodyH + 0.32 + plateH * 0.5,
-        z: b.z + b.depth / 2 + 0.14,
-        rotX: -0.24,
+        y: 0.085,
+        z: b.z + b.depth / 2 + plateH * 0.52 + 0.92,
+        rotX: -Math.PI / 2,
         draw: (ctx, x, y, w, h) => {
           const grad = ctx.createLinearGradient(x, y, x + w, y + h);
           grad.addColorStop(0, 'rgba(15, 29, 44, 0.94)');
@@ -765,18 +1107,18 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
     });
   }, [model.buildings, lens, zh]);
 
-  // Zone site plate atlas specs (1 draw call for all zones)
+  // Zone site plate atlas specs (1 draw call for all zones) placed on the front apron strip outside the zone pad
   const zoneSignSpecs = useMemo<AtlasQuadSpec[]>(() => {
     return model.zones.map((z: CampusZoneNode) => {
-      const plateW = Math.max(5.4, Math.min(z.width * 0.62, 13.5));
+      const plateW = Math.max(5.4, Math.min(z.width * 0.56, 12.6));
       const plateH = plateW * 0.2;
       const badgeText = zh ? `${z.buildingIds.length} 栋` : `${z.buildingIds.length} Bldgs`;
       return {
         width: plateW,
         height: plateH,
         x: z.x,
-        y: 0.055,
-        z: z.z + z.depth / 2 - plateH * 0.52 - 0.16,
+        y: 0.06,
+        z: z.z + z.depth / 2 + plateH * 0.52 + 0.52,
         rotX: -Math.PI / 2,
         draw: (ctx, x, y, w, h) => {
           ctx.fillStyle = 'rgba(20, 35, 52, 0.88)';
@@ -843,10 +1185,13 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       <StaticInstancedBoxes geometry={unitBox} items={grounds.dashes} color={ROAD_DASH_COLOR} roughness={0.68} metalness={0.02} />
       <StaticInstancedBoxes geometry={unitBox} items={grounds.curbs} color="#dde3ea" roughness={0.76} metalness={0.04} />
 
-      {/* Perimeter grass buffers & low-poly instanced trees (3 draw calls) */}
+      {/* Perimeter grass buffers, roadside hedges, low-poly instanced trees & streetlights (6 draw calls) */}
       <StaticInstancedBoxes geometry={unitBox} items={grounds.grassBeds} color="#dce5d7" map={textures.grass} roughness={0.94} metalness={0} />
+      <StaticInstancedBoxes geometry={unitBox} items={grounds.hedges} roughness={0.9} metalness={0.01} useInstanceColor />
       <StaticInstancedBoxes geometry={trunkGeo} items={grounds.trunks} color="#6b5344" roughness={0.9} metalness={0} />
       <StaticInstancedBoxes geometry={canopyGeo} items={grounds.canopies} roughness={0.86} metalness={0.02} useInstanceColor />
+      <StaticInstancedBoxes geometry={unitBox} items={grounds.lampPoles} color="#1e293b" roughness={0.38} metalness={0.62} />
+      <StaticInstancedBoxes geometry={unitBox} items={grounds.lampHeads} color="#fef3c7" roughness={0.25} metalness={0.05} />
 
       {/* Contact shadow planes beneath all buildings (1 draw call) */}
       {textures.contact && (
@@ -863,11 +1208,14 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
         />
       )}
 
-      {/* Building plinths, floor slab trims, corner cladding piers & roof HVAC volumes (4 draw calls) */}
+      {/* Building plinths, pearl slabs/parapets, corner piers, graphite mullions/canopy, timber louvers, rooftop solar & HVAC (7 draw calls) */}
       <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.plinthTransforms} color="#334155" roughness={0.62} metalness={0.18} />
-      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.slabTransforms} color="#e7e7df" roughness={0.54} metalness={0.1} />
-      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.pierTransforms} color="#e7e7df" roughness={0.56} metalness={0.1} />
-      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.hvacTransforms} color="#b7c3ce" roughness={0.42} metalness={0.34} />
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.slabTransforms} color="#e7e7df" roughness={0.56} metalness={0.09} />
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.pierTransforms} color="#e7e7df" roughness={0.56} metalness={0.09} />
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.graphiteTransforms} color="#273846" roughness={0.38} metalness={0.45} />
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.timberTransforms} color="#cf975d" roughness={0.44} metalness={0.28} />
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.solarTransforms} color="#173c5c" roughness={0.24} metalness={0.52} />
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.hvacTransforms} color="#c2cdd6" roughness={0.42} metalness={0.34} />
 
       {/* Interactive glass curtain building cores (1 draw call) */}
       {model.buildings.length > 0 && (
@@ -894,7 +1242,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
             }
           }}
         >
-          <meshStandardMaterial color="#ffffff" roughness={0.22} metalness={0.42} />
+          <meshStandardMaterial color="#ffffff" roughness={0.18} metalness={0.46} envMapIntensity={0.55} />
         </instancedMesh>
       )}
 
@@ -914,6 +1262,42 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       {/* Atlas CanvasTexture building name plates & zone site plates (2 draw calls) */}
       <CampusAtlasSignMesh specs={buildingSignSpecs} aspect={4} name="CAMPUS_BUILDING_SIGNS" />
       <CampusAtlasSignMesh specs={zoneSignSpecs} aspect={5} name="CAMPUS_ZONE_SIGNS" />
+
+      {/* Unified campus visitor parking lot vehicles (1 BMW X5 + 1 Tesla Model 3 total for the entire campus) */}
+      <CampusVehicleErrorBoundary>
+        <React.Suspense fallback={null}>
+          {textures.contact && (
+            <>
+              <mesh
+                geometry={contactPlaneGeo}
+                position={[grounds.parkedVehicles.bmwPos[0], 0.041, grounds.parkedVehicles.bmwPos[2]]}
+                scale={[2.55, 1, 5.4]}
+                raycast={() => {}}
+              >
+                <meshBasicMaterial map={textures.contact} transparent opacity={0.5} depthWrite={false} />
+              </mesh>
+              <mesh
+                geometry={contactPlaneGeo}
+                position={[grounds.parkedVehicles.teslaPos[0], 0.041, grounds.parkedVehicles.teslaPos[2]]}
+                scale={[2.35, 1, 5.1]}
+                raycast={() => {}}
+              >
+                <meshBasicMaterial map={textures.contact} transparent opacity={0.48} depthWrite={false} />
+              </mesh>
+            </>
+          )}
+          <CampusParkedVehicle
+            url={CAMPUS_VEHICLE_URLS.bmwX5}
+            position={grounds.parkedVehicles.bmwPos}
+            rotation={[0, -Math.PI / 2, 0]}
+          />
+          <CampusParkedVehicle
+            url={CAMPUS_VEHICLE_URLS.teslaModel3}
+            position={grounds.parkedVehicles.teslaPos}
+            rotation={[0, -Math.PI / 2, 0]}
+          />
+        </React.Suspense>
+      </CampusVehicleErrorBoundary>
 
       {/* Single hover highlight halo & single shared <Html> tooltip ONLY while hovered */}
       {hoveredBuilding && (
