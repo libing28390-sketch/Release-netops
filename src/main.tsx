@@ -6,6 +6,9 @@ import BusinessPortal from './pages/business/BusinessPortal';
 import { readBusinessSession } from './domain/businessProfile';
 import './index.css';
 import { I18nProvider } from './i18n.tsx';
+import { clearChunkReloadGuard, installChunkPreloadRecovery, isChunkLoadError } from './utils/lazyWithRetry';
+
+installChunkPreloadRecovery();
 
 // 防御性拦截 Node 原生 removeChild 与 insertBefore，防止浏览器/Webview 自动翻译或扩展篡改 DOM 导致 React 运行时崩溃
 if (typeof window !== 'undefined') {
@@ -31,13 +34,17 @@ if (typeof window !== 'undefined') {
   };
 }
 
-interface RootErrorBoundaryState { hasError: boolean; errorMessage: string;}
+interface RootErrorBoundaryState { hasError: boolean; errorMessage: string; isChunkError: boolean;}
 
 class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, RootErrorBoundaryState> {
   declare props: Readonly<{ children: React.ReactNode }>;
-  state: RootErrorBoundaryState = { hasError: false, errorMessage: '' };
+  state: RootErrorBoundaryState = { hasError: false, errorMessage: '', isChunkError: false };
   static getDerivedStateFromError(error: Error): RootErrorBoundaryState {
-    return { hasError: true, errorMessage: error?.message || 'Unknown runtime error' };
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unknown runtime error',
+      isChunkError: isChunkLoadError(error),
+    };
   }
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
     console.error('Root runtime crash:', error, errorInfo);
@@ -45,20 +52,28 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, R
   render() {
     if (!this.state.hasError) return this.props.children;
     const isZh = navigator.language?.toLowerCase().includes('zh');
+    const title = this.state.isChunkError
+      ? (isZh ? '页面资源加载失败' : 'Failed to load page module')
+      : (isZh ? '应用崩溃已拦截（避免白屏）' : 'Application crash intercepted (white screen prevented)');
+    const description = this.state.isChunkError
+      ? (isZh
+        ? '检测到前端资源分包拉取失败（可能因版本刚更新或浏览器与服务器连接短暂中断）。请点击重新加载获取最新资源。'
+        : 'A frontend page chunk failed to load (the app may have been updated or the connection was briefly interrupted). Click Reload to fetch the latest assets.')
+      : (isZh
+        ? '页面发生运行时错误，请点击重新加载。若问题持续，请把下方错误文本发给我继续修复。'
+        : 'A runtime error occurred. Click Reload. If it persists, share the error text below for further fixing.');
     return (
       <div style={{ minHeight: '100vh', background: '#061324', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
         <div style={{ maxWidth: 760, width: '100%', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 16, padding: 20, background: 'rgba(255,255,255,0.06)' }}>
-          <h2 style={{ margin: 0, fontSize: 22 }}>{isZh ? '应用崩溃已拦截（避免白屏）' : 'Application crash intercepted (white screen prevented)'}</h2>
+          <h2 style={{ margin: 0, fontSize: 22 }}>{title}</h2>
           <p style={{ marginTop: 10, opacity: 0.86, lineHeight: 1.6 }}>
-            {isZh
-              ? '页面发生运行时错误，请点击重新加载。若问题持续，请把下方错误文本发给我继续修复。'
-              : 'A runtime error occurred. Click Reload. If it persists, share the error text below for further fixing.'}
+            {description}
           </p>
           <pre style={{ marginTop: 14, padding: 12, borderRadius: 10, background: 'rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.12)', color: '#fecaca', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {this.state.errorMessage}
           </pre>
           <button
-            onClick={() => window.location.reload()}
+            onClick={() => { clearChunkReloadGuard(); window.location.reload(); }}
             style={{ marginTop: 14, padding: '9px 14px', borderRadius: 8, border: 'none', background: '#00bceb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
           >
             {isZh ? '重新加载' : 'Reload'}

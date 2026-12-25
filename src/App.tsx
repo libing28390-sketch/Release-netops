@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useState, useEffect, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useCallback } from 'react';
+import { lazyWithRetry as lazy } from './utils/lazyWithRetry';
 import { Routes, Route, useLocation, useNavigate, Navigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useUiStore } from './store/uiStore';
@@ -1664,7 +1665,7 @@ const App: React.FC = () => {
     );
   }
   return (
-    <AppRuntimeBoundary language={language}>
+    <AppRuntimeBoundary language={language} resetKey={location.pathname}>
       <AppProviders
         coreApp={coreAppValue}
         dashboard={dashboardValue}

@@ -1,4 +1,5 @@
-import React, { lazy, Suspense } from 'react';
+import React, { Suspense } from 'react';
+import { lazyWithRetry as lazy } from '../../utils/lazyWithRetry';
 import { LoaderCircle, ShieldOff } from 'lucide-react';
 import { useCoreApp } from '../../contexts/AppDomainContext';
 import { EmptyState } from '../../components/ui/EmptyState';

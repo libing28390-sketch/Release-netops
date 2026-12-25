@@ -257,10 +257,14 @@ export function useRackInstallWorkflow(deps: {
     if (assetStackMembers.length > 0 && !deviceForm.stack_member_id) {
       return setFormError(zh ? '该逻辑设备包含物理堆叠成员，请先在第二步选择要上架的待上架物理成员。' : 'Select an unplaced physical stack member in Step 2 first.');
     }
-    if (!deviceForm.device_type_id) return setFormError(zh ? '请选择设备型号' : 'Please select a device type');
+    if (!deviceForm.device_type_id && !deviceForm.asset_id) {
+      return setFormError(zh ? '请先选择要上架的设备' : 'Please select an asset to mount');
+    }
     if (!deps.selectedRackId) return setFormError(zh ? '请先选择机柜' : 'Please select a rack first');
-    const dt = deps.deviceTypes.find(x => x.id === deviceForm.device_type_id);
-    const uH = deviceForm.height_u && deviceForm.height_u > 0 ? deviceForm.height_u : (dt?.u_height ?? 0);
+    const dt = deviceForm.device_type_id ? deps.deviceTypes.find(x => x.id === deviceForm.device_type_id) : undefined;
+    const uH = deviceForm.height_u && deviceForm.height_u > 0
+      ? deviceForm.height_u
+      : (dt?.u_height ?? (selectedAsset?.u_height && selectedAsset.u_height > 0 ? selectedAsset.u_height : 0));
     const isUMount = deviceForm.mount_kind === 'u_mount';
     if (isUMount && uH < 1) return setFormError(zh ? '该设备类型未提供有效 U 高度。' : 'This device type has no valid U height.');
     if (isUMount && deps.layout) {

@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useEffect, useMemo } from 'react';
+import React, { Suspense, useEffect, useMemo } from 'react';
+import { lazyWithRetry as lazy } from '../utils/lazyWithRetry';
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import { useSystem } from '../hooks/useSystem';
 import { useInventoryStore } from '../store/inventoryStore';

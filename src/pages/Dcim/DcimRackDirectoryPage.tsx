@@ -14,12 +14,13 @@ import type { RackImportPreviewRow } from '../RackManagement/components/RackImpo
 
 import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
 import { RackFormModal } from './RackFormModal';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
-const RackImportPreviewDialog = React.lazy(() => import('../RackManagement/components/RackImportPreviewDialog'));
+const RackImportPreviewDialog = lazyWithRetry(() => import('../RackManagement/components/RackImportPreviewDialog'));
 
 // Lazy-loaded ONLY when drilling into a specific rack (/dcim/racks/:rackId/*) so directory view
 // never eagerly loads WebGL / Three.js / single-rack 3D models (T34).
-const RackManagementTab = React.lazy(() => import('../RackManagement').then((m) => ({ default: m.RackManagementTab })), );
+const RackManagementTab = lazyWithRetry(() => import('../RackManagement').then((m) => ({ default: m.RackManagementTab })), );
 
 interface SiteOption { id: string; site_code: string; site_name: string;}
 

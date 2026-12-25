@@ -78,6 +78,18 @@ export const putJson = <T,>(url: string, body: Record<string, unknown>): Promise
 export const patchJson = <T,>(url: string, body: Record<string, unknown>): Promise<T> => requestRackJson<T>(url, 'PATCH', body);
 export const deleteJson = async (url: string): Promise<void> => { await requestRackJson<unknown>(url, 'DELETE'); };
 
+export function formatDeviceModelLabel(vendor?: string | null, model?: string | null): string {
+  const v = (vendor || '').trim();
+  const m = (model || '').trim();
+  if (!v && !m) return '';
+  if (!v) return m;
+  if (!m) return v;
+  const ml = m.toLowerCase();
+  const vl = v.toLowerCase();
+  if (ml === vl || ml.startsWith(`${vl} `)) return m;
+  return `${v} ${m}`;
+}
+
 export function matchDeviceTypeId(
   asset: { vendor: string; model: string; u_height?: number },
   types: DeviceType[],

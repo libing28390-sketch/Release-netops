@@ -3,8 +3,9 @@ import { Activity, RotateCcw, ArrowRight, User, XCircle, Shield, HelpCircle, Clo
 import { motion, AnimatePresence } from 'motion/react';
 import ForgotPasswordModal from './ForgotPasswordModal';
 import { PasswordInputField } from './ui/PasswordInputField';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 
-const ThreeCyberNetwork = React.lazy(() => import('./home/ThreeCyberNetwork'));
+const ThreeCyberNetwork = lazyWithRetry(() => import('./home/ThreeCyberNetwork'));
 
 interface LoginScreenProps {
   isDark: boolean;

@@ -2,8 +2,9 @@ import React from 'react';
 import { ChevronsUpDown, Crosshair, Download, Layers, Maximize2, PanelRightClose, PanelRightOpen, Plus, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import type { RackLayout, RackSummary, RackVM } from '../types';
 import RackElevation from './RackElevation';
+import { lazyWithRetry } from '../../../utils/lazyWithRetry';
 
-const Rack3DContainer = React.lazy(() => import('../Rack3D').then(m => ({ default: m.Rack3DContainer })));
+const Rack3DContainer = lazyWithRetry(() => import('../Rack3D').then(m => ({ default: m.Rack3DContainer })));
 
 export interface RackSingleViewPanelProps {
   zh: boolean;

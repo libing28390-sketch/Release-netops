@@ -601,6 +601,31 @@ server {
         proxy_read_timeout 86400s;
     }
 
+    location = / {
+        root _PLACEHOLDER_PROJECT_DIR_/dist;
+        index index.html;
+        expires -1;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Pragma "no-cache" always;
+        add_header X-Frame-Options        "SAMEORIGIN"       always;
+        add_header X-Content-Type-Options  "nosniff"          always;
+        add_header X-XSS-Protection        "1; mode=block"    always;
+        add_header Referrer-Policy          "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http://127.0.0.1:17890 http://localhost:17890; frame-ancestors 'self';" always;
+    }
+
+    location = /index.html {
+        root _PLACEHOLDER_PROJECT_DIR_/dist;
+        expires -1;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Pragma "no-cache" always;
+        add_header X-Frame-Options        "SAMEORIGIN"       always;
+        add_header X-Content-Type-Options  "nosniff"          always;
+        add_header X-XSS-Protection        "1; mode=block"    always;
+        add_header Referrer-Policy          "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http://127.0.0.1:17890 http://localhost:17890; frame-ancestors 'self';" always;
+    }
+
     location / {
         root _PLACEHOLDER_PROJECT_DIR_/dist;
         try_files $uri $uri/ /index.html;

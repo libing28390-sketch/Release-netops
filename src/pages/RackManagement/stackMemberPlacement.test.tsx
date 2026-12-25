@@ -256,4 +256,45 @@ describe('RackManagementTab — two-step stack mount, search & jump, cross-rack 
     await waitFor(() => expect(screen.getByRole('button', { name: '返回机房' })).toBeTruthy());
     expect(screen.getByRole('heading', { name: /R01/ })).toBeTruthy();
   });
+
+  it('displays deduplicated read-only device model instead of a dropdown and allows mounting assets without synced model', async () => {
+    const unsyncedAsset = {
+      id: 'asset-unsynced-1', asset_tag: 'NET-U-01', hostname: '10.255.0.6', vendor: '', model: '',
+      serial_number: '', management_ip: '10.255.0.6', status: 'active', u_height: 1,
+      stack_member_count: 0, placed_member_count: 0, unplaced_member_count: 0,
+    };
+    const dupVendorAsset = {
+      id: 'asset-apc-1', asset_tag: 'UPS-APC-01', hostname: 'UPS-01', vendor: 'APC', model: 'APC SUA3000RMI2U',
+      serial_number: 'SN-APC-1', management_ip: '10.255.0.9', status: 'active', u_height: 2,
+      stack_member_count: 0, placed_member_count: 0, unplaced_member_count: 0,
+    };
+    stubFetchRoutes((url, init) => {
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/api/racks/summary')) return jsonResponse({ success: true, data: { items: [rack1Summary], total: 1, page: 1, page_size: 48 } });
+      if (url.includes('/api/racks/stats')) return jsonResponse({ success: true, data: { total_racks: 1, total_devices: 1, total_u: 42, used_u: 1, utilization: 2.4 } });
+      if (url.includes('/api/cmdb/sites')) return jsonResponse({ success: true, data: [{ id: 'site-1', site_code: 'DC-01', site_name: 'DC-01' }] });
+      if (url.includes('/api/device-types')) return jsonResponse({ success: true, data: [] });
+      if (url.includes('/api/racks/rack-1/layout')) return jsonResponse({ success: true, data: rack1Layout });
+      if (url.includes('/api/assets/asset-unsynced-1/stack-members') || url.includes('/api/assets/asset-apc-1/stack-members')) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.includes('/api/assets?')) return jsonResponse({ total: 2, items: [unsyncedAsset, dupVendorAsset] });
+      if (url.includes('/api/racks/rack-1/placements') && method === 'POST') {
+        const body = parseJsonBody(init);
+        postBodies.push({ url, body });
+        return jsonResponse({ success: true, data: { id: 'rd-new', ...body } });
+      }
+      return jsonResponse({ success: true, data: [] });
+    });
+    render(<RackManagementTab language="zh" t={(k) => k} dcimSection="racks" initialSubRoute={{ subView: 'rack-elevation', rackId: 'rack-1' }} />);
+    fireEvent.click(await screen.findByRole('button', { name: /设备上架/ }));
+    expect(await screen.findByText('APC SUA3000RMI2U')).toBeTruthy();
+    expect(screen.queryByText(/APC APC/)).toBeNull();
+    fireEvent.click(screen.getByText('10.255.0.6'));
+    expect(screen.queryByText('选择设备型号')).toBeNull();
+    expect((await screen.findByTestId('install-device-model-display')).textContent).toContain('未采集型号');
+    fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
+    await waitFor(() => expect(postBodies).toHaveLength(1));
+    expect(postBodies[0].body).toMatchObject({ asset_id: 'asset-unsynced-1', device_type_id: '', height_u: 1 });
+  });
 });

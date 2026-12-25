@@ -5,6 +5,7 @@ import { VirtualDataTable, type VirtualColumnDef } from '../../../components/ui/
 import { deviceRoleLabel } from '../../../domain/deviceLabels';
 import { formatStackMemberBadge } from '../adapters/rackViewModel';
 import { INSTALL_ASSET_PAGE_SIZE } from '../constants';
+import { formatDeviceModelLabel } from '../helpers';
 import type { DeviceType, RackLayout, StackMemberItem } from '../types';
 import type { InstallAssetOption } from '../index';
 
@@ -74,6 +75,30 @@ export const InstallDeviceModal: React.FC<InstallDeviceModalProps> = ({
   onCreateStackMember, onChangeDeviceForm, defaultPositionForMountKind, resolveStartUForInstall,
 }) => {
   const submitDisabled = !selectedAsset || (assetStackMembers.length > 0 && !deviceForm.stack_member_id);
+  const selectedMember = deviceForm.stack_member_id
+    ? assetStackMembers.find(m => m.id === deviceForm.stack_member_id) ?? null
+    : null;
+  const matchedDeviceType = deviceForm.device_type_id
+    ? deviceTypes.find(d => d.id === deviceForm.device_type_id) ?? null
+    : null;
+  const syncedModelLabel = formatDeviceModelLabel(
+    selectedAsset?.vendor || matchedDeviceType?.vendor,
+    selectedMember?.model || selectedAsset?.model || matchedDeviceType?.model,
+  );
+  const syncedUHeight = (
+    (deviceForm.height_u && deviceForm.height_u > 0 ? deviceForm.height_u : null)
+    ?? (selectedMember?.u_height && selectedMember.u_height > 0 ? selectedMember.u_height : null)
+    ?? (selectedAsset?.u_height && selectedAsset.u_height > 0 ? selectedAsset.u_height : null)
+    ?? (matchedDeviceType?.u_height && matchedDeviceType.u_height > 0 ? matchedDeviceType.u_height : null)
+  );
+  const syncedRoleLabel = matchedDeviceType?.device_role
+    ? deviceRoleLabel(matchedDeviceType.device_role, zh ? 'zh' : 'en')
+    : '';
+  const syncedModelSummary = syncedModelLabel
+    ? `${syncedModelLabel}${syncedUHeight ? ` (${syncedUHeight}U${syncedRoleLabel ? ` - ${syncedRoleLabel}` : ''})` : (syncedRoleLabel ? ` (${syncedRoleLabel})` : '')}`
+    : (syncedUHeight
+      ? (zh ? `未采集型号（${syncedUHeight}U，上架时自动归档）` : `Model not synced (${syncedUHeight}U, auto-resolved)`)
+      : (zh ? '未采集（由资产 SNMP 同步）' : 'Not synced (auto-synced via SNMP)'));
   const memberColumns = useMemo<VirtualColumnDef<StackMemberItem>[]>(() => [
     {
       key: 'member',
@@ -206,7 +231,7 @@ export const InstallDeviceModal: React.FC<InstallDeviceModalProps> = ({
                       )}
                     </div>
                     <div className="text-[10px] mt-0.5 flex flex-wrap gap-x-1.5" style={{ color: 'var(--muted-text)' }}>
-                      <span>{a.vendor} {a.model}</span>
+                      <span>{formatDeviceModelLabel(a.vendor, a.model)}</span>
                       {a.management_ip && <span className="font-mono text-cyan-700 dark:text-cyan-300">• IP: {a.management_ip}</span>}
                       <span className="font-mono">• SN: {a.serial_number || '—'}</span>
                     </div>
@@ -281,25 +306,21 @@ export const InstallDeviceModal: React.FC<InstallDeviceModalProps> = ({
                   <span className="text-[10px] font-semibold">{zh ? '设备名称' : 'Device Name'} *</span>
                   <input value={deviceForm.name} onChange={e => onChangeDeviceForm({ ...deviceForm, name: e.target.value })} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }} />
                 </label>
-                <label className="block">
-                  <span className="text-[10px] font-semibold">{zh ? '设备型号' : 'Device Type'} *</span>
-                  <select
-                    value={deviceForm.device_type_id}
-                    onChange={e => {
-                      const device_type_id = e.target.value;
-                      const dt = deviceTypes.find(d => d.id === device_type_id);
-                      const mount_kind = dt?.default_mount_kind || 'u_mount';
-                      const position = defaultPositionForMountKind(mount_kind);
-                      const start_u = mount_kind === 'u_mount' ? resolveStartUForInstall(device_type_id, position) : 1;
-                      onChangeDeviceForm({ ...deviceForm, device_type_id, mount_kind, position, start_u });
+                <div className="block">
+                  <span className="text-[10px] font-semibold">{zh ? '设备型号（自动同步）' : 'Device Model (Auto-synced)'}</span>
+                  <div
+                    data-testid="install-device-model-display"
+                    title={syncedModelSummary}
+                    className="mt-1 w-full truncate rounded-lg border px-2.5 py-1.5"
+                    style={{
+                      background: 'var(--app-hover-bg)',
+                      borderColor: 'var(--card-border)',
+                      color: syncedModelLabel ? 'var(--body-text)' : 'var(--muted-text)',
                     }}
-                    className="mt-1 w-full rounded-lg border px-2.5 py-1.5"
-                    style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
                   >
-                    <option value="" disabled>{zh ? '选择设备型号' : 'Select device type'}</option>
-                    {deviceTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.vendor} {dt.model} ({dt.u_height}U - {deviceRoleLabel(dt.device_role, zh ? 'zh' : 'en')})</option>)}
-                  </select>
-                </label>
+                    {syncedModelSummary}
+                  </div>
+                </div>
               </div>
               <div className="grid grid-cols-4 gap-2 text-xs">
                 <label className="block">

@@ -1,3 +1,5 @@
+import { runBackgroundPreload } from './lazyWithRetry';
+
 const prefetchedKeys = new Set<string>();
 
 type ChunkLoader = () => Promise<unknown>;
@@ -53,7 +55,7 @@ export function preloadRouteChunk(pathname: string): void {
     if (pattern.test(cleanPath)) {
       if (!prefetchedKeys.has(key)) {
         prefetchedKeys.add(key);
-        void loader().catch(() => { prefetchedKeys.delete(key); });
+        void runBackgroundPreload(loader).catch(() => { prefetchedKeys.delete(key); });
       }
       return;
     }

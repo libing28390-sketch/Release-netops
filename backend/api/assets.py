@@ -580,6 +580,10 @@ def _sync_device_type_power(conn, vendor: str, model: str, power_watts: int, dev
     if not model:
         return
     v, m, p = (vendor or '').strip(), model.strip(), power_watts or 0
+    if v and m.casefold().startswith(f'{v.casefold()} '):
+        stripped = m[len(v):].strip()
+        if stripped:
+            m = stripped
     row = conn.execute('SELECT id, u_height, power_watts FROM device_types WHERE model = ? AND vendor = ?', (m, v)).fetchone()
     if row:
         updates, params = [], []

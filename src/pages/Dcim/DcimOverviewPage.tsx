@@ -37,13 +37,14 @@ import {
 } from '../../domain/dcimRoutes';
 
 import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
+import { lazyWithRetry, runBackgroundPreload } from '../../utils/lazyWithRetry';
 
 // Lazy-loaded 2D SVG map (zero WebGL)
-const SiteWorldMapView = React.lazy(() => import('../RackManagement/components/SiteWorldMapView').then((m) => ({ default: m.SiteWorldMapView, })), );
+const SiteWorldMapView = lazyWithRetry(() => import('../RackManagement/components/SiteWorldMapView').then((m) => ({ default: m.SiteWorldMapView, })), );
 
 // Lazy-loaded 3D Globe — ONLY mounted when user explicitly opens /dcim/overview/globe
 // AND backend /api/dcim/maps/globe/status returns enabled === true.
-const CompliantGlobeView = React.lazy(() => import('./CompliantGlobeView').then((m) => ({ default: m.CompliantGlobeView, })), );
+const CompliantGlobeView = lazyWithRetry(() => import('./CompliantGlobeView').then((m) => ({ default: m.CompliantGlobeView, })), );
 
 export interface DcimGlobeComplianceStatus {
   enabled: boolean;
@@ -216,7 +217,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
     return () => controller.abort();
   }, [refreshNonce]);
   // Preload 2D map chunk in parallel with initial API requests to eliminate waterfall.
-  useEffect(() => { void import('../RackManagement/components/SiteWorldMapView').catch(() => {}); }, []);
+  useEffect(() => { void runBackgroundPreload(() => import('../RackManagement/components/SiteWorldMapView')).catch(() => {}); }, []);
   // Fetch sites once (or on manual refresh) without re-fetching on every site filter change.
   useEffect(() => {
     const controller = new AbortController();

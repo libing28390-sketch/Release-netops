@@ -3,9 +3,10 @@ import { AlertTriangle, Building2, LayoutGrid, Plus, RefreshCw } from 'lucide-re
 import type { RackSummary } from '../types';
 import type { SpatialPlan, SpatialPlanLayout } from '../spatialCoordinates';
 import type { RoomBusinessView, RoomCameraPreset, RoomLayerVisibility, RoomThemeMode } from '../Rack3D/DataCenterRoomScene';
+import { lazyWithRetry } from '../../../utils/lazyWithRetry';
 
-const RackFleetOverview = React.lazy(() => import('../Rack3D/RackFleetOverview').then((m) => ({ default: m.RackFleetOverview })), );
-const SpatialRoom2DEditor = React.lazy(() => import('./SpatialRoom2DEditor').then((m) => ({ default: m.SpatialRoom2DEditor })), );
+const RackFleetOverview = lazyWithRetry(() => import('../Rack3D/RackFleetOverview').then((m) => ({ default: m.RackFleetOverview })), );
+const SpatialRoom2DEditor = lazyWithRetry(() => import('./SpatialRoom2DEditor').then((m) => ({ default: m.SpatialRoom2DEditor })), );
 
 export interface OverviewFilterState { floor: string; room: string; row: string; health: string;}
 
