@@ -5,6 +5,7 @@ import {
   ODF_ALLOCATION_META, ODF_STYLES, OdfAllocationStatus, OdfFrameSummary, OdfPortRecord, OdfTraySummary,
   classifyPortThreeDimState, getDisplaySiteName, resolvePortState,
 } from './odfUtils';
+import { useSystem } from '../../hooks/useSystem';
 
 export interface PortEditFormState {
   allocation_status: OdfAllocationStatus;
@@ -61,6 +62,8 @@ export const PortDetailDrawer: React.FC<PortDetailDrawerProps> = ({
   loadingAInterfaces, loadingZInterfaces, onSearchRemoteDevices, mode, onModeChange,
   form, onFormChange, saving, onSave, onRelease, onToggleFault, onTracePort, onClose, zh,
 }) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [confirmRelease, setConfirmRelease] = useState(false);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -94,7 +97,8 @@ export const PortDetailDrawer: React.FC<PortDetailDrawerProps> = ({
   if (!port) return null;
   const patch = (next: Partial<PortEditFormState>) => onFormChange(p => ({ ...p, ...next }));
   const resolved = resolvePortState(port);
-  const threeDim = classifyPortThreeDimState(port);
+  const rawThreeDim = classifyPortThreeDimState(port);
+  const threeDim = monitoringAllowed ? rawThreeDim : { ...rawThreeDim, monitor: 'unmonitored' as const };
   const allocBadge = ODF_ALLOCATION_META[resolved.allocation];
   const allocationLabel = zh ? allocBadge.zh : allocBadge.freeEn ?? allocBadge.en;
   const trayCode = activeTray?.tray_code || `A${String(port.tray_no).padStart(2, '0')}`;

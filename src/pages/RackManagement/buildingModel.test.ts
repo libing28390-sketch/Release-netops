@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeBuildingSceneBounds, shouldRenderFloorBadge } from './components/BuildingDigitalTwinView';
 import {
   buildBuildingTwinModel,
   buildCampusTwinModel,
@@ -449,5 +450,42 @@ describe('buildCampusTwinModel', () => {
     expect(model.healthStatus).toBe('critical');
     expect(elapsedMs).toBeLessThan(50);
     assertStrictCampusSpacing(model.zones, model.buildings);
+  });
+
+  it('scales building fog, lighting, ground plane, and camera far cleanly from 3F to 32F', () => {
+    const b3 = computeBuildingSceneBounds(3, 14, 10, 'overview');
+    const b7 = computeBuildingSceneBounds(7, 14, 10, 'overview');
+    const b32 = computeBuildingSceneBounds(32, 14, 10, 'overview');
+    const b32Exp = computeBuildingSceneBounds(32, 14, 10, 'exploded');
+
+    for (const b of [b3, b7, b32, b32Exp]) {
+      expect(b.fogNear).toBeGreaterThan(b.approxFrameDist * 2);
+      expect(b.fogFar).toBeGreaterThan(b.fogNear * 2);
+      expect(b.cameraFar).toBeGreaterThan(b.fogFar);
+      expect(b.keyLightPos[1]).toBeGreaterThan(b.buildingHeight);
+      expect(b.groundSize).toBeGreaterThan(b.fogFar);
+    }
+    expect(b7.fogNear).toBeGreaterThan(b3.fogNear);
+    expect(b32.fogNear).toBeGreaterThan(b7.fogNear);
+    expect(b32Exp.buildingHeight).toBeGreaterThan(b32.buildingHeight);
+    expect(b32Exp.fogNear).toBeGreaterThan(b32.fogNear);
+  });
+
+  it('shows all floor badges up to 12F and milestone badges on 32F without dropping key floors', () => {
+    for (let i = 0; i < 7; i++) {
+      expect(shouldRenderFloorBadge(i, 7, false, false, 'overview')).toBe(true);
+    }
+    const visible32 = Array.from({ length: 32 }, (_, i) =>
+      shouldRenderFloorBadge(i, 32, false, false, 'overview'),
+    );
+    expect(visible32[0]).toBe(true);
+    expect(visible32[31]).toBe(true);
+    const shownCount = visible32.filter(Boolean).length;
+    expect(shownCount).toBeGreaterThanOrEqual(8);
+    expect(shownCount).toBeLessThanOrEqual(12);
+    expect(shouldRenderFloorBadge(13, 32, true, false, 'overview')).toBe(true);
+    expect(shouldRenderFloorBadge(13, 32, false, true, 'overview')).toBe(true);
+    expect(shouldRenderFloorBadge(13, 32, false, false, 'exploded')).toBe(true);
+    expect(shouldRenderFloorBadge(0, 1, false, false, 'overview')).toBe(false);
   });
 });

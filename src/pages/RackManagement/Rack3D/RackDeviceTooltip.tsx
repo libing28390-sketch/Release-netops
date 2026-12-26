@@ -1,5 +1,6 @@
 import React, { useState, useEffect, memo } from 'react';
 import { AlertTriangle, Network, ExternalLink, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
+import { useSystem } from '../../../hooks/useSystem';
 import { RackDeviceVM } from '../types';
 import { formatStackMemberBadge } from '../adapters/rackViewModel';
 import { loadDeviceTelemetry, portProfileToTelemetryResult, DeviceTelemetryResult, PhysicalInterfaceItem } from '../adapters/snmpTelemetry';
@@ -15,11 +16,19 @@ interface RackDeviceTooltipProps {
 }
 
 export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device, onOpenDetail, collapsed = false, onToggleCollapsed, onMouseEnter, onMouseLeave, zh}) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [telemetry, setTelemetry] = useState<DeviceTelemetryResult | null>(null);
-  const [telemetryStatus, setTelemetryStatus] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading');
+  const [telemetryStatus, setTelemetryStatus] = useState<'loading' | 'ready' | 'empty' | 'error'>(monitoringAllowed ? 'loading' : 'empty');
   const [telemetryReloadKey, setTelemetryReloadKey] = useState(0);
   const [selectedPortName, setSelectedPortName] = useState<string | null>(null);
   useEffect(() => {
+    if (!monitoringAllowed) {
+      setTelemetryStatus('empty');
+      setTelemetry(null);
+      setSelectedPortName(null);
+      return;
+    }
     let cancelled = false;
     setTelemetryStatus('loading');
     setTelemetry(null);
@@ -42,7 +51,7 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device
       }
     });
     return () => { cancelled = true; };
-  }, [device.assetId, device.id, device.name, device.networkDeviceId, device.physicalPortProfile, telemetryReloadKey]);
+  }, [monitoringAllowed, device.assetId, device.id, device.name, device.networkDeviceId, device.physicalPortProfile, telemetryReloadKey]);
   // Interfaces list
   const interfaces: PhysicalInterfaceItem[] = React.useMemo(() => { return telemetry?.interfaces || []; }, [telemetry]);
   const upCount = telemetry?.upCount ?? 0;
@@ -58,27 +67,33 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device
     }
     return interfaces.find(i => i.status === 'up') || interfaces[0];
   }, [selectedPortName, interfaces]);
-  const healthColor = {
-    healthy: 'text-emerald-400 bg-emerald-950/80 border-emerald-500/40',
-    warning: 'text-amber-400 bg-amber-950/80 border-amber-500/40',
-    critical: 'text-red-400 bg-red-950/80 border-red-500/40',
-    offline: 'text-slate-400 bg-slate-900/80 border-slate-700/40',
-    unknown: 'text-slate-300 bg-slate-800/80 border-slate-600/40'
-  }[device.healthStatus];
-  const healthDot = {
-    healthy: 'bg-emerald-400 shadow-[0_0_8px_#34d399]',
-    warning: 'bg-amber-400 shadow-[0_0_8px_#fbbf24]',
-    critical: 'bg-red-400 shadow-[0_0_10px_#f87171] animate-pulse',
-    offline: 'bg-slate-500',
-    unknown: 'bg-slate-400'
-  }[device.healthStatus];
-  const healthLabel = {
-    healthy: zh ? '正常运行' : 'Normal',
-    warning: zh ? '注意警告' : 'Warning',
-    critical: zh ? '严重告警' : 'Critical',
-    offline: zh ? '已离线' : 'Offline',
-    unknown: zh ? '无遥测' : 'Unknown'
-  }[device.healthStatus];
+  const healthColor = !monitoringAllowed
+    ? 'text-slate-300 bg-slate-800/80 border-slate-600/40'
+    : {
+        healthy: 'text-emerald-400 bg-emerald-950/80 border-emerald-500/40',
+        warning: 'text-amber-400 bg-amber-950/80 border-amber-500/40',
+        critical: 'text-red-400 bg-red-950/80 border-red-500/40',
+        offline: 'text-slate-400 bg-slate-900/80 border-slate-700/40',
+        unknown: 'text-slate-300 bg-slate-800/80 border-slate-600/40'
+      }[device.healthStatus];
+  const healthDot = !monitoringAllowed
+    ? 'bg-slate-400'
+    : {
+        healthy: 'bg-emerald-400 shadow-[0_0_8px_#34d399]',
+        warning: 'bg-amber-400 shadow-[0_0_8px_#fbbf24]',
+        critical: 'bg-red-400 shadow-[0_0_10px_#f87171] animate-pulse',
+        offline: 'bg-slate-500',
+        unknown: 'bg-slate-400'
+      }[device.healthStatus];
+  const healthLabel = !monitoringAllowed
+    ? (zh ? '静态台账' : 'Unmonitored')
+    : {
+        healthy: zh ? '正常运行' : 'Normal',
+        warning: zh ? '注意警告' : 'Warning',
+        critical: zh ? '严重告警' : 'Critical',
+        offline: zh ? '已离线' : 'Offline',
+        unknown: zh ? '无遥测' : 'Unknown'
+      }[device.healthStatus];
   const stackBadge = formatStackMemberBadge(device.stackMemberNumber, device.stackMemberRole);
   const memberSn = device.stackMemberSn || device.serialNumber;
   const hasKnownUPlacement = device.mountKind === 'u_mount' && device.startKnown !== false && device.heightKnown !== false;
@@ -114,7 +129,7 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device
           <span className="rounded border border-indigo-400/50 bg-indigo-500/25 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-indigo-200"> {stackBadge} </span>
         )}
         <span className="text-[10px] text-slate-400">{uRange}</span>
-        {interfaces.length > 0 && (
+        {monitoringAllowed && interfaces.length > 0 && (
           <span className="font-mono text-[10px] text-emerald-400 font-semibold">{upCount}/{interfaces.length} UP</span>
         )}
         {onToggleCollapsed && (
@@ -184,31 +199,42 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device
           )}
         </div>
       )}
-      {/* Embedded Real SNMP Port Matrix */}
+      {/* Embedded Real SNMP Port Matrix (gated on monitoring module) */}
       <div className="p-2.5 rounded-lg bg-slate-900/95 border border-slate-800 mb-2">
         <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1.5">
           <div className="flex items-center gap-1 font-semibold text-slate-200">
             <Network size={12} className="text-cyan-400" />
             <span>
-              {telemetryStatus === 'loading'
-                ? (zh ? '正在读取接口遥测' : 'Loading interface telemetry')
-                : telemetryStatus === 'error'
-                  ? (zh ? '接口遥测不可用' : 'Interface telemetry unavailable')
-                : interfaces.length > 0
-                  ? `${interfaces.length}× ${telemetry?.source === 'CMDB+SNMP'
-                      ? (zh ? '真实接口（CMDB+SNMP）' : 'real ports (CMDB+SNMP)')
-                      : (zh ? '真实接口（IF-MIB）' : 'verified interfaces (IF-MIB)')}`
-                  : (zh ? '无接口遥测数据' : 'No interface telemetry')}
+              {!monitoringAllowed
+                ? (zh ? '静态物理规格（未启用监控）' : 'Static physical specs (unmonitored)')
+                : telemetryStatus === 'loading'
+                  ? (zh ? '正在读取接口遥测' : 'Loading interface telemetry')
+                  : telemetryStatus === 'error'
+                    ? (zh ? '接口遥测不可用' : 'Interface telemetry unavailable')
+                    : interfaces.length > 0
+                      ? `${interfaces.length}× ${telemetry?.source === 'CMDB+SNMP'
+                          ? (zh ? '真实接口（CMDB+SNMP）' : 'real ports (CMDB+SNMP)')
+                          : (zh ? '真实接口（IF-MIB）' : 'verified interfaces (IF-MIB)')}`
+                      : (zh ? '无接口遥测数据' : 'No interface telemetry')}
             </span>
           </div>
-          {interfaces.length > 0 && (
+          {monitoringAllowed && interfaces.length > 0 && (
             <div className="flex items-center gap-2 font-mono">
               <span className="text-emerald-400 font-bold">{upCount} UP</span>
               <span className="text-slate-500">{downCount} DOWN</span>
             </div>
           )}
         </div>
-        {telemetryStatus === 'loading' ? (
+        {!monitoringAllowed ? (
+          <div className="flex h-20 flex-col items-center justify-center rounded border border-dashed border-slate-700 bg-slate-950/70 px-4 text-center text-xs text-slate-400">
+            <span>{zh ? '当前未启用监控模块，不拉取实时接口状态或流量。' : 'Monitoring is disabled; live interface telemetry and traffic are not fetched.'}</span>
+            {device.physicalPortProfile?.ports?.length ? (
+              <span className="mt-1 font-mono text-[10px] text-slate-500">
+                {zh ? `静态端口模板：${device.physicalPortProfile.ports.length} 口` : `Static port profile: ${device.physicalPortProfile.ports.length} ports`}
+              </span>
+            ) : null}
+          </div>
+        ) : telemetryStatus === 'loading' ? (
           <div className="flex h-24 items-center justify-center rounded border border-slate-800 bg-slate-950/70 text-xs text-slate-500">
             {zh ? '正在从监控接口读取真实数据…' : 'Loading verified monitoring data…'}
           </div>
@@ -291,7 +317,7 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device
         )}
       </div>
       {/* Telemetry quick summary (CPU/Mem/Temp from real SNMP) */}
-      {telemetry && (
+      {monitoringAllowed && telemetry && (
         <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
           {telemetry.cpuPct != null && (
             <span>CPU: <strong className={telemetry.cpuPct > 80 ? 'text-red-400' : 'text-slate-200'}>{telemetry.cpuPct}%</strong></span>
@@ -306,7 +332,7 @@ export const RackDeviceTooltip: React.FC<RackDeviceTooltipProps> = memo(({device
       )}
       {/* Action Prompt */}
       <div className="flex items-center justify-between text-[10px] text-cyan-400 font-medium border-t border-slate-800/80 pt-1.5">
-        <span>{zh ? '点击打开完整监控与资产面板' : 'Click to open Full Monitoring & CMDB Panel'}</span>
+        <span>{monitoringAllowed ? (zh ? '点击打开完整监控与资产面板' : 'Click to open Full Monitoring & CMDB Panel') : (zh ? '点击打开资产详情面板' : 'Click to open Asset Detail Panel')}</span>
         <ExternalLink size={11} />
       </div>
     </div>

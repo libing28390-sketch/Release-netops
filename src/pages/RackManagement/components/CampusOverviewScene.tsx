@@ -502,6 +502,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
   const apronW = campusW + 4;
   const apronD = campusD + 4;
   const campusSpan = Math.max(apronW, apronD, 40);
+  const effectiveCampusSpan = Math.max(campusSpan, model.maxHeight * 2.8);
 
   // Build unified campus roads, yellow-dashed markings, curbs, zone pads, grass beds & perimeter greenery
   const grounds = useMemo(() => {
@@ -1145,9 +1146,9 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
     <group name="NEXORA_CAMPUS_OVERVIEW">
       <fog
         attach="fog"
-        args={['#dce8f5', Math.max(95, campusSpan * 1.45), Math.max(280, campusSpan * 3.9)]}
+        args={['#dce8f5', Math.max(95, effectiveCampusSpan * 1.8), Math.max(280, effectiveCampusSpan * 4.5)]}
       />
-      <directionalLight position={[-34, 52, 30]} intensity={2.2} color="#fff4e2" />
+      <directionalLight position={[-34, Math.max(52, model.maxHeight * 1.4), 30]} intensity={2.2} color="#fff4e2" />
       <directionalLight position={[28, 26, -24]} intensity={0.85} color="#bae6fd" />
       <directionalLight position={[0, 16, -38]} intensity={0.28} color="#e0f2fe" />
 
@@ -1162,7 +1163,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
 
       {/* Wide campus ground horizon plane */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.04, 0]} raycast={() => {}}>
-        <planeGeometry args={[Math.max(260, campusSpan * 3.2), Math.max(260, campusSpan * 3.2)]} />
+        <planeGeometry args={[Math.max(260, effectiveCampusSpan * 3.6), Math.max(260, effectiveCampusSpan * 3.6)]} />
         <meshStandardMaterial
           color="#e5ecf4"
           map={textures.groundPlaza ?? undefined}

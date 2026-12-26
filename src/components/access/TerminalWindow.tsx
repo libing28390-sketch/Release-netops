@@ -75,13 +75,22 @@ function humanizeError(raw: string, isZh: boolean): { title: string; detail?: st
 }
 
 // Human-friendly mapping for WebSocket close codes.
-function explainClose(code: number, reason: string, isZh: boolean): { title: string; detail?: string } {
+function explainClose(code: number, reason: string, isZh: boolean): { title: string; detail?: string; hint?: string } {
   const reasonLower = reason.toLowerCase();
   if (reasonLower.includes('superseded')) {
     return humanizeError('superseded', isZh);
   }
+  if (reasonLower.includes('idle_timeout') || reasonLower.includes('idle timeout')) {
+    return humanizeError('idle_timeout', isZh);
+  }
+  if (reasonLower.includes('admin_kill') || reasonLower.includes('terminated by administrator')) {
+    return humanizeError('admin_kill', isZh);
+  }
   if (code === 1000) {
-    return isZh ? { title: '会话已正常结束', detail: reason || undefined } : { title: 'Session ended normally', detail: reason || undefined };
+    const cleanReason = reasonLower === 'user_disconnect' ? '' : reason;
+    return isZh
+      ? { title: '会话已断开', detail: cleanReason || '连接已结束，如需继续操作请重新发起会话。' }
+      : { title: 'Session disconnected', detail: cleanReason || 'The connection has ended. Start a new session to continue.' };
   }
   if (code === 1008) {
     return humanizeError(reason || 'invalid token', isZh);
@@ -134,7 +143,9 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
     term.open(terminalRef.current);
     fitAddon.fit();
     term.focus();
+    let sessionClosed = false;
     const sendInput = (data: string) => {
+      if (sessionClosed) return;
       const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify({ type: 'input', data }));
@@ -194,6 +205,7 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     let closeCardRendered = false;
+    let noticeEnded = false;
     ws.onopen = () => {
       // Send initial resize
       const { cols, rows } = term;
@@ -207,6 +219,7 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
         } else if (msg.type === 'notice') {
           // Backend emits human-readable terminal notices (e.g. idle warning, timeout).
           // The message is already ANSI-colored; just forward it.
+          if (msg.level === 'error') noticeEnded = true;
           if (msg.message) term.write(msg.message);
         } else if (msg.type === 'error') {
           const h = humanizeError(msg.message || '', isZh);
@@ -230,12 +243,19 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
       console.error('WS Error:', err);
     };
     ws.onclose = (event) => {
-      if (event.code === 1000 || closeCardRendered) return;
+      sessionClosed = true;
+      term.options.cursorBlink = false;
+      if (closeCardRendered || (event.code === 1000 && noticeEnded)) return;
       closeCardRendered = true;
-      const h = explainClose(event.code, event.reason || '', isZh);
-      // Friendly-close codes render as info/warning; 1011/1008 stay as error.
-      const kind = event.code === 1000 ? 'info' : (event.code === 1008 || event.code === 1011 || event.code === 1006) ? 'error' : 'warning';
-      writeErrorCard(kind, h.title, h.detail);
+      const reason = event.reason || '';
+      const h = explainClose(event.code, reason, isZh);
+      const reasonLower = reason.toLowerCase();
+      const kind = (event.code === 1008 || event.code === 1011 || event.code === 1006)
+        ? 'error'
+        : (reasonLower.includes('idle_timeout') || reasonLower.includes('admin_kill') || reasonLower.includes('superseded') || reasonLower.includes('terminated by administrator'))
+          ? 'warning'
+          : 'info';
+      writeErrorCard(kind, h.title, h.detail, h.hint);
     };
     // 3. Handle Input
     term.onData((data) => { sendInput(data); });

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { LayoutGrid, Server, Layers, Eye, Zap, RefreshCw, X, AlertTriangle, FileText, Upload, Download, Building2 } from 'lucide-react';
 import { apiRequest } from '../../api/http';
+import { useSystem } from '../../hooks/useSystem';
 import PageHero from '../../components/PageHero';
 import { ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
 import { Rack, RackType, DeviceType, RackSummary, RackStats, Props } from './types';
@@ -143,6 +144,8 @@ function resolveDcimInitialViewMode(
 
 export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, dcimSection, initialSubRoute, onNavigateDcim,}) => {
   const zh = language === 'zh';
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [rackTypes, setRackTypes] = useState<RackType[]>([]);
   const [sites, setSites] = useState<SiteOption[]>([]);
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
@@ -373,7 +376,8 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
   const loadHealthOverview = useCallback(async (rackId: string, force = false) => {
     const requestSeq = ++healthRequestSeqRef.current;
     healthAbortRef.current?.abort();
-    if (!rackId) {
+    if (!monitoringAllowed || !rackId) {
+      healthCacheRef.current.clear();
       setHealthMap({});
       return;
     }
@@ -416,7 +420,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
     } catch {
       // Telemetry lookup is optional enhancement
     }
-  }, []);
+  }, [monitoringAllowed]);
   const rackVM = useMemo(() => { if (!layout) return null; return normalizeRackToVM(layout, healthMap, siteLabel); }, [layout, healthMap, siteLabel]);
   useEffect(() => () => { healthRequestSeqRef.current += 1; healthAbortRef.current?.abort(); }, []);
   // Only fetch core stats & sites on initial mount; lazy-load deviceTypes / rackTypes on demand.
@@ -929,7 +933,7 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
                   { label: zh ? '设备' : 'Devices', value: heroStats.total_devices, color: '#6366f1', icon: <Server size={13} /> },
                   { label: zh ? 'U位' : 'U', value: `${heroStats.used_u}/${heroStats.total_u}`, color: '#10b981', icon: <Layers size={13} /> },
                   { label: zh ? '利用率' : 'Util', value: `${heroStats.utilization}%`, color: heroStats.utilization > 80 ? '#ef4444' : heroStats.utilization > 60 ? '#f59e0b' : '#10b981', icon: <Eye size={13} /> },
-                  ...(heroStats.total_power_used_watts != null ? [{
+                  ...(monitoringAllowed && heroStats.total_power_used_watts != null ? [{
                     label: zh ? '总功耗' : 'Power',
                     value: heroStats.total_power_capacity_watts
                       ? `${heroStats.total_power_used_watts}/${heroStats.total_power_capacity_watts}W`

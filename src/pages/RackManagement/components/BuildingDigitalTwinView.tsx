@@ -52,6 +52,82 @@ type SceneVector = [number, number, number];
 type TextureKey = 'raisedFloor' | 'rackDoor' | 'contact' | 'groundPlaza' | 'grass' | 'asphalt';
 type BuildingProceduralTextures = Record<TextureKey, THREE.CanvasTexture | null>;
 
+export interface BuildingSceneBounds {
+  buildingHeight: number;
+  approxFrameDist: number;
+  fogNear: number;
+  fogFar: number;
+  cameraFar: number;
+  maxDistance: number;
+  groundSize: number;
+  shadowHalf: number;
+  shadowFar: number;
+  keyLightPos: SceneVector;
+  fillLightPos: SceneVector;
+  rimLightPos: SceneVector;
+}
+
+export function computeBuildingSceneBounds(
+  floorCount: number,
+  slabWidth: number,
+  slabDepth: number,
+  cameraView: BuildingViewMode,
+): BuildingSceneBounds {
+  const safeFloors = Math.max(1, floorCount);
+  const pitch = cameraView === 'exploded' ? FLOOR_PITCH_EXPLODED : FLOOR_PITCH_NORMAL;
+  const buildingHeight = safeFloors * pitch + 0.6;
+  const footprintSpan = Math.hypot(slabWidth, slabDepth);
+  const tanV = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2));
+  const approxFrameDist = Math.max(26, ((buildingHeight * 0.54) / tanV) * 1.25 + footprintSpan * 0.9);
+  const fogNear = Math.max(95, approxFrameDist * 2.2);
+  const fogFar = Math.max(260, approxFrameDist * 5.0);
+  const cameraFar = Math.max(1500, fogFar * 1.6);
+  const maxDistance = Math.max(180, approxFrameDist * 2.4);
+  const groundSize = Math.max(180, fogFar * 1.35);
+  const shadowHalf = Math.max(26, Math.max(buildingHeight * 0.72, footprintSpan * 1.35));
+  const sunScale = Math.max(1, buildingHeight / 20);
+  const keyLightPos: SceneVector = [-15 * sunScale, Math.max(23, buildingHeight * 1.35), 14 * sunScale];
+  const fillLightPos: SceneVector = [16 * sunScale, Math.max(18, buildingHeight * 0.95), -14 * sunScale];
+  const rimLightPos: SceneVector = [0, Math.max(10, buildingHeight * 0.6), -24 * sunScale];
+  const shadowFar = Math.max(95, Math.hypot(...keyLightPos) + shadowHalf * 2.2);
+  return {
+    buildingHeight,
+    approxFrameDist,
+    fogNear,
+    fogFar,
+    cameraFar,
+    maxDistance,
+    groundSize,
+    shadowHalf,
+    shadowFar,
+    keyLightPos,
+    fillLightPos,
+    rimLightPos,
+  };
+}
+
+export function shouldRenderFloorBadge(
+  levelIndex: number,
+  visibleCount: number,
+  isActiveFloor: boolean,
+  alerting: boolean,
+  cameraView: BuildingViewMode,
+): boolean {
+  if (visibleCount <= 1) return false;
+  if (
+    visibleCount <= 12
+    || cameraView === 'exploded'
+    || isActiveFloor
+    || alerting
+    || levelIndex === 0
+    || levelIndex === visibleCount - 1
+  ) {
+    return true;
+  }
+  const step = visibleCount <= 20 ? 2 : visibleCount <= 36 ? 4 : 5;
+  return levelIndex % step === 0;
+}
+
 const VIEWS = {
   overview: { azimuth: 34, elevation: 25, padding: 1.2 },
   cutaway: { azimuth: 28, elevation: 33, padding: 1.025 },
@@ -463,6 +539,14 @@ const BuildingCameraRig: React.FC<{
       dist = Math.max(dist, Math.max(Math.abs(pt.dot(right)) / tanH, Math.abs(pt.dot(up)) / tanV) * view.padding + pt.dot(outward));
     }
     const look = new THREE.Vector3(0, focusY, 0);
+    if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+      const persp = camera as THREE.PerspectiveCamera;
+      const neededFar = Math.max(1500, dist * 6);
+      if (persp.far < neededFar) {
+        persp.far = neededFar;
+        persp.updateProjectionMatrix();
+      }
+    }
     targetPosRef.current = look.clone().addScaledVector(outward, dist);
     targetLookRef.current = look;
     if (!initializedRef.current) { snapToTarget(targetPosRef.current, targetLookRef.current); initializedRef.current = true; }
@@ -513,12 +597,12 @@ const InstancedRoomRacks: React.FC<{ racks: BuildingRackTwinNode[]; lens: Buildi
 
 const ArchitecturalFloorSlab: React.FC<{
   floor: BuildingFloorTwinNode; slabWidth: number; slabDepth: number; cameraView: BuildingViewMode;
-  isSingleFloor: boolean; isActiveFloor: boolean; anyFloorSelected: boolean; lens: BuildingColorLens;
+  isSingleFloor: boolean; showFloorBadge: boolean; isActiveFloor: boolean; anyFloorSelected: boolean; lens: BuildingColorLens;
   selectedRoomId: string | null; hoveredRoomId: string | null; zh: boolean; unitBox: THREE.BoxGeometry;
   textures: BuildingProceduralTextures; onSelectFloor: (floorId: string) => void;
   onSelectRoom: (room: BuildingRoomTwinNode, floorId: string) => void;
   onHoverRoom: (roomId: string | null) => void; onDoubleClickRoom: (room: BuildingRoomTwinNode) => void;
-}> = React.memo(({ floor, slabWidth, slabDepth, cameraView, isSingleFloor, isActiveFloor, anyFloorSelected, lens, selectedRoomId, hoveredRoomId, zh, unitBox, textures, onSelectFloor, onSelectRoom, onHoverRoom, onDoubleClickRoom }) => {
+}> = React.memo(({ floor, slabWidth, slabDepth, cameraView, isSingleFloor, showFloorBadge, isActiveFloor, anyFloorSelected, lens, selectedRoomId, hoveredRoomId, zh, unitBox, textures, onSelectFloor, onSelectRoom, onHoverRoom, onDoubleClickRoom }) => {
   const groupRef = useRef<THREE.Group>(null);
   const isCutawayStyle = cameraView !== 'overview' || isActiveFloor;
   const targetY = floor.levelIndex * (cameraView === 'exploded' ? FLOOR_PITCH_EXPLODED : FLOOR_PITCH_NORMAL);
@@ -540,7 +624,7 @@ const ArchitecturalFloorSlab: React.FC<{
       <BoxMesh geometry={unitBox} pos={[0, 0.07, 0]} scale={[slabWidth, 0.09, slabDepth]} color={isActiveFloor ? '#f8fafc' : '#eef2f6'} map={textures.raisedFloor} roughness={0.56} metalness={0.08} transparent={dimmed} opacity={slabOpacity} receiveShadow onClick={handleFloorClick} />
       <BoxMesh geometry={unitBox} pos={[0, 0.015, slabDepth / 2 + 0.125]} scale={[slabWidth + 0.24, 0.045, 0.03]} color={trimColor} emissive={isActiveFloor || floor.healthStatus === 'critical' ? trimColor : '#000000'} emissiveIntensity={isActiveFloor ? 0.55 : floor.healthStatus === 'critical' ? 0.45 : 0} roughness={0.32} metalness={0.35} transparent={dimmed} opacity={dimmed ? 0.25 : 1} />
       {isCutawayStyle ? <SectionWalls width={slabWidth} depth={slabDepth} faded={dimmed} /> : <CurtainWall width={slabWidth} depth={slabDepth} ground={floor.levelIndex === 0} faded={dimmed} analysis={lens !== 'standard'} />}
-      {!isSingleFloor && (
+      {showFloorBadge && (
         <Html position={[-slabWidth / 2 - 0.55, 0.25, slabDepth / 2 + 0.15]} center zIndexRange={[10, 0]}>
           <button type="button" onClick={() => onSelectFloor(floor.id)} className={`pointer-events-auto flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-bold shadow-sm transition-all ${isActiveFloor ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 bg-white/95 text-slate-700 hover:border-blue-400 hover:text-blue-600'}`}>
             <span>{floor.label}</span>{floor.alerting && <span className="h-2 w-2 rounded-full bg-rose-500" />}
@@ -963,6 +1047,10 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
   const hideExteriorShell = cameraView !== 'overview' || Boolean(activeFloorId);
   const cornerRoom = model && isSingleFloor && hideExteriorShell && model.floors[0]?.rooms.length === 1 ? model.floors[0].rooms[0] : null;
   const visibleFloors = useMemo(() => (!model ? [] : activeFloorIndex !== null ? model.floors.filter((f) => f.levelIndex <= activeFloorIndex) : model.floors), [model, activeFloorIndex]);
+  const sceneBounds = useMemo(
+    () => (model ? computeBuildingSceneBounds(model.floors.length, model.slabWidth, model.slabDepth, cameraView) : null),
+    [model, cameraView],
+  );
   const campusUtilPct = useMemo(() => (campusModel && campusModel.totalTotalU > 0 ? Math.min(100, Math.round((campusModel.totalUsedU / campusModel.totalTotalU) * 1000) / 10) : null), [campusModel]);
   const campusAlertBuildingCount = useMemo(() => (campusModel ? campusModel.buildings.filter((b) => b.alerting).length : 0), [campusModel]);
 
@@ -1064,24 +1152,24 @@ export const BuildingDigitalTwinView: React.FC<BuildingDigitalTwinViewProps> = (
             {isCampusMode && campusModel ? (
               <>
                 <CampusOverviewScene model={campusModel} lens={lens} zh={zh} focusNonce={focusNonce} containerSize={containerSize} controlsRef={controlsRef} unitBox={unitBox} textures={proceduralTextures} onSelectBuilding={handleDrillToBuilding} />
-                <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.06} minDistance={12} maxDistance={Math.max(260, Math.max(campusModel.campusWidth, campusModel.campusDepth) * 4.5)} />
+                <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.06} minDistance={12} maxDistance={Math.max(260, Math.max(campusModel.campusWidth, campusModel.campusDepth, campusModel.maxHeight * 2.5) * 4.5)} />
               </>
-            ) : model && (
+            ) : model && sceneBounds && (
               <>
-                <fog attach="fog" args={['#dce8f5', 30, 72]} />
-                <directionalLight position={[-15, 23, 14]} intensity={2.45} color="#fff4e2" castShadow shadow-mapSize-width={2048} shadow-mapSize-height={2048} shadow-camera-left={-26} shadow-camera-right={26} shadow-camera-top={26} shadow-camera-bottom={-26} shadow-camera-near={2} shadow-camera-far={95} shadow-bias={-0.00016} shadow-normalBias={0.017} shadow-radius={3} />
-                <directionalLight position={[16, 18, -14]} intensity={0.82} color="#bae6fd" />
-                <directionalLight position={[0, 10, -24]} intensity={0.26} color="#e0f2fe" />
-                <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.22, 0]} receiveShadow><planeGeometry args={[180, 180]} /><meshStandardMaterial color="#e5ecf4" map={proceduralTextures.groundPlaza ?? undefined} roughness={0.92} metalness={0.02} /></mesh>
+                <fog attach="fog" args={['#dce8f5', sceneBounds.fogNear, sceneBounds.fogFar]} />
+                <directionalLight position={sceneBounds.keyLightPos} intensity={2.45} color="#fff4e2" castShadow shadow-mapSize-width={2048} shadow-mapSize-height={2048} shadow-camera-left={-sceneBounds.shadowHalf} shadow-camera-right={sceneBounds.shadowHalf} shadow-camera-top={sceneBounds.shadowHalf} shadow-camera-bottom={-sceneBounds.shadowHalf} shadow-camera-near={2} shadow-camera-far={sceneBounds.shadowFar} shadow-bias={-0.00016} shadow-normalBias={0.017} shadow-radius={3} />
+                <directionalLight position={sceneBounds.fillLightPos} intensity={0.82} color="#bae6fd" />
+                <directionalLight position={sceneBounds.rimLightPos} intensity={0.26} color="#e0f2fe" />
+                <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.22, 0]} receiveShadow><planeGeometry args={[sceneBounds.groundSize, sceneBounds.groundSize]} /><meshStandardMaterial color="#e5ecf4" map={proceduralTextures.groundPlaza ?? undefined} roughness={0.92} metalness={0.02} /></mesh>
                 <BuildingCameraRig cameraView={cameraView} floorCount={model.floors.length} activeFloorIndex={activeFloorIndex} slabWidth={model.slabWidth} slabDepth={model.slabDepth} focusNonce={focusNonce} containerSize={containerSize} controlsRef={controlsRef} />
                 <group ref={buildingGroupRef} name="NEXORA_BUILDING_TWIN">
-                  {visibleFloors.map((floor) => (
-                    <ArchitecturalFloorSlab key={floor.id} floor={floor} slabWidth={model.slabWidth} slabDepth={model.slabDepth} cameraView={cameraView} isSingleFloor={isSingleFloor} isActiveFloor={activeFloorId === floor.id} anyFloorSelected={Boolean(activeFloorId)} lens={lens} selectedRoomId={selectedRoom?.id ?? null} hoveredRoomId={hoveredRoomId} zh={zh} unitBox={unitBox} textures={proceduralTextures} onSelectFloor={(fId) => handleSelectFloor(activeFloorId === fId ? null : fId)} onSelectRoom={handleSelectRoom} onHoverRoom={setHoveredRoomId} onDoubleClickRoom={(rm) => onDrillToRoom3D(rm.locationId)} />
+                  {visibleFloors.map((floor, idx) => (
+                    <ArchitecturalFloorSlab key={floor.id} floor={floor} slabWidth={model.slabWidth} slabDepth={model.slabDepth} cameraView={cameraView} isSingleFloor={isSingleFloor} showFloorBadge={shouldRenderFloorBadge(idx, visibleFloors.length, activeFloorId === floor.id, floor.alerting, cameraView)} isActiveFloor={activeFloorId === floor.id} anyFloorSelected={Boolean(activeFloorId)} lens={lens} selectedRoomId={selectedRoom?.id ?? null} hoveredRoomId={hoveredRoomId} zh={zh} unitBox={unitBox} textures={proceduralTextures} onSelectFloor={(fId) => handleSelectFloor(activeFloorId === fId ? null : fId)} onSelectRoom={handleSelectRoom} onHoverRoom={setHoveredRoomId} onDoubleClickRoom={(rm) => onDrillToRoom3D(rm.locationId)} />
                   ))}
                   {!hideExteriorShell && <BuildingArchitecturalShellExtras floorCount={model.floors.length} slabWidth={model.slabWidth} slabDepth={model.slabDepth} unitBox={unitBox} contact={proceduralTextures.contact} />}
                   {cameraView !== 'top' && <BuildingCampusGrounds slabWidth={model.slabWidth} slabDepth={model.slabDepth} title={model.title} unitBox={unitBox} textures={proceduralTextures} />}
                 </group>
-                <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.04} minDistance={4} maxDistance={Math.max(180, model.floors.length * 22)} />
+                <OrbitControls ref={controlsRef} makeDefault autoRotate={false} enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.04} minDistance={4} maxDistance={sceneBounds.maxDistance} />
               </>
             )}
           </Canvas>

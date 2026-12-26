@@ -18,6 +18,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 import websockets
 from core.config import settings
+from core.license import enforce_license_for_websocket
 from core.rbac import require_permission
 from core.tenant_policy import tenant_id_for_write
 from database import get_db_connection
@@ -543,19 +544,31 @@ def _audit_remote_desktop_closed(session_id: str, reason: str, error: Exception 
         conn.commit()
 @ws_router.websocket("/pam/remote-desktop-ws/{ticket}")
 async def remote_desktop_websocket(websocket: WebSocket, ticket: str):
-    if not _same_origin(websocket) or not valid_ticket_format(ticket):
-        await websocket.close(code=1008, reason="Invalid remote desktop session")
-        return
-    lease_owner = secrets.token_urlsafe(18)
     try:
-        claimed = await asyncio.to_thread(_claim_ticket, ticket, lease_owner)
-    except HTTPException:
-        await websocket.close(code=1008, reason="Remote desktop ticket is invalid or expired")
+        enforce_license_for_websocket("/api/pam/remote-desktop-ws/{ticket}")
+    except HTTPException as exc:
+        code = str(exc.detail.get("code") or "LICENSE_DENIED") if isinstance(exc.detail, dict) else str(exc.detail or "LICENSE_DENIED")
+        reason = code.encode("utf-8")[:120].decode("utf-8", errors="ignore")
+        await websocket.close(code=4403 if exc.status_code == 403 else 1011, reason=reason)
         return
+    from core.app_bootstrap import register_active_websocket, unregister_active_websocket
+    register_active_websocket(websocket, ("pam",), asyncio.get_running_loop())
     try:
-        await _proxy_tunnel(websocket, claimed, lease_owner)
+        if not _same_origin(websocket) or not valid_ticket_format(ticket):
+            await websocket.close(code=1008, reason="Invalid remote desktop session")
+            return
+        lease_owner = secrets.token_urlsafe(18)
+        try:
+            claimed = await asyncio.to_thread(_claim_ticket, ticket, lease_owner)
+        except HTTPException:
+            await websocket.close(code=1008, reason="Remote desktop ticket is invalid or expired")
+            return
+        try:
+            await _proxy_tunnel(websocket, claimed, lease_owner)
+        finally:
+            with _db() as conn:
+                conn.execute( "UPDATE pam_sessions SET remote_desktop_lease_until = NULL, updated_at = ? " "WHERE id = ? AND remote_desktop_lease_owner = ?", (utc_iso(), claimed["session"]["id"], lease_owner), )
+                conn.commit()
     finally:
-        with _db() as conn:
-            conn.execute( "UPDATE pam_sessions SET remote_desktop_lease_until = NULL, updated_at = ? " "WHERE id = ? AND remote_desktop_lease_owner = ?", (utc_iso(), claimed["session"]["id"], lease_owner), )
-            conn.commit()
+        unregister_active_websocket(websocket)
 __all__ = [ "RemoteDesktopProfileInput", "RemoteDesktopSessionInput", "create_remote_desktop_session", "get_batch_remote_desktop_profiles", "get_remote_desktop_profiles", "post_remote_desktop_session", "put_remote_desktop_profile", "remote_desktop_websocket", "router", "ws_router", ]

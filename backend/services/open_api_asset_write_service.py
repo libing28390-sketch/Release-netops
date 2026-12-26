@@ -115,6 +115,9 @@ def trigger_monitoring_target_sync(
     changed = frozenset(changed_fields)
     if not (changed & _MONITORING_TRIGGER_FIELDS):
         return False
+    from core.license import get_license_status
+    if not get_license_status().has_module("monitoring"):
+        return False
     if _monitoring_sync_hook is not None:
         _monitoring_sync_hook({
             "asset_id": asset_id, "device_id": device_id, "changed_fields": sorted(changed),
@@ -521,9 +524,13 @@ def _load_asset_tags(conn, asset_id: str) -> list[str]:
 
 def _create_linked_device_for_open_api(conn, *, asset_id: str, tenant_id: str, source_code: str, asset_data: Mapping[str, Any]) -> str:
     """Create a linked `devices` row for network_device / server assets."""
+    from core.license import enforce_quota, get_license_status
+    has_monitoring = get_license_status().has_module("monitoring")
+    enforce_quota(conn, "max_devices", increment=1, require_module="cmdb")
     device_id = str(uuid.uuid4())
     sn = str(asset_data.get("serial_number") or "")
     site_id = str(asset_data.get("site_id") or "")
+    dev_status = "pending" if has_monitoring else "unmonitored"
     conn.execute(
         """
         INSERT INTO devices (
@@ -534,7 +541,7 @@ def _create_linked_device_for_open_api(conn, *, asset_id: str, tenant_id: str, s
             device_category, function, zone, power_watts, onboarding_status,
             credential_id, admin_credential_id, source_type, source_ref
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, 'pending', 'unknown', '', '', ?, ?, ?, ?, '', ?,
+            ?, ?, ?, ?, ?, ?, ?, 'unknown', '', '', ?, ?, ?, ?, '', ?,
             ?, ?, ?, '0d 0h', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 'pending_credentials',
             ?, ?, 'open_api', ?
         )
@@ -542,6 +549,7 @@ def _create_linked_device_for_open_api(conn, *, asset_id: str, tenant_id: str, s
         (
             device_id, tenant_id, asset_id, str(asset_data.get("hostname") or ""),
             str(asset_data.get("management_ip") or ""), str(asset_data.get("platform") or ""),
+            dev_status,
             sn, sn, str(asset_data.get("asset_tag") or ""), str(asset_data.get("model") or ""),
             str(asset_data.get("device_role") or ""), site_id, site_id, str(asset_data.get("rack_id") or ""),
             str(asset_data.get("connection_method") or "ssh"), str(asset_data.get("vendor") or ""),
@@ -553,7 +561,7 @@ def _create_linked_device_for_open_api(conn, *, asset_id: str, tenant_id: str, s
         ),
     )
     try:
-        tag_service.sync_device_status_tag(conn, device_id, "pending", commit=False)
+        tag_service.sync_device_status_tag(conn, device_id, dev_status, commit=False)
     except Exception:
         logger.debug("Skipping initial device status tag sync for %s", device_id, exc_info=True)
     return device_id
@@ -706,7 +714,31 @@ def _validate_and_prepare_fields(
 
     eff_site_id = data.get("site_id", str((existing_asset or {}).get("site_id") or ""))
     eff_u_height = int(data.get("u_height", (existing_asset or {}).get("u_height") or 1))
-    if "rack_id" in payload or "rack" in payload or "rack_position" in payload or (not is_create and "u_height" in data):
+    from core.license import get_license_status
+    lic = get_license_status()
+    has_dcim = lic.has_module("dcim")
+    is_ledger_only = not lic.has_module("monitoring") and not lic.has_module("pam")
+    if not has_dcim:
+        for rack_field in ("rack_id", "rack", "rack_position"):
+            if rack_field in payload and payload[rack_field] is not None and str(payload[rack_field]).strip() != "":
+                if existing_asset is None or payload[rack_field] != existing_asset.get(rack_field):
+                    raise _err(
+                        403, "LICENSE_MODULE_DISABLED",
+                        f"Field '{rack_field}' requires the 'dcim' license module.",
+                        field_name=rack_field, detail_code="LICENSE_MODULE_DISABLED",
+                        detail_msg=f"Module 'dcim' is required to set '{rack_field}'.",
+                    )
+    if is_ledger_only:
+        for cred_field in ("credential_id", "admin_credential_id", "snmp_credential_id", "snmp_credential_name"):
+            if cred_field in payload and payload[cred_field] is not None and str(payload[cred_field]).strip() != "":
+                if existing_asset is None or payload[cred_field] != existing_asset.get(_FIELD_DB_ALIAS.get(cred_field, cred_field)):
+                    raise _err(
+                        422, "FIELD_NOT_ALLOWED_IN_LICENSE_MODE",
+                        f"Field '{cred_field}' is not allowed without monitoring/pam license.",
+                        field_name=cred_field, detail_code="FIELD_NOT_ALLOWED_IN_LICENSE_MODE",
+                        detail_msg=f"Field '{cred_field}' is disallowed in standalone CMDB mode.",
+                    )
+    if has_dcim and ("rack_id" in payload or "rack" in payload or "rack_position" in payload or (not is_create and "u_height" in data)):
         req_rack_id = payload.get("rack_id") if "rack_id" in payload else (existing_asset or {}).get("rack_id")
         req_rack_name = payload.get("rack") if "rack" in payload else (None if "rack_id" in payload else (existing_asset or {}).get("rack"))
         req_rack_pos = payload.get("rack_position") if "rack_position" in payload else (existing_asset or {}).get("rack_position")

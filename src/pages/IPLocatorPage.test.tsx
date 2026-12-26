@@ -113,5 +113,26 @@ describe('IPLocatorPage search controls', () => {
     const calls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
     expect(calls.some((url) => url.includes('/api/collection-plans/'))).toBe(false);
   });
+
+  it('stops auto-retrying NSOT fetches after an HTTP 403 error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/api/ip-locator/')) {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ detail: { message: "Current license does not include module 'ipam'" } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    }));
+    renderLocator('nsot-only');
+    expect(await screen.findByText(/403/)).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 80));
+    const nsotCalls = vi.mocked(fetch).mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes('/api/ip-locator/network-endpoints'));
+    expect(nsotCalls).toHaveLength(1);
+  });
 });
 

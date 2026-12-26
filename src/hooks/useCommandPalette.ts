@@ -3,7 +3,11 @@ import type { Language } from '../i18n.tsx';
 
 export interface CommandPaletteItem { path: string; label: string; group: string;}
 
-interface UseCommandPaletteArgs { language: Language; t: (key: string) => string;}
+interface UseCommandPaletteArgs {
+  language: Language;
+  t: (key: string) => string;
+  canAccessPath?: (path: string) => boolean;
+}
 
 interface UseCommandPaletteResult {
   pinnedPaths: string[];
@@ -17,7 +21,7 @@ interface UseCommandPaletteResult {
 const PINNED_STORAGE_KEY = 'netops_pinned_nav';
 const PIN_LIMIT = 6;
 
-export const useCommandPalette = ({ language, t }: UseCommandPaletteArgs): UseCommandPaletteResult => {
+export const useCommandPalette = ({ language, t, canAccessPath }: UseCommandPaletteArgs): UseCommandPaletteResult => {
   const [pinnedPaths, setPinnedPaths] = useState<string[]>(() => {
     try {
       const value = JSON.parse(localStorage.getItem(PINNED_STORAGE_KEY) || '[]');
@@ -79,6 +83,11 @@ export const useCommandPalette = ({ language, t }: UseCommandPaletteArgs): UseCo
       { path: '/reports', label: zh ? '报表中心' : 'Reports', group: zh ? '分析报告' : 'Analytics' },
       { path: '/audit', label: t('auditLogs'), group: zh ? '平台管理' : 'Management' },
       { path: '/users', label: t('userManagement'), group: zh ? '平台管理' : 'Management' },
+      { path: '/management/license', label: zh ? '授权管理' : 'License Management', group: zh ? '平台管理' : 'Management' },
+      { path: '/dcim/overview', label: zh ? '资源总览' : 'DCIM Overview', group: 'DCIM' },
+      { path: '/dcim/rooms', label: zh ? '机房管理' : 'Rooms', group: 'DCIM' },
+      { path: '/dcim/racks', label: zh ? '机柜管理' : 'Racks', group: 'DCIM' },
+      { path: '/dcim/odf', label: zh ? '光配管理' : 'ODF', group: 'DCIM' },
       { path: '/change-orders/all', label: zh ? '全部工单' : 'All Orders', group: zh ? '工单管理' : 'Tickets' },
       { path: '/change-orders/group-todo', label: zh ? '组内待办' : 'Group Todo', group: zh ? '工单管理' : 'Tickets' },
       { path: '/change-orders/my-todo', label: zh ? '个人待办' : 'My Todo', group: zh ? '工单管理' : 'Tickets' },
@@ -88,11 +97,15 @@ export const useCommandPalette = ({ language, t }: UseCommandPaletteArgs): UseCo
       { path: '/change-orders/new', label: zh ? '新建工单' : 'New Order', group: zh ? '工单管理' : 'Tickets' },
     ];
   }, [language, t]);
+  const permittedNavItems = useMemo<CommandPaletteItem[]>(
+    () => (canAccessPath ? allNavItems.filter((item) => canAccessPath(item.path)) : allNavItems),
+    [allNavItems, canAccessPath],
+  );
   const cmdPaletteFiltered = useMemo<CommandPaletteItem[]>(() => {
     const q = cmdPaletteQuery.trim().toLowerCase();
-    if (!q) return allNavItems;
-    return allNavItems.filter( (item) => item.label.toLowerCase().includes(q) || item.group.toLowerCase().includes(q) || item.path.toLowerCase().includes(q), );
-  }, [allNavItems, cmdPaletteQuery]);
-  return { pinnedPaths, togglePin, cmdPaletteQuery, setCmdPaletteQuery, allNavItems, cmdPaletteFiltered, };
+    if (!q) return permittedNavItems;
+    return permittedNavItems.filter( (item) => item.label.toLowerCase().includes(q) || item.group.toLowerCase().includes(q) || item.path.toLowerCase().includes(q), );
+  }, [permittedNavItems, cmdPaletteQuery]);
+  return { pinnedPaths, togglePin, cmdPaletteQuery, setCmdPaletteQuery, allNavItems: permittedNavItems, cmdPaletteFiltered, };
 };
 

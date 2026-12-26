@@ -76,6 +76,11 @@ Environment:
                           Default: 1. With the default Redis URL, install
                           generates a URL-safe REDIS_PASSWORD and updates
                           REDIS_URL.
+  --mode <full|pilot>     Deployment profile (default: full; env: NEXORA_DEPLOY_MODE).
+                          `pilot` uses docker-compose.pilot.yml (core DB/Redis/
+                          netops/nginx only; zero monitoring, AI, or remote-desktop).
+  --split-scheduler       Enable the optional `split-scheduler` profile in pilot mode
+                          (netops runs RUN_SCHEDULER=0; netops-scheduler runs it).
   --no-env-merge          Skip automatic 3-way .env sync during update (report only).
   NETOPS_STARTUP_RECOVERY_TIMEOUT_SECONDS
                           Maximum wait after a transient Compose startup
@@ -91,6 +96,8 @@ RELEASE_DB_CHANGED="${RELEASE_DB_CHANGED:-0}"
 RELEASE_BUILD_TARGETS="${RELEASE_BUILD_TARGETS:-}"
 DB_BACKUP_MODE="${DB_BACKUP_MODE:-auto}"
 ENV_MERGE_MODE="${ENV_MERGE_MODE:-auto}"
+DEPLOY_MODE="${NEXORA_DEPLOY_MODE:-full}"
+SPLIT_SCHEDULER="${NEXORA_SPLIT_SCHEDULER:-0}"
 ENV_BACKUP_PATH="${ENV_BACKUP_PATH:-}"
 RELEASE_BACKUP_PATH="${RELEASE_BACKUP_PATH:-}"
 declare -A ENV_INITIALIZED_KEYS=()
@@ -109,8 +116,32 @@ require_docker() {
 
 COMPOSE_FILES=()
 
+is_pilot_mode() {
+    [[ "${DEPLOY_MODE,,}" == "pilot" ]]
+}
+
+split_scheduler_is_enabled() {
+    case "${SPLIT_SCHEDULER,,}" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+validate_deploy_mode() {
+    DEPLOY_MODE="${DEPLOY_MODE,,}"
+    case "$DEPLOY_MODE" in
+        full|pilot) ;;
+        *) die "Invalid deployment mode: $DEPLOY_MODE (expected full or pilot)" ;;
+    esac
+}
+
 configure_compose_files() {
-    COMPOSE_FILES=(-f docker-compose.yml)
+    validate_deploy_mode
+    if is_pilot_mode; then
+        COMPOSE_FILES=(-f docker-compose.pilot.yml)
+    else
+        COMPOSE_FILES=(-f docker-compose.yml)
+    fi
 }
 
 resolve_compose_project_name() {
@@ -139,17 +170,36 @@ resolve_compose_project_name() {
 compose() {
     [[ ${#COMPOSE_FILES[@]} -gt 0 ]] || configure_compose_files
     local project_name profile_args=()
+    local -a env_overrides=()
     project_name="$(resolve_compose_project_name)"
     if storage_backend_is_s3; then
         profile_args+=(--profile object-storage)
     fi
-    if remote_desktop_is_enabled; then
+    if is_pilot_mode; then
+        if split_scheduler_is_enabled; then
+            profile_args+=(--profile split-scheduler)
+            env_overrides+=(NETOPS_WEB_RUN_SCHEDULER=0)
+        fi
+    elif remote_desktop_is_enabled; then
         profile_args+=(--profile remote-desktop)
     fi
-    docker compose --project-name "$project_name" "${COMPOSE_FILES[@]}" "${profile_args[@]}" "$@"
+    env "${env_overrides[@]}" docker compose --project-name "$project_name" "${COMPOSE_FILES[@]}" "${profile_args[@]}" "$@"
 }
 
 compose_service_args() {
+    if is_pilot_mode; then
+        printf '%s\n' db netops nginx
+        if [[ "${NETOPS_REDIS_ENABLED:-1}" != "0" ]]; then
+            printf '%s\n' redis
+        fi
+        if split_scheduler_is_enabled; then
+            printf '%s\n' netops-scheduler
+        fi
+        if storage_backend_is_s3; then
+            printf '%s\n' seaweedfs
+        fi
+        return 0
+    fi
     printf '%s\n' \
         db netops redis alert-notify-worker \
         postgres-exporter victoriametrics snmp-exporter vmagent grafana nginx \
@@ -160,6 +210,38 @@ compose_service_args() {
     if storage_backend_is_s3; then
         printf '%s\n' seaweedfs
     fi
+}
+
+verify_no_pilot_sidecars_running() {
+    is_pilot_mode || return 0
+    local svc
+    local -a forbidden=(
+        victoriametrics snmp-exporter postgres-exporter vmagent
+        docker-socket-proxy cadvisor grafana alert-notify-worker
+        wan-probe-worker embedding-sidecar telemetry-vmagent
+        telemetry-collector guacamole guacd
+        librenms librenms-db librenms-redis librenms-dispatcher
+    )
+    local running_services=""
+    running_services="$(compose ps --services --status running 2>/dev/null || true)"
+    for svc in "${forbidden[@]}"; do
+        if grep -Fxq "$svc" <<< "$running_services"; then
+            die "Pilot mode forbids running sidecar service: $svc"
+        fi
+    done
+    # Also verify no legacy monitoring/AI/RD container remains running inside the
+    # same Compose project from an earlier full-stack deployment.
+    local project_name all_project_services=""
+    project_name="$(resolve_compose_project_name)"
+    all_project_services="$(
+        docker ps --filter "label=com.docker.compose.project=${project_name}" \
+            --format '{{.Label "com.docker.compose.service"}}' 2>/dev/null || true
+    )"
+    for svc in "${forbidden[@]}"; do
+        if grep -Fxq "$svc" <<< "$all_project_services"; then
+            die "Pilot mode forbids running sidecar container in project ${project_name}: $svc (drain and stop non-pilot containers first)"
+        fi
+    done
 }
 
 stop_disabled_redis() {
@@ -276,35 +358,37 @@ initialize_env() {
     if is_placeholder "$(env_value POSTGRES_PASSWORD)"; then
         set_env_value POSTGRES_PASSWORD "$(openssl rand -hex 16)"
     fi
-    if [[ -z "$(env_value POSTGRES_EXPORTER_USER)" ]]; then
-        set_env_value POSTGRES_EXPORTER_USER nexora_metrics
-    fi
-    if is_placeholder "$(env_value POSTGRES_EXPORTER_PASSWORD)"; then
-        set_env_value POSTGRES_EXPORTER_PASSWORD "$(openssl rand -hex 24)"
-    fi
     if is_placeholder "$(env_value SECRET_KEY)"; then
         set_env_value SECRET_KEY "$(openssl rand -hex 32)"
     fi
     if is_placeholder "$(env_value CREDENTIAL_ENCRYPTION_KEY)"; then
         set_env_value CREDENTIAL_ENCRYPTION_KEY "$(openssl rand -hex 32)"
     fi
-    if is_placeholder "$(env_value GRAFANA_ADMIN_PASSWORD)"; then
-        grafana_password="$(openssl rand -hex 24)"
-        set_env_value GRAFANA_ADMIN_PASSWORD "$grafana_password"
-    fi
-    if is_placeholder "$(env_value ALERT_NOTIFICATION_BROKER_PASSWORD)"; then
-        # Keep the shared alert Redis broker password unique per deployment.
-        # The prefix makes its purpose recognizable without exposing the value
-        # in logs or committing a common credential to the example template.
-        set_env_value ALERT_NOTIFICATION_BROKER_PASSWORD "nexora$(openssl rand -hex 24)"
-    fi
+    if ! is_pilot_mode; then
+        if [[ -z "$(env_value POSTGRES_EXPORTER_USER)" ]]; then
+            set_env_value POSTGRES_EXPORTER_USER nexora_metrics
+        fi
+        if is_placeholder "$(env_value POSTGRES_EXPORTER_PASSWORD)"; then
+            set_env_value POSTGRES_EXPORTER_PASSWORD "$(openssl rand -hex 24)"
+        fi
+        if is_placeholder "$(env_value GRAFANA_ADMIN_PASSWORD)"; then
+            grafana_password="$(openssl rand -hex 24)"
+            set_env_value GRAFANA_ADMIN_PASSWORD "$grafana_password"
+        fi
+        if is_placeholder "$(env_value ALERT_NOTIFICATION_BROKER_PASSWORD)"; then
+            # Keep the shared alert Redis broker password unique per deployment.
+            # The prefix makes its purpose recognizable without exposing the value
+            # in logs or committing a common credential to the example template.
+            set_env_value ALERT_NOTIFICATION_BROKER_PASSWORD "nexora$(openssl rand -hex 24)"
+        fi
 
-    # Guacamole's JSON authentication key is independent from Nexora's
-    # credential encryption key. Preserve a valid key; repair missing or
-    # malformed values with a fresh 128-bit hexadecimal key.
-    guacamole_key="$(env_value GUACAMOLE_JSON_SECRET_KEY)"
-    if [[ ! "$guacamole_key" =~ ^[[:xdigit:]]{32}$ ]]; then
-        set_env_value GUACAMOLE_JSON_SECRET_KEY "$(openssl rand -hex 16)"
+        # Guacamole's JSON authentication key is independent from Nexora's
+        # credential encryption key. Preserve a valid key; repair missing or
+        # malformed values with a fresh 128-bit hexadecimal key.
+        guacamole_key="$(env_value GUACAMOLE_JSON_SECRET_KEY)"
+        if [[ ! "$guacamole_key" =~ ^[[:xdigit:]]{32}$ ]]; then
+            set_env_value GUACAMOLE_JSON_SECRET_KEY "$(openssl rand -hex 16)"
+        fi
     fi
 
     # Docker deployments use the bundled SeaweedFS service by default. Keep
@@ -333,17 +417,19 @@ initialize_env() {
         set_env_value TLS_COMMON_NAME "$server_name"
     fi
 
-    # Grafana is served through the HTTPS Nginx path, not directly from its
-    # internal port.  The stock %(domain)s template resolves to Grafana's
-    # default localhost domain and makes browser redirects escape to the local
-    # workstation. Derive the public URL when the value is absent or still a
-    # localhost/template placeholder; preserve an explicitly configured domain.
-    grafana_root_url="$(env_value GRAFANA_ROOT_URL)"
-    case "$grafana_root_url" in
-        ""|*'%(protocol)s'*|*'%(domain)s'*|*replace-with-your-server-host*|*replace-with-your-domain*|*change-me*|http://localhost*|https://localhost*|http://127.0.0.1*|https://127.0.0.1*)
-            set_env_value GRAFANA_ROOT_URL "https://${server_name}/grafana/"
-            ;;
-    esac
+    if ! is_pilot_mode; then
+        # Grafana is served through the HTTPS Nginx path, not directly from its
+        # internal port.  The stock %(domain)s template resolves to Grafana's
+        # default localhost domain and makes browser redirects escape to the local
+        # workstation. Derive the public URL when the value is absent or still a
+        # localhost/template placeholder; preserve an explicitly configured domain.
+        grafana_root_url="$(env_value GRAFANA_ROOT_URL)"
+        case "$grafana_root_url" in
+            ""|*'%(protocol)s'*|*'%(domain)s'*|*replace-with-your-server-host*|*replace-with-your-domain*|*change-me*|http://localhost*|https://localhost*|http://127.0.0.1*|https://127.0.0.1*)
+                set_env_value GRAFANA_ROOT_URL "https://${server_name}/grafana/"
+                ;;
+        esac
+    fi
 
     # The optional Redis sidecar is part of the standard Compose deployment.
     # Generate a URL-safe password only for the untouched local service URL;
@@ -414,7 +500,11 @@ prepare_source() {
         git clone --branch "$RELEASE_BRANCH" "${RELEASE_REPO:-$DEFAULT_RELEASE_REPO}" "$deployment_dir"
     fi
     cd "$deployment_dir"
-    [[ -f docker-compose.yml ]] || die "docker-compose.yml is missing in $deployment_dir"
+    if is_pilot_mode; then
+        [[ -f docker-compose.pilot.yml ]] || die "docker-compose.pilot.yml is missing in $deployment_dir"
+    else
+        [[ -f docker-compose.yml ]] || die "docker-compose.yml is missing in $deployment_dir"
+    fi
     sync_release
 }
 
@@ -890,6 +980,7 @@ start_compose_services() {
             && script --help 2>&1 | grep -q -- '--command' \
             && script --help 2>&1 | grep -q -- '--return'; then
             local -a compose_argv=()
+            local -a compose_env_overrides=()
             local project_name="" quoted_cmd=""
             project_name="$(resolve_compose_project_name)"
             [[ ${#COMPOSE_FILES[@]} -gt 0 ]] || configure_compose_files
@@ -897,10 +988,18 @@ start_compose_services() {
             if storage_backend_is_s3; then
                 compose_argv+=(--profile object-storage)
             fi
-            if remote_desktop_is_enabled; then
+            if is_pilot_mode; then
+                if split_scheduler_is_enabled; then
+                    compose_argv+=(--profile split-scheduler)
+                    compose_env_overrides+=(NETOPS_WEB_RUN_SCHEDULER=0)
+                fi
+            elif remote_desktop_is_enabled; then
                 compose_argv+=(--profile remote-desktop)
             fi
             compose_argv+=(up -d "${initial_args[@]}" "${service_args[@]}")
+            if (( ${#compose_env_overrides[@]} > 0 )); then
+                compose_argv=(env "${compose_env_overrides[@]}" "${compose_argv[@]}")
+            fi
             printf -v quoted_cmd '%q ' "${compose_argv[@]}"
             SHELL="$(command -v bash)" script -q -e -c "$quoted_cmd" "$compose_log" || startup_status=$?
         else
@@ -922,7 +1021,7 @@ start_compose_services() {
     fi
 
     if (( startup_status == 0 )); then
-        install_vm_storage_env_sync
+        is_pilot_mode || install_vm_storage_env_sync
         return 0
     fi
 
@@ -932,7 +1031,7 @@ start_compose_services() {
         retry_status=0
         compose up -d --no-build --pull never --remove-orphans "${service_args[@]}" || retry_status=$?
         if (( retry_status == 0 )); then
-            install_vm_storage_env_sync
+            is_pilot_mode || install_vm_storage_env_sync
             return 0
         fi
         warn_running_renamed_containers || true
@@ -953,12 +1052,13 @@ start_compose_services() {
         log "Compose startup recovery failed with exit status ${retry_status}; initial startup exit status was ${startup_status}"
         return "$retry_status"
     fi
-    install_vm_storage_env_sync
+    is_pilot_mode || install_vm_storage_env_sync
     return 0
 }
 
 build_and_start() {
     validate_compose
+    verify_no_pilot_sidecars_running
     local -a build_args=()
     if [[ "${FORCE_UPDATE:-}" == "--force" || "${COMMAND:-}" == "install" ]]; then
         build_args=(db netops nginx)
@@ -981,11 +1081,16 @@ build_and_start() {
         log "No Docker image inputs changed; skipping image build"
     fi
     start_compose_services build "${service_args[@]}"
-    ensure_postgres_monitoring_objects
-    start_deferred_vmagent
-    stop_disabled_redis
-    if ! prune_legacy_grafana_dashboard; then
-        log "Warning: legacy Grafana dashboard cleanup did not complete; retry with 'bash scripts/deploy-docker.sh prune-legacy-dashboard'"
+    if is_pilot_mode; then
+        stop_disabled_redis
+        verify_no_pilot_sidecars_running
+    else
+        ensure_postgres_monitoring_objects
+        start_deferred_vmagent
+        stop_disabled_redis
+        if ! prune_legacy_grafana_dashboard; then
+            log "Warning: legacy Grafana dashboard cleanup did not complete; retry with 'bash scripts/deploy-docker.sh prune-legacy-dashboard'"
+        fi
     fi
     prune_dangling_nexora_images
     compose ps "${service_args[@]}"
@@ -1149,6 +1254,19 @@ prune_legacy_grafana_dashboard() {
 }
 
 required_images() {
+    if is_pilot_mode; then
+        printf '%s\n' \
+            "nexora-netops:latest" \
+            "nexora-nginx:latest" \
+            "nexora-postgres:latest"
+        if [[ "${NETOPS_REDIS_ENABLED:-1}" != "0" ]]; then
+            printf '%s\n' "redis:7.4.2-alpine"
+        fi
+        if storage_backend_is_s3; then
+            printf '%s\n' "chrislusf/seaweedfs:latest"
+        fi
+        return 0
+    fi
     printf '%s\n' \
         "nexora-netops:latest" \
         "nexora-nginx:latest" \
@@ -1209,14 +1327,20 @@ load_images() {
 start_offline() {
     cd "$DEPLOYMENT_DIR"
     validate_compose
+    verify_no_pilot_sidecars_running
     verify_required_images
     local service_args=()
     mapfile -t service_args < <(compose_service_args)
     start_compose_services offline "${service_args[@]}"
-    ensure_postgres_monitoring_objects
-    stop_disabled_redis
-    if ! prune_legacy_grafana_dashboard; then
-        log "Warning: legacy Grafana dashboard cleanup did not complete; retry with 'bash scripts/deploy-docker.sh prune-legacy-dashboard'"
+    if is_pilot_mode; then
+        stop_disabled_redis
+        verify_no_pilot_sidecars_running
+    else
+        ensure_postgres_monitoring_objects
+        stop_disabled_redis
+        if ! prune_legacy_grafana_dashboard; then
+            log "Warning: legacy Grafana dashboard cleanup did not complete; retry with 'bash scripts/deploy-docker.sh prune-legacy-dashboard'"
+        fi
     fi
     compose ps "${service_args[@]}"
 }
@@ -1238,14 +1362,18 @@ redis_logs() {
 reset_data() {
     local deployment_dir="$1" confirmed="${NETOPS_CONFIRM:-}"
     cd "$deployment_dir"
-    [[ -f docker-compose.yml ]] || die "docker-compose.yml is missing in $deployment_dir"
+    if is_pilot_mode; then
+        [[ -f docker-compose.pilot.yml ]] || die "docker-compose.pilot.yml is missing in $deployment_dir"
+    else
+        [[ -f docker-compose.yml ]] || die "docker-compose.yml is missing in $deployment_dir"
+    fi
     if [[ "${2:-}" != "--yes" && "$confirmed" != "YES" ]]; then
         read -r -p "Delete NetOps containers, volumes, local images, and TLS files? [y/N] " answer
         [[ "$answer" == "y" || "$answer" == "Y" ]] || { log "Cancelled"; exit 0; }
     fi
     # Reset removes the integrated Redis service and volume even when this
     # invocation opts out of Redis for normal deployments.
-    COMPOSE_FILES=(-f docker-compose.yml)
+    configure_compose_files
     compose down -v --remove-orphans --rmi local
     # Explicit image tags are not always covered by --rmi local.
     local local_images=(nexora-netops nexora-nginx nexora-postgres redis:7.4.2-alpine)
@@ -1262,22 +1390,34 @@ DEPLOYMENT_DIR="${NETOPS_DIR:-$PWD}"
 YES_FLAG=""
 FORCE_UPDATE=""
 ARCHIVE_PATH=""
-if [[ "$COMMAND" == "save-images" || "$COMMAND" == "load-images" ]]; then
-    ARCHIVE_PATH="${1:-}"
-    shift || true
-fi
-for argument in "$@"; do
+while (( $# > 0 )); do
+    argument="$1"
+    shift
     case "$argument" in
         --yes) YES_FLAG="--yes" ;;
         --force) FORCE_UPDATE="--force" ;;
         --skip-db-backup) DB_BACKUP_MODE="skip" ;;
         --with-db-backup) DB_BACKUP_MODE="force" ;;
         --no-env-merge) ENV_MERGE_MODE="skip" ;;
+        --mode)
+            (( $# > 0 )) || die "Missing value for --mode (expected full or pilot)"
+            DEPLOY_MODE="$1"
+            shift
+            ;;
+        --mode=*) DEPLOY_MODE="${argument#--mode=}" ;;
+        --split-scheduler) SPLIT_SCHEDULER="1" ;;
         -h|--help) usage; exit 0 ;;
         -*) die "Unknown option: $argument" ;;
-        *) DEPLOYMENT_DIR="$argument" ;;
+        *)
+            if [[ ("$COMMAND" == "save-images" || "$COMMAND" == "load-images") && -z "$ARCHIVE_PATH" ]]; then
+                ARCHIVE_PATH="$argument"
+            else
+                DEPLOYMENT_DIR="$argument"
+            fi
+            ;;
     esac
 done
+validate_deploy_mode
 
 case "$COMMAND" in
     -h|--help|help) usage ;;
@@ -1322,6 +1462,8 @@ case "$COMMAND" in
                 log "Deployment script updated by incoming release; reloading with the new scripts/deploy-docker.sh"
                 exec env \
                     NETOPS_POST_SYNC_REEXEC=1 \
+                    NEXORA_DEPLOY_MODE="$DEPLOY_MODE" \
+                    NEXORA_SPLIT_SCHEDULER="$SPLIT_SCHEDULER" \
                     RELEASE_CHANGED="${RELEASE_CHANGED:-0}" \
                     RELEASE_DB_CHANGED="${RELEASE_DB_CHANGED:-0}" \
                     RELEASE_BUILD_TARGETS="${RELEASE_BUILD_TARGETS:-}" \
@@ -1337,12 +1479,16 @@ case "$COMMAND" in
         report_env_parameter_changes
         if [[ "${FORCE_UPDATE:-}" != "--force" && "$RELEASE_CHANGED" != "1" ]]; then
             configure_compose_files
-            install_vm_storage_env_sync
             service_args=()
             mapfile -t service_args < <(compose_service_args)
             stop_disabled_redis
-            if ! prune_legacy_grafana_dashboard; then
-                log "Warning: legacy Grafana dashboard cleanup did not complete; retry with 'bash scripts/deploy-docker.sh prune-legacy-dashboard'"
+            if is_pilot_mode; then
+                verify_no_pilot_sidecars_running
+            else
+                install_vm_storage_env_sync
+                if ! prune_legacy_grafana_dashboard; then
+                    log "Warning: legacy Grafana dashboard cleanup did not complete; retry with 'bash scripts/deploy-docker.sh prune-legacy-dashboard'"
+                fi
             fi
             compose ps "${service_args[@]}"
             log "No release content changes; skipped image pull, build, and container recreation"

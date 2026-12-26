@@ -20,6 +20,219 @@ from services.snmp_collection_policy_service import is_snmp_collection_enabled
 from services.vault_service import resolve_device_credentials
 
 logger = logging.getLogger(__name__)
+import threading
+from fastapi import HTTPException
+
+_PILOT_NO_DEVICE_IO_MODULES = frozenset({"cmdb", "dcim"})
+_PAUSED_DYNAMIC_LOCK = threading.Lock()
+_PAUSED_DYNAMIC_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _lookup_catalog_task(task_id: str) -> Any | None:
+    from core import entitlement_catalog
+    by_id = getattr(entitlement_catalog, "BACKGROUND_TASKS_BY_ID", None)
+    if by_id is None:
+        return next((entry for entry in entitlement_catalog.BACKGROUND_TASKS if entry.task_id == task_id), None)
+    return by_id.get(task_id)
+
+
+def _record_paused_dynamic_job(
+    job_id: str,
+    *,
+    action_type: str,
+    stage: str,
+    error_code: str,
+    reason: str,
+    message: str,
+    policy_revision: int,
+    required_modules: tuple[str, ...] = (),
+    device_io: bool = True,
+) -> dict[str, Any]:
+    record = {
+        "job_id": str(job_id),
+        "action_type": str(action_type or ""),
+        "stage": str(stage),
+        "error_code": str(error_code),
+        "reason": str(reason),
+        "message": str(message),
+        "policy_revision": int(policy_revision),
+        "required_modules": list(required_modules),
+        "device_io": bool(device_io),
+        "paused_at": _utc_now_iso(),
+    }
+    with _PAUSED_DYNAMIC_LOCK:
+        _PAUSED_DYNAMIC_JOBS[str(job_id)] = record
+    logger.warning(
+        "[SchedulerPolicy] Paused dynamic job %s (action=%s, stage=%s, code=%s, policy_revision=%s)",
+        job_id,
+        action_type or "unknown",
+        stage,
+        error_code,
+        policy_revision,
+    )
+    return record
+
+
+def get_paused_dynamic_jobs() -> dict[str, dict[str, Any]]:
+    with _PAUSED_DYNAMIC_LOCK:
+        return {k: dict(v) for k, v in _PAUSED_DYNAMIC_JOBS.items()}
+
+
+def _check_catalog_task_entitlement(task_id: str, *, stage: str = "execute") -> tuple[bool, dict[str, Any]]:
+    from core.license import enforce_license_for_action, get_live_policy_revision
+    entry = _lookup_catalog_task(task_id)
+    if entry is None:
+        return False, {"error_code": "LICENSE_ACTION_UNCLASSIFIED", "reason": "unclassified_task", "policy_revision": 0, "message": f"Task '{task_id}' is not registered in the entitlement catalog"}
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        return False, {"error_code": "LICENSE_POLICY_STATE_UNAVAILABLE", "reason": "policy_state_unavailable", "policy_revision": -1, "message": "License policy state store is unavailable"}
+    try:
+        status = enforce_license_for_action(
+            task_id,
+            required_modules=tuple(entry.modules),
+            device_io=bool(entry.device_io),
+            write=True,
+            actor="scheduler",
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        code = str(detail.get("code") or "LICENSE_MODULE_DISABLED")
+        rev = int(detail.get("policy_revision") if detail.get("policy_revision") is not None else live_rev)
+        return False, {"error_code": code, "reason": code.lower(), "policy_revision": rev, "message": str(detail.get("message") or code)}
+    except Exception:
+        return False, {"error_code": "LICENSE_POLICY_STATE_UNAVAILABLE", "reason": "policy_state_unavailable", "policy_revision": live_rev, "message": "Unable to verify license entitlement"}
+    if entry.device_io and not any(m not in _PILOT_NO_DEVICE_IO_MODULES and status.has_module(m) for m in entry.modules):
+        return False, {"error_code": "LICENSE_DEVICE_IO_BLOCKED", "reason": "device_io_disallowed_for_modules", "policy_revision": live_rev, "message": f"Task '{task_id}' device I/O is blocked under active license"}
+    return True, {"policy_revision": live_rev, "task_id": task_id, "stage": stage}
+
+
+def _check_dynamic_job_entitlement(job: dict, *, stage: str, run_id: str = "") -> tuple[bool, dict[str, Any]]:
+    from core.license import enforce_license_for_action, get_live_policy_revision
+    jid = str(job.get("id") or "")
+    raw_action = str(job.get("action_type") or "").strip().lower()
+    task_id = f"dynamic_action:{raw_action}" if raw_action else ""
+    entry = _lookup_catalog_task(task_id) if task_id else None
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        rec = _record_paused_dynamic_job(
+            jid,
+            action_type=raw_action,
+            stage=stage,
+            error_code="LICENSE_POLICY_STATE_UNAVAILABLE",
+            reason="policy_state_unavailable",
+            message="License policy state store is unavailable",
+            policy_revision=-1,
+            required_modules=tuple(entry.modules) if entry is not None else (),
+            device_io=bool(entry.device_io) if entry is not None else True,
+        )
+        return False, rec
+
+    if entry is None:
+        rec = _record_paused_dynamic_job(
+            jid,
+            action_type=raw_action,
+            stage=stage,
+            error_code="LICENSE_ACTION_UNCLASSIFIED",
+            reason="unclassified_dynamic_action",
+            message=f"Scheduled action '{raw_action or 'missing'}' is not registered in the entitlement catalog",
+            policy_revision=live_rev,
+            device_io=True,
+        )
+        return False, rec
+
+    try:
+        status = enforce_license_for_action(
+            task_id,
+            required_modules=tuple(entry.modules),
+            device_io=bool(entry.device_io),
+            write=True,
+            actor=f"scheduler:{jid or 'unknown'}",
+            correlation_id=run_id,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        code = str(detail.get("code") or "LICENSE_MODULE_DISABLED")
+        rev = int(detail.get("policy_revision") if detail.get("policy_revision") is not None else live_rev)
+        rec = _record_paused_dynamic_job(
+            jid,
+            action_type=raw_action,
+            stage=stage,
+            error_code=code,
+            reason=code.lower(),
+            message=str(detail.get("message") or code),
+            policy_revision=rev,
+            required_modules=tuple(entry.modules),
+            device_io=bool(entry.device_io),
+        )
+        return False, rec
+    except Exception:
+        rec = _record_paused_dynamic_job(
+            jid,
+            action_type=raw_action,
+            stage=stage,
+            error_code="LICENSE_POLICY_STATE_UNAVAILABLE",
+            reason="policy_state_unavailable",
+            message="Unable to verify license entitlement",
+            policy_revision=live_rev,
+            required_modules=tuple(entry.modules),
+            device_io=bool(entry.device_io),
+        )
+        return False, rec
+
+    if entry.device_io and not any(m not in _PILOT_NO_DEVICE_IO_MODULES and status.has_module(m) for m in entry.modules):
+        rec = _record_paused_dynamic_job(
+            jid,
+            action_type=raw_action,
+            stage=stage,
+            error_code="LICENSE_DEVICE_IO_BLOCKED",
+            reason="device_io_disallowed_for_modules",
+            message=f"Scheduled action '{raw_action}' device I/O is blocked under active license",
+            policy_revision=live_rev,
+            required_modules=tuple(entry.modules),
+            device_io=True,
+        )
+        return False, rec
+
+    with _PAUSED_DYNAMIC_LOCK:
+        _PAUSED_DYNAMIC_JOBS.pop(jid, None)
+    return True, {"policy_revision": live_rev, "task_id": task_id, "modules": list(entry.modules), "device_io": bool(entry.device_io)}
+
+
+def _mark_dynamic_job_paused(conn, job_id: str, info: dict[str, Any]) -> None:
+    """Persist paused status without deleting the job or revoking its enabled flag."""
+    try:
+        conn.execute(
+            "UPDATE scheduled_jobs SET status = 'paused_license', last_run_status = 'paused', updated_at = ? WHERE id = ?",
+            (_utc_now_iso(), str(job_id)),
+        )
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.debug("Could not persist paused status for scheduled job %s: %s", job_id, type(exc).__name__)
+
+
+def _mark_dynamic_job_resumed(conn, job_id: str) -> None:
+    try:
+        conn.execute(
+            "UPDATE scheduled_jobs SET status = 'active', updated_at = ? WHERE id = ? AND status = 'paused_license'",
+            (_utc_now_iso(), str(job_id)),
+        )
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.debug("Could not clear paused status for scheduled job %s: %s", job_id, type(exc).__name__)
 _SAFE_TOPOLOGY_ERROR_CODES = frozenset({
     "collection_policy_disabled", "device_not_found", "device_offline", "credentials_incomplete",
     "platform_unsupported", "ssh_authentication_failed", "ssh_unreachable", "neighbor_parse_failed",
@@ -357,8 +570,20 @@ async def run_scheduled_automation_job(job_id: str, scheduled_for: datetime | st
         row = conn.execute(f"SELECT {_SCHEDULED_JOB_COLS} FROM scheduled_jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
             return {"claimed": False, "status": "skipped", "reason": "job_not_found"}
+        job_row = dict(row)
+        entitled, ent_info = _check_dynamic_job_entitlement(job_row, stage="execute")
+        if not entitled:
+            _mark_dynamic_job_paused(conn, job_id, ent_info)
+            return {
+                "claimed": False,
+                "status": "paused",
+                "reason": ent_info["reason"],
+                "error_code": ent_info["error_code"],
+                "policy_revision": ent_info["policy_revision"],
+                "summary": ent_info["message"],
+            }
         try:
-            ahash = manifest_hash(execution_snapshot(conn, dict(row)))
+            ahash = manifest_hash(execution_snapshot(conn, job_row))
         except Exception as exc:
             ahash = ""
             logger.warning("Could not compute scheduled job approval snapshot for %s: %s", job_id, exc)
@@ -374,6 +599,23 @@ async def run_scheduled_automation_job(job_id: str, scheduled_for: datetime | st
     try:
         res = await _run_scheduled_automation_job_body(job_id, run_id=run_id)
         res = res if isinstance(res, dict) else {}
+        if res.get("status") == "paused":
+            with _db() as pconn:
+                fin = finalize_scheduled_job_run(
+                    pconn,
+                    job=jsnap,
+                    run_id=run_id,
+                    status="skipped",
+                    target_count=0,
+                    success_count=0,
+                    failed_count=0,
+                    summary=str(res.get("summary") or "Paused by license policy"),
+                    error_code=str(res.get("error_code") or "LICENSE_MODULE_DISABLED"),
+                    execution_id=run_id,
+                    run_count_before=int(jsnap.get("run_count") or 0),
+                )
+                _mark_dynamic_job_paused(pconn, job_id, res)
+            return {**fin, "status": "paused", "error_code": res.get("error_code"), "policy_revision": res.get("policy_revision")}
         out = (_normalized_scheduled_run_status(res.get("status")), int(res.get("target_count") or 0), int(res.get("success_count") or 0), int(res.get("failed_count") or 0), str(res.get("summary") or ""), str(res.get("execution_id") or run_id))
     except Exception as exc:
         logger.exception("Scheduled job %s run %s raised unexpectedly", job_id, run_id)
@@ -419,6 +661,18 @@ async def _run_scheduled_automation_job_body(job_id: str, *, run_id: str) -> dic
             if not row or not row["enabled"]:
                 return {"status": "skipped", "target_count": 0, "summary": "作业不存在或已停用"}
             job = dict(row)
+            entitled, ent_info = _check_dynamic_job_entitlement(job, stage="execute", run_id=run_id)
+            if not entitled:
+                _mark_dynamic_job_paused(conn, job_id, ent_info)
+                return {
+                    "status": "paused",
+                    "target_count": 0,
+                    "execution_id": run_id,
+                    "error_code": ent_info["error_code"],
+                    "reason": ent_info["reason"],
+                    "policy_revision": ent_info["policy_revision"],
+                    "summary": ent_info["message"],
+                }
             try:
                 owner = _authorize_scheduled_job_run(conn, job)
             except PermissionError as exc:
@@ -490,6 +744,12 @@ async def _run_scheduled_automation_job_body(job_id: str, *, run_id: str) -> dic
                               (st, emsg, pj, pe, px, datetime.now().isoformat(), max(0, int((time.monotonic() - smono) * 1000)), drid)); c.commit()
             async def _exec_dev(did: str):
                 nonlocal tot_fail, tot_ok
+                dev_entitled, dev_ent_info = _check_dynamic_job_entitlement(job, stage="execute_device", run_id=run_id)
+                if not dev_entitled:
+                    async with rlock:
+                        tot_fail += 1
+                        fail_dets.append(f"授权策略变更已暂停设备 {did}: {dev_ent_info['error_code']}")
+                    return
                 dev = dmap.get(did)
                 if not dev:
                     async with rlock: tot_fail += 1; fail_dets.append(f"设备 {did} 不存在")
@@ -589,18 +849,25 @@ def sync_scheduler_jobs(scheduler):
         if sj.id.startswith("dyn_"):
             scheduler.remove_job(sj.id)
     with _db() as conn:
-        for job in conn.execute("SELECT id, name, job_type, cron_expr, scheduled_at FROM scheduled_jobs WHERE enabled = 1 AND deleted_at IS NULL").fetchall():
-            jid = job["id"]
+        for job in conn.execute("SELECT id, name, job_type, action_type, cron_expr, scheduled_at, status FROM scheduled_jobs WHERE enabled = 1 AND deleted_at IS NULL").fetchall():
+            jdict = dict(job)
+            jid = jdict["id"]
+            entitled, ent_info = _check_dynamic_job_entitlement(jdict, stage="register")
+            if not entitled:
+                _mark_dynamic_job_paused(conn, jid, ent_info)
+                continue
+            if str(jdict.get("status") or "") == "paused_license":
+                _mark_dynamic_job_resumed(conn, jid)
             try:
-                if job["job_type"] == "cron" and job["cron_expr"]:
-                    scheduler.add_job(run_scheduled_automation_job_sync_wrapper, CronTrigger.from_crontab(job["cron_expr"], timezone=scheduler.timezone), id=f"dyn_{jid}", args=[jid], replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300)
-                elif job["job_type"] == "once" and job["scheduled_at"]:
-                    rdt = datetime.fromisoformat(job["scheduled_at"])
+                if jdict["job_type"] == "cron" and jdict["cron_expr"]:
+                    scheduler.add_job(run_scheduled_automation_job_sync_wrapper, CronTrigger.from_crontab(jdict["cron_expr"], timezone=scheduler.timezone), id=f"dyn_{jid}", args=[jid], replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300)
+                elif jdict["job_type"] == "once" and jdict["scheduled_at"]:
+                    rdt = datetime.fromisoformat(jdict["scheduled_at"])
                     rdt = rdt.replace(tzinfo=scheduler.timezone) if rdt.tzinfo is None else rdt
                     if rdt > datetime.now():
                         scheduler.add_job(run_scheduled_automation_job_sync_wrapper, "date", run_date=rdt, id=f"dyn_{jid}", args=[jid], replace_existing=True)
             except Exception as exc:
-                logger.error("Failed to schedule %sjob %s: %s", "one-time " if job["job_type"] == "once" else "", job["name"], exc)
+                logger.error("Failed to schedule %sjob %s: %s", "one-time " if jdict["job_type"] == "once" else "", jdict["name"], exc)
 
 def run_scheduled_automation_job_sync_wrapper(job_id: str):
     from core.scheduler_lock import acquire_scheduler_lock
@@ -781,6 +1048,10 @@ def _batch_persist_interfaces(db_conn, all_interfaces: list[dict]) -> None:
         execute_values_batch(db_conn, "INSERT INTO interfaces (id, device_id, interface_name, description, admin_status, oper_status, mac_address, mtu, speed, bandwidth, duplex, interface_type, switchport_mode, access_vlan, primary_ip, ip_address, is_l3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'physical', ?, ?, ?, ?, ?)", ins_r)
 
 def sync_topology_and_interfaces_job(device_ids: set[str] | None = None, *, collect_interfaces: bool = True):
+    allowed, ent_info = _check_catalog_task_entitlement("sync_topology_and_interfaces_job")
+    if not allowed:
+        logger.warning("[SchedulerPolicy] Paused sync_topology_and_interfaces_job (code=%s, policy_revision=%s)", ent_info["error_code"], ent_info["policy_revision"])
+        return {"status": "paused", "error_code": ent_info["error_code"], "policy_revision": ent_info["policy_revision"], "devices_total": 0, "devices_complete": 0, "devices_failed": 0, "devices_skipped": 0, "devices_partial": 0, "device_results": []}
     with _db() as conn:
         devices = _fetch_online_devices(conn, device_ids)
     if not devices:
@@ -866,6 +1137,10 @@ def sync_topology_and_interfaces_job(device_ids: set[str] | None = None, *, coll
         finally: loop.close()
 
 def poll_endpoints_job():
+    allowed, ent_info = _check_catalog_task_entitlement("poll_endpoints_job")
+    if not allowed:
+        logger.warning("[SchedulerPolicy] Paused poll_endpoints_job (code=%s, policy_revision=%s)", ent_info["error_code"], ent_info["policy_revision"])
+        return {"status": "paused", "error_code": ent_info["error_code"], "policy_revision": ent_info["policy_revision"]}
     try:
         from services.endpoint_tracker_service import track_and_locate_endpoints
         track_and_locate_endpoints()
@@ -929,6 +1204,10 @@ def _normalize_cli_neighbor_rows(dev_id: str, key: str, records: list[dict]) -> 
     return out
 
 def sync_routing_neighbors_job(device_ids: set[str] | None = None, *, disabled_protocols: set[str] | None = None, explicit_protocols: set[str] | None = None):
+    allowed, ent_info = _check_catalog_task_entitlement("sync_routing_neighbors_job")
+    if not allowed:
+        logger.warning("[SchedulerPolicy] Paused sync_routing_neighbors_job (code=%s, policy_revision=%s)", ent_info["error_code"], ent_info["policy_revision"])
+        return {"status": "paused", "error_code": ent_info["error_code"], "policy_revision": ent_info["policy_revision"], "target_count": 0, "updated_devices": 0, "failed_devices": 0, "collected_protocols": []}
     with _db() as conn:
         devices = _fetch_online_devices(conn, device_ids)
         route_rows = conn.execute("SELECT DISTINCT device_id, protocol FROM route_table").fetchall() if explicit_protocols is None else []
@@ -1087,6 +1366,10 @@ def _normalize_bgp_route_records(records: list[dict], device_id: str, vrf_name: 
     return res
 
 def sync_bgp_routes_job(device_ids: set[str] | None = None):
+    allowed, ent_info = _check_catalog_task_entitlement("sync_bgp_routes_job")
+    if not allowed:
+        logger.warning("[SchedulerPolicy] Paused sync_bgp_routes_job (code=%s, policy_revision=%s)", ent_info["error_code"], ent_info["policy_revision"])
+        return {"status": "paused", "error_code": ent_info["error_code"], "policy_revision": ent_info["policy_revision"]}
     with _db() as conn:
         devices = _fetch_online_devices(conn, device_ids)
         bgp_dids = {str(r["device_id"]) for r in conn.execute("SELECT DISTINCT device_id FROM route_table WHERE LOWER(COALESCE(protocol, '')) IN ('b', 'bgp')").fetchall() if r["device_id"]}

@@ -11,7 +11,9 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from core.api_security import verify_protected_runtime_integrity
 from core.context import request_id_var, resolve_request_id
+from core.license import enforce_license_for_request
 
 from .auth import ClientRateLimiter, OpenAPIError, extract_client_ip
 from .repository import DatabaseOpenAPIRepository, OpenAPIRepositoryProtocol
@@ -240,6 +242,43 @@ def create_open_api_app(
         request.state.request_id = request_id
         token = request_id_var.set(request_id)
         try:
+            try:
+                verify_protected_runtime_integrity()
+                raw_path = request.url.path or "/"
+                if raw_path == "/api/v1" or raw_path.startswith("/api/v1/"):
+                    full_path = raw_path
+                else:
+                    full_path = f"/api/v1{raw_path if raw_path.startswith('/') else '/' + raw_path}"
+                enforce_license_for_request(request.method, full_path, app_name="open_api_v1")
+            except StarletteHTTPException as exc:
+                if isinstance(exc.detail, dict):
+                    detail_code = str(
+                        exc.detail.get("code")
+                        or ("SERVICE_UNAVAILABLE" if exc.status_code == 503 else "FORBIDDEN")
+                    )
+                    detail_msg = str(exc.detail.get("message") or "License check failed.")
+                else:
+                    detail_code = "SERVICE_UNAVAILABLE" if exc.status_code == 503 else "FORBIDDEN"
+                    detail_msg = str(exc.detail or "License check failed.")
+                response = _error_response(
+                    status_code=exc.status_code,
+                    code=detail_code,
+                    message=detail_msg,
+                    request_id=request_id,
+                    headers=dict(exc.headers) if exc.headers else None,
+                )
+                _record_audit_safe(request, response.status_code)
+                return response
+            except RuntimeError:
+                logger.error("Protected runtime integrity failure in Open API [%s]", request_id, exc_info=True)
+                response = _error_response(
+                    status_code=503,
+                    code="RUNTIME_INTEGRITY_FAILED",
+                    message="Protected runtime integrity verification failed.",
+                    request_id=request_id,
+                )
+                _record_audit_safe(request, response.status_code)
+                return response
             response = await call_next(request)
             response.headers["X-Request-Id"] = request_id
             rl = getattr(request.state, "open_api_rate_limit", None)

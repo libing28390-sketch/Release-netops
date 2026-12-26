@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { useSystem } from '../hooks/useSystem';
 import type { NotificationItem, SessionUser, ThemeMode } from '../types';
-import { hasAnyDcimPermission, resolveDcimPermissions } from './AppSidebar/navConfig';
+import { hasAnyDcimPermission, isNavItemEntitled, resolveDcimPermissions } from './AppSidebar/navConfig';
 import { resolveDefaultDcimPath } from '../domain/dcimRoutes';
 
 interface TopHeaderProps {
@@ -111,12 +111,15 @@ const TopHeader: React.FC<TopHeaderProps> = ({
   const [appSearch, setAppSearch] = useState('');
   const appSwitcherRef = useRef<HTMLDivElement>(null);
   const appSearchRef = useRef<HTMLInputElement>(null);
-  const { systemInfo } = useSystem();
+  const { systemInfo, hasModule, isReadOnlyModule, isMinimalRecovery } = useSystem();
 
 const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, Viewer: 1 };
   const dcimPermissions = useMemo( () => resolveDcimPermissions(currentUser?.role, currentUser as any), [currentUser], );
   const dcimDefaultPath = useMemo( () => resolveDefaultDcimPath(dcimPermissions) || '/dcim/overview', [dcimPermissions], );
   const canViewDcim = hasAnyDcimPermission(dcimPermissions);
+  const canShowCmdb = typeof hasModule === 'function'
+    ? (hasModule('cmdb') || Boolean(isReadOnlyModule?.('cmdb')))
+    : true;
   const appEntries = useMemo(() => [
     { id: 'dashboard',  label: '首页',       labelEn: 'Dashboard',    icon: LayoutDashboard, path: '/dashboard',          accent: '#0078d4', minRole: 'Viewer' },
     { id: 'access',     label: '操作工作台', labelEn: 'Operation Workspace', icon: Globe,           path: '/access/workspace',    accent: '#13c2c2', minRole: 'Viewer' },
@@ -134,15 +137,24 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
     { id: 'business',   label: '业务运营',   labelEn: 'Business',     icon: Briefcase,         path: '/business/workbench', accent: '#0f766e', minRole: 'Operator' },
     { id: 'capacity',   label: '容量与报表', labelEn: 'Reports',      icon: BarChart2,         path: '/capacity/analysis',  accent: '#13c2c2', minRole: 'Viewer' },
     { id: 'platform',   label: '平台管理',   labelEn: 'Platform',     icon: SlidersHorizontal, path: '/management/audit',   accent: '#8c8c8c', minRole: 'Administrator' },
+    { id: 'license',    label: '授权管理',   labelEn: 'License',      icon: ShieldCheck,       path: '/management/license', accent: '#059669', minRole: 'Administrator' },
     { id: 'ai',         label: 'AI 中心',    labelEn: 'AI Center',    icon: Bot,               path: '/ai/providers',       accent: '#6366f1', minRole: 'Viewer' },
   ], [canViewDcim, dcimDefaultPath]);
   const userRoleLvl = ROLE_LEVEL[currentUser?.role || 'Viewer'] || 1;
   const filteredApps = useMemo(() => {
-    const validApps = appEntries.filter(a => userRoleLvl >= (ROLE_LEVEL[a.minRole || 'Viewer'] || 1));
+    const entitlements = typeof hasModule === 'function'
+      ? { hasModule, isReadOnlyModule, isMinimalRecovery }
+      : null;
+    const validApps = appEntries.filter((a) => {
+      if (userRoleLvl < (ROLE_LEVEL[a.minRole || 'Viewer'] || 1)) return false;
+      if (a.id === 'dashboard' && isMinimalRecovery) return false;
+      if (a.id === 'cmdb' && !canShowCmdb) return false;
+      return isNavItemEntitled(a, entitlements);
+    });
     const q = appSearch.trim().toLowerCase();
     if (!q) return validApps;
     return validApps.filter(a => a.label.toLowerCase().includes(q) || a.labelEn.toLowerCase().includes(q) || a.id.toLowerCase().includes(q) );
-  }, [appSearch, appEntries, userRoleLvl]);
+  }, [appSearch, appEntries, userRoleLvl, hasModule, isReadOnlyModule, isMinimalRecovery, canShowCmdb]);
   // Close app switcher on outside click
   useEffect(() => {
     if (!appSwitcherOpen) return;

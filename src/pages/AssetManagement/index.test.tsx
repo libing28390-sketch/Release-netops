@@ -8,7 +8,25 @@ import './importUtils';
 import { useInventoryStore } from '../../store/inventoryStore';
 import { jsonResponse, parseJsonBody, stubFetchRoutes, type FetchRouteHandler } from '../../test/http';
 
-vi.mock('../../hooks/useSystem', () => ({ useSystem: () => ({ systemInfo: {} }) }));
+vi.mock('../../hooks/useSystem', () => ({
+  useSystem: () => ({
+    systemInfo: {
+      license: {
+        valid: true,
+        tier: 'commercial',
+        effective_state: 'active',
+        modules: ['cmdb', 'dcim', 'monitoring', 'pam', 'terminal_basic', 'config_basic'],
+      },
+    },
+    loading: false,
+    error: null,
+    hasModule: () => true,
+    isReadOnlyModule: () => false,
+    isMinimalRecovery: false,
+    isExpiredReadonly: false,
+    effectiveState: 'active',
+  }),
+}));
 vi.mock('../../components/DataTable', () => ({
   DataTable: ({ children }: { children: React.ReactNode }) => <table>{children}</table>,
   DataTableFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

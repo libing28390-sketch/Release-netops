@@ -203,10 +203,11 @@ def api_list_rack_summaries(
     site_id: str = Query(''), location_id: str = Query('', max_length=128), direct_only: bool = Query(False),
     unassigned_only: bool = Query(False), floor: str = Query('', max_length=100), room: str = Query('', max_length=100),
     row: str = Query('', max_length=50), status: str = Query('', max_length=20),
-    health: str = Query('', pattern='^(|healthy|offline|partial|unknown|empty)$'), _user=require_role("Viewer"),
+    health: str = Query('', pattern='^(|healthy|offline|partial|unknown|empty|unmonitored)$'), _user=require_role("Viewer"),
 ):
+    mon_flag = "1" if rack_service._is_monitoring_licensed() else "0"
     return _scoped_run(_user, lambda conn, scope: _cached(
-        ':'.join(('summary', scope.cache_key, str(page), str(page_size), keyword, site_id, location_id, str(int(direct_only)), str(int(unassigned_only)), floor, room, row, status, health)),
+        ':'.join(('summary', scope.cache_key, mon_flag, str(page), str(page_size), keyword, site_id, location_id, str(int(direct_only)), str(int(unassigned_only)), floor, room, row, status, health)),
         lambda: _ok(rack_service.list_rack_summaries(
             conn, page=page, page_size=page_size, keyword=keyword, site_id=site_id, location_id=location_id,
             direct_only=direct_only, unassigned_only=unassigned_only, floor=floor, room=room, row=row,
@@ -254,7 +255,8 @@ def api_rack_device_index(rack_ids: str = Query('', max_length=4000, description
     return _cached_rack_batch(rack_ids.split(','), user, "device-index", rack_service.list_rack_device_index)
 @router.post("/racks/layouts/batch")
 def api_get_rack_layouts_batch(body: RackBatchLayoutRequest, user=require_role("Viewer")):
-    return _cached_rack_batch(body.rack_ids, user, f"layouts-batch:{1 if body.include_ports else 0}", lambda conn, ids: rack_service.get_rack_layouts_batch(conn, ids, include_ports=body.include_ports))
+    mon_flag = 1 if rack_service._is_monitoring_licensed() else 0
+    return _cached_rack_batch(body.rack_ids, user, f"layouts-batch:{mon_flag}:{1 if body.include_ports else 0}", lambda conn, ids: rack_service.get_rack_layouts_batch(conn, ids, include_ports=body.include_ports))
 @router.get("/racks/placements/search")
 def api_search_rack_placements(
     q: str = Query('', max_length=200, description="Search keyword across rack placements and stack members"),
@@ -329,7 +331,8 @@ def api_get_rack_layout(rack_id: str, include_ports: bool = Query(True, descript
     def _op(conn):
         rack = _enforce_rack(conn, user, rack_id, "view")
         rev = int(rack.get('layout_revision') or 0)
-        return _cached(f'layout:{rack_id}:{rev}:{1 if include_ports else 0}:{1 if compact else 0}', lambda: {
+        mon_flag = 1 if rack_service._is_monitoring_licensed() else 0
+        return _cached(f'layout:{rack_id}:{rev}:{mon_flag}:{1 if include_ports else 0}:{1 if compact else 0}', lambda: {
             **_ok(rack_service.get_rack_layout(conn, rack_id, include_ports=include_ports, include_placements_alias=not compact, rack=rack)),
             "meta": {"schema_version": "rack-layout-v1", "layout_revision": rev},
         })

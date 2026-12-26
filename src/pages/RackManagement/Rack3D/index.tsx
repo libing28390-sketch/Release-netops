@@ -32,6 +32,7 @@ import { getDeviceFocusZones } from './RackDeviceItem';
 import { API } from '../constants';
 import { authHeaders } from '../helpers';
 import { normalizeRackTopologyLinks, RawTopologyLinkItem } from './topology';
+import { useSystem } from '../../../hooks/useSystem';
 import { inferRackProfile } from '../rackProfiles';
 import { detectGpuProfile, GraphicsQualityMode, loadGraphicsPreference, saveGraphicsPreference } from './gpuProfile';
 
@@ -345,6 +346,8 @@ function fetchRackTopologyLinks(url: string): Promise<{ rawLinks: RawTopologyLin
 }
 
 export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selectedDeviceId, onSelectDevice, onFallbackTo2D, isFullscreen, onToggleFullscreen, zh}) => {
+  const { hasModule } = useSystem();
+  const topologyAllowed = hasModule('topology');
   const [webglSupported, setWebglSupported] = useState<boolean | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('reset');
   const [focusTarget, setFocusTarget] = useState<DeviceFocusTarget | null>(null);
@@ -519,6 +522,12 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
     onSelectDevice(deviceId);
   };
   useEffect(() => {
+    if (!topologyAllowed) {
+      setRawTopologyLinks([]);
+      setTopologyTruncated(false);
+      setTopologyStatus('ready');
+      return;
+    }
     let cancelled = false;
     async function loadTopology() {
       setTopologyStatus('loading');
@@ -539,7 +548,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
     }
     loadTopology();
     return () => { cancelled = true; };
-  }, [rackVM.id, rackVM.siteId, topologyReloadKey]);
+  }, [topologyAllowed, rackVM.id, rackVM.siteId, topologyReloadKey]);
   const topologyLinks: TopologyLinkItem[] = React.useMemo( () => normalizeRackTopologyLinks(rawTopologyLinks, rackVM), [rawTopologyLinks, rackVM], );
   // A rack view must never present an ordinal demo cable as if it were an
   // observed connection. Only verified topology rows (normally LLDP-backed)

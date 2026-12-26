@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import HomePage from './HomePage';
+import { resetSystemInfoCache } from '../hooks/useSystem';
 import { jsonResponse, stubFetchRoutes } from '../test/http';
 
 const deviceSummary = { total: 10, online: 7, offline: 2, pending: 1, unknown: 0, by_platform: [], sites: [{ site_id: 'site-a', site_name: 'WH-DC-01', device_count: 10 }], scope: { site_id: 'all', kind: 'all_authorized_sites' }, as_of: '2026-12-03T03:00:00+00:00' };
@@ -10,7 +11,25 @@ const driftSummary = { status: 'ready', drifted: 4, errors: 0, as_of: '2026-12-0
 const backupSummary = { status: 'ready', failed_devices: 5, run_id: 'batch-1', as_of: '2026-12-03T02:58:00+00:00' };
 const automationSummary = { status: 'ready', failed_count: 2, window_hours: 24, as_of: '2026-12-03T02:57:00+00:00' };
 const platformSnapshot = { status: 'healthy', metrics_available: true, cpu_percent: 0, memory_percent: 50, disk_percent: 20, updated_at: new Date().toISOString() };
+const fullSystemInfo = {
+  version: '1.10.0',
+  edition: 'Enterprise',
+  build_date: '2026-12-22',
+  project_name: 'Nexora',
+  system_name: 'Nexora',
+  license: {
+    valid: true,
+    tier: 'commercial',
+    effective_state: 'active',
+    customer_id: 'test',
+    edition: 'Enterprise',
+    expiration_date: null,
+    current_version: '1.10.0',
+    modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim', 'ai', 'ipam', 'topology', 'automation', 'pam', 'enterprise'],
+  },
+};
 const DEFAULT_ROUTES: Record<string, unknown> = {
+  '/api/system/info': fullSystemInfo,
   '/api/devices/summary': deviceSummary, '/api/alerts/summary': alertSummary,
   '/api/change-orders/summary': workOrderSummary, '/api/config-drift/summary': driftSummary,
   '/api/configs/backup-failures-summary': backupSummary, '/api/playbooks/summary': automationSummary,
@@ -26,11 +45,12 @@ const renderHome = (overrides: Record<string, unknown> = {}) => {
 describe('HomePage P0 operations portal', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   beforeEach(() => {
+    resetSystemInfoCache();
     fetchMock = stubFetchRoutes((_url, _init, parsed) => parsed.pathname in DEFAULT_ROUTES
       ? jsonResponse(DEFAULT_ROUTES[parsed.pathname])
       : jsonResponse({}, 404));
   });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  afterEach(() => { cleanup(); resetSystemInfoCache(); vi.unstubAllGlobals(); });
 
   it('renders the compact four-area layout with logical-device status counts and all six shortcuts', async () => {
     renderHome();
@@ -170,5 +190,52 @@ describe('HomePage P0 operations portal', () => {
     await screen.findByText('在线 7 · 离线 2 · 未知 1');
     expect(screen.getByText('正常')).toBeTruthy();
     expect(screen.queryByText(/CPU|0%/)).toBeNull();
+  });
+
+  it('renders Asset + DCIM hub with zero monitoring/alert/config/playbook/health requests when monitoring is unlicensed', async () => {
+    resetSystemInfoCache();
+    const pilotInfo = {
+      ...fullSystemInfo,
+      edition: 'Standard',
+      license: {
+        ...fullSystemInfo.license,
+        edition: 'Standard',
+        policy_version: 2,
+        policy_revision: 3,
+        modules: ['cmdb', 'dcim'],
+      },
+    };
+    fetchMock = stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/system/info') return jsonResponse(pilotInfo);
+      if (parsed.pathname === '/api/assets/summary') {
+        return jsonResponse({ total: 14, by_type: { network_device: 6, server: 8, dumb_device: 0 } });
+      }
+      if (parsed.pathname === '/api/dcim/overview/summary') {
+        return jsonResponse({
+          data: {
+            counts: { sites: 2, rooms: 3, racks: 12, mounted_devices: 10 },
+            u_capacity: { used_u: 120, total_u: 504, utilization_pct: 23.8 },
+            odf: { frames: 4, total_ports: 192, occupied_ports: 64 },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    renderHome();
+    await screen.findByText('资产与基础设施工作台');
+    await screen.findByText('网络设备 6 · 服务器 8');
+    await screen.findByText('已占纤芯 64 / 192');
+    const calledPaths = fetchMock.mock.calls.map(([input]) => new URL(String(input), window.location.origin).pathname);
+    for (const forbidden of [
+      '/api/devices/summary',
+      '/api/alerts/summary',
+      '/api/change-orders/summary',
+      '/api/config-drift/summary',
+      '/api/configs/backup-failures-summary',
+      '/api/playbooks/summary',
+      '/api/health/resources',
+    ]) {
+      expect(calledPaths).not.toContain(forbidden);
+    }
   });
 });

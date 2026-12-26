@@ -20,6 +20,8 @@ describe('useSystem feature gating', () => {
         license: {
           valid: edition !== 'Basic',
           tier: edition === 'Basic' ? 'free' : 'commercial',
+          degraded_to_free: edition === 'Basic',
+          effective_state: edition === 'Basic' ? 'degraded_free' : 'active',
           customer_id: 'test',
           edition,
           expiration_date: null,

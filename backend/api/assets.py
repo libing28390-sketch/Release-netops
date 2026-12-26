@@ -55,7 +55,6 @@ _RACK_ENRICHMENT_FIELDS = (
     'device_role', 'power_watts',
 )
 _ASSET_RACK_SYNC_FIELDS = frozenset({  *_RACK_ENRICHMENT_FIELDS, 'hostname', 'rack', 'rack_unit', 'serial_number', 'vendor', 'model', 'asset_origin', })
-_ASSET_DEVICE_TYPE_FIELDS = frozenset({'vendor', 'model', 'power_watts', 'device_role', 'u_height'})
 _ASSET_DEVICE_SYNC_FIELDS = frozenset({
     'asset_type', 'hostname', 'management_ip', 'serial_number', 'model', 'device_role', 'site_id', 'lifecycle_status',
     'vendor', 'platform', 'connection_method', 'ssh_algorithm_profile', 'snmp_port', 'snmp_collection_enabled',
@@ -74,6 +73,231 @@ _ONLINE_STATUS_SQL = (
     "WHEN pa.status IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' "
     "ELSE 'pending' END)"
 )
+_DCIM_PLACEMENT_PAYLOAD_FIELDS = (
+    'rack', 'rack_unit', 'rack_id', 'rack_position', 'rack_mount_kind',
+    'rack_height_u', 'rack_placement_status', 'rack_placement_source',
+    'rack_dimension_status', 'rack_location_note', 'rack_model_key', 'planned_start_u',
+)
+_DISALLOWED_PILOT_VALUE_FIELDS = (
+    'password', 'normal_password', 'admin_password', 'enable_password',
+    'username', 'normal_username', 'admin_username',
+    'credential_id', 'admin_credential_id',
+    'snmp_community', 'community', 'snmp_credential_id', 'snmp_credential_name',
+    'winrm_cert_fingerprint', 'takeover_exempt_reason',
+    'web_profiles', 'remote_desktop_profiles', 'telemetry_config',
+)
+_DISALLOWED_PILOT_EXTRA_EXACT = frozenset({
+    'auto_rotate', 'enable_rotation', 'password_rotation', 'snmp_v3', 'community',
+    'ssh_key', 'ssh_private_key', 'ssh_password', 'ssh_username', 'ssh_port',
+    'ssh_user', 'telemetry_enabled',
+})
+_DISALLOWED_PILOT_EXTRA_PREFIXES = (
+    'snmp_v3_', 'snmp_', 'ssh_', 'telemetry_', 'winrm_', 'auto_rotate', 'pam_', 'rotation_',
+)
+_DISALLOWED_PILOT_EXTRA_SUBSTRINGS = ('password', 'secret', 'private_key', 'snmp_community', 'community')
+_DISALLOWED_DCIM_EXTRA_EXACT = frozenset({'u_start', 'rack', 'device_type_id', 'planned_start_u'})
+
+def _asset_license_flags() -> tuple[bool, bool, bool, bool]:
+    """Return (has_monitoring, has_pam, has_dcim, is_ledger_only) from active license."""
+    from core.license import get_license_status
+    st = get_license_status()
+    has_mon = st.has_module('monitoring')
+    has_pam = st.has_module('pam')
+    has_dcim = st.has_module('dcim')
+    return has_mon, has_pam, has_dcim, (not has_mon and not has_pam)
+
+def _online_status_sql(has_monitoring: bool) -> str:
+    return _ONLINE_STATUS_SQL if has_monitoring else "'unmonitored'"
+
+def _raise_module_disabled(module: str, *, field: str | None = None, row_number: int | None = None, message: str | None = None) -> None:
+    detail: dict = {
+        'code': 'LICENSE_MODULE_DISABLED',
+        'module': module,
+        'error_type': 'module_disabled',
+        'message': message or f"当前许可证未启用 {module} 模块，不支持此操作。",
+    }
+    if field is not None:
+        detail['field'] = field
+    if row_number is not None:
+        detail['row'] = row_number
+    detail['details'] = {k: detail[k] for k in ('module', 'error_type', 'field', 'row') if k in detail}
+    raise HTTPException(status_code=403, detail=detail)
+
+def _raise_disallowed_pilot_field(field: str, *, row_number: int | None = None) -> None:
+    detail: dict = {
+        'code': 'FIELD_NOT_ALLOWED_IN_LICENSE_MODE',
+        'error_type': 'disallowed_field',
+        'field': field,
+        'message': f"当前纯资产台账模式不允许提交字段「{field}」（未启用 monitoring/pam 模块）。",
+    }
+    if row_number is not None:
+        detail['row'] = row_number
+    detail['details'] = {k: detail[k] for k in ('field', 'error_type', 'row') if k in detail}
+    raise HTTPException(status_code=422, detail=detail)
+
+def _is_non_empty_payload_value(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return True
+
+def _reject_disallowed_dcim_fields(body, *, has_dcim: bool, existing_row=None, row_number: int | None = None) -> None:
+    if has_dcim:
+        return
+    row_keys = set(existing_row.keys()) if existing_row is not None else set()
+    fields_set = getattr(body, 'model_fields_set', set()) or set()
+    for field in _DCIM_PLACEMENT_PAYLOAD_FIELDS:
+        if field not in fields_set:
+            continue
+        val = getattr(body, field, None)
+        if existing_row is not None and field in row_keys:
+            if val is None or val == existing_row[field]:
+                continue
+            if not _is_non_empty_payload_value(val) and not _is_non_empty_payload_value(existing_row[field]):
+                continue
+        elif not _is_non_empty_payload_value(val):
+            continue
+        _raise_module_disabled(
+            'dcim',
+            field=field,
+            row_number=row_number,
+            message=f"当前许可证未启用 dcim 模块，不允许修改机柜/上架字段「{field}」。",
+        )
+    extras = getattr(body, 'model_extra', None) or {}
+    for key, val in extras.items():
+        norm = str(key or '').strip().lower()
+        if (norm in _DISALLOWED_DCIM_EXTRA_EXACT or norm.startswith('rack_')) and _is_non_empty_payload_value(val):
+            _raise_module_disabled(
+                'dcim',
+                field=str(key),
+                row_number=row_number,
+                message=f"当前许可证未启用 dcim 模块，不允许设置机柜/上架字段「{key}」。",
+            )
+
+def _reject_disallowed_pilot_fields(body, *, is_ledger_only: bool, existing_row=None, row_number: int | None = None) -> None:
+    if not is_ledger_only:
+        return
+    row_keys = set(existing_row.keys()) if existing_row is not None else set()
+    fields_set = getattr(body, 'model_fields_set', set()) or set()
+    for field in _DISALLOWED_PILOT_VALUE_FIELDS:
+        if not hasattr(body, field):
+            continue
+        val = getattr(body, field, None)
+        if not _is_non_empty_payload_value(val):
+            continue
+        if existing_row is not None and field in row_keys and val == existing_row[field]:
+            continue
+        _raise_disallowed_pilot_field(field, row_number=row_number)
+    if 'snmp_collection_enabled' in fields_set and getattr(body, 'snmp_collection_enabled', None) is True:
+        if existing_row is None or not bool(existing_row['snmp_collection_enabled'] if 'snmp_collection_enabled' in row_keys else False):
+            _raise_disallowed_pilot_field('snmp_collection_enabled', row_number=row_number)
+    if 'snmp_optical_power_mode' in fields_set:
+        op_mode = str(getattr(body, 'snmp_optical_power_mode', '') or '').strip().lower()
+        if op_mode and op_mode != 'auto':
+            if existing_row is None or str(existing_row['snmp_optical_power_mode'] if 'snmp_optical_power_mode' in row_keys else '').strip().lower() != op_mode:
+                _raise_disallowed_pilot_field('snmp_optical_power_mode', row_number=row_number)
+    if 'winrm_enabled' in fields_set and getattr(body, 'winrm_enabled', None) is True:
+        if existing_row is None or not bool(existing_row['winrm_enabled'] if 'winrm_enabled' in row_keys else False):
+            _raise_disallowed_pilot_field('winrm_enabled', row_number=row_number)
+    if 'ssh_algorithm_profile' in fields_set:
+        prof = str(getattr(body, 'ssh_algorithm_profile', '') or '').strip().lower()
+        if prof and prof != 'auto':
+            if existing_row is None or str(existing_row['ssh_algorithm_profile'] if 'ssh_algorithm_profile' in row_keys else '').strip().lower() != prof:
+                _raise_disallowed_pilot_field('ssh_algorithm_profile', row_number=row_number)
+    if 'snmp_port' in fields_set:
+        sp = getattr(body, 'snmp_port', None)
+        if sp not in (None, 161):
+            if existing_row is None or (existing_row['snmp_port'] if 'snmp_port' in row_keys else None) != sp:
+                _raise_disallowed_pilot_field('snmp_port', row_number=row_number)
+    extras = getattr(body, 'model_extra', None) or {}
+    for key, val in extras.items():
+        if val is None or (isinstance(val, str) and not val.strip()):
+            continue
+        norm = str(key or '').strip().lower()
+        if (
+            norm in _DISALLOWED_PILOT_EXTRA_EXACT
+            or norm.startswith(_DISALLOWED_PILOT_EXTRA_PREFIXES)
+            or any(sub in norm for sub in _DISALLOWED_PILOT_EXTRA_SUBSTRINGS)
+        ):
+            _raise_disallowed_pilot_field(str(key), row_number=row_number)
+
+def _scalar_count(conn, sql: str, params: tuple = ()) -> int:
+    row = conn.execute(sql, params).fetchone()
+    if row is None:
+        return 0
+    if isinstance(row, dict):
+        return int(next(iter(row.values())) or 0)
+    return int(row[0] or 0)
+
+def _assert_no_protected_asset_references(conn, asset_id: str, *, has_dcim: bool, operation: str = 'delete') -> None:
+    """Block destructive asset deletion or site moves while active DCIM/ODF/fiber references exist."""
+    refs: dict[str, int] = {}
+    rack_cnt = _scalar_count(
+        conn,
+        "SELECT COUNT(*) FROM rack_devices WHERE asset_id = ? "
+        "OR (COALESCE(stack_member_id, '') <> '' AND stack_member_id IN (SELECT id FROM asset_stack_members WHERE asset_id = ?))",
+        (asset_id, asset_id),
+    )
+    if rack_cnt > 0:
+        refs['rack_devices'] = rack_cnt
+    dev_row = conn.execute('SELECT id FROM devices WHERE asset_id = ?', (asset_id,)).fetchone()
+    device_id = str((dev_row['id'] if isinstance(dev_row, dict) else dev_row[0]) or '') if dev_row else ''
+    if device_id:
+        odf_cnt = _scalar_count(
+            conn,
+            "SELECT COUNT(*) FROM odf_ports "
+            "WHERE (a_device_id = ? OR z_device_id = ?) "
+            "AND (LOWER(COALESCE(status, 'occupied')) NOT IN ('idle', 'free', 'available') "
+            "OR LOWER(COALESCE(allocation_state, '')) IN ('occupied', 'reserved'))",
+            (device_id, device_id),
+        )
+        if odf_cnt > 0:
+            refs['odf_ports'] = odf_cnt
+        fiber_cnt = _scalar_count(
+            conn,
+            "SELECT COUNT(*) FROM fiber_endpoints fe "
+            "WHERE fe.device_id = ? AND ("
+            "LOWER(COALESCE(fe.status, 'active')) IN ('active', 'reserved', 'fault') "
+            "OR EXISTS (SELECT 1 FROM fiber_connections fc WHERE fc.src_endpoint_id = fe.id OR fc.dst_endpoint_id = fe.id))",
+            (device_id,),
+        )
+        if fiber_cnt > 0:
+            refs['fiber_endpoints'] = fiber_cnt
+    spatial_cnt = _scalar_count(
+        conn,
+        'SELECT COUNT(*) FROM spatial_layout_items WHERE asset_id = ?',
+        (asset_id,),
+    )
+    if spatial_cnt > 0:
+        refs['spatial_layout_items'] = spatial_cnt
+    if not refs:
+        return
+    total = sum(refs.values())
+    if not has_dcim:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                'code': 'ASSET_PROTECTED_REFERENCES',
+                'message': '该资产存在受保护的跨模块关联引用，无法执行此操作。',
+                'operation': operation,
+                'reference_count': total,
+                'details': {'operation': operation, 'reference_count': total},
+            },
+        )
+    raise HTTPException(
+        status_code=409,
+        detail={
+            'code': 'ASSET_PROTECTED_REFERENCES',
+            'message': '该资产仍被机柜、ODF、光纤或空间布局引用，请先解除关联后再执行此操作。',
+            'operation': operation,
+            'reference_count': total,
+            'references': refs,
+            'details': {'operation': operation, 'reference_count': total, 'references': refs},
+        },
+    )
 _PUBLIC_ASSET_FIELDS = frozenset({
     'id', 'asset_type', 'asset_tag', 'serial_number', 'serial_number_source', 'vendor', 'model',
     'hostname', 'site_id', 'site_name', 'site_code', 'rack', 'rack_unit', 'rack_id', 'rack_position',
@@ -576,31 +800,6 @@ def _create_device_local_credential(
     )
     return credential_id
 
-def _sync_device_type_power(conn, vendor: str, model: str, power_watts: int, device_role: str = 'switch', u_height: int = 1) -> None:
-    if not model:
-        return
-    v, m, p = (vendor or '').strip(), model.strip(), power_watts or 0
-    if v and m.casefold().startswith(f'{v.casefold()} '):
-        stripped = m[len(v):].strip()
-        if stripped:
-            m = stripped
-    row = conn.execute('SELECT id, u_height, power_watts FROM device_types WHERE model = ? AND vendor = ?', (m, v)).fetchone()
-    if row:
-        updates, params = [], []
-        if p > 0 and row['power_watts'] != p:
-            updates.append('power_watts = ?'); params.append(p)
-        if u_height > 0 and row['u_height'] != u_height:
-            updates.append('u_height = ?'); params.append(u_height)
-        if updates:
-            updates.append('updated_at = ?'); params.extend([_utc_now(), row['id']])
-            conn.execute(f"UPDATE device_types SET {', '.join(updates)} WHERE id = ?", params)
-    else:
-        now = _utc_now()
-        conn.execute(
-            'INSERT INTO device_types (id, model, vendor, u_height, device_role, is_full_depth, description, power_watts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (str(uuid.uuid4()), m, v, u_height or 1, device_role or 'switch', 1, 'Auto-created from asset onboarding', p, now, now),
-        )
-
 def _fetch_credential_row(conn, ref: str, cols: str = 'id, username, encrypted_password, enable_password, snmp_community'):
     return conn.execute(f'SELECT {cols} FROM credentials WHERE id = ? OR credential_name = ?', (ref, ref)).fetchone()
 
@@ -645,11 +844,25 @@ def _asset_credential_input_changed(row, body) -> bool:
             return True
     return any( bool(getattr(body, field, None))  for field in ('password', 'normal_password', 'admin_password', 'enable_password', 'snmp_community'))
 
-def _create_linked_device(conn, asset_id: str, body, user: dict) -> str:
+def _create_linked_device(
+    conn, asset_id: str, body, user: dict, *,
+    has_monitoring: bool = True, is_ledger_only: bool = False, lifecycle_status: str | None = None,
+) -> str:
     """Create a devices row linked to a physical_assets row."""
     device_id, tenant_id = str(uuid.uuid4()), _tenant_id_from_authenticated_user(user)
     platform = _normalize_asset_platform(body.vendor, getattr(body, 'platform', ''), body.asset_type)
-    method, port, mgmt_port = (getattr(body, 'connection_method', '') or 'ssh'), (getattr(body, 'snmp_port', None) or 161), _management_port_for_storage(body)
+    fields_set = getattr(body, 'model_fields_set', set()) or set()
+    method = (
+        (getattr(body, 'connection_method', '') or 'none')
+        if (not is_ledger_only or 'connection_method' in fields_set)
+        else 'none'
+    )
+    port = getattr(body, 'snmp_port', None) or 161
+    mgmt_port = (
+        _management_port_for_storage(body)
+        if (not is_ledger_only or 'management_port' in fields_set or 'connection_method' in fields_set)
+        else 0
+    )
     uname, pwd, community = (getattr(body, 'username', '') or ''), (getattr(body, 'password', '') or ''), (getattr(body, 'snmp_community', '') or '')
     normal_user, normal_pwd = (getattr(body, 'normal_username', '') or ''), (getattr(body, 'normal_password', '') or '')
     admin_user, admin_pwd, enable_pwd = (getattr(body, 'admin_username', '') or ''), (getattr(body, 'admin_password', '') or ''), (getattr(body, 'enable_password', '') or '')
@@ -679,26 +892,29 @@ def _create_linked_device(conn, asset_id: str, body, user: dict) -> str:
     if not is_admin_bound and auth_model == 'dual' and (admin_user or admin_pwd):
         admin_credential_id = _create_device_local_credential(conn, hostname=body.hostname, device_id=device_id, suffix='-admin', username=admin_user, password=admin_pwd, enable_password=enable_pwd)
     enc_comm, optical_mode = _safe_encrypt_snmp_community(community), getattr(body, 'snmp_optical_power_mode', 'on')
+    dev_status = 'pending' if has_monitoring else 'unmonitored'
+    snmp_enabled = bool(getattr(body, 'snmp_collection_enabled', True)) if has_monitoring else False
     row_vals = {
         'id': device_id, 'tenant_id': tenant_id, 'asset_id': asset_id, 'hostname': body.hostname, 'ip_address': body.management_ip,
-        'platform': platform, 'status': 'pending', 'compliance': 'unknown', 'username': uname, 'password': '', 'sn': body.serial_number,
+        'platform': platform, 'status': dev_status, 'compliance': 'unknown', 'username': uname, 'password': '', 'sn': body.serial_number,
         'model': body.model, 'version': '', 'role': body.device_role, 'site': body.site_id, 'site_id': body.site_id, 'uptime': '0d 0h',
         'connection_method': method, 'vendor': body.vendor, 'snmp_community': enc_comm, 'snmp_port': port,
-        'snmp_credential_id': existing_snmp_cred_id, 'snmp_collection_enabled': bool(getattr(body, 'snmp_collection_enabled', True)),
+        'snmp_credential_id': existing_snmp_cred_id, 'snmp_collection_enabled': snmp_enabled,
         'ssh_algorithm_profile': normalize_ssh_algorithm_profile(getattr(body, 'ssh_algorithm_profile', None)),
         'normal_username': normal_user, 'normal_password': '', 'admin_username': admin_user, 'admin_password': '', 'enable_password': '',
         'auth_model': auth_model, 'device_category': getattr(body, 'device_category', '') or '', 'function': getattr(body, 'function', '') or '',
         'zone': getattr(body, 'zone', 'Unknown') or 'Unknown', 'power_watts': getattr(body, 'power_watts', 0) or 0,
-        'onboarding_status': 'verified' if has_creds else 'pending_credentials',
+        'onboarding_status': 'verified' if (has_creds and not is_ledger_only) else 'pending_credentials',
         'credential_id': credential_id or '', 'admin_credential_id': admin_credential_id or '', 'management_port': mgmt_port,
+        **({'lifecycle_status': lifecycle_status} if lifecycle_status else {}),
     }
-    if body.asset_type == 'network_device' and optical_mode in {'on', 'off'}:
+    if has_monitoring and body.asset_type == 'network_device' and optical_mode in {'on', 'off'}:
         row_vals['collection_policy_json'] = json.dumps({'snmp_optical_power': optical_mode == 'on'})
     from core.license import enforce_quota
     enforce_quota(conn, "max_devices", increment=1, require_module="cmdb")
     conn.execute(f"INSERT INTO devices ({', '.join(row_vals)}) VALUES ({', '.join('?' for _ in row_vals)})", tuple(row_vals.values()))
     conn.execute("UPDATE physical_assets SET credential_id = ?, admin_credential_id = ?, snmp_credential_id = ?, snmp_community = CASE WHEN snmp_community IS NULL OR snmp_community = '' THEN ? ELSE snmp_community END WHERE id = ?", (credential_id or '', admin_credential_id or '', existing_snmp_cred_id, enc_comm, asset_id))
-    tag_service.sync_device_status_tag(conn, device_id, 'pending', commit=False)
+    tag_service.sync_device_status_tag(conn, device_id, dev_status, commit=False)
     return device_id
 
 def _resolve_asset_tag_ids(conn, body) -> list[str] | None:
@@ -846,14 +1062,14 @@ def _sync_rack_device_from_asset(conn, asset_id: str, obj, user: dict | None = N
         if rack_reference: raise ValueError(f"Rack '{rack_reference}' does not exist")
         return
     _enforce_rack_scope_by_id(conn, user, resolved_rack['id'])
-    if sync_device_type:
-        _sync_device_type_power(conn, vendor, model, power_watts, device_role, u_height)
-    if not (dt_row := conn.execute("SELECT id, default_mount_kind, dimension_status FROM device_types WHERE model = ? AND vendor = ?", (model, vendor)).fetchone()):
-        raise ValueError(f"Failed to resolve device type for vendor '{vendor}' model '{model}'")
-    mount_kind = str(rack_mount_kind or dt_row['default_mount_kind'] or 'u_mount').strip().lower()
     if planned_start_u is None and rack_mount_kind in (None, '') and not rack_position and not rack_location_note:
         if existing: rack_service.delete_rack_device(conn, existing['id'], commit=False)
         return
+    from services import rack_placement_service
+    dt_row = rack_placement_service._resolve_or_create_device_type_for_asset(
+        conn, asset_id=asset_id, fallback_height_u=u_height,
+    )
+    mount_kind = str(rack_mount_kind or dt_row['default_mount_kind'] or 'u_mount').strip().lower()
     raw_rh = get_val('rack_height_u')
     placement_kwargs = dict(
         name=hostname, rack_id=resolved_rack['id'], device_type_id=dt_row['id'], start_u=planned_start_u,
@@ -868,6 +1084,9 @@ def _sync_rack_device_from_asset(conn, asset_id: str, obj, user: dict | None = N
 
 def _sync_enriched_asset_rack_device(item: dict, actor) -> dict[str, str]:
     """Resolve a newly detected model into the asset's rack device type."""
+    _has_mon, _has_pam, has_dcim, _ledger = _asset_license_flags()
+    if not has_dcim:
+        return {'status': 'skipped', 'message': '当前许可证未启用 dcim 模块，跳过机柜同步'}
     device_id = str(item.get('device_id') or '').strip()
     with closing(get_db_connection()) as conn:
         try:
@@ -1024,6 +1243,7 @@ def _normalize_batch_ids(value: list[str]) -> list[str]:
     return normalized
 
 class _AssetInput(BaseModel):
+    model_config = ConfigDict(extra='allow')
     _partial: ClassVar[bool] = False
     @field_validator('management_ip', 'business_ip', mode='before', check_fields=False)
     @classmethod
@@ -1206,7 +1426,9 @@ class BatchAssetSnmpSyncRequest(BaseModel):
 # ── Summary ──────────────────────────────────────────────────────────
 _ASSET_SEVERITIES = frozenset({"critical", "major", "warning", "healthy"})
 
-def _asset_severity_sql() -> str:
+def _asset_severity_sql(has_monitoring: bool = True) -> str:
+    if not has_monitoring:
+        return "'unknown'"
     online = "LOWER(COALESCE(NULLIF(TRIM(d.status), ''), CASE WHEN LOWER(COALESCE(pa.status, '')) = 'active' THEN 'online' WHEN LOWER(COALESCE(pa.status, '')) IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' ELSE 'pending' END))"
     lc = "LOWER(COALESCE(NULLIF(TRIM(d.lifecycle_status), ''), pa.lifecycle_status, ''))"
     st = "LOWER(COALESCE(pa.status, ''))"
@@ -1219,6 +1441,9 @@ def _asset_severity_sql() -> str:
 
 @router.get('/assets/summary')
 def asset_summary(_user=require_role("Viewer")):
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    online_sql = _online_status_sql(has_monitoring)
+    severity_sql = _asset_severity_sql(has_monitoring)
     with closing(get_db_connection()) as conn:
         sc, sp = _asset_scope_clauses(conn, _user)
         _w = lambda extra='': (' WHERE ' + ' AND '.join([*sc, *([extra] if extra else [])])) if (sc or extra) else ''
@@ -1230,16 +1455,21 @@ def asset_summary(_user=require_role("Viewer")):
         by_vendor = {r['vendor']: r['cnt'] for r in conn.execute('SELECT pa.vendor, COUNT(*) AS cnt FROM physical_assets pa' + _w("pa.vendor != ''") + ' GROUP BY pa.vendor ORDER BY cnt DESC LIMIT 10', sp)}
         by_site = {r['site_name']: r['cnt'] for r in conn.execute(f"SELECT COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), 'unassigned') AS site_name, COUNT(*) AS cnt FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id{_w()} GROUP BY s.site_name, s.site_code ORDER BY cnt DESC", sp)}
         by_department = {r['department']: r['cnt'] for r in conn.execute('SELECT pa.department, COUNT(*) AS cnt FROM physical_assets pa' + _w("pa.department != ''") + ' GROUP BY pa.department ORDER BY cnt DESC', sp)}
-        by_online, by_platform, by_severity = {}, {}, {s: 0 for s in _ASSET_SEVERITIES}
+        by_online, by_platform = {}, {}
+        by_severity = {s: 0 for s in _ASSET_SEVERITIES} if has_monitoring else {'unknown': 0}
+        sev_params = [future_str, now_str, *sp] if has_monitoring else list(sp)
         for row in conn.execute(
-            f"SELECT {_ONLINE_STATUS_SQL} AS online_status, COALESCE(NULLIF(TRIM(pa.platform), ''), 'unknown') AS platform, "
-            f"{_asset_severity_sql()} AS severity, COUNT(DISTINCT pa.id) AS cnt FROM physical_assets pa LEFT JOIN devices d ON d.asset_id = pa.id"
-            + _w("pa.asset_type IN ('network_device', 'server')") + " GROUP BY 1, 2, 3 ORDER BY 2, 1", [future_str, now_str, *sp],
+            f"SELECT {online_sql} AS online_status, COALESCE(NULLIF(TRIM(pa.platform), ''), 'unknown') AS platform, "
+            f"{severity_sql} AS severity, COUNT(DISTINCT pa.id) AS cnt FROM physical_assets pa LEFT JOIN devices d ON d.asset_id = pa.id"
+            + _w("pa.asset_type IN ('network_device', 'server')") + " GROUP BY 1, 2, 3 ORDER BY 2, 1", sev_params,
         ):
-            c = int(row['cnt']); ov = str(row['online_status'] or 'unknown').strip().lower() or 'unknown'; pv = str(row['platform'] or 'unknown').strip() or 'unknown'; sv = str(row['severity'] or '').strip().lower()
+            c = int(row['cnt']); ov = str(row['online_status'] or ('unknown' if has_monitoring else 'unmonitored')).strip().lower() or ('unknown' if has_monitoring else 'unmonitored'); pv = str(row['platform'] or 'unknown').strip() or 'unknown'; sv = str(row['severity'] or '').strip().lower()
             by_online[ov] = by_online.get(ov, 0) + c; by_platform[pv] = by_platform.get(pv, 0) + c
             if sv in by_severity: by_severity[sv] += c
-        return {'total': total, 'by_type': {'server': servers, 'network_device': network, 'dumb_device': dumb_devices}, 'by_online_status': by_online, 'by_severity': by_severity, 'by_platform': by_platform, 'warranty_expiring_soon': warranty_soon, 'by_status': by_status, 'by_vendor': by_vendor, 'by_site': by_site, 'by_department': by_department}
+        by_type = {'server': servers, 'network_device': network}
+        if dumb_devices > 0:
+            by_type['dumb_device'] = dumb_devices
+        return {'total': total, 'by_type': by_type, 'by_online_status': by_online, 'by_severity': by_severity, 'by_platform': by_platform, 'warranty_expiring_soon': warranty_soon, 'by_status': by_status, 'by_vendor': by_vendor, 'by_site': by_site, 'by_department': by_department}
 # ── List / Search ────────────────────────────────────────────────────
 
 @router.get('/assets')
@@ -1250,8 +1480,12 @@ def list_assets(
     q: str = '', page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000),
     _user=require_role("Viewer"),
 ):
-    if severity != 'all' and severity not in _ASSET_SEVERITIES:
+    has_monitoring, _has_pam, has_dcim, _ledger = _asset_license_flags()
+    allowed_severities = _ASSET_SEVERITIES if has_monitoring else (_ASSET_SEVERITIES | {'unknown'})
+    if severity != 'all' and severity not in allowed_severities:
         raise HTTPException(status_code=422, detail='Invalid severity')
+    online_sql = _online_status_sql(has_monitoring)
+    severity_sql = _asset_severity_sql(has_monitoring)
     with closing(get_db_connection()) as conn:
         conditions, params = _asset_scope_clauses(conn, _user)
         for col, val, skip in (
@@ -1264,7 +1498,7 @@ def list_assets(
                 conditions.append(f'{col} = ?')
                 params.append(val)
         if status != 'all':
-            conditions.append(f'{_ONLINE_STATUS_SQL} = ?' if status in ('online', 'offline', 'pending') else 'pa.status = ?')
+            conditions.append(f'{online_sql} = ?' if status in ('online', 'offline', 'pending', 'unmonitored') else 'pa.status = ?')
             params.append(status)
         req_tags = [i.strip() for i in tag_ids.split(',') if i.strip()][:100]
         if req_tags:
@@ -1275,19 +1509,39 @@ def list_assets(
                 conditions.append(f"({' OR '.join(t_exists)})")
             params.extend(req_tags)
         if q:
-            conditions.append("(pa.asset_tag LIKE ? OR pa.serial_number LIKE ? OR pa.hostname LIKE ? OR pa.vendor LIKE ? OR pa.model LIKE ? OR pa.management_ip LIKE ? OR pa.business_ip LIKE ? OR pa.mac_address LIKE ? OR pa.physical_location LIKE ? OR pa.rack LIKE ? OR s.site_name LIKE ? OR s.site_code LIKE ?)")
+            search_clauses = [
+                "pa.asset_tag LIKE ?", "pa.serial_number LIKE ?", "pa.hostname LIKE ?",
+                "pa.vendor LIKE ?", "pa.model LIKE ?", "pa.management_ip LIKE ?",
+                "pa.business_ip LIKE ?", "pa.mac_address LIKE ?", "pa.physical_location LIKE ?",
+                "pa.rack LIKE ?", "s.site_name LIKE ?", "s.site_code LIKE ?",
+            ]
             params.extend([f'%{q}%'] * 12)
+            q_member = q.strip().lower()
+            if q_member:
+                search_clauses.append(
+                    "EXISTS (SELECT 1 FROM asset_chassis_members acm "
+                    "WHERE acm.asset_id = pa.id AND LOWER(acm.serial_number) LIKE ?)"
+                )
+                search_clauses.append(
+                    "EXISTS (SELECT 1 FROM asset_stack_members asm "
+                    "WHERE asm.asset_id = pa.id AND asm.status = 'active' AND LOWER(asm.serial_number) LIKE ?)"
+                )
+                params.extend([f'%{q_member}%', f'%{q_member}%'])
+            conditions.append(f"({' OR '.join(search_clauses)})")
         if severity != 'all':
-            now_str, future_str = _utc_now()[:10], (datetime.now(timezone.utc) + timedelta(days=90)).strftime('%Y-%m-%d')
-            conditions.append(f"({_asset_severity_sql()}) = ?")
-            params.extend([future_str, now_str, severity])
+            conditions.append(f"({severity_sql}) = ?")
+            if has_monitoring:
+                now_str, future_str = _utc_now()[:10], (datetime.now(timezone.utc) + timedelta(days=90)).strftime('%Y-%m-%d')
+                params.extend([future_str, now_str, severity])
+            else:
+                params.append(severity)
         where = (' WHERE ' + ' AND '.join(conditions)) if conditions else ''
         total = conn.execute(f'SELECT COUNT(*) {_ASSET_BASE_JOIN}{where}', params).fetchone()[0]
         rows = conn.execute(
             f"""SELECT pa.*, d.id AS device_id, COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled,
                        d.collection_policy_json AS _device_collection_policy, s.site_name, s.site_code, s.tenant_id AS site_tenant_id,
                        d.lifecycle_status AS device_lifecycle_status, d.onboarding_status AS onboarding_status,
-                       {_ONLINE_STATUS_SQL} AS online_status,
+                       {online_sql} AS online_status,
                        COALESCE(NULLIF(pa.normal_username,''), d.normal_username, '') AS normal_username,
                        COALESCE(NULLIF(pa.admin_username,''), d.admin_username, '') AS admin_username,
                        COALESCE(NULLIF(pa.username,''), d.username, '') AS username,
@@ -1304,7 +1558,7 @@ def list_assets(
             item.pop('device_lifecycle_status', None)
             items.append(_sanitize_asset_item(item))
         item_ids = [str(i.get('id') or '') for i in items]
-        placement_map = _asset_placement_map(conn, item_ids, _user)
+        placement_map = _asset_placement_map(conn, item_ids, _user) if has_dcim else {}
         from services.asset_chassis_serial_service import get_asset_chassis_members_map
         from services.stack_member_service import get_stack_member_counts_map
         chassis_map, stack_map = get_asset_chassis_members_map(conn, item_ids), get_stack_member_counts_map(conn, item_ids)
@@ -1327,17 +1581,22 @@ def list_assets(
 
 @router.get('/assets/tree')
 def asset_tree(_user=require_role("Viewer")):
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    online_sql = _online_status_sql(has_monitoring)
     with closing(get_db_connection()) as conn:
         sc, sp = _asset_scope_clauses(conn, _user)
+        group_cols = "pa.site_id, s.site_name, s.site_code, pa.asset_type, pa.device_category, pa.device_role"
+        if has_monitoring:
+            group_cols += ", pa.status, d.status"
         rows = conn.execute(
             f"""SELECT COALESCE(NULLIF(pa.asset_type, ''), 'other') AS asset_type,
                        COALESCE(NULLIF(pa.device_category, ''), 'other') AS device_category,
                        COALESCE(NULLIF(pa.site_id, ''), 'unassigned') AS site_id,
                        COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), 'Unassigned site') AS site_name,
-                       {_ONLINE_STATUS_SQL} AS online_status, COUNT(*) AS asset_count
+                       {online_sql} AS online_status, COUNT(*) AS asset_count
                 FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id LEFT JOIN devices d ON d.asset_id = pa.id
                 {('WHERE ' + ' AND '.join(sc)) if sc else ''}
-                GROUP BY pa.site_id, s.site_name, s.site_code, pa.asset_type, pa.device_category, pa.device_role, pa.status, d.status
+                GROUP BY {group_cols}
                 ORDER BY site_name, pa.asset_type, pa.device_category, pa.device_role, online_status""",
             sp,
         ).fetchall()
@@ -1521,10 +1780,13 @@ def get_asset_import_job(batch_id: str, _user=require_role("Viewer")):
 
 @router.get('/assets/{asset_id}')
 def get_asset(asset_id: str, _user=require_role("Viewer")):
+    has_monitoring, _has_pam, has_dcim, _ledger = _asset_license_flags()
+    online_sql = _online_status_sql(has_monitoring)
     with closing(get_db_connection()) as conn:
         row = conn.execute(
             "SELECT pa.*, s.tenant_id AS site_tenant_id, s.site_name, s.site_code, d.id AS device_id, "
             "COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled, d.collection_policy_json AS _device_collection_policy, d.onboarding_status, "
+            f"{online_sql} AS online_status, "
             "COALESCE(NULLIF(pa.normal_username,''), d.normal_username, '') AS normal_username, "
             "COALESCE(NULLIF(pa.admin_username,''), d.admin_username, '') AS admin_username, "
             "COALESCE(NULLIF(pa.username,''), d.username, '') AS username, sc.credential_name AS snmp_credential_name "
@@ -1538,7 +1800,7 @@ def get_asset(asset_id: str, _user=require_role("Viewer")):
         from services.stack_member_service import get_stack_member_counts_map, list_stack_members
         return {
             **_sanitize_asset_item(dict(row)),
-            'placement': _asset_placement_map(conn, [asset_id], _user).get(asset_id),
+            'placement': _asset_placement_map(conn, [asset_id], _user).get(asset_id) if has_dcim else None,
             'chassis_members': get_asset_chassis_members_map(conn, [asset_id]).get(asset_id, []),
             **_stack_count_fields(get_stack_member_counts_map(conn, [asset_id]).get(asset_id)),
             'stack_members': list_stack_members(asset_id, include_history=False, conn=conn),
@@ -1607,6 +1869,9 @@ def list_asset_ssh_profiles(asset_id: str, _user=require_role('Viewer')):
 
 @router.post('/assets/{asset_id}/ssh-profiles', status_code=201)
 def create_asset_ssh_profile(asset_id: str, body: SSHAccessProfileInput, _user=require_role('Operator')):
+    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
+    if is_ledger_only:
+        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持配置 SSH 访问入口。')
     with _db_tx() as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         pid, now = f'ssh-profile-{uuid.uuid4().hex}', _utc_now()
@@ -1618,6 +1883,9 @@ def create_asset_ssh_profile(asset_id: str, body: SSHAccessProfileInput, _user=r
 
 @router.put('/assets/{asset_id}/ssh-profiles/{profile_id}')
 def update_asset_ssh_profile(asset_id: str, profile_id: str, body: SSHAccessProfileInput, _user=require_role('Operator')):
+    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
+    if is_ledger_only:
+        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持修改 SSH 访问入口。')
     with _db_tx() as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         updated = conn.execute(
@@ -1630,6 +1898,9 @@ def update_asset_ssh_profile(asset_id: str, profile_id: str, body: SSHAccessProf
 
 @router.delete('/assets/{asset_id}/ssh-profiles/{profile_id}')
 def delete_asset_ssh_profile(asset_id: str, profile_id: str, _user=require_role('Administrator')):
+    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
+    if is_ledger_only:
+        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持删除 SSH 访问入口。')
     with _db_tx() as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         deleted = conn.execute('DELETE FROM asset_ssh_access_profiles WHERE id = ? AND asset_id = ?', (profile_id, asset_id))
@@ -1639,6 +1910,9 @@ def delete_asset_ssh_profile(asset_id: str, profile_id: str, _user=require_role(
 
 @router.post('/assets/{asset_id}/web-profiles')
 def create_asset_web_profile(asset_id: str, body: WebAccessProfileInput, _user=require_role("Operator")):
+    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
+    if is_ledger_only:
+        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持配置 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         existing = _get_asset_web_profiles(conn, asset_id)
@@ -1649,6 +1923,9 @@ def create_asset_web_profile(asset_id: str, body: WebAccessProfileInput, _user=r
 
 @router.put('/assets/{asset_id}/web-profiles/{profile_id}')
 def update_asset_web_profile(asset_id: str, profile_id: str, body: WebAccessProfileInput, _user=require_role("Operator")):
+    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
+    if is_ledger_only:
+        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持修改 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         existing = _get_asset_web_profiles(conn, asset_id)
@@ -1661,6 +1938,9 @@ def update_asset_web_profile(asset_id: str, profile_id: str, body: WebAccessProf
 
 @router.delete('/assets/{asset_id}/web-profiles/{profile_id}')
 def delete_asset_web_profile(asset_id: str, profile_id: str, _user=require_role("Administrator")):
+    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
+    if is_ledger_only:
+        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持删除 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         if not conn.execute('SELECT id FROM asset_web_access_profiles WHERE id = ? AND asset_id = ?', (profile_id, asset_id)).fetchone():
@@ -1670,26 +1950,38 @@ def delete_asset_web_profile(asset_id: str, profile_id: str, _user=require_role(
         return {'ok': True}
 # ── Create ───────────────────────────────────────────────────────────
 
-def _asset_insert_params(asset_id: str, body, now: str, asset_origin: str, legacy_prod: bool) -> tuple:
+def _asset_insert_params(asset_id: str, body, now: str, asset_origin: str, legacy_prod: bool, *, is_ledger_only: bool = False) -> tuple:
+    fields_set = getattr(body, 'model_fields_set', set()) or set()
+    allowed_lc = ('production', 'staging', 'maintenance', 'decommissioned', 'planned')
+    if body.asset_type == 'dumb_device' and body.lifecycle_status in ('production', 'staging', 'maintenance', 'decommissioned'):
+        eff_lifecycle = body.lifecycle_status
+    elif is_ledger_only and body.lifecycle_status in allowed_lc:
+        eff_lifecycle = body.lifecycle_status
+    else:
+        eff_lifecycle = 'production' if legacy_prod else 'staging'
+    eff_conn_method = body.connection_method if (not is_ledger_only or 'connection_method' in fields_set) else 'none'
+    eff_mgmt_port = _management_port_for_storage(body) if (not is_ledger_only or 'management_port' in fields_set or 'connection_method' in fields_set) else 0
+    gov_mode = 'ledger_only' if is_ledger_only else ('legacy_exempt' if legacy_prod else 'managed')
+    is_managed = 0 if (is_ledger_only or legacy_prod) else 1
     return (
         asset_id, body.asset_type, body.asset_tag, body.serial_number, body.vendor,
         body.model, body.hostname, body.site_id, body.rack, body.rack_unit,
         body.rack_id, body.rack_position, body.rack_mount_kind,
         max(1, min(60, body.u_height)), body.planned_start_u,
         body.management_ip, body.business_ip, getattr(body, 'mac_address', '') or '', (getattr(body, 'physical_location', '') or '').strip(), body.device_role, body.vlan, body.uplink_switch, body.uplink_port,
-        body.status, (body.lifecycle_status if body.asset_type == 'dumb_device' and body.lifecycle_status in ('production', 'staging', 'maintenance', 'decommissioned') else ('production' if legacy_prod else 'staging')), asset_origin,
+        body.status, eff_lifecycle, asset_origin,
         body.purchase_date, body.warranty_expiry, body.department, body.notes,
-        body.platform, body.connection_method, body.username, _safe_encrypt(body.password),
+        body.platform, eff_conn_method, body.username, _safe_encrypt(body.password),
         getattr(body, 'normal_username', '') or '', _safe_encrypt(getattr(body, 'normal_password', '') or ''),
         getattr(body, 'admin_username', '') or '', _safe_encrypt(getattr(body, 'admin_password', '') or ''),
         _safe_encrypt(getattr(body, 'enable_password', '') or ''), getattr(body, 'auth_model', '') or 'single',
         _safe_encrypt_snmp_community(body.snmp_community), body.snmp_port,
-        body.snmp_credential_id or '', _management_port_for_storage(body),
+        body.snmp_credential_id or '', eff_mgmt_port,
         body.winrm_enabled, body.winrm_port, body.winrm_auth_mode, body.winrm_tls_mode,
         body.winrm_cert_fingerprint, normalize_ssh_algorithm_profile(body.ssh_algorithm_profile),
         body.device_category, getattr(body, 'function', '') or '', getattr(body, 'zone', 'Unknown') or 'Unknown', body.power_watts,
-        'legacy_exempt' if legacy_prod else 'managed', (body.takeover_exempt_reason or '').strip() if legacy_prod else '',
-        now if legacy_prod else None, 0 if legacy_prod else 1,
+        gov_mode, (body.takeover_exempt_reason or '').strip() if legacy_prod else '',
+        now if legacy_prod else None, is_managed,
         body.credential_id or '', body.admin_credential_id or '', now, now,
     )
 
@@ -1701,8 +1993,12 @@ def _build_enrichment_item(device_id: str, body, **extra) -> dict:
 
 @router.post('/assets')
 def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _user=require_role("Operator")):
+    has_monitoring, has_pam, has_dcim, is_ledger_only = _asset_license_flags()
+    _reject_disallowed_dcim_fields(body, has_dcim=has_dcim)
+    _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only)
     with closing(get_db_connection()) as conn:
-        _pre_resolve_credential(conn, body)
+        if not is_ledger_only:
+            _pre_resolve_credential(conn, body)
         requested_tag_ids = _resolve_asset_tag_ids(conn, body)
         try:
             body.site_id = resolve_canonical_site_id(conn, body.site_id)
@@ -1710,33 +2006,36 @@ def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _u
             raise HTTPException(status_code=422, detail=str(exc))
         _enforce_asset_site_scope(conn, _user, body.site_id, 'create')
         asset_id = f"asset-{uuid.uuid4().hex[:12]}"
-        snmp_profile_type = _resolve_snmp_credential_binding(conn, body)
+        snmp_profile_type = '' if is_ledger_only else _resolve_snmp_credential_binding(conn, body)
         declared_identity = {k: str(getattr(body, k) or '').strip() for k in ('vendor', 'platform', 'model')}
         now = _utc_now()
         asset_origin = body.asset_origin if body.asset_origin in ('new', 'legacy') else 'new'
         body.platform = _normalize_asset_platform(body.vendor, body.platform, body.asset_type)
         is_dumb = body.asset_type == 'dumb_device'
-        legacy_prod = (not is_dumb) and asset_origin == 'legacy' and body.lifecycle_status == 'production'
+        legacy_prod = (not is_dumb) and (not is_ledger_only) and asset_origin == 'legacy' and body.lifecycle_status == 'production'
         if legacy_prod:
             _validate_legacy_prod(body)
         duplicates = _find_asset_identity_duplicates(conn, body.model_dump())
         if duplicates:
             raise HTTPException(status_code=409, detail=_identity_duplicate_detail(duplicates))
-        conn.execute(_ASSET_INSERT_SQL, _asset_insert_params(asset_id, body, now, asset_origin, legacy_prod))
+        insert_params = _asset_insert_params(asset_id, body, now, asset_origin, legacy_prod, is_ledger_only=is_ledger_only)
+        eff_lifecycle = insert_params[24]
+        conn.execute(_ASSET_INSERT_SQL, insert_params)
         device_id = None
         if body.asset_type in ('network_device', 'server'):
-            device_id = _create_linked_device(conn, asset_id, body, _user)
+            device_id = _create_linked_device(conn, asset_id, body, _user, has_monitoring=has_monitoring, is_ledger_only=is_ledger_only, lifecycle_status=eff_lifecycle)
             _sync_asset_tags(conn, asset_id, requested_tag_ids)
             if legacy_prod:
                 _mark_legacy_prod_device(conn, device_id=device_id)
             logger.info('Auto-created device %s for asset %s (%s)', device_id, asset_id, body.asset_type)
-        try:
-            _sync_rack_device_from_asset(conn, asset_id, body, _user)
-        except ValueError as e:
-            conn.rollback()
-            raise HTTPException(status_code=400, detail=str(e))
-        _sync_device_type_power(conn, body.vendor, body.model, body.power_watts, body.device_role, body.u_height)
-        _replace_web_profiles(conn, asset_id, body.web_profiles)
+        if has_dcim:
+            try:
+                _sync_rack_device_from_asset(conn, asset_id, body, _user)
+            except ValueError as e:
+                conn.rollback()
+                raise HTTPException(status_code=400, detail=str(e))
+        if not is_ledger_only:
+            _replace_web_profiles(conn, asset_id, body.web_profiles)
         created_row = conn.execute('SELECT * FROM physical_assets WHERE id = ?', (asset_id,)).fetchone()
         _audit_asset_event(
             conn, event_type='asset.create', summary='Physical asset created', user=_user,
@@ -1745,7 +2044,8 @@ def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _u
         )
         conn.commit()
         import_job_batch_id = None
-        if body.asset_type == 'network_device' and device_id:
+        should_enrich = has_monitoring and body.asset_type == 'network_device' and bool(device_id)
+        if should_enrich:
             enrichment_item = _build_enrichment_item(
                 device_id, body, snmp_configured=bool(snmp_profile_type or body.snmp_community),
                 declared_vendor=declared_identity['vendor'], declared_platform=declared_identity['platform'],
@@ -1756,11 +2056,11 @@ def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _u
                 background_tasks.add_task(_finish_manual_network_asset_enrichment, enrichment_item, _user, import_job_batch_id)
             else:
                 _finish_manual_network_asset_enrichment(enrichment_item, _user)
-        else:
+        elif has_monitoring:
             _trigger_asset_monitoring_sync()
         return {
             'id': asset_id, 'device_id': device_id, 'legacy_exempt': legacy_prod,
-            'enrichment_pending': bool(body.asset_type == 'network_device' and device_id and background_tasks is not None),
+            'enrichment_pending': bool(should_enrich and background_tasks is not None),
             **_import_job_response_fields(import_job_batch_id),
         }
 # ── Update ───────────────────────────────────────────────────────────
@@ -1782,6 +2082,7 @@ _PLACEMENT_FIELDS = _RACK_ENRICHMENT_FIELDS[:9]
 
 @router.put('/assets/{asset_id}')
 def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _user=require_role("Operator")):
+    has_monitoring, has_pam, has_dcim, is_ledger_only = _asset_license_flags()
     with closing(get_db_connection()) as conn:
         row = conn.execute(
             """SELECT pa.*, s.tenant_id AS site_tenant_id, COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled
@@ -1791,10 +2092,12 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
         if not row:
             raise HTTPException(status_code=404, detail='Asset not found')
         _enforce_asset_row_scope(_user, row, 'update')
+        _reject_disallowed_dcim_fields(body, has_dcim=has_dcim, existing_row=row)
+        _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only, existing_row=row)
         prod = str(row['lifecycle_status'] or '').strip().lower() == 'production'
         req_ip = getattr(body, 'management_ip', None)
         eff_method_for_ip = str(getattr(body, 'connection_method', None) or row['connection_method'] or '').strip().lower()
-        allow_empty_ip_prod = row['asset_type'] == 'dumb_device' and eff_method_for_ip == 'none'
+        allow_empty_ip_prod = is_ledger_only or (row['asset_type'] == 'dumb_device' and eff_method_for_ip == 'none')
         if prod and req_ip is not None:
             if not str(req_ip).strip() and not allow_empty_ip_prod:
                 raise HTTPException(status_code=422, detail='已投产设备的管理 IP 不能为空。')
@@ -1815,14 +2118,15 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 immutable_changes.append(field)
         if immutable_changes:
             raise HTTPException(status_code=422, detail=f"资产创建后以下档案字段不可编辑：{'、'.join(_IMMUTABLE_LABELS[f] for f in immutable_changes)}。如需更正，请联系管理员执行档案更正。")
-        snmp_supplied = getattr(body, 'snmp_credential_name', None) is not None or getattr(body, 'snmp_credential_id', None) is not None
-        req_snmp = str(getattr(body, 'snmp_credential_id', None) or getattr(body, 'snmp_credential_name', None) or '').strip()
-        if snmp_supplied and req_snmp != str(row['snmp_credential_id'] or '').strip():
-            _resolve_snmp_credential_binding(conn, body)
-        elif snmp_supplied and not req_snmp:
-            body.snmp_credential_id = ''
-        elif not getattr(body, 'snmp_community', None) and getattr(body, 'community', None):
-            body.snmp_community = str(body.community or '').strip()
+        if not is_ledger_only:
+            snmp_supplied = getattr(body, 'snmp_credential_name', None) is not None or getattr(body, 'snmp_credential_id', None) is not None
+            req_snmp = str(getattr(body, 'snmp_credential_id', None) or getattr(body, 'snmp_credential_name', None) or '').strip()
+            if snmp_supplied and req_snmp != str(row['snmp_credential_id'] or '').strip():
+                _resolve_snmp_credential_binding(conn, body)
+            elif snmp_supplied and not req_snmp:
+                body.snmp_credential_id = ''
+            elif not getattr(body, 'snmp_community', None) and getattr(body, 'community', None):
+                body.snmp_community = str(body.community or '').strip()
         requested_tag_ids = _resolve_asset_tag_ids(conn, body)
         if body.site_id is not None:
             if str(body.site_id or '').strip() == str(row['site_id'] or '').strip():
@@ -1832,8 +2136,10 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                     body.site_id = resolve_canonical_site_id(conn, body.site_id)
                 except ValueError as exc:
                     raise HTTPException(status_code=422, detail=str(exc))
+                if str(body.site_id or '').strip() != str(row['site_id'] or '').strip():
+                    _assert_no_protected_asset_references(conn, asset_id, has_dcim=has_dcim, operation='site_move')
                 _enforce_asset_site_scope(conn, _user, body.site_id, 'update')
-        if _asset_credential_input_changed(row, body):
+        if not is_ledger_only and _asset_credential_input_changed(row, body):
             _pre_resolve_credential(conn, body)
         eff_vendor = body.vendor if body.vendor is not None else row['vendor']
         eff_type = body.asset_type if body.asset_type is not None else row['asset_type']
@@ -1844,10 +2150,12 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
         old_life = row['lifecycle_status'] if 'lifecycle_status' in row.keys() else 'staging'
         new_life = body.lifecycle_status if body.lifecycle_status is not None else old_life
         to_prod = new_life == 'production' and old_life != 'production'
-        legacy_exempt = to_prod and body.production_mode == 'legacy_exempt'
+        if is_ledger_only and body.production_mode == 'legacy_exempt':
+            raise HTTPException(status_code=422, detail={'code': 'LEGACY_EXEMPT_NOT_APPLICABLE', 'message': '当前纯资产台账模式无需也不支持免上收投产标记。'})
+        legacy_exempt = has_pam and to_prod and body.production_mode == 'legacy_exempt'
         if legacy_exempt and (row['asset_origin'] or 'new') != 'legacy':
             raise HTTPException(status_code=422, detail='只有标记为存量设备的资产才能使用免上收投产。')
-        if to_prod and row['asset_type'] in ('network_device', 'server'):
+        if to_prod and has_pam and row['asset_type'] in ('network_device', 'server'):
             drow = conn.execute(
                 'SELECT id, onboarding_status, username, password, ip_address, normal_username, normal_password, '
                 'admin_username, admin_password, auth_model, credential_source, credential_id, vault_path FROM devices WHERE asset_id = ?',
@@ -1881,7 +2189,7 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 raise HTTPException(status_code=422, detail=f'投产前请先配置设备凭据（缺少: {", ".join(missing)}）')
         updates, params, changed_fields = [], [], set()
         row_keys = set(row.keys())
-        defer_prod_lifecycle = to_prod and row['asset_type'] in ('network_device', 'server')
+        defer_prod_lifecycle = has_pam and to_prod and row['asset_type'] in ('network_device', 'server')
         for field in _UPDATABLE_ASSET_FIELDS:
             val = getattr(body, field, None)
             if val is None or (field == 'lifecycle_status' and defer_prod_lifecycle):
@@ -1903,9 +2211,9 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
             updates.append('serial_number_source = ?')
             params.append('operator' if str(body.serial_number or '').strip() else '')
             changed_fields.add('serial_number_source')
-        if body.snmp_collection_enabled is not None and bool(body.snmp_collection_enabled) != (bool(row['snmp_collection_enabled']) if 'snmp_collection_enabled' in row_keys else True):
+        if has_monitoring and body.snmp_collection_enabled is not None and bool(body.snmp_collection_enabled) != (bool(row['snmp_collection_enabled']) if 'snmp_collection_enabled' in row_keys else True):
             changed_fields.add('snmp_collection_enabled')
-        if body.snmp_optical_power_mode is not None:
+        if has_monitoring and body.snmp_optical_power_mode is not None:
             from services.collection_plan_service import parse_collection_policy
             linked = conn.execute('SELECT id, collection_policy_json FROM devices WHERE asset_id = ? FOR UPDATE', (asset_id,)).fetchone()
             if not linked:
@@ -1920,25 +2228,16 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 conn.execute('UPDATE devices SET collection_policy_json = ? WHERE id = ?', (json.dumps(policy, ensure_ascii=False), linked['id']))
                 changed_fields.add('snmp_optical_power_mode')
         changed_placement = {f for f in _PLACEMENT_FIELDS if getattr(body, f, None) is not None and (f not in row_keys or getattr(body, f) != row[f])}
-        should_sync_rack = bool(changed_fields & _ASSET_RACK_SYNC_FIELDS) or bool(changed_placement)
+        should_sync_rack = has_dcim and (bool(changed_fields & _ASSET_RACK_SYNC_FIELDS) or bool(changed_placement))
         should_sync_device = bool(changed_fields & _ASSET_DEVICE_SYNC_FIELDS)
-        should_sync_dt = bool(changed_fields & _ASSET_DEVICE_TYPE_FIELDS)
-        should_sync_mon = bool(changed_fields & _ASSET_MONITORING_SYNC_FIELDS)
+        should_sync_mon = has_monitoring and bool(changed_fields & _ASSET_MONITORING_SYNC_FIELDS)
         exempt_at = _utc_now() if legacy_exempt else None
         if updates:
             updates.append('version = COALESCE(version, 1) + 1')
             updates.append('updated_at = ?')
             params.extend([exempt_at if legacy_exempt else _utc_now(), asset_id])
             conn.execute(f"UPDATE physical_assets SET {', '.join(updates)} WHERE id = ?", tuple(params))
-        if updates or (not legacy_exempt and (to_prod or should_sync_device)):
-            if should_sync_dt:
-                _sync_device_type_power(
-                    conn, eff_vendor,
-                    body.model if body.model is not None else row['model'],
-                    body.power_watts if body.power_watts is not None else row['power_watts'],
-                    body.device_role if body.device_role is not None else row['device_role'],
-                    body.u_height if body.u_height is not None else row['u_height'],
-                )
+        if has_dcim and (updates or (not legacy_exempt and (to_prod or should_sync_device))):
             if should_sync_rack:
                 try:
                     _sync_rack_device_from_asset(conn, asset_id, {**dict(row), **body.model_dump(exclude_unset=True)}, _user, sync_device_type=False)
@@ -1947,7 +2246,7 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                     raise HTTPException(status_code=400, detail=str(exc))
         if should_sync_device and (row['asset_type'] if legacy_exempt else eff_type) in ('network_device', 'server'):
             _sync_device_from_asset(conn, asset_id, body, changed_fields)
-            if 'lifecycle_status' in changed_fields and not to_prod:
+            if 'lifecycle_status' in changed_fields and (not to_prod or not has_pam):
                 conn.execute('UPDATE devices SET lifecycle_status = ? WHERE asset_id = ?', (body.lifecycle_status, asset_id))
         rotation_pending = False
         if legacy_exempt:
@@ -1957,7 +2256,7 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 ((body.takeover_exempt_reason or '').strip(), exempt_at, exempt_at, asset_id),
             )
             _mark_legacy_prod_device(conn, asset_id=asset_id)
-        elif to_prod:
+        elif to_prod and has_pam:
             conn.commit()
             drow = conn.execute('SELECT id FROM devices WHERE asset_id = ?', (asset_id,)).fetchone()
             if drow:
@@ -1969,7 +2268,7 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 rotation_pending = True
         if not legacy_exempt and requested_tag_ids is not None and eff_type in ('network_device', 'server'):
             _sync_asset_tags(conn, asset_id, requested_tag_ids)
-        if body.web_profiles is not None:
+        if not is_ledger_only and body.web_profiles is not None:
             _replace_web_profiles(conn, asset_id, body.web_profiles)
         if legacy_exempt:
             _sync_asset_tags(conn, asset_id, requested_tag_ids)
@@ -1995,13 +2294,10 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
 # ── Delete ───────────────────────────────────────────────────────────
 
 def _delete_asset_in_connection(conn, asset_id: str, user) -> str | None:
+    _has_mon, _has_pam, has_dcim, _ledger = _asset_license_flags()
     row = _load_scoped_asset(conn, asset_id, user, 'delete')
+    _assert_no_protected_asset_references(conn, asset_id, has_dcim=has_dcim, operation='delete')
     deleted_device_id = _delete_linked_device(conn, asset_id)
-    rack_device_rows = conn.execute('SELECT id FROM rack_devices WHERE asset_id = ?', (asset_id,)).fetchall()
-    if rack_device_rows:
-        from services import rack_service
-        for r in rack_device_rows:
-            rack_service.delete_rack_device(conn, r['id'], commit=False)
     now_iso = _utc_now()
     conn.execute("UPDATE pam_sessions SET archived = 1, updated_at = ? WHERE asset_id = ?", (now_iso, asset_id))
     conn.execute("UPDATE pam_access_requests SET updated_at = ? WHERE asset_id = ?", (now_iso, asset_id))
@@ -2012,6 +2308,9 @@ def _delete_asset_in_connection(conn, asset_id: str, user) -> str | None:
     return deleted_device_id
 
 def _trigger_asset_monitoring_sync() -> None:
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_monitoring:
+        return
     try:
         from services.collector_sync_service import trigger_async_monitoring_sync
         trigger_async_monitoring_sync()
@@ -2046,6 +2345,9 @@ def _import_identity_result_ok(item: dict, output) -> bool:
     return bool(output.get('detected_vendor')) or status == 'identified'
 
 def _finish_manual_network_asset_enrichment(item: dict, actor, job_batch_id: str | None = None) -> None:
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_monitoring:
+        return
     import asyncio
     progress, outcome = None, {'created': 1}
     if job_batch_id:
@@ -2126,10 +2428,15 @@ def batch_delete_assets(body: BatchAssetDeleteRequest, _user=require_role("Admin
                 conn.execute(f'RELEASE SAVEPOINT {sp}')
                 if isinstance(exc, HTTPException):
                     msg = exc.detail.get('message') if isinstance(exc.detail, dict) else exc.detail
+                    err_code = exc.detail.get('code') if isinstance(exc.detail, dict) else None
                 else:
                     logger.exception('Asset batch delete failed for asset %s', asset_id)
                     msg = str(exc) if isinstance(exc, ValueError) else '删除失败，请稍后重试'
-                failed_items.append({'asset_id': asset_id, 'message': str(msg or '删除失败')})
+                    err_code = None
+                entry = {'asset_id': asset_id, 'message': str(msg or '删除失败')}
+                if err_code:
+                    entry['code'] = str(err_code)
+                failed_items.append(entry)
         conn.commit()
         _invalidate_deleted_device_snmp_result_cache(deleted_device_ids)
         if deleted_ids:
@@ -2152,6 +2459,9 @@ def _snmp_sync_skip_item(asset_id: str, status: str, message: str, *, device_id:
 
 @router.post('/assets/batch-snmp-sync')
 def batch_snmp_sync_assets(body: BatchAssetSnmpSyncRequest, _user=require_role("Operator")):
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_monitoring:
+        _raise_module_disabled('monitoring', message='当前许可证未启用 monitoring 模块，不支持 SNMP 同步。')
     asset_ids = list(dict.fromkeys(str(aid).strip() for aid in body.asset_ids if str(aid).strip()))
     if not asset_ids:
         raise HTTPException(status_code=422, detail='请选择至少一台设备')
@@ -2340,7 +2650,7 @@ def _safe_import_error(exc: Exception) -> dict:
     detail = exc.detail if isinstance(exc, HTTPException) else None
     if isinstance(detail, dict):
         out = {'code': str(detail.get('code') or 'ASSET_IMPORT_ROW_FAILED'), 'message': str(detail.get('message') or '资产导入失败')}
-        for k in ('reason', 'row', 'field', 'asset_label', 'site_label'):
+        for k in ('reason', 'row', 'field', 'error_type', 'module', 'asset_label', 'site_label'):
             if detail.get(k) is not None:
                 out[k] = detail[k]
         return out
@@ -2496,7 +2806,8 @@ def _apply_telemetry_imports(pending_items: list[dict], row_results: list[dict],
 
 @router.post('/assets/import')
 def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed: bool = False, background_tasks: BackgroundTasks = None, _user=require_role("Operator")):
-    if atomic and any(item.telemetry_config is not None for item in items):
+    has_monitoring, has_pam, has_dcim, is_ledger_only = _asset_license_flags()
+    if atomic and any(item.telemetry_config is not None for item in items) and not is_ledger_only:
         raise HTTPException(status_code=422, detail={ 'code': 'ASSET_TELEMETRY_ATOMIC_UNSUPPORTED',  'message': 'Telemetry 配置在资产提交后由独立PG服务登记，当前批量模式不支持与资产行组成一个原子事务；请使用默认的逐行导入模式。',})
     conn = get_db_connection()
     batch_id = f"asset-import-{uuid.uuid4().hex[:12]}"
@@ -2517,6 +2828,8 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     uniq[did] = item
             return list(uniq.values())
         def _import_one(body: AssetImportCreate, row_number: int) -> dict:
+            _reject_disallowed_dcim_fields(body, has_dcim=has_dcim, row_number=row_number)
+            _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only, row_number=row_number)
             if body.telemetry_config and body.asset_type != 'network_device':
                 raise HTTPException(status_code=422, detail={'code': 'ASSET_TELEMETRY_NETWORK_ONLY', 'message': '首发 Telemetry 配置只适用于华为或华三网络设备。', 'row': row_number, 'field': 'telemetry_config'})
             imported_hostname = str(body.hostname or '').strip()
@@ -2529,8 +2842,9 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     raise HTTPException(status_code=422, detail={'code': 'ASSET_HOSTNAME_REQUIRED', 'message': '请填写主机名或有效管理IP', 'row': row_number, 'field': 'hostname'})
                 imported_hostname = fallback
             body.hostname = imported_hostname
-            _pre_resolve_credential(conn, body)
-            snmp_profile_type = _resolve_snmp_credential_binding(conn, body)
+            if not is_ledger_only:
+                _pre_resolve_credential(conn, body)
+            snmp_profile_type = '' if is_ledger_only else _resolve_snmp_credential_binding(conn, body)
             declared_identity = {k: str(getattr(body, k) or '').strip() for k in ('vendor', 'platform', 'model')}
             requested_tag_ids = _resolve_asset_tag_ids(conn, body)
             requested_site = body.site_id
@@ -2546,14 +2860,14 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
             body.platform = _normalize_asset_platform(body.vendor, body.platform, body.asset_type)
             asset_origin = body.asset_origin if body.asset_origin in ('new', 'legacy') else 'new'
             is_dumb = body.asset_type == 'dumb_device'
-            legacy_prod = (not is_dumb) and asset_origin == 'legacy' and body.lifecycle_status == 'production'
+            legacy_prod = (not is_dumb) and (not is_ledger_only) and asset_origin == 'legacy' and body.lifecycle_status == 'production'
             if legacy_prod:
                 _validate_legacy_prod(body, structured=True, row_number=row_number)
             duplicates = _find_asset_identity_duplicates(conn, body.model_dump())
             if duplicates:
                 dup_device_id = ''
                 dup_enroll = dup_snmp = dup_tele = None
-                if body.asset_type == 'network_device':
+                if has_monitoring and body.asset_type == 'network_device':
                     existing_ids = {str(i['existing_id']) for i in duplicates}
                     if len(existing_ids) == 1:
                         ex = conn.execute(
@@ -2640,14 +2954,16 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     body.site_id = resolve_canonical_site_id(conn, resolved_rack['site_id'])
                     _enforce_asset_site_scope(conn, _user, body.site_id, 'create')
                 body.rack_id, body.rack = resolved_rack['id'], resolved_rack['name']
-            conn.execute(_ASSET_INSERT_SQL, _asset_insert_params(asset_id, body, now, asset_origin, legacy_prod))
+            insert_params = _asset_insert_params(asset_id, body, now, asset_origin, legacy_prod, is_ledger_only=is_ledger_only)
+            eff_lifecycle = insert_params[24]
+            conn.execute(_ASSET_INSERT_SQL, insert_params)
             device_id = None
             if body.asset_type in ('network_device', 'server'):
-                device_id = _create_linked_device(conn, asset_id, body, _user)
+                device_id = _create_linked_device(conn, asset_id, body, _user, has_monitoring=has_monitoring, is_ledger_only=is_ledger_only, lifecycle_status=eff_lifecycle)
                 _sync_asset_tags(conn, asset_id, requested_tag_ids)
-                if device_id and body.telemetry_config:
+                if device_id and has_monitoring and body.telemetry_config:
                     pending_telemetry_imports.append({'device_id': device_id, 'row': row_number, 'asset_tag': body.asset_tag or '', 'hostname': body.hostname or '', 'config': body.telemetry_config.model_dump(mode='json')})
-                if body.asset_type == 'network_device' and device_id:
+                if has_monitoring and body.asset_type == 'network_device' and device_id:
                     enrich = _build_enrichment_item(device_id, body, row=row_number)
                     if str(body.management_ip or '').strip():
                         pending_librenms_enrollment.append(enrich)
@@ -2656,13 +2972,15 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                         pending_hostname_sync.append(enrich)
                 if legacy_prod:
                     _mark_legacy_prod_device(conn, device_id=device_id)
-            _sync_rack_device_from_asset(conn, asset_id, body, _user)
-            try:
-                replace_asset_web_profiles(conn, asset_id, body.web_profiles)
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail={'code': 'ASSET_WEB_PROFILE_INVALID', 'message': str(exc), 'row': row_number, 'field': 'web_profiles'}) from exc
+            if has_dcim:
+                _sync_rack_device_from_asset(conn, asset_id, body, _user)
+            if not is_ledger_only:
+                try:
+                    replace_asset_web_profiles(conn, asset_id, body.web_profiles)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail={'code': 'ASSET_WEB_PROFILE_INVALID', 'message': str(exc), 'row': row_number, 'field': 'web_profiles'}) from exc
             rd_audit = []
-            if body.remote_desktop_profiles:
+            if not is_ledger_only and body.remote_desktop_profiles:
                 from services.pam_remote_desktop import save_asset_profile
                 for profile in body.remote_desktop_profiles:
                     try:
@@ -2695,7 +3013,10 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
             except Exception as exc:
                 if atomic:
                     conn.rollback()
-                    raise HTTPException(status_code=422, detail={'code': 'ASSET_IMPORT_ATOMIC_FAILED', 'message': '资产批量导入已回滚，未提交任何行。', 'details': {'batch_id': batch_id, 'row': row_number, **_safe_import_error(exc)}}) from exc
+                    safe_err = _safe_import_error(exc)
+                    if isinstance(exc, HTTPException) and exc.status_code == 403:
+                        raise HTTPException(status_code=403, detail={**safe_err, 'details': {'batch_id': batch_id, 'row': row_number, **safe_err}}) from exc
+                    raise HTTPException(status_code=422, detail={'code': 'ASSET_IMPORT_ATOMIC_FAILED', 'message': '资产批量导入已回滚，未提交任何行。', 'details': {'batch_id': batch_id, 'row': row_number, **safe_err}}) from exc
                 if detailed:
                     conn.execute(f'ROLLBACK TO SAVEPOINT {savepoint}')
                     conn.execute(f'RELEASE SAVEPOINT {savepoint}')
@@ -2845,8 +3166,8 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                 'snmp_identification': {'total': len(snmp_id_results), 'identified': ident_cnt, 'unresolved': len(snmp_id_results) - ident_cnt, 'items': snmp_id_results},
                 'telemetry_setup': _telemetry_summary(telemetry_setup_results),
             }
-        has_net_work = bool(pending_hostname_sync or pending_librenms_enrollment or pending_snmp_identification)
-        if background_tasks is not None and (has_net_work or created > 0):
+        has_net_work = has_monitoring and bool(pending_hostname_sync or pending_librenms_enrollment or pending_snmp_identification)
+        if background_tasks is not None and (has_net_work or (has_monitoring and created > 0)):
             def _run_bg() -> None:
                 try:
                     bg_resp = _finish_import_post_commit()
@@ -2903,6 +3224,9 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
 
 @router.get("/assets/{asset_id}/verify")
 def verify_asset_connectivity(asset_id: str, _user=require_role("Operator")):
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_monitoring:
+        _raise_module_disabled('monitoring', message='当前许可证未启用 monitoring 模块，不支持连通性探测。')
     conn = get_db_connection()
     slot_acquired = False
     try:
@@ -2979,6 +3303,9 @@ TAKEOVER_CONCURRENCY = int(os.environ.get('TAKEOVER_CONCURRENCY', '10'))
 TAKEOVER_MAX_LIMIT = 100
 
 def _rotate_asset_to_production(dev_id: str, a_id: str, old_lc: str) -> bool:
+    _has_mon, has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_pam:
+        return False
     try:
         from services.password_rotation_service import rotate_password
         with closing(get_db_connection()) as conn:
@@ -3016,6 +3343,9 @@ def _run_batch_takeover(tasks: list[dict]):
 
 @router.post('/assets/takeover/batch')
 def batch_takeover(body: BatchTakeoverRequest, _user=require_role("Administrator")):
+    _has_mon, has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_pam:
+        _raise_module_disabled('pam', message='当前许可证未启用 pam 模块，不支持批量口令上收。')
     if len(body.asset_ids) > TAKEOVER_MAX_LIMIT:
         raise HTTPException(status_code=400, detail=f'批量上收的设备数量超过上限（最多支持 {TAKEOVER_MAX_LIMIT} 台设备）')
     results, tasks = [], []
@@ -3148,6 +3478,9 @@ def api_commit_stack_member_import(body: StackMemberImportRequest, user=require_
 
 @router.post('/assets/{asset_id}/stack-members/reconcile-snmp')
 def api_reconcile_stack_members(asset_id: str, user=require_role("Operator")):
+    has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
+    if not has_monitoring:
+        _raise_module_disabled('monitoring', message='当前许可证未启用 monitoring 模块，不支持堆叠成员 SNMP 核对。')
     from services.stack_member_service import reconcile_stack_members_with_snmp
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, user, 'update')

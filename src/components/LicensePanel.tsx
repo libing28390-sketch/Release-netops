@@ -12,7 +12,13 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { useSystem, type SystemLicenseInfo } from '../hooks/useSystem';
+import {
+  setSharedLicenseData,
+  refreshSystemInfoBroadcast,
+  resolveEffectiveState,
+  useSystem,
+  type SystemLicenseInfo,
+} from '../hooks/useSystem';
 import {
   BASE_MODULE_LIST,
   PAID_MODULE_LIST,
@@ -66,6 +72,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
         const body = await resp.json();
         if (body?.data) {
           setLiveLicense(body.data);
+          setSharedLicenseData(body.data);
           return;
         }
       }
@@ -150,8 +157,9 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
       }
       if (body?.data) {
         setLiveLicense(body.data);
+        setSharedLicenseData(body.data, { broadcast: true });
       }
-      await fetchSystemInfo(true);
+      await refreshSystemInfoBroadcast();
       setLicenseInput('');
       setFeedback({
         type: 'ok',
@@ -167,28 +175,30 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
     }
   };
 
+  const usageError = Boolean(lic?.usage_error || systemInfo?.usage_error);
+  const effectiveState = resolveEffectiveState(lic);
   const quotaCards = [
     {
       label: isZh ? '纳管设备' : 'Devices',
-      current: lic?.device_current ?? 0,
+      current: usageError || lic?.device_current == null ? null : lic.device_current,
       limit: lic?.device_limit ?? null,
       unit: isZh ? '台' : '',
     },
     {
       label: isZh ? '站点数量' : 'Sites',
-      current: lic?.site_current ?? 0,
+      current: usageError || lic?.site_current == null ? null : lic.site_current,
       limit: lic?.site_limit ?? null,
       unit: isZh ? '个' : '',
     },
     {
       label: isZh ? '机柜数量' : 'Racks',
-      current: lic?.rack_current ?? 0,
+      current: usageError || lic?.rack_current == null ? null : lic.rack_current,
       limit: lic?.rack_limit ?? null,
       unit: isZh ? '台' : '',
     },
     {
       label: isZh ? 'ODF 配线架' : 'ODF Frames',
-      current: lic?.odf_frame_current ?? 0,
+      current: usageError || lic?.odf_frame_current == null ? null : lic.odf_frame_current,
       limit: lic?.odf_frame_limit ?? null,
       unit: isZh ? '架' : '',
     },
@@ -258,6 +268,26 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
                     }`}
                   >
                     {lic.license_id}
+                  </span>
+                )}
+                {effectiveState && (
+                  <span
+                    data-testid="license-effective-state"
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                      isDark ? 'bg-white/10 text-white/80' : 'bg-white/80 text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    {effectiveState}
+                  </span>
+                )}
+                {typeof lic?.policy_revision === 'number' && (
+                  <span
+                    data-testid="license-policy-revision"
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                      isDark ? 'bg-white/10 text-white/70' : 'bg-white/80 text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    rev {lic.policy_revision}
                   </span>
                 )}
               </div>
@@ -335,24 +365,28 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
       {/* Quotas */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {quotaCards.map((q) => {
-          const pct = q.limit !== null && q.limit > 0 ? Math.min(100, Math.round((q.current / q.limit) * 100)) : 0;
-          const isFull = q.limit !== null && q.current >= q.limit;
+          const isUnavailable = q.current === null;
+          const safeCurrent = q.current ?? 0;
+          const pct = !isUnavailable && q.limit !== null && q.limit > 0 ? Math.min(100, Math.round((safeCurrent / q.limit) * 100)) : 0;
+          const isFull = !isUnavailable && q.limit !== null && safeCurrent >= q.limit;
           return (
             <div key={q.label} className={`rounded-xl border p-3 ${cardBg}`}>
               <div className={`text-[11px] font-medium ${mutedText}`}>{q.label}</div>
               <div className="mt-1 flex items-baseline gap-1">
-                <span className="text-base font-bold tabular-nums">{q.current}</span>
+                <span className={`text-base font-bold tabular-nums ${isUnavailable ? 'text-rose-600 dark:text-rose-400 text-xs' : ''}`}>
+                  {isUnavailable ? (isZh ? '读取失败' : 'Read failed') : safeCurrent}
+                </span>
                 <span className={`text-xs ${mutedText}`}>
                   / {q.limit === null ? (isZh ? '不限' : 'Unlimited') : `${q.limit}${q.unit}`}
                 </span>
               </div>
-              {q.limit !== null && (
+              {q.limit !== null && !isUnavailable && (
                 <div className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${isDark ? 'bg-white/10' : 'bg-slate-100'}`}>
                   <div
                     className={`h-full rounded-full transition-all ${
                       isFull ? 'bg-rose-500' : pct >= 80 ? 'bg-amber-500' : 'bg-blue-500'
                     }`}
-                    style={{ width: `${Math.max(pct, q.current > 0 ? 6 : 0)}%` }}
+                    style={{ width: `${Math.max(pct, safeCurrent > 0 ? 6 : 0)}%` }}
                   />
                 </div>
               )}

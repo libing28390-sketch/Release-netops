@@ -8,10 +8,29 @@
  */
 import type { NavChild, NavGroup } from './types';
 import type { DcimPermissionMap } from '../../domain/dcimRoutes';
+import { isLicenseRecoveryPath, resolveRouteModule } from '../../domain/licenseModules';
 
 export const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, Viewer: 1, };
 
 export interface NavAccessUser { role?: string; ai_copilot_enabled?: boolean; permissions?: string[]; dcim_permissions?: DcimPermissionMap;}
+
+export interface NavEntitlementAccess {
+  hasModule: (moduleKey: string) => boolean;
+  isReadOnlyModule?: (moduleKey: string) => boolean;
+  isMinimalRecovery?: boolean;
+}
+
+export function isNavItemEntitled(
+  item: Pick<NavChild, 'path'>,
+  entitlements?: NavEntitlementAccess | null,
+): boolean {
+  if (!entitlements) return true;
+  if (isLicenseRecoveryPath(item.path)) return true;
+  if (entitlements.isMinimalRecovery) return false;
+  const requiredModule = resolveRouteModule(item.path);
+  if (!requiredModule) return true;
+  return entitlements.hasModule(requiredModule) || Boolean(entitlements.isReadOnlyModule?.(requiredModule));
+}
 
 const DCIM_PERMISSION_BY_KEY = { 'dcim.overview.view': 'overview', 'dcim.rooms.view': 'rooms', 'dcim.racks.view': 'racks', 'dcim.odf.view': 'odf', } as const;
 
@@ -52,10 +71,14 @@ export function hasAnyDcimPermission(perms: DcimPermissionMap): boolean {
 }
 
 export function canViewNavItem(
-  item: Pick<NavChild, 'requiredRole' | 'requiredPermission'>,
+  item: Pick<NavChild, 'requiredRole' | 'requiredPermission'> & { path?: string },
   userRole?: string,
   currentUser?: NavAccessUser | null,
+  entitlements?: NavEntitlementAccess | null,
 ): boolean {
+  if (entitlements && item.path && !isNavItemEntitled({ path: item.path }, entitlements)) {
+    return false;
+  }
   const effectiveRole = userRole ?? currentUser?.role ?? '';
   const userLvl = ROLE_LEVEL[effectiveRole] ?? 0;
   if (item.requiredPermission && item.requiredPermission in DCIM_PERMISSION_BY_KEY) {

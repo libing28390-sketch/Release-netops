@@ -17,6 +17,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, WebSocket, W
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from core.config import settings
+from core.license import enforce_license_for_websocket
 from core.rbac import ROLE_HIERARCHY, enforce_resource_scope, require_permission
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write, tenant_scope_for_user
 from database import get_db_connection
@@ -414,7 +415,7 @@ async def kill_session(session_id: str, user=require_permission('pam', 'interven
         ws, loop = (entry.get('ws'), entry.get('loop')) if isinstance(entry, dict) else (entry, None)
         if ws is not None:
             try:
-                (asyncio.run_coroutine_threadsafe(_safe_close_ws(ws), loop) if loop is not None and loop.is_running() else asyncio.create_task(_safe_close_ws(ws)))
+                (asyncio.run_coroutine_threadsafe(_safe_close_ws(ws, reason='Session terminated by administrator'), loop) if loop is not None and loop.is_running() else asyncio.create_task(_safe_close_ws(ws, reason='Session terminated by administrator')))
             except Exception as err:
                 logger.warning(f"[PAM] kill_session: failed to schedule WS close for {session_id}: {err}")
     log_audit_event(event_type='pam.session.killed', category='access', severity='warning', status='closed', summary=f'PAM session {session_id} force-terminated by admin', target_type='session', target_id=session_id, device_id=row['device_id'])
@@ -456,9 +457,15 @@ def get_session_recording(session_id: str, user=require_permission('pam', 'view'
     if not path or not os.path.exists(path):
         raise HTTPException(status_code=404, detail='Recording not found')
     return FileResponse(path, media_type=_RECORDING_MEDIA_TYPES.get(suffix, 'application/octet-stream'), filename=filename)
-async def _safe_close_ws(ws: WebSocket, *, code: int = 1000, reason: str = 'Session terminated by administrator'):
+async def _safe_send_ws_text(ws: WebSocket, payload: str, *, timeout: float = 5.0) -> None:
     try:
-        await ws.close(code=code, reason=reason)
+        await asyncio.wait_for(ws.send_text(payload), timeout=timeout)
+    except Exception:
+        pass
+async def _safe_close_ws(ws: WebSocket, *, code: int = 1000, reason: str = '', timeout: float = 5.0):
+    safe_reason = str(reason or '').encode('utf-8')[:123].decode('utf-8', errors='ignore')
+    try:
+        await asyncio.wait_for(ws.close(code=code, reason=safe_reason), timeout=timeout)
     except Exception:
         pass
 def _validate_token(token: str) -> dict | None:
@@ -474,10 +481,27 @@ def _consume_token(session_id: str):
         conn.execute("UPDATE pam_sessions SET token_consumed=1, updated_at=? WHERE id=?", (_utc_now(), session_id))
         conn.commit()
 
+async def _enforce_ws_license(websocket: WebSocket, route_path: str) -> bool:
+    try:
+        enforce_license_for_websocket(route_path)
+        return True
+    except HTTPException as exc:
+        code = str(exc.detail.get('code') or 'LICENSE_DENIED') if isinstance(exc.detail, dict) else str(exc.detail or 'LICENSE_DENIED')
+        reason = code.encode('utf-8')[:120].decode('utf-8', errors='ignore')
+        await websocket.close(code=4403 if exc.status_code == 403 else 1011, reason=reason)
+        return False
+
 @ws_router.websocket('/pam/ws/local-terminal')
 async def local_terminal_relay_ws(websocket: WebSocket):
+    if not await _enforce_ws_license(websocket, '/api/pam/ws/local-terminal'):
+        return
+    from core.app_bootstrap import register_active_websocket, unregister_active_websocket
     from api.system import local_terminal_relay
-    await local_terminal_relay(websocket, _active_sessions)
+    register_active_websocket(websocket, ('terminal_basic', 'pam'), asyncio.get_running_loop())
+    try:
+        await local_terminal_relay(websocket, _active_sessions)
+    finally:
+        unregister_active_websocket(websocket)
 def _append_cast_output(recording_path: str, elapsed: float, data: str) -> None:
     if not recording_path:
         return
@@ -489,6 +513,16 @@ def _append_cast_output(recording_path: str, elapsed: float, data: str) -> None:
 
 @ws_router.websocket('/pam/ws/{session_token}')
 async def pam_terminal_ws(websocket: WebSocket, session_token: str):
+    if not await _enforce_ws_license(websocket, '/api/pam/ws/{session_token}'):
+        return
+    from core.app_bootstrap import register_active_websocket, unregister_active_websocket
+    register_active_websocket(websocket, ('terminal_basic', 'pam'), asyncio.get_running_loop())
+    try:
+        await _pam_terminal_ws_body(websocket, session_token)
+    finally:
+        unregister_active_websocket(websocket)
+
+async def _pam_terminal_ws_body(websocket: WebSocket, session_token: str):
     from api.system import LOCAL_TERMINAL_RELAY_PREFIX
     session = None if session_token.startswith(LOCAL_TERMINAL_RELAY_PREFIX) else _validate_token(session_token)
     if not session:
@@ -593,8 +627,8 @@ async def pam_terminal_ws(websocket: WebSocket, session_token: str):
             async for message in websocket.iter_text():
                 data = json.loads(message)
                 if data.get('type') == 'input':
-                    last_activity_ts[0] = time.time()
                     if raw_input := str(data.get('data') or ''):
+                        last_activity_ts[0] = time.time()
                         ssh_proc.stdin.write(raw_input.encode('utf-8'))
                         for cmd in assembler.feed(raw_input):
                             command_index += 1
@@ -642,16 +676,10 @@ async def pam_terminal_ws(websocket: WebSocket, session_token: str):
                 await asyncio.sleep(10)
                 idle = time.time() - last_activity_ts[0]
                 if not warned and idle >= IDLE_TIMEOUT_SECONDS - 60:
-                    try:
-                        await websocket.send_text(json.dumps({'type': 'notice', 'level': 'warning', 'message': '\r\n\x1b[33m[系统提示] 会话已空闲 4 分钟，1 分钟内无操作将被自动断开。\x1b[0m\r\n'}))
-                    except Exception:
-                        pass
+                    await _safe_send_ws_text(websocket, json.dumps({'type': 'notice', 'level': 'warning', 'message': '\r\n\x1b[33m[系统提示] 会话已空闲 4 分钟，1 分钟内无操作将被自动断开。\x1b[0m\r\n'}))
                     warned = True
                 if idle >= IDLE_TIMEOUT_SECONDS:
-                    try:
-                        await websocket.send_text(json.dumps({'type': 'notice', 'level': 'error', 'message': '\r\n\x1b[31m[系统提示] 会话空闲超时（5 分钟），已自动断开。\x1b[0m\r\n'}))
-                    except Exception:
-                        pass
+                    await _safe_send_ws_text(websocket, json.dumps({'type': 'notice', 'level': 'error', 'message': '\r\n\x1b[31m[系统提示] 会话空闲超时（5 分钟），已自动断开。\x1b[0m\r\n'}))
                     logger.info(f"[PAM] Session {session_id} idle timeout ({IDLE_TIMEOUT_SECONDS}s), disconnecting")
                     return
         tasks = [asyncio.create_task(c) for c in (upstream(), downstream(), _session_heartbeat(session_id), idle_watchdog())]
@@ -674,9 +702,12 @@ async def pam_terminal_ws(websocket: WebSocket, session_token: str):
                 closer()
             except Exception:
                 pass
-        await _safe_close_ws(websocket)
+        await _safe_close_ws(websocket, code=1000, reason=close_reason)
         if audit_tasks:
-            await asyncio.gather(*tuple(audit_tasks), return_exceptions=True)
+            try:
+                await asyncio.wait_for(asyncio.gather(*tuple(audit_tasks), return_exceptions=True), timeout=5.0)
+            except asyncio.TimeoutError:
+                logger.warning('[PAM] Timed out waiting for audit tasks on session %s close', session_id)
         _update_session_status(session_id, 'closed', close_reason=close_reason)
         log_audit_event(event_type='pam.session.closed', category='access', severity='info', status='closed', summary=f'PAM terminal closed: session {session_id} ({close_reason})', target_type='session', target_id=session_id, device_id=session['device_id'])
 async def _session_heartbeat(session_id: str):

@@ -2,6 +2,7 @@ import asyncio
 from contextlib import suppress
 from datetime import datetime, timezone
 import logging
+import re
 from time import monotonic
 from fastapi import APIRouter, Request, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -10,8 +11,15 @@ import os
 from core.version import VERSION, EDITION, BUILD_DATE
 from core.config import settings
 from core.crypto import decrypt_credential
-from core.license import activate_license_document, collect_license_usage, get_license_status
-from core.rbac import require_role
+from core.license import (
+    RELEASE_BINARY_ENFORCED,
+    activate_license_document,
+    collect_license_usage,
+    get_license_status,
+    preview_license_document,
+    set_admin_module_state,
+)
+from core.rbac import _get_current_user, require_role
 from core.tenant_policy import tenant_id_for_write
 from database import get_db_connection
 from services.connection_profile import resolve_ssh_port
@@ -50,27 +58,170 @@ def _get_system_name() -> str:
 
 class LicenseActivateRequest(BaseModel):
     license_content: str = Field(..., min_length=16, max_length=65536)
+    enable_modules: list[str] | None = None
+    current_password: str = Field(default="", max_length=256)
+    mfa_code: str = Field(default="", max_length=16)
 
 
-def _read_license_usage() -> Dict[str, int]:
-    usage = {"devices": 0, "racks": 0, "sites": 0, "odf_frames": 0}
+class LicensePreviewRequest(BaseModel):
+    license_content: str = Field(..., min_length=16, max_length=65536)
+
+
+class LicenseModuleToggleRequest(BaseModel):
+    module: str = Field(..., min_length=1, max_length=64)
+    enabled: bool
+    current_password: str = Field(default="", max_length=256)
+    mfa_code: str = Field(default="", max_length=16)
+
+
+def _row_val(row: Any, idx: int, key: str) -> Any:
+    if isinstance(row, dict):
+        return row.get(key)
+    try:
+        return row[key]
+    except (TypeError, KeyError, IndexError):
+        return row[idx]
+
+
+def _lookup_admin_auth_row(username: str) -> tuple[Any | None, bool]:
+    """Return (user_row, users_table_present). Fails closed with HTTP 503 on DB error."""
+    try:
+        conn = get_db_connection()
+    except Exception as exc:
+        logger.warning("[System] Failed to open DB for admin re-auth (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "REAUTH_UNAVAILABLE",
+                "message": "Authentication store is unavailable for administrator re-authentication",
+            },
+        ) from exc
+    try:
+        has_users = (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema = current_schema() AND table_name = 'users' LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        if not has_users:
+            return None, False
+        row = conn.execute(
+            "SELECT id, username, password FROM users WHERE username = ?",
+            (username,),
+        ).fetchone()
+        return row, True
+    except Exception as exc:
+        logger.warning("[System] Failed to query user for admin re-auth (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "REAUTH_UNAVAILABLE",
+                "message": "Failed to verify administrator re-authentication state",
+            },
+        ) from exc
+    finally:
+        conn.close()
+
+
+async def _verify_admin_reauth(
+    user: Dict[str, Any],
+    current_password: str,
+    *,
+    require_on_db_user: bool = True,
+) -> None:
+    """Verify administrator password re-authentication when applicable."""
+    from api.users import _is_bcrypt_hash, _verify_password
+
+    username = str((user or {}).get("username") or "").strip()
+    if not username:
+        if RELEASE_BINARY_ENFORCED:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "REAUTH_REQUIRED",
+                    "message": "Administrator password re-authentication required",
+                },
+            )
+        return
+
+    row, has_users = _lookup_admin_auth_row(username)
+    if not has_users:
+        if RELEASE_BINARY_ENFORCED:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "REAUTH_UNAVAILABLE",
+                    "message": "Authentication store is unavailable for administrator re-authentication",
+                },
+            )
+        return
+    if row is None:
+        if RELEASE_BINARY_ENFORCED:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "REAUTH_REQUIRED",
+                    "message": "Administrator account not found for re-authentication",
+                },
+            )
+        return
+
+    stored_pw = str(_row_val(row, 2, "password") or "")
+    pw_provided = bool(str(current_password or ""))
+    must_verify_pw = bool(stored_pw) and (
+        require_on_db_user
+        or _is_bcrypt_hash(stored_pw)
+        or pw_provided
+    )
+    if must_verify_pw:
+        if not pw_provided or not await _verify_password(current_password, stored_pw):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "REAUTH_REQUIRED",
+                    "message": "Administrator password re-authentication required",
+                },
+            )
+
+
+def _read_license_usage() -> tuple[Dict[str, int] | None, bool]:
     try:
         conn = get_db_connection()
         try:
             usage = collect_license_usage(conn)
         finally:
             conn.close()
-    except Exception:
-        pass
-    return usage
+        return usage, False
+    except Exception as exc:
+        logger.warning("[System] Failed to collect license usage (%s): %s", type(exc).__name__, exc)
+        return None, True
 
 
 @router.get("/info")
-async def get_system_info() -> Dict[str, Any]:
+async def get_system_info(request: Request) -> Dict[str, Any]:
     system_name = _get_system_name()
-    usage = _read_license_usage()
-    managed_devices = usage.get("devices", 0)
     lic_status = get_license_status()
+    user = None
+    if request.headers.get("authorization"):
+        try:
+            user = _get_current_user(request)
+        except HTTPException:
+            user = None
+    if user is None:
+        anon_license = lic_status.to_anonymous_dict()
+        return {
+            "version": VERSION,
+            "edition": lic_status.edition,
+            "build_date": BUILD_DATE,
+            "project_name": settings.PROJECT_NAME,
+            "system_name": system_name,
+            "requires_activation": bool(anon_license["requires_activation"]),
+            "license": anon_license,
+        }
+    is_admin = str(user.get("role", "")).strip() == "Administrator"
+    usage, usage_error = _read_license_usage()
+    managed_devices = None if usage_error or usage is None else usage.get("devices", 0)
     return {
         "version": VERSION,
         "edition": lic_status.edition,
@@ -78,31 +229,91 @@ async def get_system_info() -> Dict[str, Any]:
         "project_name": settings.PROJECT_NAME,
         "system_name": system_name,
         "managed_devices": managed_devices,
+        "usage_error": usage_error,
         "sla": "99.99%",
         "inspection_coverage": "100%",
-        "license": lic_status.to_public_dict(usage=usage),
+        "license": lic_status.to_public_dict(
+            usage=usage,
+            include_admin_fields=is_admin,
+            usage_error=usage_error,
+        ),
         "environment": settings.ENVIRONMENT,
     }
 
 
 @router.get("/license")
 async def get_license_info(_user=require_role("Viewer")) -> Dict[str, Any]:
-    usage = _read_license_usage()
+    usage, usage_error = _read_license_usage()
     lic_status = get_license_status(force_refresh=True)
+    is_admin = str(_user.get("role", "")).strip() == "Administrator"
     return {
         "success": True,
-        "data": lic_status.to_public_dict(usage=usage),
+        "data": lic_status.to_public_dict(
+            usage=usage,
+            include_admin_fields=is_admin,
+            usage_error=usage_error,
+        ),
         "message": "",
+    }
+
+
+@router.post("/license/preview")
+async def preview_license(body: LicensePreviewRequest, _user=require_role("Administrator")) -> Dict[str, Any]:
+    preview = preview_license_document(body.license_content)
+    preview["mfa_required"] = False
+    return {
+        "success": True,
+        "data": preview,
+        "message": "",
+    }
+
+
+@router.post("/license/modules")
+async def update_license_module(body: LicenseModuleToggleRequest, _user=require_role("Administrator")) -> Dict[str, Any]:
+    await _verify_admin_reauth(
+        _user,
+        body.current_password,
+        require_on_db_user=True,
+    )
+    actor = str(_user.get("username") or "administrator")
+    status = set_admin_module_state(
+        body.module,
+        body.enabled,
+        actor=actor,
+    )
+    usage, usage_error = _read_license_usage()
+    return {
+        "success": True,
+        "data": status.to_public_dict(
+            usage=usage,
+            include_admin_fields=True,
+            usage_error=usage_error,
+        ),
+        "message": f"Module '{body.module}' {'enabled' if body.enabled else 'paused'}",
     }
 
 
 @router.post("/license/activate")
 async def activate_license(body: LicenseActivateRequest, _user=require_role("Administrator")) -> Dict[str, Any]:
-    status = activate_license_document(body.license_content)
-    usage = _read_license_usage()
+    await _verify_admin_reauth(
+        _user,
+        body.current_password,
+        require_on_db_user=False,
+    )
+    actor = str(_user.get("username") or "administrator")
+    status = activate_license_document(
+        body.license_content,
+        actor=actor,
+        enable_modules=body.enable_modules,
+    )
+    usage, usage_error = _read_license_usage()
     return {
         "success": True,
-        "data": status.to_public_dict(usage=usage),
+        "data": status.to_public_dict(
+            usage=usage,
+            include_admin_fields=True,
+            usage_error=usage_error,
+        ),
         "message": "License activated",
     }
 

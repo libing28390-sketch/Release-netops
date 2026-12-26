@@ -203,7 +203,7 @@ cp .env.example .env
 Open `.env` and configure:
 - Custom PostgreSQL passwords/usernames.
 - Security keys (`SECRET_KEY`, `CREDENTIAL_ENCRYPTION_KEY`).
-- **Leave `MACHINE_ID_OVERRIDE` blank** for now.
+- Protected production builds automatically derive and persist the deployment machine fingerprint and strictly ignore environment variable overrides.
 
 ##### Step 2: Start the containers
 ```bash
@@ -214,13 +214,10 @@ Access the application at `http://<server-ip>`.
 
 ##### Step 3: Retrieve Machine ID and bind License (For non-trial licenses)
 If you are using a licensed edition (Standard/Professional/Enterprise):
-1. Visit `http://<server-ip>/api/license/machine-id` (or run `curl http://localhost/api/license/machine-id`) to retrieve your unique Machine ID.
-2. Edit `.env` and set `MACHINE_ID_OVERRIDE=YOUR-COPIED-MACHINE-ID`.
-3. Restart/recreate the containers to apply the configuration:
-   ```bash
-   docker compose up -d
-   ```
-4. Place your `license.json` file in `data/license.json` or upload it in the UI under **Settings → License**.
+1. Sign in as an Administrator and view your unique Machine ID in the UI under **Settings → License** (or call authenticated `GET /api/system/license` with an Administrator bearer token).
+2. Protected production builds automatically derive and persist the deployment machine fingerprint and strictly ignore environment variable overrides—do not configure a machine ID override in `.env`.
+3. Send the Machine ID to the vendor to issue a matching license file (`license.lic`).
+4. Place your `license.lic` file in `data/license.lic` (matching `NEXORA_LICENSE_PATH=/app/data/license.lic`) or upload it in the UI under **Settings → License**.
 
 #### Environment variables reference
 
@@ -237,8 +234,7 @@ SECRET_KEY=replace-with-a-very-secret-key
 CREDENTIAL_ENCRYPTION_KEY=replace-with-a-32-char-random-key
 
 # License
-MACHINE_ID_OVERRIDE=YOUR-MACHINE-ID   # required for non-trial licenses
-LICENSE_FILE_PATH=/app/data/license.json
+NEXORA_LICENSE_PATH=/app/data/license.lic
 
 # Optional
 CORS_ORIGINS=https://netops.example.com
@@ -281,8 +277,8 @@ docker compose up -d
 *Fix:* Configure a Docker registry mirror in `/etc/docker/daemon.json` (see the top of this document for examples) and restart the Docker daemon.
 
 **5. License Invalid / System Locked**
-*Cause:* The `license.json` is missing from `data/`, or the `MACHINE_ID_OVERRIDE` in your `.env` doesn't match the license.
-*Fix:* Verify your machine ID via `http://<server-ip>/api/license/machine-id` and ensure a matching `license.json` is placed in the `data/` folder.
+*Cause:* The `license.lic` file is missing from `data/` (or `NEXORA_LICENSE_PATH`), or the license does not match this deployment's automatically derived machine fingerprint (protected production builds strictly ignore environment variable overrides).
+*Fix:* Sign in as an Administrator and verify your Machine ID in **Settings → License** (or via authenticated `GET /api/system/license`), then upload a matching `license.lic` or place it at `data/license.lic`.
 
 #### Custom domain
 
@@ -350,14 +346,14 @@ sudo setcap cap_net_raw+ep $(readlink -f .venv/bin/python)
 
 ### License Setup
 
-1. Obtain `license.json` from the vendor
-2. Place at `data/license.json`, or upload via **Settings → License** in the UI
+1. Obtain `license.lic` from the vendor
+2. Place at `data/license.lic` (or the path configured by `NEXORA_LICENSE_PATH`), or upload via **Settings → License** in the UI
 3. The platform validates on startup — check logs for `[License] [OK]`
 
 For Docker: mount the file or copy it into the `nexora-data` volume:
 
 ```bash
-docker cp license.json nexora-netops:/app/data/license.json
+docker cp license.lic nexora-netops:/app/data/license.lic
 docker compose restart netops
 ```
 
@@ -515,7 +511,7 @@ cp .env.example .env
 打开 `.env` 文件，配置如下参数：
 - 数据库连接信息 (`POSTGRES_USER`, `POSTGRES_PASSWORD` 等)
 - 安全密钥 (`SECRET_KEY`, `CREDENTIAL_ENCRYPTION_KEY`)
-- **此时先保持 `MACHINE_ID_OVERRIDE` 为空**。
+- 受保护的生产构建会自动生成并持久化部署机器指纹，且严格忽略环境变量覆盖，无需在 `.env` 中配置机器码覆盖项。
 
 ##### 第二步：启动所有容器
 ```bash
@@ -526,13 +522,10 @@ docker compose up -d --build
 
 ##### 第三步：获取机器 ID 并绑定 License（非试用版必填）
 如果您使用的是商业授权版本（标准版/专业版/企业版）：
-1. 访问 `http://<服务器IP>/api/license/machine-id`（或在宿主机运行 `curl http://localhost/api/license/machine-id`）来获取这台机器的唯一机器码。
-2. 编辑 `.env` 文件，将获取到的机器码填入 `MACHINE_ID_OVERRIDE=你的机器码`。
-3. 运行以下命令应用并重启后端容器：
-   ```bash
-   docker compose up -d
-   ```
-4. 将厂商提供的 `license.json` 文件放置到 `data/license.json`（或登录系统后，在 **设置 → License** 界面上传）。
+1. 使用管理员账号登录，在界面 **设置 → License** 查看当前部署的唯一机器码（或使用管理员令牌调用需鉴权的 `GET /api/system/license` 接口）。
+2. 受保护的生产构建会自动生成并持久化部署机器指纹，且严格忽略环境变量覆盖，请勿在 `.env` 中设置机器码覆盖参数。
+3. 将该机器码提供给厂商以签发匹配的授权文件（`license.lic`）。
+4. 将厂商提供的 `license.lic` 文件放置到 `data/license.lic`（对应 `NEXORA_LICENSE_PATH=/app/data/license.lic`），或登录系统后在 **设置 → License** 界面上传。
 
 #### 环境变量参考
 
@@ -549,8 +542,7 @@ SECRET_KEY=替换为随机密钥
 CREDENTIAL_ENCRYPTION_KEY=替换为32位随机密钥
 
 # License
-MACHINE_ID_OVERRIDE=你的机器ID   # 非试用版 License 必填
-LICENSE_FILE_PATH=/app/data/license.json
+NEXORA_LICENSE_PATH=/app/data/license.lic
 
 # 可选
 CORS_ORIGINS=https://netops.example.com
@@ -594,8 +586,8 @@ docker compose up -d
 *解决办法*：请在 `/etc/docker/daemon.json` 中配置国内镜像加速器（详细步骤见本文档顶部的“网络优化”章节）。
 
 **5. 提示授权无效 (License Invalid) / 系统被锁定**
-*原因*：`data/license.json` 文件不存在，或者 `.env` 中的 `MACHINE_ID_OVERRIDE` 与当前机器不匹配。
-*解决办法*：访问 `http://<服务器IP>/api/license/machine-id` 获取机器码，联系厂商生成匹配的 License 并在系统中上传。
+*原因*：`data/license.lic`（或 `NEXORA_LICENSE_PATH` 指向路径）文件不存在，或授权与当前部署自动生成的机器指纹不匹配（受保护的生产构建严格忽略环境变量覆盖）。
+*解决办法*：使用管理员账号登录，在 **设置 → License**（或调用需鉴权的 `GET /api/system/license`）查看机器码，联系厂商生成匹配的 `license.lic` 并在系统中上传或放置到 `data/license.lic`。
 
 #### 自定义域名
 
@@ -663,14 +655,14 @@ sudo setcap cap_net_raw+ep $(readlink -f .venv/bin/python)
 
 ### License 配置
 
-1. 向我们获取 `license.json` 文件
-2. 放置到 `data/license.json`，或通过界面 **设置 → License** 上传
+1. 向我们获取 `license.lic` 文件
+2. 放置到 `data/license.lic`（或 `NEXORA_LICENSE_PATH` 配置的路径），或通过界面 **设置 → License** 上传
 3. 平台启动时自动验证，日志中出现 `[License] [OK]` 表示激活成功
 
 Docker 部署时，将文件复制到容器数据卷：
 
 ```bash
-docker cp license.json nexora-netops:/app/data/license.json
+docker cp license.lic nexora-netops:/app/data/license.lic
 docker compose restart netops
 ```
 

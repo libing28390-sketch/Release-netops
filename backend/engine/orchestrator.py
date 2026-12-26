@@ -7,6 +7,46 @@ from .registry import DriverRegistry
 from .base import ExecutionMode, ExecutionResult
 logger = logging.getLogger("engine.orchestrator")
 
+_PILOT_NO_DEVICE_IO_MODULES = frozenset({"cmdb", "dcim"})
+_TELEMETRY_ALL_MODULES: tuple[str, ...] = ("monitoring", "topology", "enterprise")
+_MONITORING_MODULES: tuple[str, ...] = ("monitoring",)
+_PROTOCOL_MODULES: tuple[str, ...] = ("monitoring", "topology")
+_TELEMETRY_CONTROL_MODULES: tuple[str, ...] = ("monitoring", "enterprise")
+
+
+def _check_telemetry_entitlement(
+    required_modules: tuple[str, ...] = _TELEMETRY_ALL_MODULES,
+) -> tuple[bool, str, int]:
+    """Fail-closed entitlement check using live DB policy_revision."""
+    from core.license import get_license_status, get_live_policy_revision
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        return False, "policy_state_unavailable", -1
+    try:
+        status = get_license_status(force_refresh=False)
+        if int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+    except Exception:
+        return False, "license_status_unavailable", live_rev
+
+    eff_state = str(getattr(status, "effective_state", "") or "")
+    resolver = getattr(status, "_resolved_effective_state", None)
+    if callable(resolver):
+        eff_state = str(resolver() or eff_state)
+    if not bool(getattr(status, "valid", False)) or eff_state in {"minimal_recovery", "expired_readonly"}:
+        reason = eff_state if eff_state in {"minimal_recovery", "expired_readonly"} else (
+            str(getattr(status, "error_code", "") or "") or "license_invalid"
+        )
+        return False, reason, live_rev
+
+    matched = [m for m in required_modules if status.has_module(m)]
+    if not matched:
+        return False, f"missing_module:{','.join(required_modules)}", live_rev
+    if not any(m not in _PILOT_NO_DEVICE_IO_MODULES for m in matched):
+        return False, "device_io_disallowed_for_modules", live_rev
+    return True, "", live_rev
+
 class ExecutionOrchestrator:
     """
     并发执行编排器 (Execution-as-a-Service 核心)
@@ -91,6 +131,40 @@ async def _run_device_round(devices, concurrency, collect):
         for _ in range(min(concurrency, len(devices))):
             group.create_task(worker())
 
+def _task_is_active(task) -> bool:
+    if task is None or task.done():
+        return False
+    cancelling = getattr(task, "cancelling", None)
+    if callable(cancelling):
+        try:
+            if cancelling() > 0:
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _cancel_task_threadsafe(task) -> None:
+    if task is None or task.done():
+        return
+    get_loop = getattr(task, "get_loop", None)
+    if callable(get_loop):
+        try:
+            loop = get_loop()
+            if loop is not None and loop.is_running():
+                import asyncio
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                if running_loop is not loop:
+                    loop.call_soon_threadsafe(task.cancel)
+                    return
+        except RuntimeError:
+            pass
+    task.cancel()
+
+
 class TelemetryOrchestrator:
     """
     A/B Dual Loops Telemetry Scheduler
@@ -120,7 +194,43 @@ class TelemetryOrchestrator:
         self._loops_lease = None
         self._offline_fast_probe_next_at = {}
         self._offline_fast_probe_failures = {}
+        self._paused_loop_logs: dict[str, tuple[str, int]] = {}
         self.initialized = True
+    def _ensure_loop_entitled(self, loop_name: str, required_modules: tuple[str, ...]) -> bool:
+        allowed, reason, rev = _check_telemetry_entitlement(required_modules)
+        if allowed:
+            self._paused_loop_logs.pop(loop_name, None)
+            return True
+        log_key = (reason, rev)
+        if self._paused_loop_logs.get(loop_name) != log_key:
+            self._paused_loop_logs[loop_name] = log_key
+            logger.warning(
+                "[Orchestrator] Paused %s (reason=%s, policy_revision=%s)",
+                loop_name,
+                reason,
+                rev,
+            )
+        return False
+    def is_running(self) -> bool:
+        for name in (
+            "leader_task", "fabric_task", "a_loop_task", "b_loop_task", "protocol_loop_task",
+            "snmp_hardware_loop_task", "snmp_hardware_discovery_loop_task", "telemetry_control_loop_task",
+        ):
+            if _task_is_active(getattr(self, name, None)):
+                return True
+        return False
+    def cancel_active_tasks(self) -> None:
+        for name in (
+            "leader_task", "fabric_task", "a_loop_task", "b_loop_task", "protocol_loop_task",
+            "snmp_hardware_loop_task", "snmp_hardware_discovery_loop_task", "telemetry_control_loop_task",
+        ):
+            _cancel_task_threadsafe(getattr(self, name, None))
+    async def _fabric_loop_guarded(self):
+        import asyncio
+        if not await asyncio.to_thread(self._ensure_loop_entitled, "fabric_task", _PROTOCOL_MODULES):
+            return
+        from services.snmp_fabric_scheduler import run_scheduler
+        await run_scheduler()
     def _should_probe_fast_device(self, device, *, now_monotonic=None) -> bool:
         device_id = str(device.get("id") or "")
         status = str(device.get("status") or "").strip().lower()
@@ -163,6 +273,8 @@ class TelemetryOrchestrator:
         logger.info("[Orchestrator] Starting A-Loop (High-Frequency)")
         monitor_concurrency = 20 if sys.platform != 'win32' else 2
         while True:
+            if not await asyncio.to_thread(self._ensure_loop_entitled, "a_loop", _MONITORING_MODULES):
+                return
             try:
                 # Always query through the configured PostgreSQL adapter.
                 devices = await asyncio.to_thread(
@@ -182,6 +294,8 @@ class TelemetryOrchestrator:
                     device_id = str(d.get("id") or "")
                     try:
                         if not self._should_probe_fast_device(d):
+                            return
+                        if not await asyncio.to_thread(self._ensure_loop_entitled, "a_loop", _MONITORING_MODULES):
                             return
                         async with legacy_slot(d, "reachability") as allowed:
                             if not allowed:
@@ -213,6 +327,8 @@ class TelemetryOrchestrator:
         # honor the role profile instead of forcing CLI collection every minute.
         slow_cycle_tick = 0
         while True:
+            if not await asyncio.to_thread(self._ensure_loop_entitled, "b_loop", _MONITORING_MODULES):
+                return
             try:
                 # As in the A-Loop, PostgreSQL is authoritative.
                 devices = await asyncio.to_thread( _db_quick,  "SELECT * FROM devices WHERE status = 'online'" + legacy_filter("monitoring", "devices"),  fetchall=True,)
@@ -220,6 +336,8 @@ class TelemetryOrchestrator:
                 slow_cycle_tick += 1
                 async def bounded_slow(d):
                     try:
+                        if not await asyncio.to_thread(self._ensure_loop_entitled, "b_loop", _MONITORING_MODULES):
+                            return
                         async with legacy_slot(d, "monitoring") as allowed:
                             if not allowed:
                                 return
@@ -255,6 +373,8 @@ class TelemetryOrchestrator:
         logger.info("[Orchestrator] Starting Protocol-Loop (BFD/BGP/OSPF every %ss)", interval_sec)
         monitor_concurrency = 20 if sys.platform != 'win32' else 2
         while True:
+            if not await asyncio.to_thread(self._ensure_loop_entitled, "protocol_loop", _PROTOCOL_MODULES):
+                return
             try:
                 devices = await asyncio.to_thread(
                     _db_quick,
@@ -263,6 +383,8 @@ class TelemetryOrchestrator:
                 )
                 async def bounded_protocol(d):
                     try:
+                        if not await asyncio.to_thread(self._ensure_loop_entitled, "protocol_loop", _PROTOCOL_MODULES):
+                            return
                         async with legacy_slot(d, "protocol") as allowed:
                             if not allowed:
                                 return
@@ -316,6 +438,9 @@ class TelemetryOrchestrator:
         pending = OrderedDict()
         try:
             while True:
+                loop_label = "snmp_hardware_discovery_loop" if discovery_only else "snmp_hardware_loop"
+                if not await asyncio.to_thread(self._ensure_loop_entitled, loop_label, _MONITORING_MODULES):
+                    return
                 cycle_started = loop.time()
                 try:
                     from services.background_monitor_service import _db_quick
@@ -352,6 +477,8 @@ class TelemetryOrchestrator:
                     upgrade_pending = discovery_only and any(_upgrade_flag(device) for device in devices or [])
                     async def collect_one(device):
                         try:
+                            if not await asyncio.to_thread(self._ensure_loop_entitled, loop_label, _MONITORING_MODULES):
+                                return {"status": "paused"}
                             async with legacy_slot(device, "discovery" if discovery_only else "hardware") as allowed:
                                 if not allowed:
                                     return {"status": "skipped"}
@@ -422,6 +549,8 @@ class TelemetryOrchestrator:
         old unconditional start (single-process development only).
         """
         import asyncio
+        if not self._ensure_loop_entitled("start_loops", _TELEMETRY_ALL_MODULES):
+            return
         if not self._loops_lease_required():
             self._start_worker_loops()
             return
@@ -437,6 +566,8 @@ class TelemetryOrchestrator:
         safety_margin = min(10.0, lease_seconds / 6.0)
         standby_logged = False
         while True:
+            if not await asyncio.to_thread(self._ensure_loop_entitled, "start_loops", _TELEMETRY_ALL_MODULES):
+                return
             lease = None
             try:
                 lease = await _acquire_scheduler_lock_async(self.LOOPS_LEASE_NAME, lease_seconds)
@@ -462,6 +593,9 @@ class TelemetryOrchestrator:
             try:
                 self._start_worker_loops()
                 while True:
+                    if not await asyncio.to_thread(self._ensure_loop_entitled, "start_loops", _TELEMETRY_ALL_MODULES):
+                        logger.warning("[Orchestrator] License downgraded; stopping collection loops")
+                        return
                     deadline = last_renewed + lease_seconds - safety_margin
                     await asyncio.sleep(min(renew_every, max(0, deadline - self._clock())))
                     started = self._clock()
@@ -486,20 +620,20 @@ class TelemetryOrchestrator:
     def _start_worker_loops(self):
         import asyncio
         from core.config import settings
-        if settings.NETWORK_SNMP_FABRIC and not self.fabric_task:
-            from services.snmp_fabric_scheduler import run_scheduler
-            self.fabric_task = asyncio.create_task(run_scheduler())
-        if not self.a_loop_task:
+        if settings.NETWORK_SNMP_FABRIC and (not self.fabric_task or self.fabric_task.done()):
+            if self._ensure_loop_entitled("fabric_task", _PROTOCOL_MODULES):
+                self.fabric_task = asyncio.create_task(self._fabric_loop_guarded())
+        if (not self.a_loop_task or self.a_loop_task.done()) and self._ensure_loop_entitled("a_loop", _MONITORING_MODULES):
             self.a_loop_task = asyncio.create_task(self.a_loop())
-        if not self.b_loop_task:
+        if (not self.b_loop_task or self.b_loop_task.done()) and self._ensure_loop_entitled("b_loop", _MONITORING_MODULES):
             self.b_loop_task = asyncio.create_task(self.b_loop())
-        if not self.protocol_loop_task:
+        if (not self.protocol_loop_task or self.protocol_loop_task.done()) and self._ensure_loop_entitled("protocol_loop", _PROTOCOL_MODULES):
             self.protocol_loop_task = asyncio.create_task(self.protocol_loop())
-        if not self.snmp_hardware_loop_task:
+        if (not self.snmp_hardware_loop_task or self.snmp_hardware_loop_task.done()) and self._ensure_loop_entitled("snmp_hardware_loop", _MONITORING_MODULES):
             self.snmp_hardware_loop_task = asyncio.create_task(self.snmp_hardware_loop())
-        if not self.snmp_hardware_discovery_loop_task:
+        if (not self.snmp_hardware_discovery_loop_task or self.snmp_hardware_discovery_loop_task.done()) and self._ensure_loop_entitled("snmp_hardware_discovery_loop", _MONITORING_MODULES):
             self.snmp_hardware_discovery_loop_task = asyncio.create_task(self.snmp_hardware_discovery_loop())
-        if not self.telemetry_control_loop_task:
+        if (not self.telemetry_control_loop_task or self.telemetry_control_loop_task.done()) and self._ensure_loop_entitled("telemetry_control_loop", _TELEMETRY_CONTROL_MODULES):
             self.telemetry_control_loop_task = asyncio.create_task(self.telemetry_control_loop())
     async def _stop_worker_loops(self):
         import asyncio
@@ -524,7 +658,8 @@ class TelemetryOrchestrator:
         if leader is not None:
             leader.cancel()
             await asyncio.gather(leader, return_exceptions=True)
-            self.leader_task = None
+            if self.leader_task is leader:
+                self.leader_task = None
         await self._stop_worker_loops()
         if self._loops_lease is not None:
             lease, self._loops_lease = self._loops_lease, None
@@ -563,6 +698,8 @@ class TelemetryOrchestrator:
         _mark_background_db_context()
         logger.info("[Orchestrator] Starting Telemetry control loop (job recovery + alert evaluation)")
         while True:
+            if not await asyncio.to_thread(self._ensure_loop_entitled, "telemetry_control_loop", _TELEMETRY_CONTROL_MODULES):
+                return
             try:
                 await self._run_telemetry_control_cycle()
             except asyncio.CancelledError:

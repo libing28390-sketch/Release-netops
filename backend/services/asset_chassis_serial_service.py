@@ -138,7 +138,7 @@ def sync_asset_chassis_members( conn: Any,  asset_id: str,  snapshot: Mapping[st
         return _sync_result("failed")
     asset_row = conn.execute(
         """SELECT id, asset_type, vendor, management_ip,
-                  serial_number, serial_number_source, chassis_observed_at
+                  serial_number, serial_number_source, chassis_observed_at, model
              FROM physical_assets WHERE id = ? FOR UPDATE""",
         (normalized_asset_id,),
     ).fetchone()
@@ -146,7 +146,7 @@ def sync_asset_chassis_members( conn: Any,  asset_id: str,  snapshot: Mapping[st
         return _sync_result("superseded")
     # Keep the lock order aligned with other asset/device identity writers.
     device_row = conn.execute(
-        """SELECT id, asset_id, ip_address, vendor, snmp_collection_enabled
+        """SELECT id, asset_id, ip_address, vendor, snmp_collection_enabled, model
              FROM devices WHERE id = ? FOR UPDATE""",
         (normalized_device_id,),
     ).fetchone()
@@ -158,10 +158,12 @@ def sync_asset_chassis_members( conn: Any,  asset_id: str,  snapshot: Mapping[st
     current_serial = str(_row_value(asset_row, "serial_number", 4, "") or "")
     current_source = str(_row_value(asset_row, "serial_number_source", 5, "") or "")
     asset_observed_at = _parse_datetime(_row_value(asset_row, "chassis_observed_at", 6))
+    current_asset_model = str(_row_value(asset_row, "model", 7, "") or "")
     current_device_asset = str(_row_value(device_row, "asset_id", 1, "") or "").strip()
     current_device_ip = str(_row_value(device_row, "ip_address", 2, "") or "").strip()
     device_vendor = normalize_asset_vendor(_row_value(device_row, "vendor", 3, ""))
     collection_enabled = bool(_row_value(device_row, "snmp_collection_enabled", 4, False))
+    current_device_model = str(_row_value(device_row, "model", 5, "") or "")
     observed_vendors = [vendor for vendor in (asset_vendor, device_vendor) if vendor]
     if (
         current_device_asset != normalized_asset_id
@@ -302,6 +304,40 @@ def sync_asset_chassis_members( conn: Any,  asset_id: str,  snapshot: Mapping[st
         )
         current_serial = ""
         current_source = ""
+    # Backfill blank parent model only on a complete snapshot when every
+    # chassis member agrees on one clean, non-banner normalized model.
+    if complete_serial_read and not current_asset_model.strip() and members:
+        from services.snmp_discovery_service import normalize_model_name
+        from services.snmp_entity_model_service import _EMPTY_MODEL_VALUES
+        from services.snmp_import_identification_service import _SYSDESCR_BANNER_HINTS
+
+        vendor_for_model = asset_vendor or device_vendor
+        normalized_models: list[str] = []
+        all_models_valid = True
+        for member in members:
+            norm_model = normalize_model_name(vendor_for_model, member.get("model")).strip()
+            lowered_model = norm_model.casefold()
+            if (
+                not norm_model
+                or len(norm_model) > 128
+                or lowered_model in _EMPTY_MODEL_VALUES
+                or any(ch in norm_model for ch in ("\n", "\r", ",", "(", ")", ";"))
+                or any(hint in lowered_model for hint in _SYSDESCR_BANNER_HINTS)
+            ):
+                all_models_valid = False
+                break
+            normalized_models.append(norm_model)
+        if all_models_valid and len({m.casefold() for m in normalized_models}) == 1:
+            model_to_sync = normalized_models[0]
+            conn.execute(
+                "UPDATE physical_assets SET model = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(model), ''), '') = ''",
+                (model_to_sync, normalized_asset_id),
+            )
+            if not current_device_model.strip():
+                conn.execute(
+                    "UPDATE devices SET model = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(model), ''), '') = ''",
+                    (model_to_sync, normalized_device_id),
+                )
     if complete_serial_read or member_indexes:
         conn.execute( "UPDATE physical_assets SET chassis_observed_at = ? WHERE id = ?",  (observed_at, normalized_asset_id),)
     final_count_row = conn.execute( "SELECT COUNT(*) AS member_count FROM asset_chassis_members WHERE asset_id = ?",  (normalized_asset_id,),).fetchone()

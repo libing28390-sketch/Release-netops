@@ -78,7 +78,7 @@ import {
 } from 'lucide-react';
 import { canViewNavItem, navConfig } from './AppSidebar/navConfig';
 import { useSystem } from '../hooks/useSystem';
-import { resolveRoutePaidModule } from '../domain/licenseModules';
+import { resolveRouteModule } from '../domain/licenseModules';
 
 interface ModuleSubNavProps { language: string; userRole?: string; currentUser?: any;}
 
@@ -104,11 +104,14 @@ const iconMap: Record<string, React.ComponentType<any>> = {
 const ACCENT = '#0078d4';
 
 const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, currentUser }) => {
-  const { systemInfo, hasModule } = useSystem();
+  const { systemInfo, hasModule, isReadOnlyModule, isMinimalRecovery } = useSystem();
   const checkModule = (mod: string): boolean => (typeof hasModule === 'function' ? hasModule(mod) : true);
+  const entitlements = typeof hasModule === 'function'
+    ? { hasModule, isReadOnlyModule, isMinimalRecovery }
+    : null;
   const isPathLocked = (itemPath: string): boolean => {
-    const reqMod = resolveRoutePaidModule(itemPath);
-    return Boolean(reqMod && !checkModule(reqMod));
+    const reqMod = resolveRouteModule(itemPath);
+    return Boolean(reqMod && !checkModule(reqMod) && !isReadOnlyModule?.(reqMod));
   };
   const location = useLocation();
   const navigate = useNavigate();
@@ -246,7 +249,7 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
     return () => { isMounted = false; window.removeEventListener('refresh-todo-badge', handleRefresh); };
   }, [currentGroup?.id, currentUser?.id, currentUser?.username, currentUser?.change_groups, pathname]);
   if (!currentGroup) return null;
-  const canView = (item: any) => canViewNavItem(item, userRole, currentUser);
+  const canView = (item: any) => canViewNavItem(item, userRole, currentUser, entitlements);
   const visibleChildren = currentGroup.children.filter(canView);
   if (visibleChildren.length === 0) return null;
   const isActive = (child: typeof visibleChildren[0]) => checkChildActive(child, pathname);

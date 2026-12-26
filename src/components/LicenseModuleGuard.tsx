@@ -3,9 +3,11 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Check, Copy, KeyRound, LayoutDashboard, Lock } from 'lucide-react';
 import { useSystem } from '../hooks/useSystem';
 import {
+  BASE_MODULE_LIST,
   PAID_MODULE_BY_KEY,
   formatLicenseErrorMessage,
-  resolveRoutePaidModule,
+  resolveFirstPermittedRoute,
+  resolveRouteModule,
 } from '../domain/licenseModules';
 
 interface LicenseModuleGuardProps {
@@ -16,25 +18,47 @@ interface LicenseModuleGuardProps {
 const LicenseModuleGuard: React.FC<LicenseModuleGuardProps> = ({ language, children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { systemInfo, hasModule } = useSystem();
+  const { systemInfo, loading, hasModule, isReadOnlyModule, isMinimalRecovery, isExpiredReadonly } = useSystem();
   const [copied, setCopied] = useState(false);
 
-  const requiredModule = resolveRoutePaidModule(location.pathname);
-  const moduleAllowed = typeof hasModule === 'function' ? hasModule(requiredModule || '') : true;
+  const requiredModule = resolveRouteModule(location.pathname);
+  const isZh = language === 'zh';
+
+  if (requiredModule && loading && !systemInfo) {
+    return (
+      <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--muted-text)]">
+        {isZh ? '正在校验授权权限…' : 'Checking license entitlements…'}
+      </div>
+    );
+  }
+
+  const moduleAllowed = requiredModule
+    ? (hasModule(requiredModule) || isReadOnlyModule(requiredModule))
+    : true;
   if (!requiredModule || moduleAllowed) {
     return <>{children}</>;
   }
 
-  const isZh = language === 'zh';
   const lic = systemInfo?.license;
-  const meta = PAID_MODULE_BY_KEY[requiredModule];
+  const baseMeta = BASE_MODULE_LIST.find((m) => m.key === requiredModule);
+  const meta = PAID_MODULE_BY_KEY[requiredModule] || baseMeta;
   const moduleName = meta ? (isZh ? meta.zh : meta.en) : requiredModule.toUpperCase();
   const moduleDesc = meta ? (isZh ? meta.descZh : meta.descEn) : '';
-  const reason = lic?.degraded_to_free
-    ? formatLicenseErrorMessage(lic.error_code, lic.error, isZh)
-    : isZh
-      ? `当前商业授权未包含「${moduleName}」模块，如需使用请升级授权证书。`
-      : `Your active license does not include "${moduleName}".`;
+  const reason = isMinimalRecovery
+    ? formatLicenseErrorMessage(lic?.error_code || 'LICENSE_RECOVERY_MODE', lic?.error, isZh)
+    : isExpiredReadonly
+      ? formatLicenseErrorMessage(lic?.error_code || 'LICENSE_EXPIRED_READONLY', lic?.error, isZh)
+      : lic?.degraded_to_free
+        ? formatLicenseErrorMessage(lic.error_code, lic.error, isZh)
+        : isZh
+          ? `当前商业授权未包含「${moduleName}」模块，如需使用请升级授权证书。`
+          : `Your active license does not include "${moduleName}".`;
+  const fallbackRoute = resolveFirstPermittedRoute({
+    hasModule,
+    isReadOnlyModule,
+    isMinimalRecovery,
+    isExpiredReadonly,
+  });
 
   const handleCopyMid = async () => {
     if (!lic?.machine_id) return;
@@ -87,14 +111,16 @@ const LicenseModuleGuard: React.FC<LicenseModuleGuardProps> = ({ language, child
             <KeyRound size={14} />
             {isZh ? '前往授权管理激活 (.lic)' : 'Open License Management'}
           </button>
-          <button
-            type="button"
-            onClick={() => navigate('/monitor/overview')}
-            className="inline-flex items-center gap-2 rounded-xl border border-[var(--header-border)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--sidebar-bg)]"
-          >
-            <LayoutDashboard size={14} />
-            {isZh ? '返回运营总览' : 'Back to Overview'}
-          </button>
+          {fallbackRoute !== '/management/license' && (
+            <button
+              type="button"
+              onClick={() => navigate(fallbackRoute)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--header-border)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--sidebar-bg)]"
+            >
+              <LayoutDashboard size={14} />
+              {isZh ? '返回可用首页' : 'Back to Available Home'}
+            </button>
+          )}
         </div>
       </div>
     </div>

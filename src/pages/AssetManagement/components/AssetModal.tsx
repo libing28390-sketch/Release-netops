@@ -29,6 +29,7 @@ import { isReservedSystemSite } from '../../../utils/siteIdentity';
 import { ApiError, apiRequest, authHeaders } from '../../../api/http';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useSystem } from '../../../hooks/useSystem';
 import RemoteDesktopProfileEditor from './RemoteDesktopProfileEditor';
 import SshProfileEditor from './SshProfileEditor';
 import { getMissingAssetRequiredFields } from '../requiredFields';
@@ -77,6 +78,11 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   allTags,
 }) => {
   const zh = language === 'zh';
+  const { hasModule } = useSystem();
+  const dcimAllowed = hasModule('dcim');
+  const monitoringAllowed = hasModule('monitoring');
+  const pamAllowed = hasModule('pam');
+  const credentialsAllowed = monitoringAllowed || pamAllowed;
   const [racks, setRacks] = React.useState<any[]>([]);
   const [sites, setSites] = React.useState<any[]>([]);
   const [lookupsLoading, setLookupsLoading] = React.useState(false);
@@ -193,9 +199,13 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     };
     const loadLookups = async () => {
       const results = await Promise.allSettled([
-        apiRequest<{ success?: boolean; data?: unknown }>('/api/racks', { signal: controller.signal }),
+        dcimAllowed
+          ? apiRequest<{ success?: boolean; data?: unknown }>('/api/racks', { signal: controller.signal })
+          : Promise.resolve({ success: true, data: [] }),
         apiRequest<{ success?: boolean; data?: unknown }>('/api/cmdb/sites', { signal: controller.signal }),
-        apiRequest<{ success?: boolean; data?: unknown }>('/api/credentials', { signal: controller.signal }),
+        credentialsAllowed
+          ? apiRequest<{ success?: boolean; data?: unknown }>('/api/credentials', { signal: controller.signal })
+          : Promise.resolve({ success: true, data: [] }),
       ]);
       if (!active) return;
       const rackResult = readLookup(results[0], zh ? '机柜' : 'racks');
@@ -204,10 +214,16 @@ export const AssetModal: React.FC<AssetModalProps> = ({
       if (rackResult.data) setRacks(rackResult.data);
       if (siteResult.data) setSites(siteResult.data);
       if (credentialResult.data) setCredentials(credentialResult.data);
-      const failures = [rackResult.failure, siteResult.failure, credentialResult.failure].filter(Boolean) as Array<{ label: string; status: number | null }>;
-      const emptyResources = [rackResult, siteResult, credentialResult].filter(result => result.empty).map(result => result.failure?.label || (
-        result === rackResult ? (zh ? '机柜' : 'racks') : result === siteResult ? (zh ? '站点' : 'sites') : (zh ? '凭据' : 'credentials')
-      ));
+      const failures = [
+        dcimAllowed ? rackResult.failure : null,
+        siteResult.failure,
+        credentialsAllowed ? credentialResult.failure : null,
+      ].filter(Boolean) as Array<{ label: string; status: number | null }>;
+      const emptyResources = [
+        dcimAllowed && rackResult.empty ? (zh ? '机柜' : 'racks') : null,
+        siteResult.empty ? (zh ? '站点' : 'sites') : null,
+        credentialsAllowed && credentialResult.empty ? (zh ? '凭据' : 'credentials') : null,
+      ].filter(Boolean) as string[];
       setLookupEmptyResources(emptyResources);
       if (failures.length > 0) {
         const status = failures.some(failure => failure.status === 401) ? 401
@@ -227,7 +243,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     };
     void loadLookups();
     return () => { active = false; controller.abort(); };
-  }, [isOpen, lookupRetry, zh]);
+  }, [isOpen, lookupRetry, zh, dcimAllowed, credentialsAllowed]);
   React.useEffect(() => { if (!isOpen) setShowWebProfilesDialog(false); }, [isOpen]);
   const filteredRacks = React.useMemo(() => {
     if (!form.site_id) {
@@ -295,8 +311,12 @@ export const AssetModal: React.FC<AssetModalProps> = ({
       return withTechnologyTag({ ...current, platform: defaultPlatform }, current.vendor, defaultPlatform);
     });
   }, [allTags, form.asset_type, form.platform, form.vendor, isEditMode, setForm]);
-  // Real-time U-position validation
+  // Real-time U-position validation (DCIM only)
   React.useEffect(() => {
+    if (!dcimAllowed) {
+      setUValidationError(null);
+      return;
+    }
     const placementChanged = !isEditMode || !editingAsset
       || String(form.site_id || '') !== String(editingAsset.site_id || '')
       || String(form.rack || '') !== String(editingAsset.rack || '')
@@ -332,7 +352,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     };
     const timer = setTimeout(() => { void validate(); }, 300);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [form.site_id, form.rack, form.planned_start_u, form.u_height, editingAsset, isEditMode, language]);
+  }, [dcimAllowed, form.site_id, form.rack, form.planned_start_u, form.u_height, editingAsset, isEditMode, language]);
   if (!isOpen) return null;
   return (
     <>
@@ -357,7 +377,9 @@ export const AssetModal: React.FC<AssetModalProps> = ({
           <div className="nx-dialog-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
             <div className="nx-dialog-info rounded-lg border px-3 py-2 text-[11px] leading-relaxed">
               <span aria-hidden="true" className="font-semibold text-red-600">* </span>
-              {zh ? '表示必填。资产编号、管理 IP 必填；主机名、整机 SN、型号选填。新设备默认待投产，可先保存再完成凭据验证。' : 'Required field. Asset Tag and Management IP are required; hostname, chassis SN and model are optional. New devices start in staging; verify credentials after saving.'}
+              {credentialsAllowed
+                ? (zh ? '表示必填。资产编号、管理 IP 必填；主机名、整机 SN、型号选填。新设备默认待投产，可先保存再完成凭据验证。' : 'Required field. Asset Tag and Management IP are required; hostname, chassis SN and model are optional. New devices start in staging; verify credentials after saving.')
+                : (zh ? '表示必填。台账模式下仅资产编号必填，管理 IP、主机名、整机 SN、型号均选填。' : 'Required field. In ledger-only mode, only Asset Tag is required; Management IP, hostname, chassis SN and model are optional.')}
             </div>
             {isEditMode && (
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-4 text-slate-600">
@@ -613,10 +635,14 @@ export const AssetModal: React.FC<AssetModalProps> = ({
               )}
               <Field
                 label={isDumbDevice ? (zh ? '设备 IP' : 'Device IP') : (zh ? '管理IP' : 'Mgmt IP')}
-                required={!isDumbDevice || form.connection_method !== 'none'}
+                required={isDumbDevice ? form.connection_method !== 'none' : credentialsAllowed}
                 value={form.management_ip}
                 onChange={v => setForm(f => ({ ...f, management_ip: v }))}
-                placeholder={isDumbDevice && form.connection_method === 'none' ? (zh ? '无 IP 设备可留空' : 'Optional for non-IP device') : 'e.g. 10.0.1.10'}
+                placeholder={isDumbDevice && form.connection_method === 'none'
+                  ? (zh ? '无 IP 设备可留空' : 'Optional for non-IP device')
+                  : !credentialsAllowed && !isDumbDevice
+                    ? (zh ? '台账模式可留空，如 10.0.1.10' : 'Optional in ledger mode, e.g. 10.0.1.10')
+                    : 'e.g. 10.0.1.10'}
                 error={mgmtIpError}
                 disabled={isEditMode && !canCorrectProductionIdentity}
                 helper={canCorrectProductionIdentity ? (zh ? '已投产设备允许手工更正 IP；不能与其它资产重复。' : 'Production assets allow manual IP corrections and must remain unique.') : undefined}
@@ -925,6 +951,8 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   </div>
                 )}
                 {showMoreAssetDetails && <AssetTagPicker tags={allTags} selectedIds={form.tag_ids || []} onChange={ids => setForm(f => ({ ...f, tag_ids: ids }))} onSave={handleSaveOnce} language={language} assetType={form.asset_type} />}
+                {credentialsAllowed && (
+                  <>
                 {/* PAM Toggle */}
                 <div className="nx-dialog-card mt-1 flex items-center justify-between rounded-lg border p-2.5">
                   <div className="flex items-center gap-2">
@@ -933,7 +961,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                       <div className="flex items-center gap-2">
                         <p className="text-xs font-bold text-slate-700">{zh ? '多角色认证 (PAM)' : 'Multi-Role Auth (PAM)'}</p>
                         <span className="text-[11px] px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-700 font-bold border border-cyan-200"> {zh ? '强制启用' : 'Required'} </span>
-                        {editingAsset && (
+                        {editingAsset && credentialsAllowed && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -1139,6 +1167,8 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     </div>
                   </>
                 )}
+                  </>
+                )}
               </div>
             )}
             {showMoreAssetDetails && <div className="sm:col-span-2 space-y-4 border-t border-black/5 pt-3">
@@ -1178,45 +1208,49 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   {businessSites.map(site => ( <option key={site.id} value={site.id}> {site.site_name} </option> ))}
                 </select>
               </div>
-              <div>
-                <Field
-                  label={zh ? '机柜' : 'Rack'}
-                  value={form.rack}
-                  onChange={v => {
-                    setForm(f => {
-                      const matched = racks.find(r => r.name === v);
-                      const newSiteId = !f.site_id && matched?.site_id ? matched.site_id : f.site_id;
-                      return { ...f, rack: v, site_id: newSiteId };
-                    });
-                  }}
-                  placeholder="A-01"
-                  list="rack-options"
-                />
-                <datalist id="rack-options"> {filteredRacks.map(rk => ( <option key={rk} value={rk} /> ))} </datalist>
-                {(() => {
-                  const matchedRack = form.rack ? racks.find(r => r.name === form.rack && (!form.site_id || !r.site_id || r.site_id === form.site_id)) : null;
-                  if (!matchedRack) return null;
-                  const formLabel =
-                    matchedRack.mount_form === 'wall_mount'
-                      ? (zh ? '壁挂' : 'Wall')
-                      : matchedRack.mount_form === 'pillar_mount'
-                        ? (zh ? '抱杆' : 'Pillar')
-                        : matchedRack.mount_form === 'outdoor_cabinet'
-                          ? (zh ? '户外柜' : 'Outdoor')
-                          : matchedRack.mount_form === 'floor_standing'
-                            ? (zh ? '落地' : 'Floor')
-                            : '';
-                  const metaParts = [
-                    matchedRack.room_name || matchedRack.room,
-                    matchedRack.row_name || matchedRack.row,
-                    [formLabel, matchedRack.ip_rating].filter(Boolean).join(' '),
-                  ].filter(Boolean);
-                  if (metaParts.length === 0) return null;
-                  return ( <p className="mt-1 text-[10px] text-slate-500"> {zh ? '机柜位置：' : 'Cabinet: '}{metaParts.join(' · ')} </p> );
-                })()}
-              </div>
-              <Field type="number" label={zh ? '设备高度(U)' : 'Height (U)'} value={form.u_height} onChange={v => setForm(f => ({ ...f, u_height: v }))} placeholder="1" disabled={isEditMode} />
-              <Field type="number" label={zh ? '计划起始U(选填)' : 'Planned start U'} value={form.planned_start_u} onChange={v => setForm(f => ({ ...f, planned_start_u: v }))} placeholder="" />
+              {dcimAllowed && (
+                <>
+                  <div>
+                    <Field
+                      label={zh ? '机柜' : 'Rack'}
+                      value={form.rack}
+                      onChange={v => {
+                        setForm(f => {
+                          const matched = racks.find(r => r.name === v);
+                          const newSiteId = !f.site_id && matched?.site_id ? matched.site_id : f.site_id;
+                          return { ...f, rack: v, site_id: newSiteId };
+                        });
+                      }}
+                      placeholder="A-01"
+                      list="rack-options"
+                    />
+                    <datalist id="rack-options"> {filteredRacks.map(rk => ( <option key={rk} value={rk} /> ))} </datalist>
+                    {(() => {
+                      const matchedRack = form.rack ? racks.find(r => r.name === form.rack && (!form.site_id || !r.site_id || r.site_id === form.site_id)) : null;
+                      if (!matchedRack) return null;
+                      const formLabel =
+                        matchedRack.mount_form === 'wall_mount'
+                          ? (zh ? '壁挂' : 'Wall')
+                          : matchedRack.mount_form === 'pillar_mount'
+                            ? (zh ? '抱杆' : 'Pillar')
+                            : matchedRack.mount_form === 'outdoor_cabinet'
+                              ? (zh ? '户外柜' : 'Outdoor')
+                              : matchedRack.mount_form === 'floor_standing'
+                                ? (zh ? '落地' : 'Floor')
+                                : '';
+                      const metaParts = [
+                        matchedRack.room_name || matchedRack.room,
+                        matchedRack.row_name || matchedRack.row,
+                        [formLabel, matchedRack.ip_rating].filter(Boolean).join(' '),
+                      ].filter(Boolean);
+                      if (metaParts.length === 0) return null;
+                      return ( <p className="mt-1 text-[10px] text-slate-500"> {zh ? '机柜位置：' : 'Cabinet: '}{metaParts.join(' · ')} </p> );
+                    })()}
+                  </div>
+                  <Field type="number" label={zh ? '设备高度(U)' : 'Height (U)'} value={form.u_height} onChange={v => setForm(f => ({ ...f, u_height: v }))} placeholder="1" disabled={isEditMode} />
+                  <Field type="number" label={zh ? '计划起始U(选填)' : 'Planned start U'} value={form.planned_start_u} onChange={v => setForm(f => ({ ...f, planned_start_u: v }))} placeholder="" />
+                </>
+              )}
               <Field label={zh ? '机位备注(选填)' : 'Location note'} value={form.rack_unit} onChange={v => setForm(f => ({ ...f, rack_unit: v }))} placeholder={zh ? '文本备注' : 'Optional note'} />
               <Field label={zh ? '部门/业务' : 'Service'} value={form.department} onChange={v => setForm(f => ({ ...f, department: v }))} />
               <DateTimePicker label={zh ? '购买日期' : 'Purchased'} value={form.purchase_date} onChange={v => setForm(f => ({ ...f, purchase_date: v }))} language={language} mode="date" />
@@ -1248,7 +1282,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
               <button onClick={onClose} className="nx-dialog-action-secondary rounded-lg border px-3 py-1.5 text-xs">{zh ? '取消' : 'Cancel'}</button>
               <button
                 onClick={handleSaveOnce}
-                disabled={saving || (!isEditMode && (getMissingAssetRequiredFields(form).length > 0 || !!mgmtIpError)) || !!macError || !!uValidationError || (!isEditMode && !isDumbDevice && form.asset_origin === 'legacy' && form.lifecycle_status === 'production' && String(form.takeover_exempt_reason || '').trim().length < 5)}
+                disabled={saving || (!isEditMode && (getMissingAssetRequiredFields(form, { requireManagementIp: credentialsAllowed }).length > 0 || !!mgmtIpError)) || !!macError || !!uValidationError || (!isEditMode && !isDumbDevice && credentialsAllowed && form.asset_origin === 'legacy' && form.lifecycle_status === 'production' && String(form.takeover_exempt_reason || '').trim().length < 5)}
                 className="nx-dialog-action-primary rounded-lg border px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
                 {saving ? (zh ? '保存中...' : 'Saving...') : (zh ? '保存' : 'Save')}

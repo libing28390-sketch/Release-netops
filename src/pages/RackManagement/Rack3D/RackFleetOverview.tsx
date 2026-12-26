@@ -12,6 +12,7 @@ import { RackLayout, RackSummary } from '../types';
 import { API } from '../constants';
 import { authHeaders } from '../helpers';
 import { buildDcimOdfRoute } from '../../../domain/dcimRoutes';
+import { useSystem } from '../../../hooks/useSystem';
 import {
   AutoRowFacingMode, buildDataCenterRoomModel, buildRackFleetLayout, DataCenterEquipmentPlacement,
   extractRoomSpatialCheckItems, OdfFrameRoomInput, SceneEntitySource, validateRoomSpatialIntegrity,
@@ -153,6 +154,8 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
   themeMode: controlledThemeMode, onThemeModeChange, inspectorOpen: controlledInspectorOpen, onInspectorOpenChange,
   layers: controlledLayers, onLayersChange, zh,
 }) => {
+  const { hasModule } = useSystem();
+  const topologyAllowed = hasModule('topology');
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<any>(null);
@@ -359,7 +362,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
 
   // Derive cross-rack optical/logical trunk links (skipped in simulation mode — ROOM-014)
   useEffect(() => {
-    if (demo100Mode || productionRacks.length < 2 || productionRacks.length > 200) { setInterRackLinks([]); return; }
+    if (demo100Mode || !topologyAllowed || productionRacks.length < 2 || productionRacks.length > 200) { setInterRackLinks([]); return; }
     let cancelled = false;
     (async () => {
       try {
@@ -395,7 +398,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
       } catch { if (!cancelled) setInterRackLinks([]); }
     })();
     return () => { cancelled = true; };
-  }, [demo100Mode, productionRacks]);
+  }, [demo100Mode, productionRacks, topologyAllowed]);
 
   const gpuProfile = useMemo(() => detectGpuProfile(effectiveRacks.length), [effectiveRacks.length]);
   const [graphicsMode, setGraphicsMode] = useState<GraphicsQualityMode>(() => {

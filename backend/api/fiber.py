@@ -92,7 +92,10 @@ class FiberMeasurementCreate(BaseModel):
 
 def _fiber_http_exception(exc: ValueError) -> HTTPException:
     if isinstance(exc, (fiber_service.FiberError, location_service.LocationError)):
-        return HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message, "details": exc.details})
+        detail: dict[str, Any] = {"code": exc.code, "message": exc.message, "details": exc.details}
+        if exc.code == "LICENSE_MODULE_DISABLED" and isinstance(exc.details, dict) and exc.details.get("module"):
+            detail["module"] = exc.details["module"]
+        return HTTPException(status_code=exc.status_code, detail=detail)
     msg = str(exc) or "Fiber operation failed"
     if "not found" in msg.casefold():
         return HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": msg})
@@ -331,6 +334,11 @@ def api_record_fiber_measurement(body: FiberMeasurementCreate, user=require_role
 
 @router.get("/fiber/mismatches")
 def api_fiber_lldp_mismatches(site_id: str = Query("", max_length=128), interface_id: Optional[str] = Query(None, max_length=128), start_endpoint_id: Optional[str] = Query(None, max_length=128), user=require_role("Viewer")):
+    try:
+        fiber_service._require_fiber_topology_license()
+    except fiber_service.FiberError as exc:
+        raise _fiber_http_exception(exc) from exc
+
     def _op(conn):
         sc = rack_scope_service.allowed_rack_scope(conn, user, "view")
         if start_endpoint_id:

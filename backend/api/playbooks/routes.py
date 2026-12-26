@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 from fastapi import APIRouter, Body, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from core.license import enforce_license_for_websocket
 from core.rbac import authorize_resource, enforce_resource_scope, is_global_administrator, require_permission, require_role
 from core.read_cache import PLAYBOOK_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write, tenant_scope_for_user
@@ -698,12 +699,21 @@ def _authorize_ws_execution(token: str, execution_id: str, *, initial: bool) -> 
     return None
 @router.websocket("/ws/playbook/{execution_id}")
 async def playbook_ws(websocket: WebSocket, execution_id: str):
+    try:
+        enforce_license_for_websocket("/api/ws/playbook/{execution_id}")
+    except HTTPException as exc:
+        code = str(exc.detail.get("code") or "LICENSE_DENIED") if isinstance(exc.detail, dict) else str(exc.detail or "LICENSE_DENIED")
+        reason = code.encode("utf-8")[:120].decode("utf-8", errors="ignore")
+        await websocket.close(code=4403 if exc.status_code == 403 else 1011, reason=reason)
+        return
+    from core.app_bootstrap import register_active_websocket, unregister_active_websocket
     token = websocket.query_params.get('token', '')
     if reason := _authorize_ws_execution(token, execution_id, initial=True):
         await websocket.close(code=1008, reason=reason)
         return
-    await ws_manager.connect(execution_id, websocket)
+    register_active_websocket(websocket, ("automation",), asyncio.get_running_loop())
     try:
+        await ws_manager.connect(execution_id, websocket)
         while True:
             try:
                 data = await asyncio.wait_for(websocket.receive_text(), timeout=20)
@@ -717,6 +727,7 @@ async def playbook_ws(websocket: WebSocket, execution_id: str):
     except WebSocketDisconnect:
         pass
     finally:
+        unregister_active_websocket(websocket)
         ws_manager.disconnect(execution_id, websocket)
 @router.post("/playbooks/executions/{execution_id}/confirm-commit")
 async def confirm_commit(execution_id: str, user=require_permission("playbook", "execute")):

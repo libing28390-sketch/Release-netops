@@ -17,6 +17,7 @@ import {
   isTrayActive,
   sortOdfTraysForRackView,
 } from './odfUtils';
+import { useSystem } from '../../hooks/useSystem';
 
 export interface OdfFrameOverviewProps {
   frameDetail: OdfFrameSummary | null;
@@ -85,6 +86,8 @@ export const OdfFrameOverview: React.FC<OdfFrameOverviewProps> = ({
   frameDetail, loading = false, selectedTrayNo = null, selectedPortId = null,
   onSelectTray, onSelectTrayPort, onEditTray, zh,
 }) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [sortMode, setSortMode] = useState<'usage' | 'position'>('usage');
   const [onlyActiveTrays, setOnlyActiveTrays] = useState(true);
   const physicalTrays = useMemo(() => sortOdfTraysForRackView(frameDetail?.trays), [frameDetail?.trays]);
@@ -226,26 +229,27 @@ export const OdfFrameOverview: React.FC<OdfFrameOverviewProps> = ({
                       <span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '0 芯' : '0 ports'}</span>
                     ) : (
                       slots.map((slot, idx) => {
-                        const slotKey = getPortKey(slot.port, frameDetail.id, tray.tray_no, idx + 1);
-                        const isSelectedPort = Boolean(selectedPortId && ((slot.port?.id && slot.port.id === selectedPortId) || slotKey === selectedPortId));
-                        const slotTitle = formatSlotTitle(tray, slot, zh);
-                        const isFault = slot.state.ops === 'fault';
+                        const effectiveSlot = monitoringAllowed ? slot : { ...slot, state: { ...slot.state, monitor: 'unmonitored' as const } };
+                        const slotKey = getPortKey(effectiveSlot.port, frameDetail.id, tray.tray_no, idx + 1);
+                        const isSelectedPort = Boolean(selectedPortId && ((effectiveSlot.port?.id && effectiveSlot.port.id === selectedPortId) || slotKey === selectedPortId));
+                        const slotTitle = formatSlotTitle(tray, effectiveSlot, zh);
+                        const isFault = effectiveSlot.state.ops === 'fault';
                         return (
                           <button
-                            key={`${tray.id}-s-${slot.slotNo}`}
+                            key={`${tray.id}-s-${effectiveSlot.slotNo}`}
                             type="button"
-                            data-overview-port={slot.port?.port_code || `${tray.tray_code}-${String(slot.slotNo).padStart(2, '0')}`}
-                            data-allocation={slot.state.allocation}
-                            data-ops={slot.state.ops}
-                            data-monitor={slot.state.monitor}
+                            data-overview-port={effectiveSlot.port?.port_code || `${tray.tray_code}-${String(effectiveSlot.slotNo).padStart(2, '0')}`}
+                            data-allocation={effectiveSlot.state.allocation}
+                            data-ops={effectiveSlot.state.ops}
+                            data-monitor={effectiveSlot.state.monitor}
                             title={slotTitle}
                             aria-label={slotTitle}
                             onClick={e => {
                               e.stopPropagation();
-                              if (slot.port) onSelectTrayPort(tray.tray_no, slot.port);
+                              if (effectiveSlot.port) onSelectTrayPort(tray.tray_no, effectiveSlot.port);
                               else onSelectTray(tray.tray_no);
                             }}
-                            className={`relative h-[18px] min-w-[4px] flex-1 overflow-hidden rounded-[3px] transition-all hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-cyan-500/70 ${ALLOC_LABELS[slot.state.allocation][2]} ${
+                            className={`relative h-[18px] min-w-[4px] flex-1 overflow-hidden rounded-[3px] transition-all hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-cyan-500/70 ${ALLOC_LABELS[effectiveSlot.state.allocation][2]} ${
                               isFault ? 'ring-1 ring-inset ring-rose-500/65 dark:ring-rose-400/70' : ''
                             } ${isSelectedPort ? 'ring-2 ring-cyan-500 ring-offset-1 z-20' : ''} ${idx > 0 && idx % moduleSize === 0 ? 'ml-1.5' : ''}`}
                           >

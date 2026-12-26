@@ -4,6 +4,7 @@ import { apiRequest } from '../../../api/http';
 import { computeMaxContiguousFreeU, isIndustrialRack, isRackAlerting, LOCATION_TYPE_LABELS } from '../spatialTree';
 import type { RackDevice, RackLayout, RackSummary } from '../types';
 import { formatStackMemberBadge } from '../adapters/rackViewModel';
+import { useSystem } from '../../../hooks/useSystem';
 
 export interface OverviewLocationOption { id: string; site_id: string; parent_id?: string | null; location_type: string; code: string; name: string; revision?: number;}
 
@@ -96,6 +97,8 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
   onOpen3DRoom,
   onMoveRackToLocation,
 }) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [layoutsByRackId, setLayoutsByRackId] = useState<Record<string, RackLayout>>({});
   const fetchedIdsRef = useRef<Set<string>>(new Set());
   // Item 2: Compact top search & quick filters
@@ -486,19 +489,21 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
               </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setOnlyAlerts((v) => !v)}
-            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-              onlyAlerts
-                ? 'border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                : 'hover:border-slate-400/60'
-            }`}
-            style={!onlyAlerts ? { borderColor: 'var(--card-border)', color: 'var(--body-text)' } : undefined}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-            {zh ? '仅看告警/离线' : 'Alerts Only'}
-          </button>
+          {monitoringAllowed && (
+            <button
+              type="button"
+              onClick={() => setOnlyAlerts((v) => !v)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                onlyAlerts
+                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                  : 'hover:border-slate-400/60'
+              }`}
+              style={!onlyAlerts ? { borderColor: 'var(--card-border)', color: 'var(--body-text)' } : undefined}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+              {zh ? '仅看告警/离线' : 'Alerts Only'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setHideEmptyRooms((v) => !v)}
@@ -526,9 +531,15 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
         </div>
         <div className="flex flex-wrap items-center gap-2.5 text-[11px]" style={{ color: 'var(--muted-text)' }}>
           <div className="hidden xl:flex items-center gap-2 text-[10px]">
-            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />{zh ? '正常' : 'OK'}</span>
-            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" />{zh ? '告警' : 'Warn'}</span>
-            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />{zh ? '离线' : 'Down'}</span>
+            {monitoringAllowed ? (
+              <>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />{zh ? '正常' : 'OK'}</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" />{zh ? '告警' : 'Warn'}</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />{zh ? '离线' : 'Down'}</span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-400" />{zh ? '未监控' : 'Unmonitored'}</span>
+            )}
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-300" />{zh ? '空柜' : 'Empty'}</span>
           </div>
           {displayMode === 'elevation' && nonEmptyGroupKeys.length > 1 && (
@@ -660,38 +671,44 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--body-text)' }}> {rack.device_count} </td>
                         <td className="px-3 py-2 font-mono text-[11px]" style={{ color: 'var(--muted-text)' }}>
-                          {rack.power_used_watts > 0 ? `${(rack.power_used_watts / 1000).toFixed(2)} kW` : '—'}
+                          {monitoringAllowed && rack.power_used_watts > 0 ? `${(rack.power_used_watts / 1000).toFixed(2)} kW` : '—'}
                         </td>
                         <td className="px-3 py-2">
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              isOffline
-                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                                : isWarn
-                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                  : rack.device_count > 0
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-slate-500/10 text-slate-500'
+                              !monitoringAllowed
+                                ? 'bg-slate-500/10 text-slate-500'
+                                : isOffline
+                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                  : isWarn
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : rack.device_count > 0
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-slate-500/10 text-slate-500'
                             }`}
                           >
                             <span
                               className={`h-1.5 w-1.5 rounded-full ${
-                                isOffline
-                                  ? 'bg-rose-500'
-                                  : isWarn
-                                    ? 'bg-amber-500'
-                                    : rack.device_count > 0
-                                      ? 'bg-emerald-500'
-                                      : 'bg-slate-400'
+                                !monitoringAllowed
+                                  ? 'bg-slate-400'
+                                  : isOffline
+                                    ? 'bg-rose-500'
+                                    : isWarn
+                                      ? 'bg-amber-500'
+                                      : rack.device_count > 0
+                                        ? 'bg-emerald-500'
+                                        : 'bg-slate-400'
                               }`}
                             />
-                            {isOffline
-                              ? (zh ? '离线/故障' : 'Offline')
-                              : isWarn
-                                ? (zh ? '告警' : 'Warn')
-                                : rack.device_count > 0
-                                  ? (zh ? '正常' : 'Healthy')
-                                  : (zh ? '空柜' : 'Empty')}
+                            {!monitoringAllowed
+                              ? (rack.device_count > 0 ? (zh ? '已上架' : 'Mounted') : (zh ? '空柜' : 'Empty'))
+                              : isOffline
+                                ? (zh ? '离线/故障' : 'Offline')
+                                : isWarn
+                                  ? (zh ? '告警' : 'Warn')
+                                  : rack.device_count > 0
+                                    ? (zh ? '正常' : 'Healthy')
+                                    : (zh ? '空柜' : 'Empty')}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-right">
@@ -761,7 +778,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                         <span className="text-[11px]" style={{ color: 'var(--muted-text)' }}> {grp.siteLabel} </span>
                       )}
                       <span className="text-[11px] font-mono" style={{ color: 'var(--muted-text)' }}>
-                        {`· ${grpRacksCount}${zh ? '柜' : ' racks'} · ${grpUsedU}/${grpTotalU}${grpPowerW > 0 ? ` · ${(grpPowerW / 1000).toFixed(1)}kW` : ''}`}
+                        {`· ${grpRacksCount}${zh ? '柜' : ' racks'} · ${grpUsedU}/${grpTotalU}${monitoringAllowed && grpPowerW > 0 ? ` · ${(grpPowerW / 1000).toFixed(1)}kW` : ''}`}
                       </span>
                     </button>
                   ) : (
@@ -835,8 +852,8 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                         const uDevices = (rackLayout?.devices || []).filter( (d) => (d.mount_kind || 'u_mount') === 'u_mount' && d.start_u != null, );
                         const sortedPreviewDevices = (rackLayout?.devices || []) .slice() .sort((a, b) => (b.start_u ?? 0) - (a.start_u ?? 0));
                         const mountBadge = rack.mount_form ? MOUNT_FORM_BADGE[rack.mount_form] : undefined;
-                        const alerting = isRackAlerting(rack, rackLayout);
-                        const isOfflineAlert = (rack.offline_device_count ?? 0) > 0 || rack.health_status === 'offline';
+                        const alerting = monitoringAllowed && isRackAlerting(rack, rackLayout);
+                        const isOfflineAlert = monitoringAllowed && ((rack.offline_device_count ?? 0) > 0 || rack.health_status === 'offline');
                         const matchedDeviceLabel = matchedDeviceByRackId.get(rack.id);
                         const sameSiteLocations = locations.filter( (l) => !rack.site_id || l.site_id === rack.site_id, );
                         const isTopRow = grpIdx === 0 && rowIdx === 0;
@@ -871,7 +888,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                                   <span className="truncate text-[11px] font-bold" style={{ color: 'var(--heading-text)' }}> {rack.name} </span>
                                   <span className="shrink-0 font-mono text-[10px]" style={{ color: 'var(--muted-text)' }}>
                                     {rack.used_u}/{totalU}
-                                    {rack.power_used_watts > 0 ? ` · ${rack.power_used_watts}W` : ''}
+                                    {monitoringAllowed && rack.power_used_watts > 0 ? ` · ${rack.power_used_watts}W` : ''}
                                   </span>
                                 </div>
                                 <div className="mt-1 text-[10px] text-emerald-600 dark:text-emerald-400">
@@ -986,13 +1003,15 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
                                   {/* Top crown status LED strip */}
                                   <div
                                     className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] ${
-                                      isOfflineAlert
-                                        ? 'bg-rose-500'
-                                        : alerting
-                                          ? 'bg-amber-400'
-                                          : rack.device_count > 0
-                                            ? 'bg-emerald-500'
-                                            : 'bg-slate-300 dark:bg-slate-600'
+                                      !monitoringAllowed
+                                        ? 'bg-slate-300 dark:bg-slate-600'
+                                        : isOfflineAlert
+                                          ? 'bg-rose-500'
+                                          : alerting
+                                            ? 'bg-amber-400'
+                                            : rack.device_count > 0
+                                              ? 'bg-emerald-500'
+                                              : 'bg-slate-300 dark:bg-slate-600'
                                     }`}
                                   />
                                   {/* Left & right titanium EIA-310 mounting rails */}

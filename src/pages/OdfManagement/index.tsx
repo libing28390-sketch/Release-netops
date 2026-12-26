@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowRight, ChevronRight, Download, Layers, Link2, List, MapPin, MoreHorizontal, Pencil, Plus, Route, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronRight, Download, Layers, Link2, List, MapPin, MoreHorizontal, Pencil, Plus, Route, Search, Trash2, Upload, X } from 'lucide-react';
 import Pagination from '../../components/Pagination';
+import { useSystem } from '../../hooks/useSystem';
 import { API } from '../RackManagement/constants';
 import { ApiError, apiRequest } from '../../api/http';
 import { OpticalPathTracePanel } from './OpticalPathTracePanel';
 import { DeviceOption, InterfaceOption } from './SearchablePickers';
+import { StaticPortImportModal } from './StaticPortImportModal';
 import {
   ODF_ALLOCATION_META, ODF_STYLES, OdfApiError, OdfFrameSummary, OdfPortRecord, OdfStats, OdfTraySummary,
   aggregateFramesStats, extractOdfApiError, getDisplaySiteName, getFrameAvailableCores, getPortKey,
@@ -21,6 +23,7 @@ export type { OdfTraySummary, OdfPortRecord, OdfFrameSummary };
 export interface OdfManagementProps {
   language: 'zh' | 'en'; initialFrameId?: string; initialPanelId?: string;
   initialTab?: DcimOdfTab; initialSiteId?: string; onNavigateDcim?: (path: string) => void;
+  canEdit?: boolean;
 }
 interface SiteOption { id: string; site_code: string; site_name: string }
 interface PathTracePayload {
@@ -94,7 +97,7 @@ function buildPortForm(port: OdfPortRecord, activeTray: OdfTraySummary | null): 
 const resolveInitialWorkspaceView = (initialTab?: DcimOdfTab, initialPanelId?: string): OdfWorkspaceView =>
   initialTab === 'cables' || initialTab === 'trace' ? 'trace' : initialTab === 'jumpers' ? 'ledger' : initialPanelId ? 'tray-matrix' : 'frame-overview';
 
-function useDeviceInterfaces(deviceId: string, endpointType: PortEditFormState['z_endpoint_type']) {
+function useDeviceInterfaces(deviceId: string, endpointType: PortEditFormState['z_endpoint_type'], reloadVersion = 0) {
   const [interfaces, setInterfaces] = useState<InterfaceOption[]>([]);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
@@ -106,12 +109,16 @@ function useDeviceInterfaces(deviceId: string, endpointType: PortEditFormState['
       .catch(() => { if (!cancelled) setInterfaces([]); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [endpointType, deviceId]);
+  }, [endpointType, deviceId, reloadVersion]);
   return [interfaces, loading] as const;
 }
 
-const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrameId, initialPanelId, initialTab, initialSiteId, onNavigateDcim }) => {
+const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrameId, initialPanelId, initialTab, initialSiteId, onNavigateDcim, canEdit }) => {
   const zh = language === 'zh';
+  const { hasModule, isExpiredReadonly } = useSystem();
+  const canEditOdf = canEdit ?? (hasModule('dcim') && !isExpiredReadonly);
+  const [showStaticPortModal, setShowStaticPortModal] = useState(false);
+  const [staticPortsVersion, setStaticPortsVersion] = useState(0);
   const [frames, setFrames] = useState<OdfFrameSummary[]>([]);
   const [allFrames, setAllFrames] = useState<OdfFrameSummary[]>([]);
   const [stats, setStats] = useState<OdfStats | null>(null);
@@ -303,10 +310,13 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
   useEffect(() => { void loadStats(); }, [loadStats]);
   useEffect(() => { void loadListAndStats(); }, [loadListAndStats]);
   useEffect(() => { void loadFrameDetail(selectedFrameId); }, [selectedFrameId, loadFrameDetail]);
+  const reloadDevices = useCallback(() => {
+    apiJson<DeviceOption[]>(`${API}/odf/lookup/devices?limit=150`).then(setDevices).catch(() => {});
+  }, []);
   useEffect(() => {
     apiJson<SiteOption[]>(`${API}/cmdb/sites`).then(setSites).catch(() => setError(prev => prev || (zh ? '站点列表加载失败' : 'Failed to load site list')));
-    apiJson<DeviceOption[]>(`${API}/odf/lookup/devices?limit=150`).then(setDevices).catch(() => {});
-  }, [zh]);
+    reloadDevices();
+  }, [zh, reloadDevices]);
   useEffect(() => { if (siteFilter) apiJson<OdfFrameSummary[]>(`${API}/odf/frames`).then(list => setAllFrames(list || [])).catch(() => {}); }, [siteFilter]);
 
   const prevSelectedFrameIdRef = useRef(selectedFrameId);
@@ -334,8 +344,12 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
   }, [activeView]);
 
   const searchRemoteDevices = useCallback((q: string) => apiJson<DeviceOption[]>(`${API}/odf/lookup/devices?q=${encodeURIComponent(q)}&limit=60`), []);
-  const [aInterfaces, loadingAInterfaces] = useDeviceInterfaces(portForm.a_device_id, 'device');
-  const [zInterfaces, loadingZInterfaces] = useDeviceInterfaces(portForm.z_device_id, portForm.z_endpoint_type);
+  const [aInterfaces, loadingAInterfaces] = useDeviceInterfaces(portForm.a_device_id, 'device', staticPortsVersion);
+  const [zInterfaces, loadingZInterfaces] = useDeviceInterfaces(portForm.z_device_id, portForm.z_endpoint_type, staticPortsVersion);
+  const handleStaticPortsUpdated = useCallback(() => {
+    reloadDevices();
+    setStaticPortsVersion(v => v + 1);
+  }, [reloadDevices]);
   const currentFrameDetail = useMemo(() => (frameDetail?.id === selectedFrameId ? frameDetail : null), [frameDetail, selectedFrameId]);
   const sitesById = useMemo(() => new Map(sites.map(s => [s.id, s])), [sites]);
   const framesById = useMemo(() => new Map(frames.map(f => [f.id, f])), [frames]);
@@ -644,6 +658,17 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
                 </span>
               </div>
             )}
+            {canEditOdf && (
+              <button
+                type="button"
+                onClick={() => setShowStaticPortModal(true)}
+                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors hover:bg-slate-500/10"
+                style={ODF_STYLES.borderedBody}
+                title={zh ? '登记静态端口或批量 CSV 导入（支持无 IP 设备）' : 'Register static ports or bulk import CSV (supports no-IP devices)'}
+              >
+                <Upload size={12} />{zh ? '静态端口' : 'Static Ports'}
+              </button>
+            )}
             <button type="button" onClick={openCreateFrameModal} className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-cyan-700">
               <Plus size={13} />{zh ? '新建 ODF' : 'New ODF'}
             </button>
@@ -895,6 +920,14 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
           />
         )}
       </div>
+      <StaticPortImportModal
+        open={showStaticPortModal}
+        devices={devices}
+        onSearchRemoteDevices={searchRemoteDevices}
+        onClose={() => setShowStaticPortModal(false)}
+        onSuccess={handleStaticPortsUpdated}
+        zh={zh}
+      />
       {deletingFrame && <SafeDeleteFrameModal frame={deletingFrame} deleting={deleteInFlight} deleteError={deleteError} onConfirm={handleConfirmDeleteFrame} onClose={() => { setDeletingFrame(null); setDeleteError(null); }} zh={zh} />}
       {showFrameModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true" aria-label={editingFrame ? (zh ? '编辑 ODF 配线架' : 'Edit ODF Frame') : (zh ? '新建 ODF 光纤配线架' : 'New ODF Frame')} onClick={() => { if (!savingFrame) { setShowFrameModal(false); setFrameModalError(''); } }}>

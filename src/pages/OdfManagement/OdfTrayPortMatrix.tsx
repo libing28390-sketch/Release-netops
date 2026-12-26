@@ -5,6 +5,7 @@ import {
   classifyPortThreeDimState, formatUtilizationPct, getPortKey, getTrayAvailableCount,
   groupTrayPortsByModule, isMultimodeFiber, resolvePortState, sortOdfTraysForRackView,
 } from './odfUtils';
+import { useSystem } from '../../hooks/useSystem';
 
 export interface OdfTrayPortMatrixProps {
   frameDetail: OdfFrameSummary;
@@ -54,6 +55,8 @@ export const OdfTrayPortMatrix: React.FC<OdfTrayPortMatrixProps> = ({
   frameDetail, tray, trays, selectedPortId = null, matrixTheme,
   onToggleTheme, onBackToOverview, onSelectTray, onSelectPort, onEditTray, zh,
 }) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [activeTooltipPortKey, setActiveTooltipPortKey] = useState<string | null>(null);
   useEffect(() => { setActiveTooltipPortKey(null); }, [tray?.tray_no, frameDetail.id]);
   const isLight = matrixTheme === 'light';
@@ -209,7 +212,8 @@ export const OdfTrayPortMatrix: React.FC<OdfTrayPortMatrixProps> = ({
                   </div>
                   <div className="grid grid-cols-6 gap-1.5">
                     {group.ports.map((port, idx) => {
-                      const state = classifyPortThreeDimState(port);
+                      const rawState = classifyPortThreeDimState(port);
+                      const state = monitoringAllowed ? rawState : { ...rawState, monitor: 'unmonitored' as const };
                       const resolved = resolvePortState(port);
                       const allocStyle = ALLOCATION_STYLES[state.allocation];
                       const monMeta = MONITOR_META[state.monitor];

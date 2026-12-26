@@ -752,16 +752,34 @@ def _cleanup_empty_site_residue(conn, site_id: str) -> dict | None:
     return {'vlans': len(vlan_ids), 'topology_discovery_runs': len(run_ids)}
 
 def delete_site(conn, site_id: str, replacement_site_id: str = '') -> dict:
+    from fastapi import HTTPException
+    from core.license import get_license_status
     site, replacement_site_id = get_site(conn, site_id), (replacement_site_id or '').strip()
     if replacement_site_id == site_id: raise ValueError("Replacement site must be different from the site being deleted")
     replacement = get_site(conn, replacement_site_id) if replacement_site_id else None
-    refs = (('devices', 'site_id'), ('racks', 'site_id'), ('vlans', 'site_id'), ('prefixes', 'site_id'), ('physical_assets', 'site_id'), ('topology_discovery_runs', 'site_id'), ('topology_links', 'source_site_id'), ('topology_links', 'target_site_id'), ('topology_observations', 'source_site_id'), ('vlan_business_bindings', 'site_id'))
+    has_dcim = get_license_status().has_module('dcim')
+    dcim_refs = (('racks', 'site_id'), ('odf_frames', 'site_id'), ('fiber_cables', 'site_id'), ('spatial_plans', 'site_id'), ('spatial_layouts', 'site_id'))
+    base_refs = (('devices', 'site_id'), ('vlans', 'site_id'), ('prefixes', 'site_id'), ('physical_assets', 'site_id'), ('topology_discovery_runs', 'site_id'), ('topology_links', 'source_site_id'), ('topology_links', 'target_site_id'), ('topology_observations', 'source_site_id'), ('vlan_business_bindings', 'site_id'))
+    refs = base_refs + dcim_refs
     counts = {f'{t}.{c}': cnt for t, c in refs if (cnt := _safe_count_reference(conn, t, c, site_id))}
     blockers = [f'{k}={site_id} ({cnt})' for k, cnt in counts.items()]
     legacy_labels = [x for x in (site_id, site.get('site_code') or '', site.get('site_name') or '') if x]
     legacy_cnt = conn.execute(f"SELECT COUNT(*) AS cnt FROM racks WHERE COALESCE(site_id, '') <> ? AND COALESCE(datacenter, '') IN ({_ph(legacy_labels)})", [site_id, *legacy_labels]).fetchone()['cnt'] if legacy_labels and _table_column_exists(conn, 'racks', 'datacenter') else 0
     if legacy_cnt:
         counts['racks.datacenter'] = legacy_cnt; blockers.append(f'racks.datacenter={site.get("site_code") or site_id} ({legacy_cnt})')
+    dcim_ref_keys = {f'{t}.{c}' for t, c in dcim_refs} | {'racks.datacenter'}
+    protected_ref_keys = dcim_ref_keys | {'physical_assets.site_id', 'devices.site_id'}
+    dcim_ref_count = sum(counts.get(k, 0) for k in dcim_ref_keys)
+    protected_ref_count = sum(counts.get(k, 0) for k in protected_ref_keys)
+    if (not has_dcim and dcim_ref_count > 0) or (not replacement_site_id and protected_ref_count > 0):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                'code': 'SITE_PROTECTED_REFERENCES',
+                'message': 'Site still has protected references and cannot be deleted',
+                'reference_count': int(protected_ref_count),
+            },
+        )
     cleaned_refs: dict[str, int] = {}
     if blockers and not replacement_site_id and set(counts).issubset({'vlans.site_id', 'topology_discovery_runs.site_id'}) and not legacy_cnt and (cleaned := _cleanup_empty_site_residue(conn, site_id)) is not None:
         cleaned_refs, blockers, counts = cleaned, [], {}

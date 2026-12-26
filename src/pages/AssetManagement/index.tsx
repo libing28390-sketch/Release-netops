@@ -294,7 +294,13 @@ const buildFormFromAsset = (a: Asset, mode: 'edit' | 'copy') => {
 };
 
 const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, currentUser }) => {
-  const { systemInfo } = useSystem();
+  const { systemInfo, hasModule, isReadOnlyModule, isExpiredReadonly } = useSystem();
+  const dcimAllowed = hasModule('dcim');
+  const monitoringAllowed = hasModule('monitoring');
+  const pamAllowed = hasModule('pam');
+  const requireManagementIp = monitoringAllowed || pamAllowed;
+  const terminalAllowed = hasModule('terminal_basic') || pamAllowed;
+  const readOnlyAssets = isExpiredReadonly && isReadOnlyModule('cmdb') && !hasModule('cmdb');
   const refreshSharedAssetTotal = useInventoryStore(state => state.fetchAssetsTotal);
   const zh = language === 'zh';
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -387,7 +393,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   useEscapeClose(showBatchTakeoverConfirm, () => setShowBatchTakeoverConfirm(false));
   useFocusTrap(batchTakeoverDialogRef, showBatchTakeoverConfirm, '[data-batch-takeover-cancel]');
   const launchAssetTerminal = async (target: AssetTerminalTarget, mfa?: { fixedPin: string; code: string }) => {
-    if (localTerminalLaunching.current) return;
+    if (!terminalAllowed || localTerminalLaunching.current) return;
     if (target.accessLevel === 'admin' && !mfa) { setLocalTerminalMfa({ target, fixedPin: '', code: '', visible: false }); return; }
     const { app, path } = getLocalTerminalConfig();
     localTerminalLaunching.current = true; setLocalTerminalMfa(null);
@@ -420,12 +426,16 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     }).finally(() => { terminalInitializingRef.current.delete(id); });
   };
   const fetchAllRacks = useCallback(async () => {
+    if (!dcimAllowed) {
+      setAllRacks([]);
+      return;
+    }
     try {
       const data = await apiRequest<{ success?: boolean; data?: unknown }>('/api/racks');
       if (data.success && Array.isArray(data.data)) setAllRacks(data.data);
       else throw new Error('Invalid rack lookup response');
     } catch (error) { setFeedbackMsg({ type: 'error', text: getAssetLoadIssue(error, language, zh ? '机柜选项' : 'Rack options').message }); }
-  }, [language, zh]);
+  }, [dcimAllowed, language, zh]);
   useEffect(() => { void fetchAllRacks(); }, [fetchAllRacks]);
   useEffect(() => {
     apiRequest<{ data?: unknown }>('/api/tags/definitions')
@@ -598,6 +608,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   };
   const openCopy = (a: Asset) => { setEditingAsset(null); editFormBaselineRef.current = null; setForm(buildFormFromAsset(a, 'copy')); setModalError(null); setShowModal(true); };
   const startRotationPoll = useCallback((assetId: string) => {
+    if (!pamAllowed) return;
     if (rotationPollRef.current) clearInterval(rotationPollRef.current);
     setRotatingAssetId(assetId);
     setFeedbackMsg({ type: 'info', text: zh ? '⏳ 口令上收中，上收成功后将自动投产...' : '⏳ Taking over credentials. Production status will be applied after success...' });
@@ -681,7 +692,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     } finally { saveInFlightRef.current = false; setSaving(false); }
   };
   const handleSave = async () => {
-    const missing = getMissingAssetRequiredFields(form);
+    const missing = getMissingAssetRequiredFields(form, { requireManagementIp });
     if (!editingAsset && missing.length > 0) {
       const labels = missing.map(f => assetRequiredFieldLabel(f, language)).join(zh ? '、' : ', ');
       setModalError(zh ? `请填写必填项：${labels}` : `Required fields: ${labels}`); return;
@@ -696,7 +707,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       setModalError(zh ? `业务IP "${bizIp}" 格式不正确，请输入有效的 IPv4 或 IPv6 地址` : `Business IP "${bizIp}" is not a valid IP address`); return;
     }
     const oldLifecycle = editingAsset ? (editingAsset.lifecycle_status || 'staging') : 'staging';
-    if (editingAsset && form.asset_type !== 'dumb_device' && form.lifecycle_status === 'production' && oldLifecycle !== 'production') {
+    if (requireManagementIp && editingAsset && form.asset_type !== 'dumb_device' && form.lifecycle_status === 'production' && oldLifecycle !== 'production') {
       setModalError(null); setShowProductionConfirm(true); return;
     }
     await doSave();
@@ -714,7 +725,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const toggleAll = () => setSelectedIds(p => (p.size === displayAssets.length ? new Set() : new Set(displayAssets.map(a => a.id))));
   const clearSel = () => setSelectedIds(new Set());
   const handleBatchSnmpSync = async () => {
-    if (selectedIds.size === 0 || batchSnmpSyncing || batchDeleting) return;
+    if (!monitoringAllowed || readOnlyAssets || selectedIds.size === 0 || batchSnmpSyncing || batchDeleting) return;
     const assetIds = Array.from(selectedIds);
     setBatchSnmpSyncing(true); setBatchSnmpSyncResults([]);
     setFeedbackMsg({
@@ -775,7 +786,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     } finally { setBatchDeleting(false); }
   };
   const handleBatchTakeover = async () => {
-    if (selectedIds.size === 0 || batchSnmpSyncing) return;
+    if (!pamAllowed || readOnlyAssets || selectedIds.size === 0 || batchSnmpSyncing) return;
     setLoading(true);
     try {
       const r = await fetch('/api/assets/takeover/batch', { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ asset_ids: Array.from(selectedIds) }) });
@@ -831,7 +842,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     return [...rows, ...blockedGroups.values()];
   }, [batchTakeoverResults]);
   const requestTerminalAccess = async () => {
-    if (!terminalTarget) return;
+    if (!pamAllowed || !terminalTarget) return;
     setTerminalRequesting(true);
     try {
       const r = await fetch('/api/pam/access-request', {
@@ -1125,7 +1136,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               sshProfilePreflightErrors.push(`${rowPrefix}${colRef('ssh_algorithm_profile')} ${zh ? `SSH算法策略“${obj.ssh_algorithm_profile}”不受支持，请使用 auto、modern、legacy_compat 或 legacy_break_glass` : `unsupported SSH algorithm profile "${obj.ssh_algorithm_profile}"`}`);
               rowHasSshErr = true;
             }
-            const missingFields = getMissingAssetRequiredFields(obj);
+            const missingFields = getMissingAssetRequiredFields(obj, { requireManagementIp });
             if (missingFields.length > 0) {
               const missingLabels = missingFields.map(f => colRef(f, assetRequiredFieldLabel(f, language))).join(zh ? '、' : ', ');
               templateMismatchRows.push(`${rowPrefix}${zh ? '必填项缺失：' : 'missing required fields: '}${missingLabels}`);
@@ -1230,38 +1241,52 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       const a = Object.assign(document.createElement('a'), { href: url, download: zh ? '资产导入模板.xlsx' : 'asset_import_template.xlsx' });
       document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     };
-    for (const [url, opts] of [['/api/assets/import-template', { headers: authHeaders(), cache: 'no-store' as RequestCache }], ['/templates/asset_import_template.xlsx', { cache: 'no-store' as RequestCache }]] as const) {
-      try { const r = await fetch(url, opts); if (r.ok) { downloadBlob(await r.blob()); return; } } catch { /* fallback */ }
+    if (requireManagementIp) {
+      for (const [url, opts] of [['/api/assets/import-template', { headers: authHeaders(), cache: 'no-store' as RequestCache }], ['/templates/asset_import_template.xlsx', { cache: 'no-store' as RequestCache }]] as const) {
+        try { const r = await fetch(url, opts); if (r.ok) { downloadBlob(await r.blob()); return; } } catch { /* fallback */ }
+      }
     }
     const XLSX = await import('xlsx');
     const wb = XLSX.utils.book_new();
-    const guideRows = zh
-      ? [['资产导入填写说明'], ['项目', '怎么填', '说明'], ['网络设备 / 服务器', '每台设备一行', '按工作表填写“网络设备”或“服务器”，必填资产编号、有效管理 IP、录入来源与投产状态。'], ['机柜与 U 位', '选填', '先导入站点和机柜，填写站点、已有机柜名称/编码及起始 U 位；机房由机柜读取。'], ['主机名 / SN / 型号', '选填', '网络设备配置完整 SNMP Profile 后可自动补齐；堆叠成员分别保存。'], ['管理入口 / 远程桌面', '按需填写', 'SSH 填一行自动提供 SSH 与 Web SSH；RDP/VNC 默认继承资产凭据，勿在表格填写密码。'], ['重复资产', '自动跳过', '主机名、资产编号、序列号或管理 IP 重复时跳过整行，不覆盖旧资产。']]
-      : [['Asset Import Instructions'], ['Item', 'How to fill', 'Description'], ['Network Devices / Servers', 'One row per device', 'Keep each sheet to its matching Asset Type; Asset Tag, valid Management IP, Origin, and Lifecycle are required.'], ['Rack & U position', 'Optional', 'Import sites and racks first; enter site, rack name/code, and starting U.'], ['Hostname / SN / Model', 'Optional', 'Valid SNMP profiles can auto-collect network hostname/model; stack members are stored separately.'], ['Management / Remote Desktop', 'Optional', 'One SSH row provides SSH and Web SSH; RDP/VNC inherit asset credentials (avoid passwords in sheets).'], ['Duplicate assets', 'Skipped', 'Rows matching an existing hostname, asset tag, serial number, or management IP are skipped.']];
+    const guideRows = !requireManagementIp
+      ? (zh
+        ? [['资产导入填写说明（台账模式）'], ['项目', '怎么填', '说明'], ['网络设备 / 服务器', '每台设备一行', '按工作表填写“网络设备”或“服务器”，仅资产类型与资产编号必填；管理 IP 可留空。'], ['机柜与 U 位', '选填', '如需机柜编排，请先导入站点和机柜后填写站点、机柜名称/编码及起始 U 位。'], ['重复资产', '自动跳过', '主机名、资产编号、序列号或管理 IP 重复时跳过整行，不覆盖旧资产。']]
+        : [['Asset Import Instructions (Ledger Mode)'], ['Item', 'How to fill', 'Description'], ['Network Devices / Servers', 'One row per device', 'Keep each sheet to its matching Asset Type; only Asset Type and Asset Tag are required (Management IP is optional).'], ['Rack & U position', 'Optional', 'Import sites and racks first if using DCIM placement; fill site, rack name/code, and starting U.'], ['Duplicate assets', 'Skipped', 'Rows matching an existing hostname, asset tag, serial number, or management IP are skipped.']])
+      : (zh
+        ? [['资产导入填写说明'], ['项目', '怎么填', '说明'], ['网络设备 / 服务器', '每台设备一行', '按工作表填写“网络设备”或“服务器”，必填资产编号、有效管理 IP、录入来源与投产状态。'], ['机柜与 U 位', '选填', '先导入站点和机柜，填写站点、已有机柜名称/编码及起始 U 位；机房由机柜读取。'], ['主机名 / SN / 型号', '选填', '网络设备配置完整 SNMP Profile 后可自动补齐；堆叠成员分别保存。'], ['管理入口 / 远程桌面', '按需填写', 'SSH 填一行自动提供 SSH 与 Web SSH；RDP/VNC 默认继承资产凭据，勿在表格填写密码。'], ['重复资产', '自动跳过', '主机名、资产编号、序列号或管理 IP 重复时跳过整行，不覆盖旧资产。']]
+        : [['Asset Import Instructions'], ['Item', 'How to fill', 'Description'], ['Network Devices / Servers', 'One row per device', 'Keep each sheet to its matching Asset Type; Asset Tag, valid Management IP, Origin, and Lifecycle are required.'], ['Rack & U position', 'Optional', 'Import sites and racks first; enter site, rack name/code, and starting U.'], ['Hostname / SN / Model', 'Optional', 'Valid SNMP profiles can auto-collect network hostname/model; stack members are stored separately.'], ['Management / Remote Desktop', 'Optional', 'One SSH row provides SSH and Web SSH; RDP/VNC inherit asset credentials (avoid passwords in sheets).'], ['Duplicate assets', 'Skipped', 'Rows matching an existing hostname, asset tag, serial number, or management IP are skipped.']]);
     const wsGuide = XLSX.utils.aoa_to_sheet(guideRows);
     wsGuide['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 72 }];
     XLSX.utils.book_append_sheet(wb, wsGuide, zh ? '填写说明' : 'Instructions');
     const rawAssetHeaders = zh
       ? ['资产类型', '主机名', '资产编号', '序列号', '厂商', '型号', '平台', 'SSH算法策略', '管理IP', '业务IP', '状态', '设备角色', '设备类别', '录入来源（必填：新设备或存量设备）', 'VLAN', '上联交换机', '上联端口', '站点', '机柜', 'U位', 'U高度', '规划起始U', '功耗(W)', 'SNMP社区名', 'SNMP端口', '普通用户', '特权用户', '普通密码', '特权密码', 'Enable密码', '绑定凭据', '绑定特权凭据', 'SNMP凭据名称（选填）', '标签代码', '部门', '购买日期', '投产状态', '免上收投产原因', '保修到期', '备注', '功能', '区域']
       : ['Asset Type', 'Hostname', 'Asset Tag', 'Serial Number', 'Vendor', 'Model', 'Platform', 'SSH Algorithm Profile', 'Mgmt IP', 'Business IP', 'Status', 'Device Role', 'Device Category', 'Asset Origin (Required: new or legacy)', 'VLAN', 'Uplink Switch', 'Uplink Port', 'Site', 'Rack', 'Rack Unit', 'U Height', 'Planned Start U', 'Power(W)', 'SNMP Community', 'SNMP Port', 'Normal User', 'Admin User', 'Normal Password', 'Admin Password', 'Enable Secret', 'Credential', 'Admin Credential', 'SNMP Credential Name (optional)', 'Tags', 'Department', 'Purchase Date', 'Lifecycle', 'Takeover Exemption Reason', 'Warranty Expiry', 'Notes', 'Function', 'Zone'];
-    const reqSet = new Set(zh ? ['资产类型', '资产编号', '管理IP', '录入来源（必填：新设备或存量设备）', '投产状态', '免上收投产原因'] : ['Asset Type', 'Asset Tag', 'Mgmt IP', 'Asset Origin (Required: new or legacy)', 'Lifecycle', 'Takeover Exemption Reason']);
-    const netIdx = [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 13, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41];
-    const srvIdx = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 26, 27, 28, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41];
+    const reqSet = !requireManagementIp
+      ? new Set(zh ? ['资产类型', '资产编号'] : ['Asset Type', 'Asset Tag'])
+      : new Set(zh ? ['资产类型', '资产编号', '管理IP', '录入来源（必填：新设备或存量设备）', '投产状态', '免上收投产原因'] : ['Asset Type', 'Asset Tag', 'Mgmt IP', 'Asset Origin (Required: new or legacy)', 'Lifecycle', 'Takeover Exemption Reason']);
+    const netIdx = requireManagementIp
+      ? [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 13, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]
+      : [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 17, 18, 19, 20, 21, 22, 33, 34, 35, 36, 38, 39, 40, 41];
+    const srvIdx = requireManagementIp
+      ? [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 26, 27, 28, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41]
+      : [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 33, 34, 35, 36, 38, 39, 40, 41];
     const netHeaders = netIdx.map(i => rawAssetHeaders[i]);
-    netHeaders[25] = zh ? '绑定普通用户凭据' : 'Normal Credential';
-    netHeaders[27] = zh ? 'SNMP凭据名称（选填）' : 'SNMP Credential Name (optional)';
+    if (requireManagementIp) {
+      netHeaders[25] = zh ? '绑定普通用户凭据' : 'Normal Credential';
+      netHeaders[27] = zh ? 'SNMP凭据名称（选填）' : 'SNMP Credential Name (optional)';
+    }
     const srvHeaders = srvIdx.map(i => rawAssetHeaders[i]);
     const markReq = (hs: string[]) => hs.map(h => (reqSet.has(h) ? `${h} *` : h));
     const examples = zh
       ? [
-        ['网络设备', 'core-sw-01', 'NET-BJ-001', 'FCW2345L0AB', 'Cisco', 'C9300-48P', 'Cisco IOS', 'auto', '10.0.0.1', '', '在用', '核心层', '交换机', '存量设备', '', '', '', 'BJ-DC1', 'A-02', '40', '1', '40', '', '', '161', 'user', 'admin', '', '', '', 'cred-cisco-core', 'cred-cisco-admin', '', 'vendor.cisco,platform.cisco_ios', 'IT部', '2023-06-01', '已投产', '存量设备已在线运行', '2027-06-01', 'A：只支持 SSH', '园区核心', '生产区'],
-        ['网络设备', 'web-fw-01', 'NET-BJ-002', 'HS20260813A1', 'Hillstone', 'Hillstone E-Series', 'Hillstone StoneOS', 'auto', '10.0.0.2', '', '在用', '防火墙', '防火墙', '新设备', '', '', '', 'BJ-DC1', 'A-02', '38', '2', '38', '', '', '161', '', '', '', '', '', '', '', 'cred-snmp-edge', 'vendor.hillstone', 'IT部', '2026-08-13', '待投产', '', '2029-08-13', 'B：同时支持 HTTP 和 HTTPS', '互联网边界', 'DMZ 区'],
-        ['服务器', 'web-srv-01', 'SRV-BJ-001', 'CZJ2345G0HN', 'Dell', 'PowerEdge R750', 'Linux (Generic)', 'auto', '10.0.1.10', '192.168.1.10', '在用', '业务服务器', '机架式服务器', '新设备', 'VLAN100', 'core-sw-01', 'Gi0/1', 'BJ-DC1', 'A-01', '12', '1', '12', '200', '', '', 'ops', 'root', '', '', '', 'cred-server-ops', '', '', 'platform.linux', 'IT部', '2026-08-13', '待投产', '', '2029-08-13', 'C：SSH + HTTPS', '服务器接入', '生产区'],
+        ['网络设备', 'core-sw-01', 'NET-BJ-001', 'FCW2345L0AB', 'Cisco', 'C9300-48P', 'Cisco IOS', 'auto', requireManagementIp ? '10.0.0.1' : '', '', '在用', '核心层', '交换机', '存量设备', '', '', '', 'BJ-DC1', 'A-02', '40', '1', '40', '', '', '161', 'user', 'admin', '', '', '', 'cred-cisco-core', 'cred-cisco-admin', '', 'vendor.cisco,platform.cisco_ios', 'IT部', '2023-06-01', '已投产', '存量设备已在线运行', '2027-06-01', requireManagementIp ? 'A：只支持 SSH' : '无 IP 静态台账示例', '园区核心', '生产区'],
+        ['网络设备', 'web-fw-01', 'NET-BJ-002', 'HS20260813A1', 'Hillstone', 'Hillstone E-Series', 'Hillstone StoneOS', 'auto', requireManagementIp ? '10.0.0.2' : '', '', '在用', '防火墙', '防火墙', '新设备', '', '', '', 'BJ-DC1', 'A-02', '38', '2', '38', '', '', '161', '', '', '', '', '', '', '', 'cred-snmp-edge', 'vendor.hillstone', 'IT部', '2026-08-13', '待投产', '', '2029-08-13', requireManagementIp ? 'B：同时支持 HTTP 和 HTTPS' : '静态台账示例', '互联网边界', 'DMZ 区'],
+        ['服务器', 'web-srv-01', 'SRV-BJ-001', 'CZJ2345G0HN', 'Dell', 'PowerEdge R750', 'Linux (Generic)', 'auto', requireManagementIp ? '10.0.1.10' : '', '192.168.1.10', '在用', '业务服务器', '机架式服务器', '新设备', 'VLAN100', 'core-sw-01', 'Gi0/1', 'BJ-DC1', 'A-01', '12', '1', '12', '200', '', '', 'ops', 'root', '', '', '', 'cred-server-ops', '', '', 'platform.linux', 'IT部', '2026-08-13', '待投产', '', '2029-08-13', requireManagementIp ? 'C：SSH + HTTPS' : '静态台账示例', '服务器接入', '生产区'],
       ]
       : [
-        ['network_device', 'core-sw-01', 'NET-BJ-001', 'FCW2345L0AB', 'Cisco', 'C9300-48P', 'cisco_ios', 'auto', '10.0.0.1', '', 'active', 'core', 'switch', 'legacy', '', '', '', 'BJ-DC1', 'A-02', '40', '1', '40', '', '', '161', 'user', 'admin', '', '', '', 'cred-cisco-core', 'cred-cisco-admin', '', 'vendor.cisco,platform.cisco_ios', 'IT Dept', '2023-06-01', 'production', 'Existing production device', '2027-06-01', 'A: SSH only', 'Campus Core', 'Production'],
-        ['network_device', 'web-fw-01', 'NET-BJ-002', 'HS20260813A1', 'Hillstone', 'Hillstone E-Series', 'hillstone_stoneos', 'auto', '10.0.0.2', '', 'active', 'firewall', 'firewall', 'new', '', '', '', 'BJ-DC1', 'A-02', '38', '2', '38', '', '', '161', '', '', '', '', '', '', '', 'cred-snmp-edge', 'vendor.hillstone', 'IT Dept', '2026-08-13', 'staging', '', '2029-08-13', 'B: HTTP + HTTPS', 'Internet Edge', 'DMZ'],
-        ['server', 'web-srv-01', 'SRV-BJ-001', 'CZJ2345G0HN', 'Dell', 'PowerEdge R750', 'linux', 'auto', '10.0.1.10', '192.168.1.10', 'active', 'application_server', 'rack_server', 'new', 'VLAN100', 'core-sw-01', 'Gi0/1', 'BJ-DC1', 'A-01', '12', '1', '12', '200', '', '', 'ops', 'root', '', '', '', 'cred-server-ops', '', '', 'platform.linux', 'IT Dept', '2026-08-13', 'staging', '', '2029-08-13', 'C: SSH + HTTPS', 'Server Access', 'Production'],
+        ['network_device', 'core-sw-01', 'NET-BJ-001', 'FCW2345L0AB', 'Cisco', 'C9300-48P', 'cisco_ios', 'auto', requireManagementIp ? '10.0.0.1' : '', '', 'active', 'core', 'switch', 'legacy', '', '', '', 'BJ-DC1', 'A-02', '40', '1', '40', '', '', '161', 'user', 'admin', '', '', '', 'cred-cisco-core', 'cred-cisco-admin', '', 'vendor.cisco,platform.cisco_ios', 'IT Dept', '2023-06-01', 'production', 'Existing production device', '2027-06-01', requireManagementIp ? 'A: SSH only' : 'No-IP ledger example', 'Campus Core', 'Production'],
+        ['network_device', 'web-fw-01', 'NET-BJ-002', 'HS20260813A1', 'Hillstone', 'Hillstone E-Series', 'hillstone_stoneos', 'auto', requireManagementIp ? '10.0.0.2' : '', '', 'active', 'firewall', 'firewall', 'new', '', '', '', 'BJ-DC1', 'A-02', '38', '2', '38', '', '', '161', '', '', '', '', '', '', '', 'cred-snmp-edge', 'vendor.hillstone', 'IT Dept', '2026-08-13', 'staging', '', '2029-08-13', requireManagementIp ? 'B: HTTP + HTTPS' : 'Static ledger example', 'Internet Edge', 'DMZ'],
+        ['server', 'web-srv-01', 'SRV-BJ-001', 'CZJ2345G0HN', 'Dell', 'PowerEdge R750', 'linux', 'auto', requireManagementIp ? '10.0.1.10' : '', '192.168.1.10', 'active', 'application_server', 'rack_server', 'new', 'VLAN100', 'core-sw-01', 'Gi0/1', 'BJ-DC1', 'A-01', '12', '1', '12', '200', '', '', 'ops', 'root', '', '', '', 'cred-server-ops', '', '', 'platform.linux', 'IT Dept', '2026-08-13', 'staging', '', '2029-08-13', requireManagementIp ? 'C: SSH + HTTPS' : 'Static ledger example', 'Server Access', 'Production'],
       ];
     const appendSheet = (name: string, hs: string[], rows: (string | number)[][]) => {
       const sheet = XLSX.utils.aoa_to_sheet([hs, ...rows]);
@@ -1271,12 +1296,14 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     };
     appendSheet(zh ? '网络设备' : 'Network Devices', markReq(netHeaders), examples.filter(r => r[0] === (zh ? '网络设备' : 'network_device')).map(r => netIdx.map(i => r[i] ?? '')));
     appendSheet(zh ? '服务器' : 'Servers', markReq(srvHeaders), examples.filter(r => r[0] === (zh ? '服务器' : 'server')).map(r => srvIdx.map(i => r[i] ?? '')));
-    const methodHeaders = zh
-      ? ['资产编号', '主机名', '管理协议（SSH/NETCONF/HTTP/HTTPS/NONE）', '端口（可留空自动默认）', '登录路径（Web填写，如 /login）', '是否启用', '凭据模式（默认继承资产）', '绑定凭据（推荐）', '绑定特权凭据（推荐）', '备注（填写场景）']
-      : ['Asset Tag', 'Hostname', 'Management Protocol (SSH/NETCONF/HTTP/HTTPS/NONE)', 'Port (blank = default)', 'Login Path (Web only)', 'Enabled', 'Credential Mode (default: inherit asset)', 'Credential ID (recommended)', 'Admin Credential ID (recommended)', 'Notes (scenario)'];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([methodHeaders, ['NET-BJ-001', 'core-sw-01', 'SSH', 22, '', zh ? '是' : 'yes', zh ? '继承资产凭据' : 'inherit_asset', '', '', zh ? 'SSH 自动提供终端与 Web SSH' : 'One SSH row provides SSH and Web SSH'], ['NET-BJ-002', 'web-fw-01', 'HTTPS', 443, '/admin/login', zh ? '是' : 'yes', zh ? '继承资产凭据' : 'inherit_asset', '', '', zh ? 'HTTPS 示例' : 'HTTPS example']]), zh ? '管理入口' : 'Management Entries');
-    const rdHeaders = zh ? ['资产编号 *', '主机名 *', '远程桌面协议 *', '是否启用', '端口', 'RDP 域', 'RDP 安全模式', 'RDP 证书 SHA-256 指纹', '允许剪贴板', '配置名称'] : ['Asset Tag *', 'Hostname *', 'Protocol *', 'Enabled', 'Port', 'RDP Domain', 'RDP Security Mode', 'RDP Certificate SHA-256 Fingerprint', 'Clipboard Enabled', 'Profile Name'];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([rdHeaders, ['SRV-BJ-001', 'web-srv-01', 'RDP', zh ? '是' : 'yes', 3389, '', 'nla', '', zh ? '否' : 'no', 'RDP'], ['SRV-BJ-001', 'web-srv-01', 'VNC', zh ? '是' : 'yes', 5900, '', '', '', zh ? '否' : 'no', 'VNC']]), zh ? '远程桌面' : 'Remote Desktop');
+    if (requireManagementIp) {
+      const methodHeaders = zh
+        ? ['资产编号', '主机名', '管理协议（SSH/NETCONF/HTTP/HTTPS/NONE）', '端口（可留空自动默认）', '登录路径（Web填写，如 /login）', '是否启用', '凭据模式（默认继承资产）', '绑定凭据（推荐）', '绑定特权凭据（推荐）', '备注（填写场景）']
+        : ['Asset Tag', 'Hostname', 'Management Protocol (SSH/NETCONF/HTTP/HTTPS/NONE)', 'Port (blank = default)', 'Login Path (Web only)', 'Enabled', 'Credential Mode (default: inherit asset)', 'Credential ID (recommended)', 'Admin Credential ID (recommended)', 'Notes (scenario)'];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([methodHeaders, ['NET-BJ-001', 'core-sw-01', 'SSH', 22, '', zh ? '是' : 'yes', zh ? '继承资产凭据' : 'inherit_asset', '', '', zh ? 'SSH 自动提供终端与 Web SSH' : 'One SSH row provides SSH and Web SSH'], ['NET-BJ-002', 'web-fw-01', 'HTTPS', 443, '/admin/login', zh ? '是' : 'yes', zh ? '继承资产凭据' : 'inherit_asset', '', '', zh ? 'HTTPS 示例' : 'HTTPS example']]), zh ? '管理入口' : 'Management Entries');
+      const rdHeaders = zh ? ['资产编号 *', '主机名 *', '远程桌面协议 *', '是否启用', '端口', 'RDP 域', 'RDP 安全模式', 'RDP 证书 SHA-256 指纹', '允许剪贴板', '配置名称'] : ['Asset Tag *', 'Hostname *', 'Protocol *', 'Enabled', 'Port', 'RDP Domain', 'RDP Security Mode', 'RDP Certificate SHA-256 Fingerprint', 'Clipboard Enabled', 'Profile Name'];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([rdHeaders, ['SRV-BJ-001', 'web-srv-01', 'RDP', zh ? '是' : 'yes', 3389, '', 'nla', '', zh ? '否' : 'no', 'RDP'], ['SRV-BJ-001', 'web-srv-01', 'VNC', zh ? '是' : 'yes', 5900, '', '', '', zh ? '否' : 'no', 'VNC']]), zh ? '远程桌面' : 'Remote Desktop');
+    }
     const optRows = [
       zh ? ['分类类型', '参数名称', '标准填写值', '说明'] : ['Category', 'Field Name', 'Standard Value', 'Description'],
       ...NETWORK_IMPORT_VENDOR_VALUES.map(v => [zh ? '网络/安全设备' : 'Network/Security', zh ? '厂商' : 'Vendor', v, IMPORT_VALUE_MAP.vendor[v] || v]),
@@ -1290,12 +1317,16 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   };
   const renderAssetCell = (column: AssetColumnKey, a: Asset): React.ReactNode => {
     const langKey = zh ? 'zh' : 'en';
-    const onlineStatus = a.online_status || (a.status === 'active' ? 'online' : a.status === 'inactive' ? 'offline' : 'pending');
+    const onlineStatus = !monitoringAllowed
+      ? (a.online_status === 'online' || a.online_status === 'offline' ? 'unmonitored' : (a.online_status || 'unmonitored'))
+      : (a.online_status || (a.status === 'active' ? 'online' : a.status === 'inactive' ? 'offline' : 'pending'));
     const onlineMeta = onlineStatus === 'online'
       ? { label: zh ? '在线' : 'Online', badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300', dot: 'bg-emerald-500' }
       : onlineStatus === 'offline'
         ? { label: zh ? '离线' : 'Offline', badge: 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300', dot: 'bg-rose-500' }
-        : { label: zh ? '待确认' : 'Pending', badge: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300', dot: 'bg-amber-400' };
+        : onlineStatus === 'unmonitored' || onlineStatus === 'unknown'
+          ? { label: zh ? '未监控' : 'Unmonitored', badge: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300', dot: 'bg-slate-400' }
+          : { label: zh ? '待确认' : 'Pending', badge: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300', dot: 'bg-amber-400' };
     switch (column) {
       case 'hostname': return <span className="font-bold text-xs text-gray-900 dark:text-white leading-tight">{a.hostname || '—'}</span>;
       case 'asset_tag': return <span className="font-mono text-xs text-gray-600 dark:text-zinc-400">{a.asset_tag || '—'}</span>;
@@ -1359,16 +1390,20 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   );
   const bentoCards = [
     { key: 'all', value: summary ? totalCount : '—', label: zh ? '全部资产' : 'All Assets', sub: zh ? '全部' : 'ALL', Icon: Package, pill: 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-200/80 dark:border-zinc-700/80', iconBg: 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300', activeBorder: 'border-blue-500 ring-2 ring-blue-500/20 shadow-sm', bar: 'bg-blue-500', filterVal: 'all' },
-    { key: 'critical', value: summary ? criticalCount : '—', label: zh ? '严重故障' : 'Critical', sub: 'P1', Icon: Flame, pill: 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200/80 dark:border-rose-900/50', iconBg: 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400', activeBorder: 'border-rose-500 ring-2 ring-rose-500/20', bar: 'bg-rose-500', filterVal: 'critical', pulse: true },
-    { key: 'major', value: summary ? majorCount : '—', label: zh ? '重要问题' : 'Major Issues', sub: 'P2', Icon: AlertTriangle, pill: 'bg-orange-50 text-orange-700 dark:bg-orange-950/40 dark:text-orange-300 border-orange-200/80 dark:border-orange-900/50', iconBg: 'bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400', activeBorder: 'border-orange-500 ring-2 ring-orange-500/20', bar: 'bg-orange-500', filterVal: 'major' },
-    { key: 'warning', value: summary ? warningCount : '—', label: zh ? '需要关注' : 'Warning', sub: 'P3', Icon: AlertCircle, pill: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200/80 dark:border-amber-900/50', iconBg: 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400', activeBorder: 'border-amber-500 ring-2 ring-amber-500/20', bar: 'bg-amber-500', filterVal: 'warning' },
-    { key: 'healthy', value: summary ? healthyCount : '—', label: zh ? '运行正常' : 'Healthy', sub: zh ? '正常' : 'OK', Icon: CheckCircle2, pill: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-900/50', iconBg: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400', activeBorder: 'border-emerald-500 ring-2 ring-emerald-500/20', bar: 'bg-emerald-500', filterVal: 'healthy' },
+    ...(monitoringAllowed ? [
+      { key: 'critical', value: summary ? criticalCount : '—', label: zh ? '严重故障' : 'Critical', sub: 'P1', Icon: Flame, pill: 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200/80 dark:border-rose-900/50', iconBg: 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400', activeBorder: 'border-rose-500 ring-2 ring-rose-500/20', bar: 'bg-rose-500', filterVal: 'critical', pulse: true },
+      { key: 'major', value: summary ? majorCount : '—', label: zh ? '重要问题' : 'Major Issues', sub: 'P2', Icon: AlertTriangle, pill: 'bg-orange-50 text-orange-700 dark:bg-orange-950/40 dark:text-orange-300 border-orange-200/80 dark:border-orange-900/50', iconBg: 'bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400', activeBorder: 'border-orange-500 ring-2 ring-orange-500/20', bar: 'bg-orange-500', filterVal: 'major' },
+      { key: 'warning', value: summary ? warningCount : '—', label: zh ? '需要关注' : 'Warning', sub: 'P3', Icon: AlertCircle, pill: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200/80 dark:border-amber-900/50', iconBg: 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400', activeBorder: 'border-amber-500 ring-2 ring-amber-500/20', bar: 'bg-amber-500', filterVal: 'warning' },
+      { key: 'healthy', value: summary ? healthyCount : '—', label: zh ? '运行正常' : 'Healthy', sub: zh ? '正常' : 'OK', Icon: CheckCircle2, pill: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-900/50', iconBg: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400', activeBorder: 'border-emerald-500 ring-2 ring-emerald-500/20', bar: 'bg-emerald-500', filterVal: 'healthy' },
+    ] : []),
   ];
   const toolbarIconActions = [
     { key: 'refresh', icon: RefreshCw, title: zh ? '刷新' : 'Refresh', aria: zh ? '刷新资产' : 'Refresh assets', onClick: () => { void fetchAssets(); void fetchSummary(); } },
-    { key: 'template', icon: FileText, title: zh ? '下载模板' : 'Template', aria: zh ? '下载模板' : 'Download template', onClick: handleDownloadTemplate },
-    { key: 'import', icon: Upload, title: zh ? '导入' : 'Import', aria: zh ? '导入资产' : 'Import assets', onClick: () => fileInputRef.current?.click() },
-    { key: 'stack', icon: Layers, title: zh ? '堆叠成员导入' : 'Import stack members', aria: zh ? '堆叠成员导入' : 'Import stack members', onClick: () => setStackModal({ mode: 'import', asset: null }) },
+    ...(!readOnlyAssets ? [
+      { key: 'template', icon: FileText, title: zh ? '下载模板' : 'Template', aria: zh ? '下载模板' : 'Download template', onClick: handleDownloadTemplate },
+      { key: 'import', icon: Upload, title: zh ? '导入' : 'Import', aria: zh ? '导入资产' : 'Import assets', onClick: () => fileInputRef.current?.click() },
+      ...(monitoringAllowed ? [{ key: 'stack', icon: Layers, title: zh ? '堆叠成员导入' : 'Import stack members', aria: zh ? '堆叠成员导入' : 'Import stack members', onClick: () => setStackModal({ mode: 'import', asset: null }) }] : []),
+    ] : []),
   ];
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -1543,7 +1578,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           <div className="border-b border-gray-100 dark:border-zinc-800 px-4 py-2.5">
             <ListToolbar
               className="2xl:flex-nowrap"
-              leadingAction={<button type="button" onClick={openAdd} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-2xs transition-all cursor-pointer whitespace-nowrap" title={zh ? '新建' : 'New'}><Plus size={13} /><span>{zh ? '新建' : 'New'}</span></button>}
+              leadingAction={!readOnlyAssets ? <button type="button" onClick={openAdd} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-2xs transition-all cursor-pointer whitespace-nowrap" title={zh ? '新建' : 'New'}><Plus size={13} /><span>{zh ? '新建' : 'New'}</span></button> : undefined}
             >
               <ListSearchInput language={language} className="min-w-[220px] max-w-[320px]" aria-label={zh ? '搜索 IP、主机名、资产编号或序列号' : 'Search IP, hostname, asset tag, or serial'} value={search} onChange={e => setSearch(e.target.value)} placeholder={zh ? '搜索 IP / 主机名 / 资产编号 / 序列号...' : 'Search IP / hostname / tag / serial...'} onClear={() => setSearch('')} />
               {[
@@ -1563,16 +1598,20 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                 onApply={(keys) => setAssetColumns(Object.fromEntries(ASSET_COLUMN_DEFS.map(({ key }) => [key, keys.includes(key)])) as AssetColumnVisibility)}
                 language={language} label={zh ? '列设置' : 'Columns'}
               />
-              {selectedIds.size > 0 && (
+              {selectedIds.size > 0 && !readOnlyAssets && (
                 <div className="flex shrink-0 items-center gap-1.5 pl-2 border-l border-gray-200 dark:border-zinc-700">
                   <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40">{selectedIds.size} {zh ? '已选' : 'selected'}</span>
-                  <button type="button" onClick={() => { void handleBatchSnmpSync(); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/60" title={zh ? '重新读取所选设备的 SNMP 主机名和型号' : 'Read SNMP hostnames and models again for selected devices'}>
-                    {batchSnmpSyncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                    {batchSnmpSyncing ? (zh ? '同步中…' : 'Syncing…') : (zh ? '手动同步名称/型号' : 'Retry name/model sync')}
-                  </button>
-                  <button type="button" onClick={() => { if (selectedIds.size > 0) setShowBatchTakeoverConfirm(true); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55">
-                    <Shield size={12} />{zh ? '批量上收' : 'Takeover'}
-                  </button>
+                  {monitoringAllowed && (
+                    <button type="button" onClick={() => { void handleBatchSnmpSync(); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/60" title={zh ? '重新读取所选设备的 SNMP 主机名和型号' : 'Read SNMP hostnames and models again for selected devices'}>
+                      {batchSnmpSyncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                      {batchSnmpSyncing ? (zh ? '同步中…' : 'Syncing…') : (zh ? '手动同步名称/型号' : 'Retry name/model sync')}
+                    </button>
+                  )}
+                  {pamAllowed && (
+                    <button type="button" onClick={() => { if (selectedIds.size > 0) setShowBatchTakeoverConfirm(true); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55">
+                      <Shield size={12} />{zh ? '批量上收' : 'Takeover'}
+                    </button>
+                  )}
                   <ActionButton icon={Trash2} variant="danger" size="sm" onClick={handleBatchDelete} disabled={batchDeleting || batchSnmpSyncing}>
                     {batchDeleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '批量删除' : 'Delete selected')}
                   </ActionButton>
@@ -1644,13 +1683,13 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                         {visibleAssetColumns.map(c => <td key={c.key} className="px-3 py-2.5 text-xs">{renderAssetCell(c.key, a)}</td>)}
                         <TableActionCell className="px-3 py-2.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
                           <ActionIconGroup label={zh ? '资产操作' : 'Asset actions'}>
-                            {a.management_ip && a.connection_method?.toLowerCase() === 'ssh' && (currentUser?.role === 'Operator' || currentUser?.role === 'Administrator') && (
+                            {terminalAllowed && !readOnlyAssets && a.management_ip && a.connection_method?.toLowerCase() === 'ssh' && (currentUser?.role === 'Operator' || currentUser?.role === 'Administrator') && (
                               <ActionIconButton icon={Terminal} label={zh ? '特权本地 SSH' : 'Privileged local SSH'} onClick={() => void launchAssetTerminal({ accessLevel: 'admin', device: { hostname: a.hostname, ip_address: a.management_ip, management_port: Number(a.management_port || 22) || 22 } })} />
                             )}
-                            {a.asset_type === 'network_device' && <ActionIconButton icon={Layers} label={zh ? '堆叠成员' : 'Stack members'} onClick={() => setStackModal({ mode: 'members', asset: a })} />}
-                            <ActionIconButton icon={Copy} label={zh ? '复制' : 'Copy'} variant="accent" onClick={() => openCopy(a)} />
-                            <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(a)} />
-                            <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(null); setDeleteTarget(a); }} />
+                            {a.asset_type === 'network_device' && !readOnlyAssets && <ActionIconButton icon={Layers} label={zh ? '堆叠成员' : 'Stack members'} onClick={() => setStackModal({ mode: 'members', asset: a })} />}
+                            {!readOnlyAssets && <ActionIconButton icon={Copy} label={zh ? '复制' : 'Copy'} variant="accent" onClick={() => openCopy(a)} />}
+                            {!readOnlyAssets && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(a)} />}
+                            {!readOnlyAssets && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(null); setDeleteTarget(a); }} />}
                           </ActionIconGroup>
                         </TableActionCell>
                       </tr>

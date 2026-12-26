@@ -3,6 +3,7 @@ import { AlertTriangle, Clock3, Database, Eye, HeartPulse, Server, Zap } from 'l
 import { RackDeviceVM } from '../types';
 import { formatStackMemberBadge } from '../adapters/rackViewModel';
 import { DevicePortMatrix } from './DevicePortMatrix';
+import { useSystem } from '../../../hooks/useSystem';
 
 interface RackReadonlyInspectorProps { device: RackDeviceVM; rackUpdatedAt?: string; zh: boolean;}
 
@@ -22,6 +23,9 @@ const healthStyle: Record<RackDeviceVM['healthStatus'], string> = {
 };
 
 export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({device, rackUpdatedAt, zh,}) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
+  const effectiveHealthStatus: RackDeviceVM['healthStatus'] = monitoringAllowed ? device.healthStatus : 'unknown';
   const isUMount = device.mountKind === 'u_mount';
   const hasKnownUPlacement = isUMount && device.startKnown !== false && device.heightKnown !== false;
   const uRange = isUMount
@@ -141,8 +145,8 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({dev
             </p>
           </div>
         </div>
-        <span className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-semibold ${healthStyle[device.healthStatus]}`}>
-          {healthLabel[device.healthStatus]}
+        <span className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-1 text-[10px] font-semibold ${healthStyle[effectiveHealthStatus]}`}>
+          {monitoringAllowed ? healthLabel[effectiveHealthStatus] : (zh ? '未监控' : 'Unmonitored')}
         </span>
       </div>
       <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -164,7 +168,7 @@ export const RackReadonlyInspector: React.FC<RackReadonlyInspectorProps> = ({dev
             <HeartPulse size={11} /> {zh ? '健康依据' : 'Health source'}
           </div>
           <div className="mt-1 font-medium" style={{ color: 'var(--body-text)' }}>
-            {device.healthStatus === 'unknown' ? (zh ? '缺少有效遥测' : 'No verified telemetry') : (zh ? '监控与告警聚合' : 'Monitoring and alert aggregation')}
+            {effectiveHealthStatus === 'unknown' ? (zh ? (monitoringAllowed ? '缺少有效遥测' : '监控模块未授权') : (monitoringAllowed ? 'No verified telemetry' : 'Monitoring disabled')) : (zh ? '监控与告警聚合' : 'Monitoring and alert aggregation')}
           </div>
         </div>
       </div>

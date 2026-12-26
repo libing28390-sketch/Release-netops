@@ -1,14 +1,17 @@
 /** Required identifiers for new asset entry; collected hardware identity stays optional. */
 export type AssetRequiredField = 'asset_tag' | 'management_ip' | 'hostname' | 'device_category';
 
-export const getMissingAssetRequiredFields = (asset: {
-  asset_type?: unknown;
-  asset_tag?: unknown;
-  management_ip?: unknown;
-  hostname?: unknown;
-  device_category?: unknown;
-  connection_method?: unknown;
-}): AssetRequiredField[] => {
+export const getMissingAssetRequiredFields = (
+  asset: {
+    asset_type?: unknown;
+    asset_tag?: unknown;
+    management_ip?: unknown;
+    hostname?: unknown;
+    device_category?: unknown;
+    connection_method?: unknown;
+  },
+  options?: { requireManagementIp?: boolean },
+): AssetRequiredField[] => {
   const isDumb = String(asset.asset_type ?? '').trim() === 'dumb_device';
   if (isDumb) {
     const method = String(asset.connection_method ?? 'icmp_only').trim().toLowerCase();
@@ -17,7 +20,11 @@ export const getMissingAssetRequiredFields = (asset: {
       : ['asset_tag', 'hostname', 'device_category', 'management_ip'];
     return fields.filter((field) => !String(asset[field] ?? '').trim());
   }
-  return (['asset_tag', 'management_ip'] as const).filter((field) => !String(asset[field] ?? '').trim());
+  const requireManagementIp = options?.requireManagementIp ?? true;
+  const fields: readonly AssetRequiredField[] = requireManagementIp
+    ? ['asset_tag', 'management_ip']
+    : ['asset_tag'];
+  return fields.filter((field) => !String(asset[field] ?? '').trim());
 };
 
 export const assetRequiredFieldLabel = (field: AssetRequiredField, language: string): string => {

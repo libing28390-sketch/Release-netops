@@ -110,6 +110,8 @@ const ROUTE_PAID_MODULE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ['/elevation', 'dcim'],
   ['/ai', 'ai'],
   ['/ipam', 'ipam'],
+  ['/assets/nsot', 'ipam'],
+  ['/nsot', 'ipam'],
   ['/monitor/topology', 'topology'],
   ['/monitor/circuits', 'topology'],
   ['/assets/diagnose', 'topology'],
@@ -126,15 +128,99 @@ const ROUTE_PAID_MODULE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ['/management/open-platform', 'enterprise'],
 ];
 
+const ROUTE_BASE_MODULE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ['/monitor', 'monitoring'],
+  ['/overview', 'monitoring'],
+  ['/monitoring', 'monitoring'],
+  ['/health', 'monitoring'],
+  ['/alerts', 'monitoring'],
+  ['/alert-history', 'monitoring'],
+  ['/alert-rules', 'monitoring'],
+  ['/maintenance', 'monitoring'],
+  ['/config', 'config_basic'],
+  ['/compliance', 'automation'],
+  ['/reports', 'enterprise'],
+  ['/access', 'terminal_basic'],
+  ['/assets', 'cmdb'],
+  ['/inventory', 'cmdb'],
+  ['/cmdb', 'cmdb'],
+  ['/tags', 'cmdb'],
+  ['/tickets', 'cmdb'],
+];
+
+const ALWAYS_ALLOWED_LICENSE_PATHS = ['/management/license', '/settings/license'] as const;
+
+const PLATFORM_ADMIN_PREFIXES = [
+  '/management/audit',
+  '/management/users',
+  '/management/notifications',
+  '/management/storage',
+  '/management/platform-registry',
+  '/audit',
+  '/users',
+] as const;
+
+const matchPrefix = (cleanPath: string, prefix: string): boolean => (
+  cleanPath === prefix || cleanPath.startsWith(`${prefix}/`)
+);
+
+export function isLicenseRecoveryPath(pathname: string): boolean {
+  const clean = (pathname || '').split('?')[0].split('#')[0];
+  return ALWAYS_ALLOWED_LICENSE_PATHS.some((prefix) => matchPrefix(clean, prefix));
+}
+
+export function isPlatformAdminPath(pathname: string): boolean {
+  const clean = (pathname || '').split('?')[0].split('#')[0];
+  return PLATFORM_ADMIN_PREFIXES.some((prefix) => matchPrefix(clean, prefix));
+}
+
 /** Return the paid module key required by a frontend SPA route, or null for Base Free routes. */
 export function resolveRoutePaidModule(pathname: string): string | null {
   const clean = (pathname || '').split('?')[0].split('#')[0];
   for (const [prefix, mod] of ROUTE_PAID_MODULE_PREFIXES) {
-    if (clean === prefix || clean.startsWith(`${prefix}/`)) {
+    if (matchPrefix(clean, prefix)) {
       return mod;
     }
   }
   return null;
+}
+
+/** Return the module key (base or paid) required by a frontend SPA route, or null for platform/recovery routes. */
+export function resolveRouteModule(pathname: string): string | null {
+  const clean = (pathname || '').split('?')[0].split('#')[0];
+  if (!clean || clean === '/' || clean === '/dashboard') return null;
+  if (isLicenseRecoveryPath(clean) || isPlatformAdminPath(clean)) return null;
+  const paid = resolveRoutePaidModule(clean);
+  if (paid) return paid;
+  for (const [prefix, mod] of ROUTE_BASE_MODULE_PREFIXES) {
+    if (matchPrefix(clean, prefix)) {
+      return mod;
+    }
+  }
+  return null;
+}
+
+export function resolveFirstPermittedRoute(args: {
+  hasModule: (mod: string) => boolean;
+  isReadOnlyModule: (mod: string) => boolean;
+  isMinimalRecovery: boolean;
+  isExpiredReadonly: boolean;
+  defaultDcimPath?: string | null;
+}): string {
+  const { hasModule, isReadOnlyModule, isMinimalRecovery, isExpiredReadonly, defaultDcimPath } = args;
+  if (isMinimalRecovery) return '/management/license';
+  if (isExpiredReadonly) {
+    return isReadOnlyModule('cmdb') ? '/assets/dashboard' : '/management/license';
+  }
+  if (hasModule('monitoring')) return '/dashboard';
+  if (hasModule('cmdb')) return '/assets/dashboard';
+  if (hasModule('dcim')) return defaultDcimPath || '/dcim/overview';
+  if (hasModule('ipam')) return '/ipam/ips';
+  if (hasModule('config_basic')) return '/config/backup';
+  if (hasModule('terminal_basic')) return '/access/workspace';
+  if (hasModule('automation')) return '/automation/quick-ops';
+  if (hasModule('ai')) return '/ai/copilot';
+  return '/management/license';
 }
 
 export const OPEN_LICENSE_MODAL_EVENT = 'nexora:open-license-modal';
@@ -153,8 +239,17 @@ export function formatLicenseErrorMessage(code: string | null | undefined, fallb
         : '30-day full-feature trial has ended. Paid modules are locked; Basic (Free, up to 50 devices) remains active.';
     case 'LICENSE_EXPIRED':
       return isZh
-        ? '商业授权已到期，系统已自动降级为基础免费版（限 50 台设备），高级模块已锁定。'
-        : 'Commercial license has expired. System downgraded to Basic (Free, up to 50 devices).';
+        ? '商业授权已到期，系统已进入受限模式，请导入新的商业授权证书以恢复功能。'
+        : 'Commercial license has expired. Import a valid commercial license to restore access.';
+    case 'LICENSE_REQUIRED':
+    case 'LICENSE_RECOVERY_MODE':
+      return isZh
+        ? '当前尚未激活有效商业授权，系统运行于最小恢复模式，请先导入离线 .lic 授权证书。'
+        : 'No valid license is active. Running in minimal recovery mode; import an offline .lic certificate.';
+    case 'LICENSE_EXPIRED_READONLY':
+      return isZh
+        ? '商业授权已到期，当前仅保留 CMDB 资产只读查询，所有写入与外部采集已暂停。'
+        : 'License expired; only CMDB read-only access remains enabled.';
     case 'LICENSE_CLOCK_TAMPERED':
       return isZh
         ? '检测到系统时钟异常回拨，试用期已终止并降级为基础免费版，请导入正式商业授权。'

@@ -1,10 +1,13 @@
 """odf.py — ODF 光纤配线架 CMDB REST API."""
 from __future__ import annotations
-from typing import Optional
+import csv
+import io
+import json
+from typing import Any, Optional
 from core.rbac import require_role
 from core.read_cache import RACK_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
 from database import get_db_connection
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 from services import odf_service, rack_placement_service, rack_scope_service, rack_service
 router = APIRouter()
@@ -82,6 +85,21 @@ class OdfPortUpsert(BaseModel):
 class OdfPortFaultPatch(BaseModel):
     fault_flag: bool
     fault_reason: str = Field(default='', max_length=500)
+
+
+class StaticPortUpsert(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=128)
+    interface_name: str = Field(..., min_length=1, max_length=128)
+    description: str = Field(default='', max_length=500)
+    interface_type: str = Field(default='', max_length=64)
+    port_type: str = Field(default='', max_length=64)
+    media_type: str = Field(default='', max_length=64)
+    speed_mbps: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    mac_address: str = Field(default='', max_length=64)
+    mtu: Optional[int] = Field(default=None, ge=1, le=65535)
+    duplex: str = Field(default='', max_length=32)
+    interface_role: str = Field(default='', max_length=32)
+    source_ref: str = Field(default='', max_length=200)
 
 def _enforce_frame_scope(user, frame: dict, action: str, *, conn=None) -> None:
     rack_scope_service.enforce_loaded_rack(user, frame, action, conn=conn)
@@ -270,3 +288,130 @@ def api_patch_odf_port_fault(frame_id: str, body: OdfPortFaultPatch, tray_no: in
         _invalidate_odf_caches()
         return {"success": True, "data": saved, "message": "ODF port fault updated"}
     return _odf_run(_op)
+
+
+def _parse_static_port_csv(text: str) -> list[dict[str, Any]]:
+    cleaned = text.lstrip('\ufeff')
+    if not cleaned.strip():
+        raise HTTPException(status_code=422, detail={"code": "EMPTY_IMPORT_BATCH", "message": "CSV 内容为空", "details": {"error_code": "EMPTY_IMPORT_BATCH"}})
+    reader = csv.DictReader(io.StringIO(cleaned))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_CSV", "message": "CSV 缺少表头", "details": {"error_code": "INVALID_CSV"}})
+    rows: list[dict[str, Any]] = []
+    for raw in reader:
+        norm = {str(k or '').strip().lower(): (v.strip() if isinstance(v, str) else v) for k, v in raw.items() if k is not None}
+        if not any(str(v or '').strip() for v in norm.values()):
+            continue
+        rows.append(norm)
+    return rows
+
+
+async def _extract_static_port_import_items(request: Request) -> list[Any]:
+    ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if ctype in ("text/csv", "application/csv", "text/plain"):
+        raw_bytes = await request.body()
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=422, detail={"code": "INVALID_ENCODING", "message": "CSV 必须使用 UTF-8 编码"}) from exc
+        return _parse_static_port_csv(text)
+    if ctype == "multipart/form-data":
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(status_code=422, detail={"code": "MISSING_CSV_FILE", "message": "multipart 导入需要提供 file 字段"})
+        raw_bytes = await upload.read()
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=422, detail={"code": "INVALID_ENCODING", "message": "CSV 必须使用 UTF-8 编码"}) from exc
+        return _parse_static_port_csv(text)
+    try:
+        payload = await request.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_JSON", "message": "无效的 JSON 请求体"}) from exc
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        if isinstance(payload.get("csv_content"), str):
+            return _parse_static_port_csv(payload["csv_content"])
+        for key in ("ports", "items"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+    raise HTTPException(
+        status_code=422,
+        detail={"code": "INVALID_IMPORT_PAYLOAD", "message": "请提供 JSON 数组、{ports: [...]}、{items: [...]} 或 CSV 内容"},
+    )
+
+
+def _static_port_device_authorizer(user):
+    def _auth(conn, dev_row: dict[str, Any]) -> None:
+        rack_scope_service.enforce_loaded_resource(user, dev_row, "rack", "update", conn=conn)
+    return _auth
+
+
+@router.get("/odf/static-ports")
+def api_list_static_ports(
+    device_id: str = Query('', max_length=128),
+    site_id: str = Query('', max_length=64),
+    keyword: str = Query('', max_length=200),
+    limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user=require_role("Viewer"),
+):
+    def _op(conn):
+        if device_id.strip():
+            dev_map = odf_service._load_scoped_devices_map(conn, [device_id.strip()])
+            dev = dev_map.get(device_id.strip())
+            if dev is None:
+                raise HTTPException(status_code=404, detail="Device not found")
+            rack_scope_service.enforce_loaded_resource(user, dev, "rack", "view", conn=conn)
+        sc = rack_scope_service.allowed_rack_scope(conn, user, "view")
+        items, total = odf_service.list_static_ports(
+            conn,
+            device_id=device_id,
+            site_id=site_id,
+            keyword=keyword,
+            limit=limit,
+            offset=offset,
+            tenant_id=sc.tenant_id,
+            allowed_site_ids=sc.site_ids,
+        )
+        return {"success": True, "data": items, "total": total, "message": ""}
+    return _odf_run(_op, ensure_tables=False)
+
+
+@router.post("/odf/static-ports", status_code=201)
+def api_register_static_port(body: StaticPortUpsert, user=require_role("Operator")):
+    def _op(conn):
+        sc = rack_scope_service.allowed_rack_scope(conn, user, "update")
+        saved = odf_service.register_static_port(
+            conn,
+            payload=body.model_dump(),
+            updated_by=_actor(user),
+            tenant_id=sc.tenant_id,
+            allowed_site_ids=sc.site_ids,
+            device_authorizer=_static_port_device_authorizer(user),
+        )
+        _invalidate_odf_caches()
+        return {"success": True, "data": saved, "message": "Static port registered"}
+    return _odf_run(_op, ensure_tables=False)
+
+
+@router.post("/odf/static-ports/import")
+async def api_import_static_ports(request: Request, user=require_role("Operator")):
+    items = await _extract_static_port_import_items(request)
+
+    def _op(conn):
+        sc = rack_scope_service.allowed_rack_scope(conn, user, "update")
+        result = odf_service.import_static_ports(
+            conn,
+            items=items,
+            updated_by=_actor(user),
+            tenant_id=sc.tenant_id,
+            allowed_site_ids=sc.site_ids,
+            device_authorizer=_static_port_device_authorizer(user),
+        )
+        _invalidate_odf_caches()
+        return {"success": True, "data": result, "message": "Static ports imported"}
+    return _odf_run(_op, ensure_tables=False)

@@ -87,6 +87,9 @@ _regen_*.py
 
 # Keys and deployment certificates are never committed.
 *.pem
+*.key
+*.pfx
+*.p12
 /secrets/telemetry/
 
 # Deployment certificates and private keys are supplied out-of-band.

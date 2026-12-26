@@ -6,6 +6,7 @@ import {
   BarChart2,
   Bell,
   Building2,
+  Cable,
   CheckCircle2,
   ClipboardList,
   Database,
@@ -15,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  ShieldCheck,
   SlidersHorizontal,
   Terminal,
   Zap,
@@ -22,8 +24,9 @@ import {
 } from 'lucide-react';
 import type { HostResourceSnapshot, SessionUser } from '../types';
 import { authHeaders } from '../api/http';
-import { canViewNavItem, hasAnyDcimPermission, navConfig, resolveDcimPermissions } from '../components/AppSidebar/navConfig';
+import { canViewNavItem, hasAnyDcimPermission, isNavItemEntitled, navConfig, resolveDcimPermissions } from '../components/AppSidebar/navConfig';
 import { resolveDefaultDcimPath } from '../domain/dcimRoutes';
+import { useSystem } from '../hooks/useSystem';
 
 interface HomePageProps {
   language: string;
@@ -72,6 +75,17 @@ const apps: AppEntry[] = [
   { id: 'platform', label: '平台管理', labelEn: 'Platform Management', path: '/management/audit', icon: SlidersHorizontal },
   { id: 'ai', label: 'AI 中心', labelEn: 'AI Center', path: '/ai/center', icon: Bot },
 ];
+
+interface AssetLedgerSummary {
+  total?: number;
+  by_type?: { network_device?: number; server?: number; dumb_device?: number };
+}
+
+interface DcimLedgerSummary {
+  counts?: { sites?: number; rooms?: number; racks?: number; mounted_devices?: number };
+  u_capacity?: { used_u?: number; total_u?: number; utilization_pct?: number | null };
+  odf?: { frames?: number; total_ports?: number; occupied_ports?: number };
+}
 
 const initialSources = () => ({
   devices: { status: 'loading', value: null } as LoadState<DeviceSummary>,
@@ -130,27 +144,44 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
   const zh = language === 'zh';
   const role = userRole || currentUser?.role || '';
   const isAdministrator = role === 'Administrator';
+  const { hasModule, isReadOnlyModule, isMinimalRecovery, isExpiredReadonly, loading: systemLoading } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
+  const cmdbAllowed = hasModule('cmdb') || isReadOnlyModule('cmdb');
+  const dcimAllowed = hasModule('dcim');
+  const configAllowed = hasModule('config_basic');
+  const automationAllowed = hasModule('automation');
+  const enterpriseAllowed = hasModule('enterprise');
+  const entitlements = useMemo(
+    () => ({ hasModule, isReadOnlyModule, isMinimalRecovery }),
+    [hasModule, isReadOnlyModule, isMinimalRecovery],
+  );
   const [selectedSiteId, setSelectedSiteId] = useState('all');
   const [sources, setSources] = useState(initialSources);
+  const [assetSummaryState, setAssetSummaryState] = useState<LoadState<AssetLedgerSummary>>({ status: 'loading', value: null });
+  const [dcimSummaryState, setDcimSummaryState] = useState<LoadState<DcimLedgerSummary>>({ status: 'loading', value: null });
   const [pageUpdatedAt, setPageUpdatedAt] = useState<string | null>(null);
   const dcimPermissions = useMemo( () => resolveDcimPermissions(userRole, currentUser as any), [userRole, currentUser], );
   const visibleApps = useMemo(() => {
     const navItems = flattenNavItems(navConfig as unknown as NavItemLike[]);
     return apps.flatMap((app) => {
       if (app.id === 'dcim') {
-        return hasAnyDcimPermission(dcimPermissions) ? [{ ...app, path: resolveDefaultDcimPath(dcimPermissions) || '/dcim/overview' }] : [];
+        if (!dcimAllowed || !hasAnyDcimPermission(dcimPermissions)) return [];
+        return [{ ...app, path: resolveDefaultDcimPath(dcimPermissions) || '/dcim/overview' }];
       }
+      if (!isNavItemEntitled({ path: app.path }, entitlements)) return [];
       if (app.id === 'ai' && role !== 'Administrator') {
         const copilot = navItems.find((item) => item.path === '/ai/copilot');
-        return copilot && canViewNavItem(copilot, role, currentUser as any) ? [{ ...app, path: '/ai/copilot' }] : [];
+        return copilot && canViewNavItem(copilot, role, currentUser as any, entitlements) ? [{ ...app, path: '/ai/copilot' }] : [];
       }
       const navItem = navItems.find((item) => item.path === app.path);
-      return !navItem || canViewNavItem(navItem, role, currentUser as any) ? [app] : [];
+      return !navItem || canViewNavItem(navItem, role, currentUser as any, entitlements) ? [app] : [];
     });
-  }, [dcimPermissions, role, currentUser]);
+  }, [dcimAllowed, dcimPermissions, role, currentUser, entitlements]);
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || systemLoading || isMinimalRecovery) {
       setSources(initialSources());
+      setAssetSummaryState({ status: 'loading', value: null });
+      setDcimSummaryState({ status: 'loading', value: null });
       setPageUpdatedAt(null);
       return;
     }
@@ -169,27 +200,65 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
     const refresh = async () => {
       if (requestInFlight || controller.signal.aborted) return;
       requestInFlight = true;
-      await Promise.all([
+      if (!monitoringAllowed) {
+        const tasks: Promise<void>[] = [];
+        if (cmdbAllowed) {
+          tasks.push(
+            loadSource<AssetLedgerSummary>('/api/assets/summary', controller.signal).then((result) => {
+              if (!controller.signal.aborted) setAssetSummaryState(result);
+            }),
+          );
+        }
+        if (dcimAllowed) {
+          tasks.push(
+            loadSource<{ data?: DcimLedgerSummary } & DcimLedgerSummary>('/api/dcim/overview/summary', controller.signal).then((result) => {
+              if (controller.signal.aborted) return;
+              if (result.status === 'ready' && result.value) {
+                const unwrapped = (result.value.data && isRecord(result.value.data) ? result.value.data : result.value) as DcimLedgerSummary;
+                setDcimSummaryState({ status: 'ready', value: unwrapped });
+              } else {
+                setDcimSummaryState({ status: result.status, value: null, reason: result.reason });
+              }
+            }),
+          );
+        }
+        await Promise.all(tasks);
+        if (!controller.signal.aborted) {
+          setPageUpdatedAt(new Date().toISOString());
+        }
+        requestInFlight = false;
+        return;
+      }
+      const tasks: Promise<void>[] = [
         refreshSource('devices', loadSource<DeviceSummary>('/api/devices/summary?asset_type=all&site_id=' + siteQuery, controller.signal)),
         refreshSource('alerts', loadSource<AlertSummary>('/api/alerts/summary?site_id=' + siteQuery, controller.signal)),
-        refreshSource('workOrders', loadSource<{ data?: ChangeOrderSummary; as_of?: string }>('/api/change-orders/summary', controller.signal)),
-        refreshSource('drift', loadSource<DriftSummary>('/api/config-drift/summary?site_id=' + siteQuery, controller.signal)),
-        refreshSource('backups', loadSource<BackupSummary>('/api/configs/backup-failures-summary?site_id=' + siteQuery, controller.signal)),
+      ];
+      if (enterpriseAllowed) {
+        tasks.push(refreshSource('workOrders', loadSource<{ data?: ChangeOrderSummary; as_of?: string }>('/api/change-orders/summary', controller.signal)));
+      }
+      if (configAllowed) {
+        tasks.push(refreshSource('drift', loadSource<DriftSummary>('/api/config-drift/summary?site_id=' + siteQuery, controller.signal)));
+        tasks.push(refreshSource('backups', loadSource<BackupSummary>('/api/configs/backup-failures-summary?site_id=' + siteQuery, controller.signal)));
+      }
+      if (automationAllowed) {
         // Automation is tenant/permission scoped and remains global when a site is selected.
-        refreshSource('automation', loadSource<AutomationSummary>('/api/playbooks/summary?site_id=all', controller.signal)),
-      ]);
+        tasks.push(refreshSource('automation', loadSource<AutomationSummary>('/api/playbooks/summary?site_id=all', controller.signal)));
+      }
+      await Promise.all(tasks);
       if (!controller.signal.aborted) {
         setPageUpdatedAt(new Date().toISOString());
       }
       requestInFlight = false;
     };
     setSources(initialSources());
+    setAssetSummaryState({ status: 'loading', value: null });
+    setDcimSummaryState({ status: 'loading', value: null });
     void refresh();
     const timer = autoRefreshEnabled ? window.setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void refresh(); }, 30000) : undefined;
     const onVisibility = () => { if (autoRefreshEnabled && !document.hidden) void refresh(); };
     document.addEventListener('visibilitychange', onVisibility);
     return () => { controller.abort(); if (timer !== undefined) window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
-  }, [isAuthenticated, autoRefreshEnabled, selectedSiteId]);
+  }, [isAuthenticated, systemLoading, isMinimalRecovery, monitoringAllowed, cmdbAllowed, dcimAllowed, configAllowed, automationAllowed, enterpriseAllowed, autoRefreshEnabled, selectedSiteId]);
   const sites = Array.isArray(sources.devices.value?.sites) ? sources.devices.value.sites : [];
   const selectedSite = sites.find((site) => site.site_id === selectedSiteId);
   const selectedSiteName = selectedSite?.site_name || '';
@@ -433,6 +502,158 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
       tone: 'blue',
     },
   ];
+  if (!monitoringAllowed) {
+    const assetData = assetSummaryState.status === 'ready' ? assetSummaryState.value : null;
+    const networkCount = countValue(assetData?.by_type?.network_device) ?? 0;
+    const serverCount = countValue(assetData?.by_type?.server) ?? 0;
+    const dumbCount = countValue(assetData?.by_type?.dumb_device) ?? 0;
+    const assetTotal = assetData ? (countValue(assetData.total) ?? (networkCount + serverCount + dumbCount)) : null;
+    const dcimData = dcimSummaryState.status === 'ready' ? dcimSummaryState.value : null;
+    const pilotCards: Array<{ id: string; label: string; value: string; detail: string; icon: React.ComponentType<{ size?: number; className?: string }>; path?: string }> = [
+      ...(cmdbAllowed ? [
+        {
+          id: 'assets-total',
+          label: zh ? '纳管资产' : 'Managed Assets',
+          value: displayCount(assetTotal, assetSummaryState),
+          detail: assetData
+            ? (zh ? `网络设备 ${networkCount} · 服务器 ${serverCount}${dumbCount > 0 ? ` · 哑设备 ${dumbCount}` : ''}` : `Network ${networkCount} · Servers ${serverCount}${dumbCount > 0 ? ` · Dumb ${dumbCount}` : ''}`)
+            : valueReason(assetSummaryState),
+          icon: Server,
+          path: '/assets/dashboard',
+        },
+      ] : []),
+      ...(dcimAllowed ? [
+        {
+          id: 'dcim-racks',
+          label: zh ? '机柜与空间' : 'Racks & Space',
+          value: displayCount(countValue(dcimData?.counts?.racks), dcimSummaryState),
+          detail: dcimData
+            ? (zh ? `站点 ${countValue(dcimData.counts?.sites) ?? 0} · 机房 ${countValue(dcimData.counts?.rooms) ?? 0} · U 位利用率 ${dcimData.u_capacity?.utilization_pct != null ? `${dcimData.u_capacity.utilization_pct.toFixed(1)}%` : '—'}` : `Sites ${countValue(dcimData.counts?.sites) ?? 0} · Rooms ${countValue(dcimData.counts?.rooms) ?? 0} · U ${dcimData.u_capacity?.utilization_pct != null ? `${dcimData.u_capacity.utilization_pct.toFixed(1)}%` : '—'}`)
+            : valueReason(dcimSummaryState),
+          icon: Building2,
+          path: resolveDefaultDcimPath(dcimPermissions) || '/dcim/overview',
+        },
+        {
+          id: 'dcim-odf',
+          label: zh ? 'ODF 配线架' : 'ODF Frames',
+          value: displayCount(countValue(dcimData?.odf?.frames), dcimSummaryState),
+          detail: dcimData
+            ? (zh ? `已占纤芯 ${countValue(dcimData.odf?.occupied_ports) ?? 0} / ${countValue(dcimData.odf?.total_ports) ?? 0}` : `Ports ${countValue(dcimData.odf?.occupied_ports) ?? 0} / ${countValue(dcimData.odf?.total_ports) ?? 0}`)
+            : valueReason(dcimSummaryState),
+          icon: Cable,
+          path: '/dcim/odf',
+        },
+      ] : []),
+      {
+        id: 'license',
+        label: zh ? '授权状态' : 'License Status',
+        value: isMinimalRecovery ? (zh ? '待激活' : 'Recovery') : isExpiredReadonly ? (zh ? '只读保护' : 'Read-only') : (zh ? '已授权' : 'Licensed'),
+        detail: isExpiredReadonly ? (zh ? 'CMDB 资产仅限只读查询' : 'CMDB read-only access') : (zh ? '查看模块与配额' : 'View modules & quotas'),
+        icon: ShieldCheck,
+        path: '/management/license',
+      },
+    ];
+    const pilotQuickActions = [
+      ...(cmdbAllowed ? [{ label: zh ? '资产台账' : 'Asset Ledger', path: '/assets/dashboard', icon: Server }] : []),
+      ...(dcimAllowed ? dcimLinks.map((l) => ({ label: l.label, path: l.path, icon: Building2 })) : []),
+      { label: zh ? '授权管理' : 'License Management', path: '/management/license', icon: ShieldCheck },
+    ];
+    return (
+      <div className="mx-auto w-full max-w-[1600px] space-y-4 px-4 py-4 sm:px-6 sm:py-5">
+        <header className="flex flex-col gap-3 border-b border-[var(--card-border)] pb-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold tracking-tight text-[var(--heading-text)] sm:text-2xl">
+                {zh ? '资产与基础设施工作台' : 'Assets & Infrastructure Hub'}
+              </h1>
+              {isExpiredReadonly && (
+                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
+                  {zh ? 'CMDB 只读模式' : 'CMDB Read-Only'}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-[var(--muted-text)]">
+              {dcimAllowed
+                ? (zh ? '当前授权涵盖资产台账与基础设施空间管理（DCIM），未启用实时监控采集。' : 'Active license covers CMDB assets and DCIM; real-time monitoring is disabled.')
+                : (zh ? '当前授权仅涵盖资产台账（CMDB），未启用实时监控与外部采集。' : 'Active license covers CMDB assets only; real-time monitoring is disabled.')}
+            </p>
+          </div>
+          <span className="inline-flex h-9 items-center gap-1.5 px-1 text-xs text-[var(--dim-text)]" title={pageUpdatedAt || ''}>
+            <RefreshCw size={12} aria-hidden="true" />
+            {pageUpdatedAt ? (zh ? '更新于 ' : 'Updated ') + formatTime(pageUpdatedAt, zh) : (zh ? '等待数据' : 'Waiting for data')}
+          </span>
+        </header>
+        <section aria-label={zh ? '资产与空间指标' : 'Asset and space metrics'} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {pilotCards.map((card) => {
+            const Icon = card.icon;
+            const classes = 'min-h-[122px] rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 text-left shadow-sm';
+            const inner = (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--muted-text)]">{card.label}</span>
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--ui-surface-muted)] text-[var(--accent-color)]">
+                    <Icon size={16} aria-hidden="true" />
+                  </span>
+                </div>
+                <div className="mt-2 text-2xl font-bold tracking-tight text-[var(--heading-text)]">{card.value}</div>
+                <div className="mt-1 min-h-4 text-[11px] leading-4 text-[var(--muted-text)]">{card.detail || '—'}</div>
+              </>
+            );
+            return card.path ? (
+              <button key={card.id} type="button" onClick={() => navigate(card.path!)} className={classes + ' w-full transition hover:border-blue-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500'}>
+                {inner}
+              </button>
+            ) : (
+              <div key={card.id} className={classes}>{inner}</div>
+            );
+          })}
+        </section>
+        <section className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-label={zh ? '常用入口' : 'Quick actions'}>
+          <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+            <h2 className="mb-3 text-sm font-bold text-[var(--heading-text)]">{zh ? '常用快捷入口' : 'Quick Actions'}</h2>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {pilotQuickActions.map((action) => {
+                const Icon = action.icon;
+                return (
+                  <button
+                    key={action.path}
+                    type="button"
+                    onClick={() => navigate(action.path)}
+                    className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--card-border)] px-2.5 text-left text-xs font-medium text-[var(--heading-text)] transition hover:border-blue-300 hover:bg-[var(--ui-surface-muted)]"
+                  >
+                    <Icon size={15} className="shrink-0 text-[var(--accent-color)]" aria-hidden="true" />
+                    <span className="truncate">{action.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+            <h2 className="mb-3 text-sm font-bold text-[var(--heading-text)]">{zh ? '已授权功能' : 'Authorized Modules'}</h2>
+            <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+              {visibleApps.map((entry) => {
+                const Icon = entry.icon;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => navigate(entry.path)}
+                    className="group flex min-h-8 items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-[var(--heading-text)] transition hover:bg-[var(--ui-surface-muted)]"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Icon size={13} className="shrink-0 text-[var(--dim-text)]" aria-hidden="true" />
+                      <span className="truncate">{zh ? entry.label : entry.labelEn}</span>
+                    </span>
+                    <ArrowUpRight size={11} className="shrink-0 text-[var(--dim-text)] opacity-0 transition group-hover:opacity-100" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-4 px-4 py-4 sm:px-6 sm:py-5">
       <header className="flex flex-col gap-3 border-b border-[var(--card-border)] pb-4 sm:flex-row sm:items-end sm:justify-between">

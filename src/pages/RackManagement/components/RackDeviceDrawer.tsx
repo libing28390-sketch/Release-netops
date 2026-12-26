@@ -9,6 +9,7 @@ import type { RackDevice, RackLayout, RackSummary, RackVM, StackMemberItem } fro
 import DeviceIcon from './DeviceIcon';
 import { DevicePortMatrix } from './DevicePortMatrix';
 import { RackReadonlyInspector } from './RackReadonlyInspector';
+import { useSystem } from '../../../hooks/useSystem';
 
 export interface RackDeviceDrawerProps {
   zh: boolean;
@@ -46,6 +47,8 @@ export const RackDeviceDrawer: React.FC<RackDeviceDrawerProps> = React.memo(({
   onClose, onSetViewMode, onDeviceMove, onJumpToPlacement, onToggleRelocatePanel,
   onChangeRelocateForm, onClearRelocateError, onCancelRelocate, onSaveRelocation, onRemoveDevice,
 }) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const device = layout.devices.find(d => d.id === selectedDeviceId);
   if (!device) return null;
   const rackDeviceVM = rackVM?.devices.find(item => item.id === selectedDeviceId);
@@ -246,8 +249,8 @@ export const RackDeviceDrawer: React.FC<RackDeviceDrawerProps> = React.memo(({
                 <>
                   <div className="flex gap-2 flex-wrap">
                     <span className="text-xs px-2.5 py-1 rounded-lg font-semibold" style={{ background: rc.bg + '20', color: rc.bg }}>{deviceRoleLabel(device.device_role, zh ? 'zh' : 'en')}</span>
-                    <span className="text-xs px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1" style={{ background: (device.status === 'active' ? '#4ade80' : device.status === 'planned' ? '#fbbf24' : '#ef4444') + '20', color: device.status === 'active' ? '#4ade80' : device.status === 'planned' ? '#fbbf24' : '#ef4444' }}>
-                      <span className="w-2 h-2 rounded-full" style={{ background: 'currentColor' }} />{zh ? statusInfo.zh : statusInfo.en}
+                    <span className="text-xs px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1" style={{ background: (!monitoringAllowed ? '#94a3b8' : device.status === 'active' ? '#4ade80' : device.status === 'planned' ? '#fbbf24' : '#ef4444') + '20', color: !monitoringAllowed ? '#64748b' : device.status === 'active' ? '#4ade80' : device.status === 'planned' ? '#fbbf24' : '#ef4444' }}>
+                      <span className="w-2 h-2 rounded-full" style={{ background: 'currentColor' }} />{!monitoringAllowed ? (zh ? '未监控' : 'Unmonitored') : (zh ? statusInfo.zh : statusInfo.en)}
                     </span>
                     <span className="text-xs px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1" style={{ background: '#f59e0b20', color: '#f59e0b' }}><Zap size={13} />{device.power_watts ?? 0} W</span>
                   </div>
@@ -297,7 +300,10 @@ export const RackDeviceListSidebar: React.FC<{
   selectedDeviceId: string | null;
   onSelectDevice: (id: string) => void;
   onClose?: () => void;
-}> = React.memo(({ zh, layout, rackVM, selectedDeviceId, onSelectDevice, onClose }) => (
+}> = React.memo(({ zh, layout, rackVM, selectedDeviceId, onSelectDevice, onClose }) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
+  return (
   <div className="absolute right-0 top-0 bottom-0 z-30 flex w-64 flex-col overflow-hidden rounded-xl shadow-xl xl:static xl:z-auto xl:flex-shrink-0 xl:shadow-none" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
     {!layout ? (
       <div className="flex-1 flex items-center justify-center" style={{ color: 'var(--muted-text)' }}>{zh ? '请选择机柜' : 'Select a rack'}</div>
@@ -347,8 +353,8 @@ export const RackDeviceListSidebar: React.FC<{
                   </div>
                 </div>
                 <span className="relative flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center">
-                  <span className="h-2 w-2 rounded-full" style={{ background: d.status === 'active' ? '#4ade80' : d.status === 'planned' ? '#fbbf24' : '#ef4444' }} />
-                  {rackDevice && (
+                  <span className="h-2 w-2 rounded-full" style={{ background: !monitoringAllowed ? '#94a3b8' : d.status === 'active' ? '#4ade80' : d.status === 'planned' ? '#fbbf24' : '#ef4444' }} />
+                  {monitoringAllowed && rackDevice && (
                     <span className="absolute bottom-0 right-0 h-1.5 w-1.5 rounded-full border border-white/80" style={{ background: rackDevice.healthStatus === 'healthy' ? '#34d399' : rackDevice.healthStatus === 'warning' ? '#fbbf24' : rackDevice.healthStatus === 'critical' ? '#f87171' : '#94a3b8' }} />
                   )}
                 </span>
@@ -372,5 +378,6 @@ export const RackDeviceListSidebar: React.FC<{
       </>
     )}
   </div>
-));
+  );
+});
 

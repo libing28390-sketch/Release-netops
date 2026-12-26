@@ -402,10 +402,10 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   }, [zh]);
 
   useEffect(() => {
-    if (activeTab === 'arp-table' && !arpTable && !arpLoading) void fetchArpTable();
-    if (activeTab === 'mac-changes' && !macChanges && !macChangesLoading) void fetchMacChanges();
-    if (activeTab === 'nsot' && !nsotData.endpoints && !nsotLoading) void fetchNsotData();
-  }, [activeTab, arpTable, arpLoading, fetchArpTable, macChanges, macChangesLoading, fetchMacChanges, nsotData.endpoints, nsotLoading, fetchNsotData]);
+    if (activeTab === 'arp-table' && !arpTable && !arpLoading && !arpError) void fetchArpTable();
+    if (activeTab === 'mac-changes' && !macChanges && !macChangesLoading && !macChangesError) void fetchMacChanges();
+    if (activeTab === 'nsot' && !nsotData.endpoints && !nsotLoading && !nsotError) void fetchNsotData();
+  }, [activeTab, arpTable, arpLoading, arpError, fetchArpTable, macChanges, macChangesLoading, macChangesError, fetchMacChanges, nsotData.endpoints, nsotLoading, nsotError, fetchNsotData]);
 
   const doLocate = useCallback(async (targetIp?: string, forceRefresh = false) => {
     const trimmed = (targetIp ?? ip).trim();

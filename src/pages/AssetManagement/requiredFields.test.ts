@@ -36,4 +36,52 @@ describe('new asset required fields', () => {
       management_ip: '',
     })).toEqual([]);
   });
+
+  it('A06: allows empty management_ip for servers and network devices when requireManagementIp is false while keeping asset_tag required', () => {
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'server', asset_tag: 'SRV-PILOT-01', management_ip: '' },
+        { requireManagementIp: false },
+      ),
+    ).toEqual([]);
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'network_device', asset_tag: 'SW-PILOT-01', management_ip: '   ' },
+        { requireManagementIp: false },
+      ),
+    ).toEqual([]);
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'server', asset_tag: '  ', management_ip: '' },
+        { requireManagementIp: false },
+      ),
+    ).toEqual(['asset_tag']);
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'network_device', hostname: 'core-sw-01' },
+        { requireManagementIp: false },
+      ),
+    ).toEqual(['asset_tag']);
+  });
+
+  it('A06: still requires management_ip when requireManagementIp is true (legacy mode)', () => {
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'server', asset_tag: 'SRV-LEG-01', management_ip: '' },
+        { requireManagementIp: true },
+      ),
+    ).toEqual(['management_ip']);
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'network_device', asset_tag: 'SW-LEG-01', management_ip: '' },
+        { requireManagementIp: true },
+      ),
+    ).toEqual(['management_ip']);
+    expect(
+      getMissingAssetRequiredFields(
+        { asset_type: 'network_device', asset_tag: 'SW-LEG-01', management_ip: '10.0.0.1' },
+        { requireManagementIp: true },
+      ),
+    ).toEqual([]);
+  });
 });

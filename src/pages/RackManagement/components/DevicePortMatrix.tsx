@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Clock3, Network, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { DevicePhysicalPortProfile } from '../types';
 import { DeviceTelemetryLoadResult, PhysicalInterfaceItem, loadDeviceTelemetry, portProfileToTelemetryResult } from '../adapters/snmpTelemetry';
+import { useSystem } from '../../../hooks/useSystem';
 
 interface DevicePortMatrixProps { deviceId: string; deviceName: string; deviceRole?: string; fallbackPortProfile?: DevicePhysicalPortProfile | null; zh: boolean;}
 
@@ -20,10 +21,17 @@ const formatSampleTime = (value: string | undefined, zh: boolean) => {
 };
 
 export const DevicePortMatrix: React.FC<DevicePortMatrixProps> = ({deviceId, deviceName, fallbackPortProfile, zh,}) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
   const [result, setResult] = useState<DeviceTelemetryLoadResult | null>(null);
   const [selectedPortName, setSelectedPortName] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
+    if (!monitoringAllowed) {
+      setResult(null);
+      setSelectedPortName(null);
+      return;
+    }
     let cancelled = false;
     const hasInstantFallback = Boolean(fallbackPortProfile && fallbackPortProfile.ports.length > 0);
     if (hasInstantFallback && fallbackPortProfile) {
@@ -52,7 +60,7 @@ export const DevicePortMatrix: React.FC<DevicePortMatrixProps> = ({deviceId, dev
       setResult(next);
     });
     return () => { cancelled = true; };
-  }, [deviceId, deviceName, fallbackPortProfile, reloadKey]);
+  }, [monitoringAllowed, deviceId, deviceName, fallbackPortProfile, reloadKey]);
   const telemetry = result?.status === 'ready' ? result.data : null;
   const interfaces = telemetry?.interfaces || [];
   const selectedPort = useMemo<PhysicalInterfaceItem | null>(
@@ -90,7 +98,12 @@ export const DevicePortMatrix: React.FC<DevicePortMatrixProps> = ({deviceId, dev
           </div>
         )}
       </div>
-      {!result ? (
+      {!monitoringAllowed ? (
+        <div className="flex min-h-24 flex-col items-center justify-center rounded border border-dashed border-slate-700 bg-slate-950/70 px-4 text-center text-xs text-slate-400">
+          <ShieldCheck size={16} className="mb-1 text-slate-500" />
+          <span>{zh ? '监控模块未授权，已暂停接口遥测采集' : 'Monitoring module is disabled; interface telemetry is paused.'}</span>
+        </div>
+      ) : !result ? (
         <div className="flex h-24 items-center justify-center gap-2 rounded border border-slate-800 bg-slate-950/70 text-xs text-slate-500">
           <RefreshCw size={13} className="animate-spin" />
           {zh ? '正在读取真实接口遥测…' : 'Loading verified interface telemetry…'}

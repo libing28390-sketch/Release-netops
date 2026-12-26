@@ -105,6 +105,11 @@ _SYSDESCR_BANNER_HINTS = (
     "linux", "windows", "routing platform", "huawei technologies", "cisco",
 )
 _HUAWEI_VRP_MODEL_RE = re.compile(r"^(?:Huawei\s+)?([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)$")
+_H3C_COMWARE_MODEL_RE = re.compile(
+    r"^(?:H3C\s+)?((?:SecPath\s+[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9+]+)*)|(?:[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9+]+)*\+?))$",
+    re.IGNORECASE,
+)
+_H3C_VERSION_ONLY_RE = re.compile(r"^(?:V\d[\d.]*|R\d[\d.P]*|ESS\d[\d.]*|SP\d+)$", re.IGNORECASE)
 
 
 def _is_sysdescr_banner(value: str) -> bool:
@@ -140,6 +145,36 @@ def _extract_huawei_vrp_first_line_model(vendor: str, sys_descr: str) -> str:
     if not match or not any(ch.isdigit() for ch in match.group(1)):
         return ""
     return normalize_model_name(vendor, match.group(1))
+
+
+def _extract_h3c_comware_model(vendor: str, sys_descr: str) -> str:
+    """Safely extract standalone model line from H3C Comware sysDescr (e.g. 'H3C S5130S-52S-EI')."""
+    if str(vendor or "").strip().casefold() not in {"h3c", "hp", "hpe"}:
+        return ""
+    lines = [line.strip() for line in str(sys_descr or "").replace("\r\n", "\n").split("\n") if line.strip()]
+    if len(lines) < 2:
+        return ""
+    full_lower = "\n".join(lines).casefold()
+    if "comware" not in full_lower:
+        return ""
+    candidates: set[str] = set()
+    for line in lines:
+        lowered_line = line.casefold()
+        if any(hint in lowered_line for hint in _SYSDESCR_BANNER_HINTS):
+            continue
+        if any(ch in line for ch in (",", "(", ")", ";")):
+            continue
+        match = _H3C_COMWARE_MODEL_RE.fullmatch(line)
+        if not match:
+            continue
+        token = match.group(1).strip()
+        has_explicit_prefix = bool(re.match(r"^(?:H3C|SecPath)\s+", line, re.IGNORECASE))
+        if not has_explicit_prefix and "-" not in token:
+            continue
+        if _H3C_VERSION_ONLY_RE.fullmatch(token) or not any(ch.isdigit() for ch in token):
+            continue
+        candidates.add(normalize_model_name(vendor, token))
+    return next(iter(candidates)) if len(candidates) == 1 else ""
 
 
 def _select_import_model(
@@ -745,6 +780,10 @@ async def _identify_imported_device_core(
             vrp_model = _extract_huawei_vrp_first_line_model(detected_vendor, str(observed.get("sys_descr") or ""))
             if vrp_model:
                 chassis_model, model_source = vrp_model, "sysdescr_huawei_vrp"
+            else:
+                comware_model = _extract_h3c_comware_model(detected_vendor, str(observed.get("sys_descr") or ""))
+                if comware_model:
+                    chassis_model, model_source = comware_model, "sysdescr_h3c_comware"
     detected_model = normalize_model_name(detected_vendor, chassis_model or declared_model)
     if declared_model:
         model_source = "operator"

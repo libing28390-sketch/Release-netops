@@ -3,6 +3,7 @@ import { ChevronsUpDown, Crosshair, Download, Layers, Maximize2, PanelRightClose
 import type { RackLayout, RackSummary, RackVM } from '../types';
 import RackElevation from './RackElevation';
 import { lazyWithRetry } from '../../../utils/lazyWithRetry';
+import { useSystem } from '../../../hooks/useSystem';
 
 const Rack3DContainer = lazyWithRetry(() => import('../Rack3D').then(m => ({ default: m.Rack3DContainer })));
 
@@ -45,7 +46,10 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
   onSetViewSide, onZoomIn, onZoomOut, onResetZoom, onFitToScreen, onScrollToDevices,
   onToggleCollapseEmpty, onToggleDeviceList, onDownloadRack, onOpenInstallDevice,
   onOpenInstallDeviceAtU, onDeviceMove, onDeviceSelect, onFallbackTo2D, onToggleFullscreen,
-}) => (
+}) => {
+  const { hasModule } = useSystem();
+  const monitoringAllowed = hasModule('monitoring');
+  return (
   <>
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b" style={{ borderColor: 'var(--card-border)' }}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -73,7 +77,7 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
             <span className="shrink-0 whitespace-nowrap" style={{ color: 'var(--muted-text)' }}>
               {layout.total_used} / {layout.total_u} ({layout.available_u} {zh ? '可用' : 'free'})
             </span>
-            {(layout as any).power_capacity_watts > 0 && (
+            {monitoringAllowed && (layout as any).power_capacity_watts > 0 && (
               <span className={`shrink-0 whitespace-nowrap flex items-center gap-1 ${((layout as any).power_utilization_pct ?? 0) > 80 ? 'text-red-500' : ((layout as any).power_utilization_pct ?? 0) > 60 ? 'text-amber-500' : 'text-emerald-500'}`}>
                 <Zap size={11} />{(layout as any).power_used_watts ?? 0} / {(layout as any).power_capacity_watts} W
                 {(layout as any).power_utilization_pct != null && <span className="text-[10px]">({(layout as any).power_utilization_pct}%)</span>}
@@ -189,6 +193,7 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
       </div>
     )}
   </>
-));
+  );
+});
 
 export default RackSingleViewPanel;

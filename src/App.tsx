@@ -10,7 +10,13 @@ import { useShallow } from 'zustand/react/shallow';
 import type { ConfigVersion, Device, Job, AuditEvent, ComplianceFinding, ComplianceRunPoint, ComplianceOverview, ScheduledTask, Script, ConfigTemplate, ConfigSnapshot, DiffLine, User as UserType, ThemeMode, SessionUser, NotificationItem, HostResourceSnapshot } from './types';
 import { PLATFORM_LABELS, getPlatformLabel, getVendorFromPlatform } from './types';
 import AppLayout from './components/AppLayout';
-import { OPEN_LICENSE_MODAL_EVENT } from './domain/licenseModules';
+import {
+  OPEN_LICENSE_MODAL_EVENT,
+  isLicenseRecoveryPath,
+  isPlatformAdminPath,
+  resolveFirstPermittedRoute,
+  resolveRouteModule,
+} from './domain/licenseModules';
 import AppMainContent from './components/AppMainContent';
 import { AppRuntimeBoundary } from './components/AppRuntimeBoundary';
 import type { ToastState } from './components/ToastNotification';
@@ -19,8 +25,11 @@ import { useConfigDiff } from './hooks/useConfigDiff';
 import { useTheme } from './hooks/useTheme';
 import { useNotifications } from './hooks/useNotifications';
 import { useAuth } from './hooks/useAuth';
-import { useInventory } from './hooks/useInventory';
+import { useSystem, LICENSE_CHANGED_EVENT } from './hooks/useSystem';
+import { useInventory, resetInventoryDeviceCache } from './hooks/useInventory';
 import { useInventoryStore } from './store/inventoryStore';
+import { useMonitoringStore } from './store/monitoringStore';
+import { isNavItemEntitled, resolveDcimPermissions } from './components/AppSidebar/navConfig';
 import { useInventoryDeleteActions } from './hooks/useInventoryDeleteActions';
 import { useAutomation } from './hooks/useAutomation';
 import { useMonitoring } from './hooks/useMonitoring';
@@ -43,9 +52,8 @@ import {
   formatTopologyLastSeen as formatTopologyLastSeenValue,
 } from './utils/topologyFormatters';
 import { getRouteContext } from './utils/routeContext';
-import { preloadRouteChunk } from './utils/routePreload';
+import { preloadRouteChunk, resetRoutePreloadRegistry } from './utils/routePreload';
 import { isDcimPath, parseDcimPath, resolveDefaultDcimPath, resolveLegacyDcimRedirect, type ParsedDcimRoute } from './domain/dcimRoutes';
-import { resolveDcimPermissions } from './components/AppSidebar/navConfig';
 import { avatarPresets, renderAvatarContent } from './utils/avatarPresets';
 import { usePageTitle } from './hooks/usePageTitle';
 import { useCommandPalette } from './hooks/useCommandPalette';
@@ -69,6 +77,7 @@ const AddScenarioModal = lazy(() => import('./components/AddScenarioModal'));
 const CommandPreviewModal = lazy(() => import('./components/CommandPreviewModal'));
 const SetupWizard = lazy(() => import('./components/SetupWizard'));
 const LoginScreen = lazy(() => import('./components/LoginScreen'));
+const LicenseManagementPage = lazy(() => import('./pages/LicenseManagementPage'));
 
 // Types imported from ./types — re-export User as UserType to avoid clash with lucide-react User icon
 
@@ -190,6 +199,10 @@ interface AppSharedDataRefreshLifecycleArgs {
   changeOrderPage?: string;
   inventorySubPage: string;
   autoRefreshEnabled: boolean;
+  canFetchDevices?: boolean;
+  canFetchHotData?: boolean;
+  canFetchAutomationLookups?: boolean;
+  canFetchConfigLookups?: boolean;
   fetchSharedLookups: (scope?: AppSharedLookupScope) => Promise<void>;
   fetchHotData: () => Promise<void>;
   fetchDevicesData: () => Promise<void>;
@@ -205,6 +218,10 @@ export const useAppSharedDataRefreshLifecycle = ({
   changeOrderPage,
   inventorySubPage,
   autoRefreshEnabled,
+  canFetchDevices = true,
+  canFetchHotData = true,
+  canFetchAutomationLookups = true,
+  canFetchConfigLookups = true,
   fetchSharedLookups,
   fetchHotData,
   fetchDevicesData,
@@ -212,20 +229,22 @@ export const useAppSharedDataRefreshLifecycle = ({
 }: AppSharedDataRefreshLifecycleArgs) => {
   const skipNextRouteRefreshRef = React.useRef(false);
   const deviceDependentAutomationPages = new Set([ 'playbooks', 'inspection', 'inspection-records', 'schedule', 'history', 'schedule-history', 'queries', ]);
-  const shouldFetchSharedDevices = activeTab !== 'dashboard'
+  const shouldFetchSharedDevices = canFetchDevices
+    && activeTab !== 'dashboard'
     && activeTab !== 'assets'
     && activeTab !== 'change-orders'
     && activeTab !== 'ipam'
     && activeTab !== 'dcim'
+    && activeTab !== 'license'
     && !(activeTab === 'inventory' && inventorySubPage === 'devices');
   const shouldFetchRouteDevices = shouldFetchSharedDevices && (activeTab !== 'automation' || deviceDependentAutomationPages.has(automationPage || ''));
-  const sharedLookupScope: AppSharedLookupScope = activeTab === 'automation'
+  const sharedLookupScope: AppSharedLookupScope = activeTab === 'automation' && canFetchAutomationLookups
     ? 'automation'
-    : (activeTab === 'config' && configPage === 'templates')
-      || (activeTab === 'change-orders' && changeOrderPage === 'new')
+    : ((activeTab === 'config' && configPage === 'templates')
+      || (activeTab === 'change-orders' && changeOrderPage === 'new')) && canFetchConfigLookups
       ? 'configuration'
       : 'none';
-  const shouldFetchHotData = activeTab === 'overview';
+  const shouldFetchHotData = canFetchHotData && activeTab === 'overview';
   useEffect(() => {
     if (!isAuthenticated) {
       skipNextRouteRefreshRef.current = false;
@@ -404,7 +423,45 @@ const App: React.FC = () => {
     loadingCaptcha,
     refreshCaptcha,
   } = useAuth({ language, setLanguage, showToast, setShowSetupWizard, setShowUserMenu, setShowNotifications, });
+  const {
+    systemInfo,
+    loading: systemInfoLoading,
+    error: systemInfoError,
+    fetchSystemInfo,
+    hasModule,
+    isReadOnlyModule,
+    isMinimalRecovery,
+    isExpiredReadonly,
+  } = useSystem();
+  const entitlementsReady = isAuthenticated && Boolean(systemInfo?.license) && !systemInfoLoading;
+  const monitoringAllowed = entitlementsReady && hasModule('monitoring');
+  const cmdbAllowed = entitlementsReady && (hasModule('cmdb') || isReadOnlyModule('cmdb'));
+  const dcimAllowed = entitlementsReady && hasModule('dcim');
+  const topologyAllowed = entitlementsReady && hasModule('topology');
+  const automationAllowed = entitlementsReady && hasModule('automation');
+  const configAllowed = entitlementsReady && hasModule('config_basic');
+  const enterpriseAllowed = entitlementsReady && hasModule('enterprise');
+  const terminalAllowed = entitlementsReady && hasModule('terminal_basic');
+  const [showRecoveryLicensePage, setShowRecoveryLicensePage] = useState(false);
   const dcimPermissions = useMemo( () => resolveDcimPermissions(currentUser?.role, currentUser as any), [currentUser], );
+  const defaultDcimPath = useMemo(() => resolveDefaultDcimPath(dcimPermissions), [dcimPermissions]);
+  const firstPermittedRoute = useMemo(
+    () => resolveFirstPermittedRoute({
+      hasModule,
+      isReadOnlyModule,
+      isMinimalRecovery,
+      isExpiredReadonly,
+      defaultDcimPath,
+    }),
+    [hasModule, isReadOnlyModule, isMinimalRecovery, isExpiredReadonly, defaultDcimPath],
+  );
+  const canAccessCommandPath = useCallback(
+    (path: string) => {
+      if (!entitlementsReady) return false;
+      return isNavItemEntitled({ path }, { hasModule, isReadOnlyModule, isMinimalRecovery });
+    },
+    [entitlementsReady, hasModule, isReadOnlyModule, isMinimalRecovery],
+  );
   const routeContext = useMemo(() => {
     const base = getRouteContext(location.pathname);
     if (isDcimPath(location.pathname)) {
@@ -417,8 +474,18 @@ const App: React.FC = () => {
   const sessionIdentity = isAuthenticated
     ? `${currentUser.id || currentUser.username}:${fingerprintSessionToken(localStorage.getItem('netops_token') || '')}`
     : '';
-  // Preload active route chunk in parallel with initial /api/session validation
-  useEffect(() => { if (localStorage.getItem('netops_token')) { preloadRouteChunk(location.pathname); } }, [location.pathname]);
+  // Refresh entitlements immediately on same-tab login or account switch (storage events do not fire in the same tab).
+  useEffect(() => {
+    if (isAuthenticated && sessionIdentity) {
+      void fetchSystemInfo(false);
+    }
+  }, [isAuthenticated, sessionIdentity, fetchSystemInfo]);
+  // Preload active route chunk only after entitlements resolve and route is permitted
+  useEffect(() => {
+    if (localStorage.getItem('netops_token') && entitlementsReady && !isMinimalRecovery && canAccessCommandPath(location.pathname)) {
+      preloadRouteChunk(location.pathname);
+    }
+  }, [location.pathname, entitlementsReady, isMinimalRecovery, canAccessCommandPath]);
   const deviceFetchMode = useMemo<
     'light' | 'full' | 'paged-light' | 'all-light' | 'all-network-light' | 'all-network-topology'
   >(() => {
@@ -444,7 +511,7 @@ const App: React.FC = () => {
     unreadCount: unreadNotificationCount,
     markNotificationsAsRead,
     markAllNotificationsRead
-  } = useNotifications({ currentUser, language, isAuthenticated });
+  } = useNotifications({ currentUser, language, isAuthenticated: isAuthenticated && monitoringAllowed });
   const {
     jobs, setJobs, scheduledTasks, setScheduledTasks, scenarios, platforms, playbookExecutions,
     scripts, setScripts, selectedScript, setSelectedScript, selectedAutomationTemplate, setSelectedAutomationTemplate, editedScriptContent, setEditedScriptContent,
@@ -481,7 +548,7 @@ const App: React.FC = () => {
     handleClearSelection,
     rememberedBatchDevices,
     rememberBatchDevice,
-  } = useAutomation({ currentUser, isAuthenticated, language, showToast, navigate, setSelectedDevice, devices, selectedDevice, activeTab, automationPage });
+  } = useAutomation({ currentUser, isAuthenticated: isAuthenticated && entitlementsReady && (automationAllowed || enterpriseAllowed || monitoringAllowed), language, showToast, navigate, setSelectedDevice, devices, selectedDevice, activeTab, automationPage });
   useEscapeClose(saveQuickQueryModalOpen, () => setSaveQuickQueryModalOpen(false));
   const {
     globalVars,
@@ -521,7 +588,7 @@ const App: React.FC = () => {
     handleDiscardChanges,
     handleValidateTemplateWorkspace,
     handleSaveTemplate,
-  } = useConfigWorkspace({ devices, language, showToast, currentUser, extractVars, enabled: activeTab === 'config' || activeTab === 'change-orders' });
+  } = useConfigWorkspace({ devices, language, showToast, currentUser, extractVars, enabled: entitlementsReady && ((activeTab === 'config' && configAllowed) || (activeTab === 'change-orders' && enterpriseAllowed)) });
   const findMatchingPlatform = useCallback((devicePlatform: string, platforms: string[] | Record<string, any>) => {
     if (!devicePlatform) return undefined;
     const pList = Array.isArray(platforms) ? platforms : Object.keys(platforms);
@@ -543,7 +610,7 @@ const App: React.FC = () => {
   // Quick Query (read-only commands, no history saved)
   // ---------- Config Center ----------
   // Schedule state
-  const { pinnedPaths, togglePin, cmdPaletteQuery, setCmdPaletteQuery, cmdPaletteFiltered, } = useCommandPalette({ language, t });
+  const { pinnedPaths, togglePin, cmdPaletteQuery, setCmdPaletteQuery, cmdPaletteFiltered, } = useCommandPalette({ language, t, canAccessPath: canAccessCommandPath });
   // showCustomCommandModal moved to useAutomation
   // showCmdPreviewModal moved to useAutomation
   // History pagination & lazy device loading
@@ -556,10 +623,10 @@ const App: React.FC = () => {
     setPlaybookHistoryTotal(total);
   }, [playbookHistoryPage, playbookHistoryStatusFilter, playbookHistoryScenarioSearch, loadPlaybookHistory, setPlaybookHistoryTotal]);
   useEffect(() => {
-    if (isAuthenticated && activeTab === 'automation' && automationPage === 'queries') {
+    if (isAuthenticated && automationAllowed && activeTab === 'automation' && automationPage === 'queries') {
       handleRefreshHistory(playbookHistoryPage, playbookHistoryStatusFilter, playbookHistoryScenarioSearch);
     }
-  }, [isAuthenticated, activeTab, automationPage, playbookHistoryPage, playbookHistoryStatusFilter, playbookHistoryScenarioSearch, handleRefreshHistory]);
+  }, [isAuthenticated, automationAllowed, activeTab, automationPage, playbookHistoryPage, playbookHistoryStatusFilter, playbookHistoryScenarioSearch, handleRefreshHistory]);
   const loadExecDevices = useCallback(async (executionId: string, page = 1, statusFilter = 'all', search = '') => {
     setSelectedExecDevicesLoading(true);
     try {
@@ -630,7 +697,7 @@ const App: React.FC = () => {
     handleRefreshTopologyData,
     handleConfirmTopologyRelation,
     loadTopologyHistory,
-  } = useTopology({ devices, language, showToast, isAuthenticated, enabled: isAuthenticated && activeTab === 'topology', refreshDevices: fetchDevicesData, });
+  } = useTopology({ devices, language, showToast, isAuthenticated, enabled: isAuthenticated && topologyAllowed && activeTab === 'topology', refreshDevices: fetchDevicesData, });
   // Redirect bare paths and legacy paths to standardized hierarchical paths
   React.useEffect(() => {
     const p = location.pathname;
@@ -683,6 +750,7 @@ const App: React.FC = () => {
       '/audit': '/management/audit',
       '/users': '/management/users',
       '/credentials': '/management/credentials',
+      '/settings/license': '/management/license',
     };
     if (p === '/ipam') {
       navigate('/ipam/ips', { replace: true });
@@ -702,11 +770,11 @@ const App: React.FC = () => {
   }, [location.pathname, location.search, location.hash, navigate, dcimPermissions]);
   // Load playbook scenarios & platforms once when entering change-orders tab
   React.useEffect(() => {
-    if (activeTab === 'change-orders') {
+    if (activeTab === 'change-orders' && enterpriseAllowed && automationAllowed) {
       loadScenarios();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
+  }, [activeTab, enterpriseAllowed, automationAllowed]);
   const setActiveTab = (tab: string) => {
     navigate(`/${tab}`);
     if (isMobile) setSidebarCollapsed(true);
@@ -730,12 +798,43 @@ const App: React.FC = () => {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  useEffect(() => { if (isAuthenticated && location.pathname === '/') { navigate('/dashboard', { replace: true }); } }, [isAuthenticated, location.pathname, navigate]);
   useEffect(() => {
-    if (isAuthenticated && activeTab === 'users' && currentUser.role !== 'Administrator') {
-      navigate('/dashboard', { replace: true });
+    if (!isAuthenticated || !entitlementsReady) return;
+    if (location.pathname === '/') {
+      navigate(firstPermittedRoute, { replace: true });
+      return;
     }
-  }, [activeTab, currentUser.role, isAuthenticated, navigate]);
+    if (isMinimalRecovery && !isLicenseRecoveryPath(location.pathname)) {
+      navigate('/management/license', { replace: true });
+      return;
+    }
+    if (!isLicenseRecoveryPath(location.pathname) && !isPlatformAdminPath(location.pathname)) {
+      const requiredModule = resolveRouteModule(location.pathname);
+      if (requiredModule && !hasModule(requiredModule) && !isReadOnlyModule(requiredModule)) {
+        navigate(firstPermittedRoute, { replace: true });
+      }
+    }
+  }, [isAuthenticated, entitlementsReady, location.pathname, firstPermittedRoute, isMinimalRecovery, hasModule, isReadOnlyModule, navigate]);
+  useEffect(() => {
+    if (isAuthenticated && entitlementsReady && activeTab === 'users' && currentUser.role !== 'Administrator') {
+      navigate(firstPermittedRoute, { replace: true });
+    }
+  }, [activeTab, currentUser.role, isAuthenticated, entitlementsReady, firstPermittedRoute, navigate]);
+  useEffect(() => {
+    const onLicenseChanged = () => {
+      useMonitoringStore.getState().resetMonitoringState();
+      useInventoryStore.getState().resetAssetsTotal();
+      resetInventoryDeviceCache();
+      resetRoutePreloadRegistry();
+      setDevices([]);
+      setSelectedDevice(null);
+      if (!hasModule('monitoring')) {
+        setNotifications([]);
+      }
+    };
+    window.addEventListener(LICENSE_CHANGED_EVENT, onLicenseChanged);
+    return () => window.removeEventListener(LICENSE_CHANGED_EVENT, onLicenseChanged);
+  }, [hasModule, setDevices, setSelectedDevice, setNotifications]);
   const {resetScenarioDraft, openManualScenarioDraft, createScenario, inferScenarioVariableType, formatScenarioVariableLabel,} = useScenarioDraft({ showToast, splitLines, loadScenarios, openQuickPlaybookModal, navigate, });
   const handleCreateScenarioDraftFromTemplate = () => {
     if (!selectedConfigTemplate) {
@@ -857,7 +956,7 @@ const App: React.FC = () => {
     handleToggleUserStatus, handleResetUserPassword, handleDeleteUser,
   } = useUserManagement({ currentUser, sessionIdentity, setCurrentUser, language, showToast });
   useAdminUsers({
-    isAuthenticated,
+    isAuthenticated: isAuthenticated && entitlementsReady && !isMinimalRecovery,
     role: currentUser.role,
     token: localStorage.getItem('netops_token'),
     needsUsersList: activeTab === 'users' || activeTab === 'tickets' || showUserMenu,
@@ -908,7 +1007,7 @@ const App: React.FC = () => {
     handleOpenConfigSnapshot,
     handleCopyConfigSnapshot,
     handleRunScheduledBackupNow,
-  } = useConfigSnapshots({ devices, language, t, showToast, currentUser, currentUserRecord, copyTextWithFallback, isAuthenticated, activeTab, configPage, });
+  } = useConfigSnapshots({ devices, language, t, showToast, currentUser, currentUserRecord, copyTextWithFallback, isAuthenticated: isAuthenticated && entitlementsReady && (configAllowed || automationAllowed), activeTab, configPage, });
   const automationBridgeState = (location.state as { configAutomationBridge?: {
     source?: string;
     mode?: 'query' | 'config';
@@ -990,7 +1089,7 @@ const App: React.FC = () => {
     navigate('/change-orders/new', { state: { scenarioId, platform, variables: configVariableMap, targetDevices, }, });
   };
   useAppSharedDataRefreshLifecycle({
-    isAuthenticated,
+    isAuthenticated: isAuthenticated && entitlementsReady && !isMinimalRecovery,
     pathname: location.pathname,
     activeTab,
     automationPage,
@@ -998,6 +1097,10 @@ const App: React.FC = () => {
     changeOrderPage,
     inventorySubPage,
     autoRefreshEnabled,
+    canFetchDevices: cmdbAllowed || monitoringAllowed || automationAllowed || configAllowed || enterpriseAllowed || terminalAllowed || topologyAllowed,
+    canFetchHotData: monitoringAllowed,
+    canFetchAutomationLookups: automationAllowed,
+    canFetchConfigLookups: configAllowed || enterpriseAllowed,
     fetchSharedLookups,
     fetchHotData,
     fetchDevicesData,
@@ -1086,7 +1189,7 @@ const App: React.FC = () => {
     fetchOutboundHealth, fetchOutboundTargetHistory, triggerOutboundProbe, saveOutboundTarget, deleteOutboundTarget,
     fetchMonitoringOverview, fetchMonitoringAlerts,
     fetchMonitoringRealtime, fetchHostResources,
-  } = useMonitoring({ isAuthenticated, activeTab, language });
+  } = useMonitoring({ isAuthenticated: isAuthenticated && monitoringAllowed, activeTab, language });
   const {
     historyRows, historyTotal, historyPage, setHistoryPage, historyPageSize, setHistoryPageSize,
     historyStatusFilter, setHistoryStatusFilter, historyTimeFilter, setHistoryTimeFilter, historyLoading,
@@ -1100,7 +1203,13 @@ const App: React.FC = () => {
     complianceCategoryFilter, setComplianceCategoryFilter, complianceLoading, complianceRunLoading,
     selectedFinding, setSelectedFinding,
     runComplianceAudit, updateComplianceFinding, openAuditEventDetail, openComplianceFindingDetail,
-  } = useHistoryAuditCompliance({ isAuthenticated, activeTab, language, currentUser, showToast });
+  } = useHistoryAuditCompliance({
+    isAuthenticated: isAuthenticated && entitlementsReady && !isMinimalRecovery && (activeTab !== 'compliance' || automationAllowed) && (activeTab !== 'history' || automationAllowed || monitoringAllowed),
+    activeTab,
+    language,
+    currentUser,
+    showToast,
+  });
   // Inventory Filters & Sorting
   // State pulled from inventory store
   const {
@@ -1647,14 +1756,82 @@ const App: React.FC = () => {
       </Suspense>
     );
   }
-  if (showSetupWizard) {
+  if (!systemInfo && !systemInfoError) {
+    return (
+      <div role="status" className="min-h-screen bg-[var(--app-bg)] flex flex-col items-center justify-center gap-3 p-6">
+        <div className="w-full max-w-md space-y-3 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-6 shadow-sm">
+          <div className="h-5 w-40 rounded bg-slate-200 dark:bg-white/10 animate-pulse" />
+          <div className="h-3 w-full rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
+          <div className="h-3 w-3/4 rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
+        </div>
+        <p className="text-xs text-[var(--muted-text)]">
+          {language === 'zh' ? '正在加载系统授权与模块配置…' : 'Loading license and module entitlements…'}
+        </p>
+      </div>
+    );
+  }
+  if (!systemInfo && systemInfoError) {
+    if (showRecoveryLicensePage || isLicenseRecoveryPath(location.pathname)) {
+      return (
+        <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-sm text-[var(--muted-text)]">Loading…</div>}>
+          <div className="min-h-screen bg-[var(--app-bg)] flex flex-col">
+            <div className="flex items-center justify-between border-b border-[var(--header-border)] bg-[var(--card-bg)] px-6 py-3 text-xs">
+              <span className="text-amber-700 dark:text-amber-300">
+                {language === 'zh' ? `系统信息读取失败（${systemInfoError}），已进入授权恢复页` : `System info unavailable (${systemInfoError}); opened license recovery.`}
+              </span>
+              <button type="button" onClick={() => void fetchSystemInfo(true)} className="rounded-lg border border-[var(--header-border)] px-3 py-1 font-semibold hover:bg-[var(--app-hover-bg)]">
+                {language === 'zh' ? '重试连接' : 'Retry'}
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <LicenseManagementPage language={language} currentUser={currentUser} />
+            </div>
+          </div>
+        </Suspense>
+      );
+    }
+    return (
+      <div role="alert" className="min-h-screen bg-[var(--app-bg)] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-6 shadow-sm text-center space-y-4">
+          <h2 className="text-base font-bold text-[var(--heading-text)]">
+            {language === 'zh' ? '无法读取系统授权状态' : 'Unable to load license status'}
+          </h2>
+          <p className="text-xs text-[var(--muted-text)]">
+            {language === 'zh'
+              ? `系统未能加载授权策略（${systemInfoError}），为保障安全已暂停业务模块加载。`
+              : `License policy could not be loaded (${systemInfoError}). Business modules remain paused.`}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void fetchSystemInfo(true)}
+              className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
+            >
+              {language === 'zh' ? '重试' : 'Retry'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowRecoveryLicensePage(true);
+                navigate('/management/license');
+              }}
+              className="rounded-xl border border-[var(--header-border)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--app-hover-bg)]"
+            >
+              {language === 'zh' ? '进入授权恢复' : 'License Recovery'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (showSetupWizard && entitlementsReady && !isMinimalRecovery) {
     return (
       <Suspense fallback={<div className="min-h-screen bg-[#00172D] flex items-center justify-center"><div className="w-8 h-8 border-2 border-[#00bceb] border-t-transparent rounded-full animate-spin" /></div>}>
         <SetupWizard language={language} onComplete={() => setShowSetupWizard(false)} onLanguageChange={handleLanguagePreferenceChange} showToast={showToast} />
       </Suspense>
     );
   }
-  if (activeTab === 'terminal') {
+  if (activeTab === 'terminal' && terminalAllowed) {
     const params = new URLSearchParams(location.search);
     const sessionToken = params.get('session') || '';
     const hostname = params.get('hostname') || 'Terminal';

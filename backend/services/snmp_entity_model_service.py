@@ -69,7 +69,7 @@ _OS_MODEL_VENDORS = {
     "dell-rpdu": "Dell",
     "ciena-sds": "Ciena",
 }
-_WALK_MAX_ROWS = 2000
+_WALK_MAX_ROWS = 10000
 _EMPTY_MODEL_VALUES = frozenset({"", "-", "--", "0", "unknown", "n/a", "na", "none", "not applicable", "not supported"})
 
 def _entity_index(value: Any) -> int | None:
@@ -162,6 +162,34 @@ def _select_confirmed_chassis_indexes( class_rows: Any,  contained_in_rows: Any,
         return (chassis[0],)
     return ()
 
+def _top_level_chassis_indexes(classes: Mapping[int, int], parents: Mapping[int, int]) -> list[int]:
+    """Return independent chassis rows reachable from root (including under virtual stack nodes)."""
+    top_level: list[int] = []
+    for index, entity_class in classes.items():
+        if entity_class != 3:
+            continue
+        current = index
+        seen: set[int] = {current}
+        valid = False
+        while True:
+            parent = parents.get(current)
+            if parent is None or parent < 0:
+                break
+            if parent == 0:
+                valid = True
+                break
+            if parent in seen:
+                break
+            parent_class = classes.get(parent)
+            if parent_class is None or parent_class == 3:
+                break
+            seen.add(parent)
+            current = parent
+        if valid:
+            top_level.append(index)
+    return top_level
+
+
 def _select_chassis_model( model_rows: Any,  class_rows: Any,  contained_in_rows: Any,) -> str:
     """Select a model only when the ENTITY-MIB hierarchy identifies it safely."""
     parsed = _parse_entity_columns(model_rows, class_rows, contained_in_rows)
@@ -175,6 +203,12 @@ def _select_chassis_model( model_rows: Any,  class_rows: Any,  contained_in_rows
         if root_indexes:
             root_models = {models.get(index, "") for index in root_indexes}
             return next(iter(root_models)) if len(root_models) == 1 else ""
+        # Match chassis serial reader semantics: accept chassis members under a
+        # virtual stack(11) or container ancestor when all top-level chassis agree.
+        top_level_indexes = _top_level_chassis_indexes(classes, parents)
+        if top_level_indexes:
+            top_models = {models.get(index, "") for index in top_level_indexes}
+            return next(iter(top_models)) if len(top_models) == 1 else ""
         # Without a root chassis, accept only one class-3 entity row. This
         # avoids treating a module or whichever row appeared first as chassis.
         if len(chassis_indexes) == 1 and chassis_indexes[0] in parents:
