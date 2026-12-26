@@ -238,4 +238,35 @@ describe('HomePage P0 operations portal', () => {
       expect(calledPaths).not.toContain(forbidden);
     }
   });
+
+  it('hides infrastructure group and disabled module todo/stat cards when monitoring is enabled but dcim/automation/config/enterprise are paused', async () => {
+    const partialInfo = {
+      ...fullSystemInfo,
+      license: {
+        ...fullSystemInfo.license,
+        edition: 'Enterprise',
+        policy_version: 2,
+        policy_revision: 7,
+        effective_state: 'paused_dcim',
+        modules: ['cmdb', 'monitoring', 'terminal_basic'],
+      },
+    };
+    fetchMock = stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/system/info') return jsonResponse(partialInfo);
+      if (parsed.pathname === '/api/devices/summary') return jsonResponse({ total: 10, online: 9, offline: 1, pending: 0, unknown: 0, sites: [] });
+      if (parsed.pathname === '/api/alerts/summary') return jsonResponse({ open_count: 2, critical_open: 1, major_open: 1, warning_open: 0 });
+      return jsonResponse({}, 404);
+    });
+    renderHome();
+    await screen.findByText('设备离线与活动告警');
+    expect(screen.queryByText('基础设施')).toBeNull();
+    expect(screen.queryByText('资源总览')).toBeNull();
+    expect(screen.queryByText('机房管理')).toBeNull();
+    expect(screen.queryByText('机柜管理')).toBeNull();
+    expect(screen.queryByText('光配管理')).toBeNull();
+    expect(screen.queryByText('自动化任务失败')).toBeNull();
+    expect(screen.queryByText('配置异常与备份失败')).toBeNull();
+    expect(screen.queryByText('待审批变更工单')).toBeNull();
+    expect(screen.queryByText('待处理工单')).toBeNull();
+  });
 });

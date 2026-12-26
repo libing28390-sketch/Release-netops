@@ -9,8 +9,6 @@ import {
   FileKey2,
   KeyRound,
   Lock,
-  PauseCircle,
-  PlayCircle,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -117,8 +115,13 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
   const [previewData, setPreviewData] = useState<LicensePreviewData | null>(null);
   const [selectedEnableModules, setSelectedEnableModules] = useState<string[]>(['cmdb']);
   const [currentPassword, setCurrentPassword] = useState('');
+  const [authModalMode, setAuthModalMode] = useState<'activate' | 'modules' | null>(null);
+  const [authModalError, setAuthModalError] = useState('');
+  const [draftModules, setDraftModules] = useState<string[] | null>(null);
   const [activating, setActivating] = useState(false);
-  const [togglingModule, setTogglingModule] = useState<string | null>(null);
+  const [applyingModules, setApplyingModules] = useState(false);
+  const [showUnpurchased, setShowUnpurchased] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<'modules' | 'import'>('modules');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -154,26 +157,75 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
   const tier = lic?.tier || (lic?.trial_active ? 'trial' : lic?.valid ? 'commercial' : 'free');
   const activeModules = new Set((lic?.modules || []).map((m) => m.toLowerCase()));
   const purchasedModules = new Set((lic?.purchased_modules || []).map((m) => m.toLowerCase()));
-  const pendingModules = new Set((lic?.pending_modules || []).map((m) => m.toLowerCase()));
-  const pausedModules = new Set((lic?.admin_paused_modules || []).map((m) => m.toLowerCase()));
   const hasAll = activeModules.has('*') || activeModules.has('all');
-  const isModuleUnlocked = (key: string) => hasAll || activeModules.has(key);
-  const isModulePending = (key: string) => !isModuleUnlocked(key) && pendingModules.has(key);
-  const isModulePaused = (key: string) => !isModuleUnlocked(key) && !isModulePending(key) && pausedModules.has(key);
   const isV2Active = lic?.policy_version === 2 && lic?.valid;
+  const isModuleUnlocked = (key: string) => hasAll || activeModules.has(key);
+  const allModuleMeta = [
+    ...BASE_MODULE_LIST.map((m) => ({ ...m, group: 'base' as const })),
+    ...PAID_MODULE_LIST.map((m) => ({ ...m, group: 'paid' as const })),
+  ];
+  const coreModule = allModuleMeta.find((m) => m.key === 'cmdb')!;
+  const optionalModuleMeta = allModuleMeta.filter((m) => m.key !== 'cmdb');
+  const purchasedOptionalModules = isV2Active
+    ? optionalModuleMeta.filter((m) => purchasedModules.has(m.key))
+    : optionalModuleMeta;
+  const unpurchasedOptionalModules = isV2Active
+    ? optionalModuleMeta.filter((m) => !purchasedModules.has(m.key))
+    : [];
+  const effectiveOptionalEnabled = new Set(
+    draftModules !== null
+      ? draftModules.map((k) => k.toLowerCase())
+      : purchasedOptionalModules.filter((m) => isModuleUnlocked(m.key)).map((m) => m.key),
+  );
+  const pendingEnableKeys = isV2Active
+    ? purchasedOptionalModules.filter((m) => !isModuleUnlocked(m.key) && effectiveOptionalEnabled.has(m.key)).map((m) => m.key)
+    : [];
+  const pendingDisableKeys = isV2Active
+    ? purchasedOptionalModules.filter((m) => isModuleUnlocked(m.key) && !effectiveOptionalEnabled.has(m.key)).map((m) => m.key)
+    : [];
+  const hasDraftChanges = pendingEnableKeys.length > 0 || pendingDisableKeys.length > 0;
+  const enabledTotalCount = (isV2Active ? (isModuleUnlocked('cmdb') ? 1 : 0) : 1)
+    + purchasedOptionalModules.filter((m) => isModuleUnlocked(m.key)).length;
+  const purchasedTotalCount = (isV2Active ? (purchasedModules.has('cmdb') ? 1 : 0) : 1)
+    + purchasedOptionalModules.length;
+  const disabledTotalCount = Math.max(0, purchasedTotalCount - enabledTotalCount);
   const unlockedPaidCount = PAID_MODULE_LIST.filter((m) => isModuleUnlocked(m.key)).length;
-  const pendingPaidCount = PAID_MODULE_LIST.filter((m) => isModulePending(m.key)).length;
-  const pausedPaidCount = PAID_MODULE_LIST.filter((m) => isModulePaused(m.key)).length;
 
   const handleCopyMachineId = async () => {
     const mid = lic?.machine_id || '';
     if (!mid) return;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(mid);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(mid);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = mid;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setCopiedMid(true);
       setTimeout(() => setCopiedMid(false), 1800);
-    } catch {
-      /* noop */
+    } else {
+      setFeedback({
+        type: 'err',
+        text: isZh ? '当前浏览器阻止了自动复制，请直接选中机器码按 Ctrl+C 复制。' : 'Clipboard blocked; please select the Machine ID and press Ctrl+C.',
+      });
     }
   };
 
@@ -284,6 +336,29 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
     ));
   };
 
+  const toggleDraftModule = (modKey: string) => {
+    const norm = modKey.toLowerCase();
+    if (!isAdmin || !isV2Active || norm === 'cmdb' || !purchasedModules.has(norm)) return;
+    setFeedback(null);
+    const next = new Set(effectiveOptionalEnabled);
+    if (next.has(norm)) next.delete(norm);
+    else next.add(norm);
+    setDraftModules(Array.from(next));
+  };
+
+  const openPasswordModal = (mode: 'activate' | 'modules') => {
+    setAuthModalError('');
+    setCurrentPassword('');
+    setAuthModalMode(mode);
+  };
+
+  const closePasswordModal = () => {
+    if (activating || applyingModules) return;
+    setAuthModalMode(null);
+    setAuthModalError('');
+    setCurrentPassword('');
+  };
+
   const handleActivate = async () => {
     const trimmed = licenseInput.trim();
     if (!trimmed) {
@@ -291,9 +366,15 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
         type: 'err',
         text: isZh ? '请先上传 .lic 授权文件或粘贴完整授权文本。' : 'Upload or paste a signed .lic document first.',
       });
+      setAuthModalMode(null);
+      return;
+    }
+    if (!currentPassword.trim()) {
+      setAuthModalError(isZh ? '请输入管理员登录密码。' : 'Enter the current Administrator password.');
       return;
     }
     setActivating(true);
+    setAuthModalError('');
     setFeedback(null);
     try {
       const token = localStorage.getItem('netops_token') || '';
@@ -315,7 +396,13 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
       const body = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         const { code, msg } = extractApiError(body, isZh ? '激活失败。' : 'Activation failed.');
-        setFeedback({ type: 'err', text: formatLicenseActionError(code, msg, isZh) });
+        const text = formatLicenseActionError(code, msg, isZh);
+        if (code === 'REAUTH_REQUIRED') {
+          setAuthModalError(text);
+        } else {
+          setAuthModalMode(null);
+          setFeedback({ type: 'err', text });
+        }
         return;
       }
       if (body?.data) {
@@ -325,63 +412,101 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
       await refreshSystemInfoBroadcast();
       setLicenseInput('');
       setPreviewData(null);
+      setDraftModules(null);
       setCurrentPassword('');
+      setAuthModalMode(null);
       setFeedback({
         type: 'ok',
-        text: isZh ? '商业授权验签通过并已生效（未勾选的新增模块保持待激活）。' : 'License verified and activated (unchecked new modules remain pending).',
+        text: isZh ? '商业授权验签通过，已按你的勾选即时生效。' : 'License verified and activated with selected modules.',
       });
     } catch {
-      setFeedback({
-        type: 'err',
-        text: isZh ? '网络异常，激活请求失败。' : 'Network error during license activation.',
-      });
+      setAuthModalError(isZh ? '网络异常，激活请求失败。' : 'Network error during license activation.');
     } finally {
       setActivating(false);
     }
   };
 
-  const handleToggleAdminModule = async (modKey: string, nextEnabled: boolean) => {
-    setTogglingModule(modKey);
+  const handleApplyModuleChanges = async () => {
+    const queue: Array<{ key: string; enabled: boolean }> = [
+      ...pendingEnableKeys.map((key) => ({ key, enabled: true })),
+      ...pendingDisableKeys.map((key) => ({ key, enabled: false })),
+    ];
+    if (queue.length === 0) {
+      setAuthModalMode(null);
+      return;
+    }
+    if (!currentPassword.trim()) {
+      setAuthModalError(isZh ? '请输入管理员登录密码。' : 'Enter the current Administrator password.');
+      return;
+    }
+    setApplyingModules(true);
+    setAuthModalError('');
     setFeedback(null);
+    const token = localStorage.getItem('netops_token') || '';
+    const succeeded: Array<{ key: string; enabled: boolean }> = [];
+    let latestLicense: SystemLicenseInfo | null = null;
     try {
-      const token = localStorage.getItem('netops_token') || '';
-      const resp = await fetch('/api/system/license/modules', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          module: modKey,
-          enabled: nextEnabled,
-          current_password: currentPassword,
-        }),
-      });
-      const body = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const { code, msg } = extractApiError(body, isZh ? '模块开关更新失败。' : 'Failed to toggle module state.');
-        setFeedback({ type: 'err', text: formatLicenseActionError(code, msg, isZh) });
-        return;
+      for (const item of queue) {
+        const resp = await fetch('/api/system/license/modules', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            module: item.key,
+            enabled: item.enabled,
+            current_password: currentPassword,
+          }),
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const { code, msg } = extractApiError(body, isZh ? '模块开关更新失败。' : 'Failed to toggle module state.');
+          const text = formatLicenseActionError(code, msg, isZh);
+          if (succeeded.length > 0 && latestLicense) {
+            setLiveLicense(latestLicense);
+            setSharedLicenseData(latestLicense, { broadcast: true });
+            await refreshSystemInfoBroadcast();
+          }
+          if (code === 'REAUTH_REQUIRED' && succeeded.length === 0) {
+            setAuthModalError(text);
+          } else {
+            setAuthModalMode(null);
+            setFeedback({
+              type: 'err',
+              text: succeeded.length > 0
+                ? (isZh ? `已更新 ${succeeded.length} 项，但「${moduleLabel(item.key, true)}」失败：${text}` : `Updated ${succeeded.length}, failed on ${moduleLabel(item.key, false)}: ${text}`)
+                : text,
+            });
+          }
+          return;
+        }
+        if (body?.data) latestLicense = body.data;
+        succeeded.push(item);
       }
-      if (body?.data) {
-        setLiveLicense(body.data);
-        setSharedLicenseData(body.data, { broadcast: true });
+      if (latestLicense) {
+        setLiveLicense(latestLicense);
+        setSharedLicenseData(latestLicense, { broadcast: true });
       }
       await refreshSystemInfoBroadcast();
+      setDraftModules(null);
       setCurrentPassword('');
-      setFeedback({
-        type: 'ok',
-        text: nextEnabled
-          ? (isZh ? `模块「${moduleLabel(modKey, true)}」已启用并生效。` : `Module "${moduleLabel(modKey, false)}" enabled.`)
-          : (isZh ? `模块「${moduleLabel(modKey, true)}」已暂停，相关数据已保留。` : `Module "${moduleLabel(modKey, false)}" paused; data preserved.`),
-      });
+      setAuthModalMode(null);
+      const enNames = succeeded.filter((s) => s.enabled).map((s) => moduleLabel(s.key, isZh));
+      const disNames = succeeded.filter((s) => !s.enabled).map((s) => moduleLabel(s.key, isZh));
+      const parts: string[] = [];
+      if (enNames.length) parts.push(isZh ? `已启用：${enNames.join('、')}` : `Enabled: ${enNames.join(', ')}`);
+      if (disNames.length) parts.push(isZh ? `已停用：${disNames.join('、')}` : `Paused: ${disNames.join(', ')}`);
+      setFeedback({ type: 'ok', text: parts.join('；') || (isZh ? '模块状态已更新。' : 'Module state updated.') });
     } catch {
-      setFeedback({
-        type: 'err',
-        text: isZh ? '网络异常，模块状态未变更。' : 'Network error; module state unchanged.',
-      });
+      if (succeeded.length > 0 && latestLicense) {
+        setLiveLicense(latestLicense);
+        setSharedLicenseData(latestLicense, { broadcast: true });
+        await refreshSystemInfoBroadcast();
+      }
+      setAuthModalError(isZh ? '网络异常，请检查状态后重试。' : 'Network error; please retry.');
     } finally {
-      setTogglingModule(null);
+      setApplyingModules(false);
     }
   };
 
@@ -424,266 +549,204 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
   ];
 
   return (
-    <div className="h-full overflow-y-auto bg-[var(--app-bg)] px-5 py-5 sm:px-7">
-      <div className="mx-auto max-w-[1360px] space-y-5">
-        {/* Page Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-              <ShieldCheck size={20} />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">
-                {isZh ? '系统授权管理' : 'License Management'}
-              </h1>
-              <p className="text-xs text-[var(--muted-text)]">
-                {isZh
-                  ? '查看本机唯一机器码、当前授权/试用状态、模块解锁范围与离线证书激活'
-                  : 'Inspect host machine fingerprint, license/trial entitlements, quotas, and offline .lic activation'}
-              </p>
-            </div>
+    <div className="h-full overflow-y-auto bg-[var(--app-bg)] px-4 py-4 sm:px-5">
+      <div className="w-full space-y-4">
+        {/* Compact Header */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+              <ShieldCheck size={17} />
+            </span>
+            <h1 className="text-base font-bold tracking-tight text-[var(--text-primary)]">
+              {isZh ? '系统授权管理' : 'License Management'}
+            </h1>
           </div>
           <button
             type="button"
             onClick={() => void loadLiveLicense()}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--header-border)] bg-[var(--card-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--app-hover-bg)] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--header-border)] bg-[var(--card-bg)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--app-hover-bg)] disabled:opacity-50"
           >
-            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
-            {isZh ? '刷新授权状态' : 'Refresh'}
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+            {isZh ? '刷新状态' : 'Refresh'}
           </button>
         </div>
 
-        {/* Hero Row: License Certificate Card + Host Machine Fingerprint Card */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Summary Row: Unified Clean License Card + Compact Machine Fingerprint Card */}
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
           {/* Left: Current Authorization Status */}
-          <div
-            className={`lg:col-span-7 rounded-2xl border p-5 sm:p-6 relative overflow-hidden ${
-              tier === 'commercial'
-                ? 'border-slate-800 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white shadow-md'
-                : tier === 'trial'
-                  ? 'border-sky-200 bg-gradient-to-br from-sky-50 via-white to-blue-50 text-slate-900 dark:border-sky-500/30 dark:from-slate-900 dark:to-sky-950/60 dark:text-white'
-                  : 'border-amber-200 bg-gradient-to-br from-amber-50 via-white to-orange-50/70 text-slate-900 dark:border-amber-500/30 dark:from-slate-900 dark:to-amber-950/40 dark:text-white'
-            }`}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
-                    tier === 'commercial'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                      : tier === 'trial'
-                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-400/30'
-                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/30'
-                  }`}
-                >
-                  {tier === 'commercial' ? (
-                    <CheckCircle2 size={13} />
-                  ) : tier === 'trial' ? (
-                    <Sparkles size={13} />
-                  ) : (
-                    <AlertTriangle size={13} />
-                  )}
-                  {tier === 'commercial'
-                    ? isZh ? '商业授权生效中' : 'Commercial Active'
-                    : tier === 'trial'
-                      ? isZh ? '30 天全功能免费试用' : '30-Day Free Trial'
-                      : isZh ? '基础免费版 · 高级已锁定' : 'Basic (Free) · Paid Locked'}
-                </span>
-                {lic?.license_id && (
-                  <span
-                    className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                      tier === 'commercial'
-                        ? 'bg-white/10 text-blue-200'
-                        : 'bg-black/5 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                    }`}
-                  >
-                    {lic.license_id}
-                  </span>
-                )}
-                {effectiveState && (
-                  <span
-                    data-testid="license-effective-state"
-                    className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                      tier === 'commercial'
-                        ? 'bg-white/10 text-slate-100'
-                        : 'bg-black/5 text-slate-700 dark:bg-white/10 dark:text-slate-200'
-                    }`}
-                  >
-                    {effectiveState}
-                  </span>
-                )}
-                {typeof lic?.policy_revision === 'number' && (
-                  <span
-                    data-testid="license-policy-revision"
-                    className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                      tier === 'commercial'
-                        ? 'bg-white/10 text-blue-100'
-                        : 'bg-black/5 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                    }`}
-                  >
-                    rev {lic.policy_revision}
-                  </span>
-                )}
-              </div>
-              <div className="text-right">
-                <div className={`text-[11px] ${tier === 'commercial' ? 'text-slate-400' : 'text-[var(--muted-text)]'}`}>
-                  {tier === 'free' ? (isZh ? '免费设备上限' : 'Free Cap') : isZh ? '剩余有效期' : 'Remaining'}
-                </div>
-                <div className="text-xl font-extrabold tabular-nums tracking-tight">
-                  {tier === 'free'
-                    ? isZh ? `${lic?.device_limit ?? 50} 台` : `${lic?.device_limit ?? 50} devs`
-                    : isZh ? `${lic?.days_remaining ?? 0} 天` : `${lic?.days_remaining ?? 0}d`}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="text-xl font-bold tracking-tight">
-                {tier === 'commercial'
-                  ? lic?.company || lic?.customer_id || 'Enterprise Customer'
-                  : tier === 'trial'
-                    ? isZh ? '初次部署 30 天全功能免费体验' : 'Initial 30-Day Full-Feature Trial'
-                    : isZh ? '基础免费版 (Basic)' : 'Basic Free Edition'}
-              </div>
-              <p className={`mt-1.5 text-xs leading-relaxed ${tier === 'commercial' ? 'text-slate-300' : 'text-[var(--muted-text)]'}`}>
-                {tier === 'commercial'
-                  ? isZh
-                    ? `授权版本：${lic?.edition || 'Enterprise'} · 已解锁 ${unlockedPaidCount}/${PAID_MODULE_LIST.length} 个高级收费模块`
-                    : `Edition: ${lic?.edition || 'Enterprise'} · ${unlockedPaidCount}/${PAID_MODULE_LIST.length} paid modules unlocked`
-                  : tier === 'trial'
-                    ? isZh
-                      ? `当前全部 ${PAID_MODULE_LIST.length} 大高级模块均已开放体验；试用截止后自动降级为基础免费版（限 50 台设备）。`
-                      : `All ${PAID_MODULE_LIST.length} paid modules are open during trial; degrades to Basic (50 devices) after expiry.`
-                    : formatLicenseErrorMessage(lic?.error_code, lic?.error, isZh)}
-              </p>
-            </div>
-
+          <div className="relative overflow-hidden lg:col-span-7 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-4 sm:p-5 shadow-xs">
             <div
-              className={`mt-5 grid grid-cols-2 gap-3 border-t pt-4 sm:grid-cols-4 ${
-                tier === 'commercial' ? 'border-white/10' : 'border-slate-200/80 dark:border-white/10'
+              className={`absolute inset-x-0 top-0 h-[3px] ${
+                tier === 'commercial' ? 'bg-emerald-500' : tier === 'trial' ? 'bg-sky-500' : 'bg-amber-500'
               }`}
-            >
-              <div>
-                <div className={`text-[11px] ${tier === 'commercial' ? 'text-slate-400' : 'text-[var(--muted-text)]'}`}>
-                  {isZh ? '版本等级' : 'Edition'}
+              aria-hidden="true"
+            />
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      tier === 'commercial'
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                        : tier === 'trial'
+                          ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                          : 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                    }`}
+                  >
+                    {tier === 'commercial' ? (
+                      <CheckCircle2 size={12} />
+                    ) : tier === 'trial' ? (
+                      <Sparkles size={12} />
+                    ) : (
+                      <AlertTriangle size={12} />
+                    )}
+                    {tier === 'commercial'
+                      ? isZh ? '商业授权生效中' : 'Commercial Active'
+                      : tier === 'trial'
+                        ? isZh ? '30 天全功能免费试用' : '30-Day Free Trial'
+                        : isZh ? '基础免费版 · 高级已锁定' : 'Basic (Free) · Paid Locked'}
+                  </span>
+                  {lic?.license_id && (
+                    <span className="font-mono text-[11px] text-[var(--muted-text)]">{lic.license_id}</span>
+                  )}
                 </div>
-                <div className="mt-0.5 text-xs font-bold">{lic?.edition || 'Basic'}</div>
+                <div className="truncate text-lg font-bold tracking-tight text-[var(--text-primary)]">
+                  {tier === 'commercial'
+                    ? lic?.company || lic?.customer_id || 'Enterprise Customer'
+                    : tier === 'trial'
+                      ? isZh ? '初次部署 30 天全功能免费体验' : 'Initial 30-Day Full-Feature Trial'
+                      : isZh ? '基础免费版 (Basic)' : 'Basic Free Edition'}
+                </div>
+                <p className="text-[11px] text-[var(--muted-text)]">
+                  {tier === 'commercial'
+                    ? isZh
+                      ? `${lic?.edition || 'Enterprise'} · 已解锁 ${unlockedPaidCount}/${PAID_MODULE_LIST.length} 个高级模块`
+                      : `Edition: ${lic?.edition || 'Enterprise'} · ${unlockedPaidCount}/${PAID_MODULE_LIST.length} paid modules unlocked`
+                    : tier === 'trial'
+                      ? isZh
+                        ? `全部 ${PAID_MODULE_LIST.length} 大高级模块开放体验；到期降级为基础免费版（限 50 台设备）。`
+                        : `All ${PAID_MODULE_LIST.length} paid modules open during trial; degrades to Basic (50 devices) after expiry.`
+                      : formatLicenseErrorMessage(lic?.error_code, lic?.error, isZh)}
+                </p>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-[11px] text-[var(--muted-text)]">
+                  {tier === 'free' ? (isZh ? '设备上限' : 'Free Cap') : isZh ? '剩余' : 'Remaining'}
+                </div>
+                <div className="mt-0.5 text-2xl font-extrabold tabular-nums tracking-tight text-[var(--text-primary)]">
+                  {tier === 'free'
+                    ? isZh ? `${lic?.device_limit ?? 50}` : `${lic?.device_limit ?? 50}`
+                    : `${lic?.days_remaining ?? 0}`}
+                  <span className="ml-0.5 text-xs font-semibold text-[var(--muted-text)]">
+                    {tier === 'free' ? (isZh ? '台' : 'devs') : (isZh ? '天' : 'd')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--header-border)] pt-3 sm:grid-cols-4">
+              <div>
+                <div className="text-[10px] text-[var(--muted-text)]">{isZh ? '版本等级' : 'Edition'}</div>
+                <div className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{lic?.edition || 'Basic'}</div>
               </div>
               <div>
-                <div className={`text-[11px] ${tier === 'commercial' ? 'text-slate-400' : 'text-[var(--muted-text)]'}`}>
+                <div className="text-[10px] text-[var(--muted-text)]">
                   {tier === 'trial' ? (isZh ? '试用开始' : 'Trial Start') : isZh ? '签发时间' : 'Issued'}
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] font-semibold">
+                <div className="mt-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
                   {formatIsoDate(tier === 'trial' ? lic?.trial_started_at : lic?.issued_at)}
                 </div>
               </div>
               <div>
-                <div className={`text-[11px] ${tier === 'commercial' ? 'text-slate-400' : 'text-[var(--muted-text)]'}`}>
+                <div className="text-[10px] text-[var(--muted-text)]">
                   {tier === 'trial' ? (isZh ? '试用截止' : 'Trial Ends') : isZh ? '到期时间' : 'Expires'}
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] font-semibold">
+                <div className="mt-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
                   {formatIsoDate(tier === 'trial' ? lic?.trial_expires_at || lic?.expire_at : lic?.expire_at)}
                 </div>
               </div>
-              <div>
-                <div className={`text-[11px] ${tier === 'commercial' ? 'text-slate-400' : 'text-[var(--muted-text)]'}`}>
-                  {isZh ? '当前系统版本' : 'System Version'}
+              <div className="flex items-end justify-between gap-2">
+                <div>
+                  <div className="text-[10px] text-[var(--muted-text)]">{isZh ? '系统版本' : 'Version'}</div>
+                  <div className="mt-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
+                    v{lic?.current_version || systemInfo?.version || '-'}
+                    {lic?.max_version ? ` / ≤v${lic.max_version}` : ''}
+                  </div>
                 </div>
-                <div className="mt-0.5 font-mono text-xs font-semibold">
-                  v{lic?.current_version || systemInfo?.version || '-'}
-                  {lic?.max_version ? ` / ≤v${lic.max_version}` : ''}
-                </div>
+                {(effectiveState || typeof lic?.policy_revision === 'number') && (
+                  <div className="hidden items-center gap-1.5 font-mono text-[9px] text-[var(--muted-text)]/80 sm:flex">
+                    {effectiveState && <span data-testid="license-effective-state">{effectiveState}</span>}
+                    {typeof lic?.policy_revision === 'number' && <span data-testid="license-policy-revision">rev {lic.policy_revision}</span>}
+                  </div>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Right: Dedicated Host Machine Fingerprint Card */}
-          <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 sm:p-6 shadow-xs">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300">
-                    <KeyRound size={17} />
-                  </span>
-                  <div>
-                    <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                      {isZh ? '本机唯一机器码' : 'Unique Host Machine ID'}
-                    </h2>
-                    <p className="text-[11px] text-[var(--muted-text)]">
-                      {isZh ? '用于绑定本部署实例的离线商业授权证书' : 'Binds commercial .lic files to this deployment'}
-                    </p>
-                  </div>
+          {/* Right: Compact Host Machine Fingerprint Card */}
+          <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-4 sm:p-5 shadow-xs">
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                  <KeyRound size={14} />
+                </span>
+                <div>
+                  <h2 className="text-xs font-bold text-[var(--text-primary)]">
+                    {isZh ? '本机唯一机器码' : 'Unique Host Machine ID'}
+                  </h2>
+                  <p className="text-[11px] text-[var(--muted-text)]">
+                    {isZh ? '签发离线商业证书 (.lic) 时绑定此指纹' : 'Bind offline .lic files to this fingerprint'}
+                  </p>
                 </div>
               </div>
 
-              <div className="mt-4 rounded-xl border border-blue-200/80 bg-blue-50/50 p-3.5 dark:border-blue-500/25 dark:bg-blue-500/10">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-blue-600/80 dark:text-blue-300">
-                  MACHINE FINGERPRINT
-                </div>
-                <div className="mt-1.5 flex items-center justify-between gap-2">
-                  <code className="break-all font-mono text-sm font-extrabold tracking-wide text-slate-900 select-all dark:text-cyan-200">
-                    {lic?.machine_id || 'NXM-...'}
-                  </code>
-                </div>
+              <div className="rounded-xl border border-[var(--header-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
+                <code className="block break-all font-mono text-[13px] font-bold tracking-wide text-[var(--text-primary)] select-all">
+                  {lic?.machine_id || 'NXM-...'}
+                </code>
               </div>
-              {isAdmin && (lic?.deployment_id || (lic?.issue_seq != null && lic.issue_seq > 0)) && (
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--header-border)] bg-[var(--app-bg)] px-3 py-1.5 font-mono text-[10px] text-[var(--muted-text)]">
-                  <span>{isZh ? '部署标识: ' : 'Deployment: '}<strong className="select-all text-[var(--text-primary)]">{lic?.deployment_id || '-'}</strong></span>
-                  <span>{isZh ? '当前序号: ' : 'issue_seq: '}<strong className="text-[var(--text-primary)]">#{lic?.issue_seq ?? 0}</strong></span>
-                </div>
-              )}
 
               <button
                 type="button"
                 onClick={handleCopyMachineId}
-                className={`mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-all ${
+                className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
                   copiedMid
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'border-[var(--header-border)] bg-[var(--card-bg)] text-[var(--text-primary)] hover:border-blue-400 hover:text-blue-600'
                 }`}
               >
-                {copiedMid ? <Check size={15} /> : <Copy size={15} />}
+                {copiedMid ? <Check size={14} /> : <Copy size={14} />}
                 {copiedMid
-                  ? isZh ? '已复制本机机器码 ✓' : 'Machine ID Copied ✓'
+                  ? isZh ? '已复制本机机器码' : 'Machine ID Copied'
                   : isZh ? '一键复制本机机器码' : 'Copy Machine ID'}
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--header-border)] pt-3.5 text-center text-[11px] text-[var(--muted-text)]">
-              <div className="rounded-lg bg-[var(--app-bg)] px-2 py-1.5">
-                <div className="font-bold text-[var(--text-primary)]">① 复制机器码</div>
-                <div className="mt-0.5 text-[10px]">唯一且升级不变</div>
+            {isAdmin && (lic?.deployment_id || (lic?.issue_seq != null && lic.issue_seq > 0)) && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--header-border)] pt-2.5 font-mono text-[10px] text-[var(--muted-text)]">
+                <span>{isZh ? '部署标识: ' : 'Deployment: '}<strong className="select-all text-[var(--text-primary)]">{lic?.deployment_id || '-'}</strong></span>
+                <span>{isZh ? '序号: ' : 'seq: '}<strong className="text-[var(--text-primary)]">#{lic?.issue_seq ?? 0}</strong></span>
               </div>
-              <div className="rounded-lg bg-[var(--app-bg)] px-2 py-1.5">
-                <div className="font-bold text-[var(--text-primary)]">② 厂商签发</div>
-                <div className="mt-0.5 text-[10px]">获取离线 .lic</div>
-              </div>
-              <div className="rounded-lg bg-[var(--app-bg)] px-2 py-1.5">
-                <div className="font-bold text-[var(--text-primary)]">③ 预览激活</div>
-                <div className="mt-0.5 text-[10px]">确认后生效</div>
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
-        {/* Quota Usage Strip */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {/* Compact Unified Quota Strip (only shows progress bar when a limit is configured) */}
+        <div className="grid grid-cols-2 divide-y divide-[var(--header-border)] overflow-hidden rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] shadow-xs lg:grid-cols-4 lg:divide-x lg:divide-y-0">
           {quotaCards.map((q) => {
             const isUnavailable = q.current === null;
             const safeCurrent = q.current ?? 0;
-            const pct = !isUnavailable && q.limit !== null && q.limit > 0 ? Math.min(100, Math.round((safeCurrent / q.limit) * 100)) : 0;
-            const isFull = !isUnavailable && q.limit !== null && safeCurrent >= q.limit;
+            const hasLimit = q.limit !== null;
+            const pct = !isUnavailable && hasLimit && q.limit! > 0 ? Math.min(100, Math.round((safeCurrent / q.limit!) * 100)) : 0;
+            const isFull = !isUnavailable && hasLimit && safeCurrent >= q.limit!;
             return (
-              <div
-                key={q.label}
-                className="rounded-xl border border-[var(--header-border)] bg-[var(--card-bg)] p-4 shadow-xs"
-              >
-                <div className="flex items-center justify-between text-xs text-[var(--muted-text)]">
-                  <span className="font-medium">{q.label}</span>
-                  {q.limit !== null && !isUnavailable && (
+              <div key={q.label} className="px-5 py-3.5">
+                <div className="flex items-center justify-between text-[11px] text-[var(--muted-text)]">
+                  <span>{q.label}</span>
+                  {hasLimit && !isUnavailable && (
                     <span
-                      className={`font-mono text-[11px] font-bold ${
+                      className={`font-mono text-[10px] font-bold ${
                         isFull ? 'text-rose-600' : pct >= 80 ? 'text-amber-600' : 'text-blue-600'
                       }`}
                     >
@@ -691,184 +754,274 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                     </span>
                   )}
                 </div>
-                <div className="mt-1.5 flex items-baseline gap-1.5">
-                  <span className={`font-extrabold tabular-nums ${isUnavailable ? 'text-sm text-rose-600 dark:text-rose-400' : 'text-2xl text-[var(--text-primary)]'}`}>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className={`font-bold tabular-nums ${isUnavailable ? 'text-xs text-rose-600 dark:text-rose-400' : 'text-xl text-[var(--text-primary)]'}`}>
                     {isUnavailable ? (isZh ? '读取失败' : 'Read failed') : safeCurrent}
                   </span>
-                  <span className="text-xs text-[var(--muted-text)]">
-                    / {q.limit === null ? (isZh ? '不限' : 'Unlimited') : `${q.limit} ${q.unit}`}
+                  <span className="text-[11px] text-[var(--muted-text)]">
+                    / {hasLimit ? `${q.limit} ${q.unit}` : (isZh ? '不限' : 'Unlimited')}
                   </span>
                 </div>
-                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      isUnavailable
-                        ? 'bg-rose-400/50'
-                        : q.limit === null
-                          ? 'bg-emerald-500/50'
-                          : isFull
-                            ? 'bg-rose-500'
-                            : pct >= 80
-                              ? 'bg-amber-500'
-                              : 'bg-blue-600'
-                    }`}
-                    style={{ width: isUnavailable ? '100%' : q.limit === null ? '100%' : `${Math.max(pct, safeCurrent > 0 ? 5 : 0)}%` }}
-                  />
-                </div>
+                {(hasLimit || isUnavailable) && (
+                  <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        isUnavailable ? 'bg-rose-400/50' : isFull ? 'bg-rose-500' : pct >= 80 ? 'bg-amber-500' : 'bg-blue-600'
+                      }`}
+                      style={{ width: isUnavailable ? '100%' : `${Math.max(pct, safeCurrent > 0 ? 4 : 0)}%` }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
 
-        {/* Bottom Workspace: Module Entitlements (Left) + Offline Activation (Right) */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-          {/* Left: Module Entitlement Matrix */}
-          <div className="lg:col-span-7 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 shadow-xs">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                  {isZh ? '功能模块授权清单' : 'Module Entitlements'}
-                </h3>
-                <p className="mt-0.5 text-xs text-[var(--muted-text)]">
-                  {isZh
-                    ? `高级模块：已启用 ${unlockedPaidCount} / ${PAID_MODULE_LIST.length}${pendingPaidCount > 0 ? ` · 待激活 ${pendingPaidCount}` : ''}${pausedPaidCount > 0 ? ` · 已暂停 ${pausedPaidCount}` : ''}；基础免费模块永久开放`
-                    : `Paid modules: ${unlockedPaidCount}/${PAID_MODULE_LIST.length} active${pendingPaidCount > 0 ? ` · ${pendingPaidCount} pending` : ''}${pausedPaidCount > 0 ? ` · ${pausedPaidCount} paused` : ''}; base modules always included`}
+        {/* Bottom Workspace Tabs: Module Switches | Offline .lic Import */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--header-border)]">
+            <div role="tablist" aria-label={isZh ? '授权操作切换' : 'License Workspace'} className="flex items-center gap-1">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'modules'}
+                onClick={() => setWorkspaceTab('modules')}
+                className={`border-b-2 px-4 py-2 text-xs font-bold transition-colors ${
+                  workspaceTab === 'modules'
+                    ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                    : 'border-transparent text-[var(--muted-text)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isZh ? `模块开关 (${enabledTotalCount}/${purchasedTotalCount})` : `Modules (${enabledTotalCount}/${purchasedTotalCount})`}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'import'}
+                onClick={() => setWorkspaceTab('import')}
+                className={`border-b-2 px-4 py-2 text-xs font-bold transition-colors ${
+                  workspaceTab === 'import'
+                    ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                    : 'border-transparent text-[var(--muted-text)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isZh ? '导入 / 续费授权 (.lic)' : 'Import / Renew (.lic)'}
+              </button>
+            </div>
+          </div>
+
+          {workspaceTab === 'modules' && (
+          <div className="rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] shadow-xs overflow-hidden">
+            {/* Fixed-height toolbar: zero layout jump when toggling switches */}
+            <div className="sticky top-0 z-10 flex min-h-[60px] flex-wrap items-center justify-between gap-3 border-b border-[var(--header-border)] bg-[var(--card-bg)]/95 px-5 py-3 backdrop-blur-sm">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    {isZh ? '功能模块开关' : 'Module Switches'}
+                  </h3>
+                  {hasDraftChanges && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
+                      {pendingEnableKeys.length > 0 && <span>{isZh ? `待启用 ${pendingEnableKeys.length}` : `+${pendingEnableKeys.length}`}</span>}
+                      {pendingEnableKeys.length > 0 && pendingDisableKeys.length > 0 && <span>·</span>}
+                      {pendingDisableKeys.length > 0 && <span>{isZh ? `待停用 ${pendingDisableKeys.length}` : `-${pendingDisableKeys.length}`}</span>}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--muted-text)]">
+                  {isV2Active
+                    ? (isZh
+                      ? `当前生效：已启用 ${enabledTotalCount} / ${purchasedTotalCount} · 已停用 ${disabledTotalCount}${unpurchasedOptionalModules.length > 0 ? ` · 未购买 ${unpurchasedOptionalModules.length}` : ''}`
+                      : `Active: ${enabledTotalCount} / ${purchasedTotalCount} · Paused ${disabledTotalCount}${unpurchasedOptionalModules.length > 0 ? ` · Locked ${unpurchasedOptionalModules.length}` : ''}`)
+                    : (isZh
+                      ? `高级模块：已启用 ${unlockedPaidCount} / ${PAID_MODULE_LIST.length}；基础模块默认包含`
+                      : `Paid modules: ${unlockedPaidCount} / ${PAID_MODULE_LIST.length} active; base modules included`)}
                 </p>
               </div>
+              {isAdmin && isV2Active && purchasedOptionalModules.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDraftModules(purchasedOptionalModules.map((m) => m.key))}
+                    className="rounded-lg border border-[var(--header-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:border-blue-400"
+                  >
+                    {isZh ? '全部开启' : 'Enable all'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftModules([])}
+                    className="rounded-lg border border-[var(--header-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--muted-text)] hover:border-slate-400"
+                  >
+                    {isZh ? '全部停用' : 'Disable all'}
+                  </button>
+                  <span className="h-4 w-px bg-[var(--header-border)]" aria-hidden="true" />
+                  <button
+                    type="button"
+                    disabled={!hasDraftChanges}
+                    onClick={() => setDraftModules(null)}
+                    className="rounded-lg border border-[var(--header-border)] bg-[var(--card-bg)] px-3 py-1.5 text-[11px] font-semibold text-[var(--muted-text)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    {isZh ? '撤销' : 'Reset'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasDraftChanges}
+                    onClick={() => openPasswordModal('modules')}
+                    className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none dark:disabled:bg-white/10 dark:disabled:text-slate-500"
+                  >
+                    {hasDraftChanges
+                      ? (isZh ? `保存变更 (${pendingEnableKeys.length + pendingDisableKeys.length})` : `Save (${pendingEnableKeys.length + pendingDisableKeys.length})`)
+                      : (isZh ? '保存变更' : 'Save')}
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {PAID_MODULE_LIST.map((mod) => {
-                const unlocked = isModuleUnlocked(mod.key);
-                const pending = isModulePending(mod.key);
-                const paused = isModulePaused(mod.key);
-                const canToggleMod = isAdmin && isV2Active && purchasedModules.has(mod.key);
+            {feedback && authModalMode === null && (
+              <div
+                role="alert"
+                className={`mx-5 mt-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-relaxed ${
+                  feedback.type === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200'
+                    : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200'
+                }`}
+              >
+                {feedback.text}
+              </div>
+            )}
+
+            <div className="divide-y divide-[var(--header-border)]">
+              {/* Core required module row */}
+              <div className="flex items-center justify-between gap-4 bg-emerald-50/25 px-5 py-3 dark:bg-emerald-500/[0.04]">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-[var(--text-primary)]">{isZh ? coreModule.zh : coreModule.en}</span>
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                      {isZh ? '核心必开' : 'Required'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-[var(--muted-text)]">{isZh ? coreModule.descZh : coreModule.descEn}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span data-testid="module-badge-cmdb" className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    <CheckCircle2 size={11} />
+                    {isZh ? '已启用' : 'Active'}
+                  </span>
+                  <span className="inline-flex h-5 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-400 dark:bg-white/10 dark:text-slate-500" title={isZh ? '核心模块不可停用' : 'Core module cannot be paused'}>
+                    <Lock size={11} />
+                  </span>
+                </div>
+              </div>
+
+              {/* Optional purchased modules: compact single-column rows with toggle switches */}
+              {purchasedOptionalModules.map((mod) => {
+                const liveEnabled = isV2Active ? isModuleUnlocked(mod.key) : (mod.group === 'base' || isModuleUnlocked(mod.key));
+                const enabledDraft = isV2Active ? effectiveOptionalEnabled.has(mod.key) : liveEnabled;
+                const changed = isV2Active && enabledDraft !== liveEnabled;
+                const interactive = isAdmin && isV2Active;
                 return (
                   <div
                     key={mod.key}
-                    className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition-colors ${
-                      unlocked
-                        ? 'border-emerald-200/90 bg-emerald-50/40 dark:border-emerald-500/25 dark:bg-emerald-500/[0.06]'
-                        : pending
-                          ? 'border-amber-200/90 bg-amber-50/40 dark:border-amber-500/25 dark:bg-amber-500/[0.06]'
-                          : paused
-                            ? 'border-slate-300/90 bg-slate-50/70 dark:border-slate-600/50 dark:bg-slate-800/40'
-                            : 'border-[var(--header-border)] bg-[var(--app-bg)]/60 opacity-85'
+                    className={`flex items-center justify-between gap-4 px-5 py-3 transition-colors ${
+                      changed
+                        ? (enabledDraft
+                          ? 'bg-emerald-50/60 dark:bg-emerald-500/10'
+                          : 'bg-rose-50/55 dark:bg-rose-500/10')
+                        : 'hover:bg-[var(--app-bg)]/50'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[var(--text-primary)]">
-                          {isZh ? mod.zh : mod.en}
-                        </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-[var(--muted-text)]">
-                          {isZh ? mod.descZh : mod.descEn}
-                        </p>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-[var(--text-primary)]">{isZh ? mod.zh : mod.en}</span>
+                        {mod.group === 'base' && (
+                          <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                            {isZh ? '基础' : 'Base'}
+                          </span>
+                        )}
                       </div>
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--muted-text)]" title={isZh ? mod.descZh : mod.descEn}>
+                        {isZh ? mod.descZh : mod.descEn}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
                       <span
                         data-testid={`module-badge-${mod.key}`}
-                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                          unlocked
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                            : pending
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                              : paused
-                                ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
-                                : 'bg-slate-200/80 text-slate-600 dark:bg-white/10 dark:text-slate-400'
+                        className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                          changed
+                            ? (enabledDraft
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-rose-600 text-white')
+                            : liveEnabled
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {unlocked ? (
-                          <CheckCircle2 size={11} />
-                        ) : pending ? (
-                          <Clock size={11} />
-                        ) : paused ? (
-                          <PauseCircle size={11} />
-                        ) : (
-                          <Lock size={11} />
-                        )}
-                        {unlocked
-                          ? isZh ? '已解锁' : 'Active'
-                          : pending
-                            ? isZh ? '待激活' : 'Pending'
-                            : paused
-                              ? isZh ? '已暂停' : 'Paused'
-                              : isZh ? '未授权' : 'Locked'}
+                        {changed
+                          ? (enabledDraft ? (isZh ? '已停用 → 启用' : 'Paused → Enable') : (isZh ? '已启用 → 停用' : 'Active → Pause'))
+                          : liveEnabled
+                            ? (isZh ? '已启用' : 'Active')
+                            : (isZh ? '已停用' : 'Paused')}
                       </span>
-                    </div>
-                    {canToggleMod && (
-                      <div className="flex items-center justify-end border-t border-black/5 pt-2 dark:border-white/10">
-                        <button
-                          type="button"
-                          disabled={togglingModule === mod.key}
-                          onClick={() => void handleToggleAdminModule(mod.key, !unlocked)}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
-                            unlocked
-                              ? 'border-amber-300 bg-white text-amber-800 hover:bg-amber-50 dark:border-amber-500/40 dark:bg-slate-900 dark:text-amber-300'
-                              : 'border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700 dark:border-emerald-500/40'
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabledDraft}
+                        aria-label={isZh ? mod.zh : mod.en}
+                        disabled={!interactive}
+                        onClick={() => toggleDraftModule(mod.key)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-60 ${
+                          enabledDraft
+                            ? 'bg-emerald-600'
+                            : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                            enabledDraft ? 'translate-x-4' : 'translate-x-0'
                           }`}
-                        >
-                          {unlocked ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
-                          {togglingModule === mod.key
-                            ? (isZh ? '提交中…' : 'Updating…')
-                            : mod.key === 'dcim'
-                              ? (unlocked ? (isZh ? '暂停 DCIM 模块' : 'Pause DCIM') : (isZh ? '启用 DCIM 模块' : 'Enable DCIM'))
-                              : (unlocked ? (isZh ? `暂停 ${mod.key.toUpperCase()} 模块` : `Pause ${mod.key}`) : (isZh ? `启用 ${mod.key.toUpperCase()} 模块` : `Enable ${mod.key}`))}
-                        </button>
-                      </div>
-                    )}
+                        />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
 
-            <div className="mt-4 rounded-xl border border-[var(--header-border)] bg-[var(--app-bg)] p-3.5">
-              <div className="text-xs font-bold text-[var(--text-primary)]">
-                {isV2Active
-                  ? (isZh ? '基础核心模块（v2 按证书显式清单启用）' : 'Base Modules (explicitly granted in v2)')
-                  : (isZh ? '基础免费版永久包含（试用期满后仍可使用，上限 50 台设备）' : 'Base Free Tier (Always Included, up to 50 devices)')}
-              </div>
-              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {BASE_MODULE_LIST.map((b) => {
-                  const unlocked = isV2Active ? isModuleUnlocked(b.key) : true;
-                  const pending = isV2Active && isModulePending(b.key);
-                  const paused = isV2Active && isModulePaused(b.key);
-                  const canToggleBase = isAdmin && isV2Active && b.key !== 'cmdb' && purchasedModules.has(b.key);
-                  return (
-                    <div key={b.key} className="flex items-start justify-between gap-2 text-[11px]">
-                      <div className="flex items-start gap-2 min-w-0">
-                        {unlocked ? (
-                          <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" />
-                        ) : pending ? (
-                          <Clock size={13} className="mt-0.5 shrink-0 text-amber-600" />
-                        ) : paused ? (
-                          <PauseCircle size={13} className="mt-0.5 shrink-0 text-slate-500" />
-                        ) : (
-                          <Lock size={13} className="mt-0.5 shrink-0 text-slate-400" />
-                        )}
+            {unpurchasedOptionalModules.length > 0 && (
+              <div className="border-t border-[var(--header-border)] bg-[var(--app-bg)]/40 px-5 py-3">
+                <button
+                  type="button"
+                  onClick={() => setShowUnpurchased((prev) => !prev)}
+                  className="flex w-full items-center justify-between text-left text-xs font-semibold text-[var(--muted-text)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Lock size={12} />
+                    {isZh ? `未购买模块（${unpurchasedOptionalModules.length}）` : `Unpurchased Modules (${unpurchasedOptionalModules.length})`}
+                  </span>
+                  <span>{showUnpurchased ? (isZh ? '收起' : 'Hide') : (isZh ? '展开' : 'Show')}</span>
+                </button>
+                {showUnpurchased && (
+                  <div className="mt-2.5 divide-y divide-[var(--header-border)] rounded-xl border border-[var(--header-border)] bg-[var(--card-bg)]/70">
+                    {unpurchasedOptionalModules.map((mod) => (
+                      <div key={mod.key} className="flex items-center justify-between gap-3 px-4 py-2.5 opacity-75">
                         <div className="min-w-0">
-                          <span className="font-semibold text-[var(--text-primary)]">{isZh ? b.zh : b.en}</span>
-                          <span className="ml-1 text-[var(--muted-text)]">· {isZh ? b.descZh : b.descEn}</span>
+                          <div className="text-xs font-semibold text-[var(--text-primary)]">{isZh ? mod.zh : mod.en}</div>
+                          <p className="mt-0.5 truncate text-[11px] text-[var(--muted-text)]">{isZh ? mod.descZh : mod.descEn}</p>
                         </div>
+                        <span data-testid={`module-badge-${mod.key}`} className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-200/80 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-400">
+                          <Lock size={10} />
+                          {isZh ? '未购买' : 'Locked'}
+                        </span>
                       </div>
-                      {canToggleBase && (
-                        <button
-                          type="button"
-                          disabled={togglingModule === b.key}
-                          onClick={() => void handleToggleAdminModule(b.key, !unlocked)}
-                          className="shrink-0 rounded border border-[var(--header-border)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:border-blue-400 disabled:opacity-50"
-                        >
-                          {togglingModule === b.key ? (isZh ? '提交中' : '...') : unlocked ? (isZh ? '暂停' : 'Pause') : (isZh ? '启用' : 'Enable')}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
           </div>
+          )}
 
-          {/* Right: Offline .lic Preview & Activation */}
-          <div className="lg:col-span-5 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 shadow-xs">
+          {workspaceTab === 'import' && (
+          <div className="w-full rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 shadow-xs">
             <div className="flex items-center gap-2.5">
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
                 <FileKey2 size={17} />
@@ -1060,37 +1213,23 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                   </div>
                 )}
 
-                {/* Re-authentication password input (shared for activation & admin module toggles) */}
-                <div className="space-y-2 rounded-xl border border-[var(--header-border)] bg-[var(--app-bg)]/60 p-3">
-                  <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-                    {isZh ? '管理员密码确认（激活 / 模块启停必填）' : 'Administrator Password Confirmation (required for activate / toggle)'}
-                  </div>
-                  <label className="block">
-                    <span className="mb-1 block text-[10px] text-[var(--muted-text)]">{isZh ? '管理员密码' : 'Current Password'}</span>
-                    <input
-                      type="password"
-                      autoComplete="current-password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder={isZh ? '输入登录密码' : 'Enter password'}
-                      className="w-full rounded-lg border border-[var(--header-border)] bg-[var(--card-bg)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-blue-500 focus:outline-none"
-                    />
-                  </label>
-                </div>
-
                 <button
                   type="button"
                   disabled={activating || !licenseInput.trim()}
-                  onClick={() => void handleActivate()}
+                  onClick={() => openPasswordModal('activate')}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-50"
                 >
                   <ShieldCheck size={15} />
-                  {activating
-                    ? isZh ? '正在校验数字签名...' : 'Verifying signature...'
-                    : isZh ? '确认并激活授权' : 'Confirm & Activate License'}
+                  {previewData?.valid && previewData.policy_version === 2
+                    ? (isZh ? '确认勾选并激活授权' : 'Confirm Selection & Activate')
+                    : (isZh ? '确认并激活授权' : 'Confirm & Activate License')}
                 </button>
 
-                {feedback && (
+                <div className="flex items-center gap-1.5 pt-1 text-[11px] text-[var(--muted-text)]">
+                  <Clock size={12} className="shrink-0" />
+                  <span>{isZh ? '上传或粘贴 .lic 并预览勾选后，点击上方按钮弹窗验证密码即可生效。' : 'Upload or paste a .lic file, preview and select modules, then click above to verify password.'}</span>
+                </div>
+                {feedback && authModalMode === null && (
                   <div
                     role="alert"
                     className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-relaxed ${
@@ -1102,11 +1241,6 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                     {feedback.text}
                   </div>
                 )}
-
-                <div className="flex items-center gap-1.5 pt-1 text-[11px] text-[var(--muted-text)]">
-                  <Clock size={12} className="shrink-0" />
-                  <span>{isZh ? '离线非对称验签，激活后所有已勾选模块即时生效，无需重启服务。' : 'Offline Ed25519 verification; selected modules take effect immediately.'}</span>
-                </div>
               </div>
             ) : (
               <div className="mt-4 rounded-xl border border-[var(--header-border)] bg-[var(--app-bg)] p-4 text-xs text-[var(--muted-text)] leading-relaxed">
@@ -1116,8 +1250,128 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
+
+      {/* Password Confirmation Modal (shown only after user confirms selection) */}
+      {authModalMode !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isZh ? '管理员密码确认' : 'Administrator Password Confirmation'}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+        >
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 shadow-xl">
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                {authModalMode === 'activate'
+                  ? (isZh ? '验证管理员密码并激活授权' : 'Verify Password to Activate License')
+                  : (isZh ? '验证管理员密码并保存模块变更' : 'Verify Password to Save Module Changes')}
+              </h3>
+              {authModalMode === 'activate' ? (
+                <p className="text-xs text-[var(--muted-text)]">
+                  {previewData?.valid && previewData.policy_version === 2
+                    ? (isZh
+                      ? `本次将立即启用以下 ${Array.from(new Set(['cmdb', ...selectedEnableModules])).length} 个模块：`
+                      : `Will enable ${Array.from(new Set(['cmdb', ...selectedEnableModules])).length} module(s):`)
+                    : (isZh ? '请输入当前管理员登录密码以完成离线授权激活。' : 'Enter the current Administrator password to activate.')}
+                </p>
+              ) : (
+                <div className="space-y-2 text-[11px]">
+                  {pendingEnableKeys.length > 0 && (
+                    <div>
+                      <div className="mb-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                        {isZh ? `将启用（${pendingEnableKeys.length}）：` : `Enable (${pendingEnableKeys.length}):`}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {pendingEnableKeys.map((k) => (
+                          <span key={k} className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+                            {moduleLabel(k, isZh)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {pendingDisableKeys.length > 0 && (
+                    <div>
+                      <div className="mb-1 font-semibold text-rose-700 dark:text-rose-300">
+                        {isZh ? `将停用（${pendingDisableKeys.length}）：` : `Pause (${pendingDisableKeys.length}):`}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {pendingDisableKeys.map((k) => (
+                          <span key={k} className="rounded-full bg-rose-100 px-2 py-0.5 font-semibold text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+                            {moduleLabel(k, isZh)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {authModalMode === 'activate' && previewData?.valid && previewData.policy_version === 2 && (
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {Array.from(new Set(['cmdb', ...selectedEnableModules])).map((k) => (
+                    <span key={k} className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+                      {moduleLabel(k, isZh)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (authModalMode === 'activate') void handleActivate();
+                else void handleApplyModuleChanges();
+              }}
+            >
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-[var(--text-primary)]">
+                  {isZh ? '管理员登录密码' : 'Administrator Password'}
+                </span>
+                <input
+                  type="password"
+                  autoFocus
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => { setCurrentPassword(e.target.value); if (authModalError) setAuthModalError(''); }}
+                  placeholder={isZh ? '输入当前管理员密码' : 'Enter password'}
+                  className="w-full rounded-lg border border-[var(--header-border)] bg-[var(--app-bg)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                />
+              </label>
+
+              {authModalError && (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200">
+                  {authModalError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={activating || applyingModules}
+                  onClick={closePasswordModal}
+                  className="rounded-lg border border-[var(--header-border)] px-3.5 py-2 text-xs font-semibold text-[var(--muted-text)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  {isZh ? '返回修改' : 'Back'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={activating || applyingModules || !currentPassword.trim()}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {activating || applyingModules
+                    ? (isZh ? '正在提交…' : 'Applying…')
+                    : (isZh ? '确认提交' : 'Confirm')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

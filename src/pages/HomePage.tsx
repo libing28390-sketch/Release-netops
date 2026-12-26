@@ -396,7 +396,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
       tone: 'red',
       path: alertPath,
     },
-    {
+    ...(enterpriseAllowed ? [{
       id: 'work-orders',
       label: zh ? '待处理工单' : 'Pending Work Orders',
       icon: ClipboardList,
@@ -409,7 +409,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
       updated: sourceUpdated(sources.workOrders, sources.workOrders.value?.as_of),
       tone: 'amber',
       path: '/change-orders/my-todo',
-    },
+    }] : []),
     ...(isAdministrator ? [{
       id: 'platform',
       label: zh ? '平台状态' : 'Platform Status',
@@ -424,7 +424,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
     }] : []),
   ];
   const todoItems = [
-    {
+    ...(monitoringAllowed ? [{
       id: 'availability',
       title: zh ? '设备离线与活动告警' : 'Offline Devices & Active Alerts',
       description: zh
@@ -441,8 +441,8 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         { label: zh ? '查看活动告警' : 'View active alerts', path: alertPath, disabled: sources.alerts.status !== 'ready' },
       ],
       tone: 'red',
-    },
-    {
+    }] : []),
+    ...(configAllowed ? [{
       id: 'configuration',
       title: zh ? '配置异常与备份失败' : 'Config Drift & Backup Failures',
       description: zh
@@ -466,8 +466,8 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         { label: zh ? '查看备份失败' : 'View backup failures', path: backupPath, disabled: sources.backups.status !== 'ready' || !sources.backups.value?.run_id },
       ],
       tone: 'amber',
-    },
-    {
+    }] : []),
+    ...(automationAllowed ? [{
       id: 'automation',
       title: zh ? '自动化任务失败' : 'Failed Automation Tasks',
       description: automationValue === null
@@ -484,8 +484,8 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         disabled: sources.automation.status !== 'ready',
       }],
       tone: 'violet',
-    },
-    {
+    }] : []),
+    ...(enterpriseAllowed ? [{
       id: 'change-orders',
       title: zh ? '待审批变更工单' : 'Change Orders Awaiting Review',
       description: orderCounts
@@ -500,7 +500,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         { label: zh ? '团队待办' : 'Group todo', path: '/change-orders/group-todo', disabled: sources.workOrders.status !== 'ready' },
       ],
       tone: 'blue',
-    },
+    }] : []),
   ];
   if (!monitoringAllowed) {
     const assetData = assetSummaryState.status === 'ready' ? assetSummaryState.value : null;
@@ -765,11 +765,12 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {groups.map((group) => {
             const entries = group.id === 'infrastructure'
-              ? dcimLinks.map((link) => ({ ...link, icon: Building2 }))
+              ? (dcimAllowed ? dcimLinks.map((link) => ({ ...link, icon: Building2 })) : [])
               : group.appIds.flatMap((id) => {
                 const app = appById.get(id);
                 return app ? [{ id: app.id, label: zh ? app.label : app.labelEn, path: app.path, icon: app.icon }] : [];
               });
+            if (entries.length === 0) return null;
             return (
               <div key={group.id} className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5">
                 <h3 className="mb-2 text-xs font-bold text-[var(--muted-text)]">{group.label}</h3>

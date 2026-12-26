@@ -93,4 +93,39 @@ describe('LicensePanel and LicenseModuleGuard', () => {
     expect(screen.getByText('Shanghai DC')).toBeTruthy();
     expect(screen.getByText(/一键复制本机机器码/)).toBeTruthy();
   });
+
+  it('uses unified v2 module list with checkbox-first password modal confirmation', async () => {
+    const v2Initial = makeLic({
+      tier: 'commercial', trial_active: false, license_id: 'NX-V2-001', company: 'Pilot Corp', edition: 'Enterprise',
+      policy_version: 2, policy_revision: 7, effective_state: 'paused_dcim', deployment_id: 'dep-pilot-001', issue_seq: 1798283680,
+      purchased_modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim', 'ai', 'enterprise'],
+      modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'enterprise'],
+      pending_modules: ['dcim', 'ai'], admin_paused_modules: ['dcim', 'ai'],
+    });
+    const v2After = { ...v2Initial, policy_revision: 8, effective_state: 'active', modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'enterprise', 'dcim'], pending_modules: ['ai'], admin_paused_modules: ['ai'] };
+    const fetchMock = stubFetchRoutes((url, init) => {
+      if (url.includes('/api/system/license/modules') && init?.method === 'POST') return jsonResponse({ success: true, data: v2After });
+      if (url.includes('/api/system/license')) return jsonResponse({ success: true, data: v2Initial });
+      return jsonResponse(sysInfo('Enterprise', v2Initial));
+    });
+    render(<LicenseManagementPage language="zh" currentUser={{ role: 'Administrator', username: 'admin' }} />);
+    await waitFor(() => expect(screen.getByTestId('module-badge-dcim').textContent).toBe('已停用'));
+    expect(screen.queryByText(/基础免费模块永久开放/)).toBeNull();
+    expect(screen.queryByText(/输入当前管理员密码/)).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: /基础设施管理 \(DCIM\)/ }));
+    expect(screen.getByTestId('module-badge-dcim').textContent).toBe('已停用 → 启用');
+    expect(screen.getByText(/待启用 1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /保存变更 \(1\)/ }));
+    expect(screen.getByText(/将启用（1）：/)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('输入当前管理员密码'), { target: { value: 'admin-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/system/license/modules',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ module: 'dcim', enabled: true, current_password: 'admin-secret' }),
+      }),
+    ));
+    expect(await screen.findByText(/已启用：基础设施管理 \(DCIM\)/)).toBeTruthy();
+  });
 });
