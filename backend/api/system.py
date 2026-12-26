@@ -29,6 +29,7 @@ router = APIRouter(prefix="/system", tags=["System"])
 LOCAL_TERMINAL_TOKEN_TTL_SECONDS = 20 * 60
 LOCAL_TERMINAL_RELAY_PREFIX = "local-relay-"
 SSH_RELAY_CHUNK_SIZE = 64 * 1024
+LICENSE_RECHECK_INTERVAL_SECONDS = 12.0
 WINDOWS_AGENT_VERSION = "1.3.4"
 LEGACY_WINDOWS_AGENT_URL = "https://github.com/libing28390-sketch/Release-netops/releases/latest/download/NexoraTerminalAgent.exe"
 LEGACY_WINDOWS_AGENT_URLS = (
@@ -508,7 +509,34 @@ def _terminal_relay_is_active(session_id: str) -> bool:
     finally:
         conn.close()
 
-async def _forward_terminal_relay(websocket: WebSocket, reader, writer, session_id: str) -> None:
+def _load_terminal_relay_required_modules(session_id: str) -> tuple[str, ...]:
+    from api.pam import _get_live_license_status_fail_closed, _required_ws_modules_for_session
+    conn = get_db_connection()
+    try:
+        sess_row = conn.execute("SELECT * FROM pam_sessions WHERE id = ?", (session_id,)).fetchone()
+        if not sess_row:
+            return ('pam',)
+        session = dict(sess_row)
+        dev_row = conn.execute("SELECT * FROM devices WHERE id = ?", (session.get('device_id') or '',)).fetchone() if session.get('device_id') else None
+        asset_row = conn.execute("SELECT * FROM physical_assets WHERE id = ?", (session.get('asset_id') or '',)).fetchone() if session.get('asset_id') else None
+        _ok, lic_status, _reason = _get_live_license_status_fail_closed()
+        return _required_ws_modules_for_session(
+            session,
+            dict(dev_row) if dev_row else None,
+            dict(asset_row) if asset_row else None,
+            status=lic_status,
+        )
+    finally:
+        conn.close()
+
+async def _forward_terminal_relay(
+    websocket: WebSocket,
+    reader,
+    writer,
+    session_id: str,
+    *,
+    required_modules: tuple[str, ...] = ('terminal_basic', 'pam'),
+) -> str:
     async def from_client():
         while True:
             data = await websocket.receive_bytes()
@@ -523,11 +551,27 @@ async def _forward_terminal_relay(websocket: WebSocket, reader, writer, session_
         # A kill request can be handled by a worker which doesn't own this socket.
         while await asyncio.to_thread(_terminal_relay_is_active, session_id):
             await asyncio.sleep(2)
-    tasks = [asyncio.create_task(coro) for coro in (from_client(), from_device(), until_revoked())]
+    async def until_license_revoked():
+        from api.pam import _check_live_session_entitlement
+        while True:
+            await asyncio.sleep(LICENSE_RECHECK_INTERVAL_SECONDS)
+            allowed, _st, lic_reason = await asyncio.to_thread(
+                _check_live_session_entitlement,
+                required_modules,
+                protocol='ssh',
+                write=True,
+            )
+            if not allowed:
+                logger.warning('SSH relay session %s revoked (%s); disconnecting', session_id, lic_reason)
+                return 'license_revoked'
+    tasks = [asyncio.create_task(coro) for coro in (from_client(), from_device(), until_revoked(), until_license_revoked())]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
-            task.result()
+            result = task.result()
+            if result == 'license_revoked':
+                return 'license_revoked'
+        return 'local_ssh_relay_disconnected'
     finally:
         for task in tasks:
             task.cancel()
@@ -552,6 +596,26 @@ async def local_terminal_relay(websocket: WebSocket, active_sessions: dict) -> N
     ready = False
     status, reason = 'closed', 'local_ssh_relay_disconnected'
     try:
+        required_modules = await asyncio.to_thread(_load_terminal_relay_required_modules, session_id)
+        from api.pam import _check_live_session_entitlement
+        entitled, _st, lic_reason = await asyncio.to_thread(
+            _check_live_session_entitlement,
+            required_modules,
+            protocol='ssh',
+            write=True,
+        )
+        if not entitled:
+            logger.warning('SSH relay session %s rejected before connect (%s, required=%s)', session_id, lic_reason, required_modules)
+            status, reason = 'closed', 'license_revoked'
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    websocket.send_json({'success': False, 'code': 'LICENSE_REVOKED', 'error': 'License revoked or module disabled'}),
+                    timeout=5.0,
+                )
+            return
+        with suppress(Exception):
+            from core.app_bootstrap import register_active_websocket
+            register_active_websocket(websocket, required_modules, asyncio.get_running_loop())
         try:
             reader, writer = await asyncio.wait_for( asyncio.open_connection(details['ip'], details['port']), timeout=8,)
         except (OSError, TimeoutError) as exc:
@@ -563,7 +627,18 @@ async def local_terminal_relay(websocket: WebSocket, active_sessions: dict) -> N
             return
         await websocket.send_json(details)
         ready = True
-        await _forward_terminal_relay(websocket, reader, writer, session_id)
+        reason = await _forward_terminal_relay(websocket, reader, writer, session_id, required_modules=required_modules)
+        if reason == 'license_revoked':
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    websocket.send_json({
+                        'type': 'notice',
+                        'level': 'error',
+                        'code': 'LICENSE_REVOKED',
+                        'message': 'License revoked or module disabled; SSH relay disconnected',
+                    }),
+                    timeout=5.0,
+                )
     except (WebSocketDisconnect, OSError):
         pass
     except Exception:
@@ -581,8 +656,10 @@ async def local_terminal_relay(websocket: WebSocket, active_sessions: dict) -> N
         try:
             await asyncio.to_thread(_update_terminal_relay_status, session_id, status, reason, int(monotonic() - started))
         finally:
+            safe_reason = str(reason or '').encode('utf-8')[:123].decode('utf-8', errors='ignore')
+            close_code = 4403 if reason == 'license_revoked' else (1000 if status == 'closed' else 1011)
             with suppress(Exception):
-                await websocket.close(code=1000 if status == 'closed' else 1011)
+                await asyncio.wait_for(websocket.close(code=close_code, reason=safe_reason), timeout=5.0)
 
 @router.post("/launch-terminal")
 async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str, Any]:
@@ -616,6 +693,10 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
     if auth_session.get('role') not in {'Operator', 'Administrator'}:
         raise HTTPException(status_code=403, detail='Terminal execution permission required')
     if access_level == "admin":
+        from api.pam import _check_live_session_entitlement, _raise_session_license_error
+        pam_entitled, _pam_status, pam_reason = _check_live_session_entitlement(('pam',), protocol='ssh', write=True)
+        if not pam_entitled:
+            _raise_session_license_error(pam_reason, required_module='pam', message='Privileged terminal access requires the PAM module')
         if not auth_session or not auth_session.get('username'):
             return {"success": False, "error": "管理员访问需要有效的登录会话"}
         if not mfa_code or not fixed_pin:
@@ -647,6 +728,23 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
         enforce_loaded_resource(auth_session, scope_data, 'command', 'execute')
         if asset_row:
             enforce_loaded_resource(auth_session, scope_data, 'asset', 'view')
+        from api.pam import _check_live_session_entitlement, _is_mandatory_pam_target, _raise_session_license_error
+        mandatory_pam = _is_mandatory_pam_target(dict(device_row) if device_row else None, dict(asset_row) if asset_row else None)
+        requires_pam = (access_level == 'admin') or mandatory_pam
+        entitled, _lic_status, ent_reason = _check_live_session_entitlement(
+            ('pam',) if requires_pam else ('terminal_basic', 'pam'),
+            protocol='ssh',
+            write=True,
+        )
+        if not entitled:
+            err_msg = (
+                'Privileged terminal access requires the PAM module'
+                if access_level == 'admin'
+                else 'Mandatory PAM target requires the PAM module and cannot downgrade to terminal_basic'
+                if mandatory_pam
+                else 'Terminal relay requires terminal_basic or pam module'
+            )
+            _raise_session_license_error(ent_reason, required_module='pam' if requires_pam else 'terminal_basic', message=err_msg)
         target_port = resolve_ssh_port(device_data)
         resolved = resolve_device_credentials(device_data)
         role_prefix = 'admin' if access_level == 'admin' else 'normal'
@@ -684,29 +782,43 @@ async def launch_terminal(payload: Dict[str, Any], request: Request) -> Dict[str
                 session_token, expires_at, 0,
                 now_str, now_str,
             ))
-            conn.commit()
+            audit_kwargs = dict(
+                event_type='pam.session.local_launch',
+                category='access',
+                severity='info' if access_level == 'normal' else 'warning',
+                status='open',
+                summary=f'Local SSH relay requested: {user}@{host} via {app_type} ({access_level})',
+                actor_username=requester_username,
+                target_type='asset',
+                target_id=asset_id,
+                target_name=hostname,
+                device_id=device_id,
+                details={
+                    'session_id': session_id,
+                    'app_type': app_type,
+                    'login_username': user,
+                    'access_level': access_level,
+                    'note': 'SSH relay carries encrypted traffic without command recording',
+                },
+            )
+            if requires_pam:
+                try:
+                    log_audit_event(**audit_kwargs, conn=conn)
+                except Exception as audit_err:
+                    conn.rollback()
+                    raise HTTPException(
+                        status_code=503,
+                        detail={'code': 'PAM_AUDIT_UNAVAILABLE', 'message': 'Audit service unavailable; controlled PAM operation rejected'},
+                    ) from audit_err
+                conn.commit()
+            else:
+                conn.commit()
+                log_audit_event(**audit_kwargs)
+        except HTTPException:
+            raise
         except Exception as db_err:
             logger.exception("[System] Failed to create local SSH relay session")
             raise HTTPException(status_code=503, detail="Unable to create SSH relay session") from db_err
-        log_audit_event(
-            event_type='pam.session.local_launch',
-            category='access',
-            severity='info' if access_level == 'normal' else 'warning',
-            status='open',
-            summary=f'Local SSH relay requested: {user}@{host} via {app_type} ({access_level})',
-            actor_username=requester_username,
-            target_type='asset',
-            target_id=asset_id,
-            target_name=hostname,
-            device_id=device_id,
-            details={
-                'session_id': session_id,
-                'app_type': app_type,
-                'login_username': user,
-                'access_level': access_level,
-                'note': 'SSH relay carries encrypted traffic without command recording',
-            },
-        )
         # ─────────────────────────────────────────────────────────────
     finally:
         conn.close()

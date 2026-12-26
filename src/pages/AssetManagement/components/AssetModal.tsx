@@ -82,7 +82,24 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   const dcimAllowed = hasModule('dcim');
   const monitoringAllowed = hasModule('monitoring');
   const pamAllowed = hasModule('pam');
-  const credentialsAllowed = monitoringAllowed || pamAllowed;
+  const requireManagementIp = monitoringAllowed || pamAllowed;
+  const credentialsAllowed = (
+    monitoringAllowed
+    || pamAllowed
+    || hasModule('ipam')
+    || hasModule('topology')
+    || hasModule('config_basic')
+    || hasModule('terminal_basic')
+    || hasModule('automation')
+  );
+  const sshProfilesAllowed = credentialsAllowed && (
+    hasModule('terminal_basic')
+    || pamAllowed
+    || hasModule('config_basic')
+    || hasModule('automation')
+  );
+  const remoteDesktopProfilesAllowed = credentialsAllowed && pamAllowed;
+  const webProfilesAllowed = credentialsAllowed && pamAllowed;
   const [racks, setRacks] = React.useState<any[]>([]);
   const [sites, setSites] = React.useState<any[]>([]);
   const [lookupsLoading, setLookupsLoading] = React.useState(false);
@@ -244,7 +261,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     void loadLookups();
     return () => { active = false; controller.abort(); };
   }, [isOpen, lookupRetry, zh, dcimAllowed, credentialsAllowed]);
-  React.useEffect(() => { if (!isOpen) setShowWebProfilesDialog(false); }, [isOpen]);
+  React.useEffect(() => { if (!isOpen || !webProfilesAllowed) setShowWebProfilesDialog(false); }, [isOpen, webProfilesAllowed]);
   const filteredRacks = React.useMemo(() => {
     if (!form.site_id) {
       return Array.from(new Set(racks.map(r => r.name))).filter(Boolean).sort();
@@ -377,9 +394,11 @@ export const AssetModal: React.FC<AssetModalProps> = ({
           <div className="nx-dialog-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
             <div className="nx-dialog-info rounded-lg border px-3 py-2 text-[11px] leading-relaxed">
               <span aria-hidden="true" className="font-semibold text-red-600">* </span>
-              {credentialsAllowed
+              {requireManagementIp
                 ? (zh ? '表示必填。资产编号、管理 IP 必填；主机名、整机 SN、型号选填。新设备默认待投产，可先保存再完成凭据验证。' : 'Required field. Asset Tag and Management IP are required; hostname, chassis SN and model are optional. New devices start in staging; verify credentials after saving.')
-                : (zh ? '表示必填。台账模式下仅资产编号必填，管理 IP、主机名、整机 SN、型号均选填。' : 'Required field. In ledger-only mode, only Asset Tag is required; Management IP, hostname, chassis SN and model are optional.')}
+                : credentialsAllowed
+                  ? (zh ? '表示必填。当前模式下仅资产编号必填，管理 IP、主机名、整机 SN、型号选填；如需主动采集或连接请补充管理 IP 和凭据。' : 'Required field. Only Asset Tag is required in this mode; Management IP, hostname, chassis SN and model are optional unless configuring active access.')
+                  : (zh ? '表示必填。台账模式下仅资产编号必填，管理 IP、主机名、整机 SN、型号均选填。' : 'Required field. In ledger-only mode, only Asset Tag is required; Management IP, hostname, chassis SN and model are optional.')}
             </div>
             {isEditMode && (
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-4 text-slate-600">
@@ -425,7 +444,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                       platform: assetType === 'server' ? SERVER_PLATFORMS[0]?.value || 'linux' : '',
                       connection_method: assetType === 'dumb_device' ? 'icmp_only' : (['icmp_only', 'tcp_probe', 'snmp_only'].includes(String(f.connection_method || '')) ? 'ssh' : f.connection_method),
                       management_port: assetType === 'dumb_device' ? '' : (f.management_port || '22'),
-                      snmp_collection_enabled: assetType === 'dumb_device' ? false : true,
+                      snmp_collection_enabled: assetType === 'dumb_device' ? false : monitoringAllowed,
                       lifecycle_status: assetType === 'dumb_device' ? 'production' : 'staging',
                     }));
                   }}
@@ -620,7 +639,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                       setForm(f => ({
                         ...f,
                         connection_method: method,
-                        snmp_collection_enabled: method === 'snmp_only',
+                        snmp_collection_enabled: monitoringAllowed && method === 'snmp_only',
                         management_port: method === 'tcp_probe' ? (f.management_port || matched?.defaultPort || '80') : '',
                       }));
                     }}
@@ -635,12 +654,12 @@ export const AssetModal: React.FC<AssetModalProps> = ({
               )}
               <Field
                 label={isDumbDevice ? (zh ? '设备 IP' : 'Device IP') : (zh ? '管理IP' : 'Mgmt IP')}
-                required={isDumbDevice ? form.connection_method !== 'none' : credentialsAllowed}
+                required={isDumbDevice ? form.connection_method !== 'none' : requireManagementIp}
                 value={form.management_ip}
                 onChange={v => setForm(f => ({ ...f, management_ip: v }))}
                 placeholder={isDumbDevice && form.connection_method === 'none'
                   ? (zh ? '无 IP 设备可留空' : 'Optional for non-IP device')
-                  : !credentialsAllowed && !isDumbDevice
+                  : !requireManagementIp && !isDumbDevice
                     ? (zh ? '台账模式可留空，如 10.0.1.10' : 'Optional in ledger mode, e.g. 10.0.1.10')
                     : 'e.g. 10.0.1.10'}
                 error={mgmtIpError}
@@ -690,6 +709,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   <span className="text-right text-[11px] text-slate-400">{zh ? '序列号、状态、分类、网络、位置和保修' : 'Serial, status, category, network, location and warranty'}</span>
                 </button>
               </div>
+              {webProfilesAllowed && (
               <div className="sm:col-span-2 flex items-center justify-between gap-3 rounded-xl border border-cyan-100 bg-cyan-50/30 px-3 py-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <Globe2 size={15} className="shrink-0 text-cyan-600" />
@@ -718,7 +738,8 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   )}
                 </div>
               </div>
-              {showMoreAssetDetails && !isDumbDevice && (isEditMode && editingAsset?.id ? (
+              )}
+              {sshProfilesAllowed && showMoreAssetDetails && !isDumbDevice && (isEditMode && editingAsset?.id ? (
                 <SshProfileEditor assetId={editingAsset.id} language={language} />
               ) : (
                 <div className="sm:col-span-2 rounded-xl border border-cyan-100 bg-cyan-50/35 px-3.5 py-3 text-xs leading-4 text-slate-500">
@@ -726,7 +747,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   {zh ? '请先保存资产以生成资产 ID，然后重新打开该资产配置附加 SSH 端点。' : 'Save the asset first to create its ID, then reopen it to configure additional SSH endpoints.'}
                 </div>
               ))}
-              {showMoreAssetDetails && form.asset_type === 'server' && (isEditMode && editingAsset?.id ? (
+              {remoteDesktopProfilesAllowed && showMoreAssetDetails && form.asset_type === 'server' && (isEditMode && editingAsset?.id ? (
                 <RemoteDesktopProfileEditor assetId={editingAsset.id} credentials={credentials} language={language} managementIp={form.management_ip} />
               ) : (
                 <div className="sm:col-span-2 rounded-xl border border-violet-100 bg-violet-50/35 px-3.5 py-3 text-xs leading-4 text-slate-500">
@@ -1282,7 +1303,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
               <button onClick={onClose} className="nx-dialog-action-secondary rounded-lg border px-3 py-1.5 text-xs">{zh ? '取消' : 'Cancel'}</button>
               <button
                 onClick={handleSaveOnce}
-                disabled={saving || (!isEditMode && (getMissingAssetRequiredFields(form, { requireManagementIp: credentialsAllowed }).length > 0 || !!mgmtIpError)) || !!macError || !!uValidationError || (!isEditMode && !isDumbDevice && credentialsAllowed && form.asset_origin === 'legacy' && form.lifecycle_status === 'production' && String(form.takeover_exempt_reason || '').trim().length < 5)}
+                disabled={saving || (!isEditMode && (getMissingAssetRequiredFields(form, { requireManagementIp }).length > 0 || !!mgmtIpError)) || !!macError || !!uValidationError || (!isEditMode && !isDumbDevice && requireManagementIp && form.asset_origin === 'legacy' && form.lifecycle_status === 'production' && String(form.takeover_exempt_reason || '').trim().length < 5)}
                 className="nx-dialog-action-primary rounded-lg border px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
                 {saving ? (zh ? '保存中...' : 'Saving...') : (zh ? '保存' : 'Save')}
@@ -1425,7 +1446,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
           )}
         </div>
       </div>
-      {showWebProfilesDialog && (
+      {showWebProfilesDialog && webProfilesAllowed && (
         <div
           className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/35 p-3 sm:p-5"
           onClick={event => { event.stopPropagation(); cancelWebProfilesDialog(); }}

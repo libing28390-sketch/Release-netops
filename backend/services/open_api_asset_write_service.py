@@ -714,10 +714,11 @@ def _validate_and_prepare_fields(
 
     eff_site_id = data.get("site_id", str((existing_asset or {}).get("site_id") or ""))
     eff_u_height = int(data.get("u_height", (existing_asset or {}).get("u_height") or 1))
+    from core.device_access_policy import has_any_device_access_module
     from core.license import get_license_status
     lic = get_license_status()
     has_dcim = lic.has_module("dcim")
-    is_ledger_only = not lic.has_module("monitoring") and not lic.has_module("pam")
+    is_ledger_only = not has_any_device_access_module(lic)
     if not has_dcim:
         for rack_field in ("rack_id", "rack", "rack_position"):
             if rack_field in payload and payload[rack_field] is not None and str(payload[rack_field]).strip() != "":
@@ -734,10 +735,18 @@ def _validate_and_prepare_fields(
                 if existing_asset is None or payload[cred_field] != existing_asset.get(_FIELD_DB_ALIAS.get(cred_field, cred_field)):
                     raise _err(
                         422, "FIELD_NOT_ALLOWED_IN_LICENSE_MODE",
-                        f"Field '{cred_field}' is not allowed without monitoring/pam license.",
+                        f"Field '{cred_field}' is not allowed without an enabled device-access license module.",
                         field_name=cred_field, detail_code="FIELD_NOT_ALLOWED_IN_LICENSE_MODE",
                         detail_msg=f"Field '{cred_field}' is disallowed in standalone CMDB mode.",
                     )
+        if "snmp_port" in payload and payload["snmp_port"] not in (None, 161):
+            if existing_asset is None or payload["snmp_port"] != existing_asset.get("snmp_port"):
+                raise _err(
+                    422, "FIELD_NOT_ALLOWED_IN_LICENSE_MODE",
+                    "Field 'snmp_port' is not allowed without an enabled device-access license module.",
+                    field_name="snmp_port", detail_code="FIELD_NOT_ALLOWED_IN_LICENSE_MODE",
+                    detail_msg="Field 'snmp_port' is disallowed in standalone CMDB mode.",
+                )
     if has_dcim and ("rack_id" in payload or "rack" in payload or "rack_position" in payload or (not is_create and "u_height" in data)):
         req_rack_id = payload.get("rack_id") if "rack_id" in payload else (existing_asset or {}).get("rack_id")
         req_rack_name = payload.get("rack") if "rack" in payload else (None if "rack_id" in payload else (existing_asset or {}).get("rack"))

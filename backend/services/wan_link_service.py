@@ -9,6 +9,36 @@ from services.rack_scope_service import RackScope, device_scope_predicate
 from services.snmp_counter_service import calculate_counter_delta, parse_counter_value
 
 logger = logging.getLogger(__name__)
+
+
+def _topology_entitlement_allowed(*, protocol: str | None = "snmp") -> tuple[bool, Any, str]:
+    """Check live policy_revision-aware topology entitlement (fail closed)."""
+    from core.device_access_policy import can_access_device
+    from core.license import get_license_status, get_live_policy_revision
+
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        return False, None, "policy_state_unavailable"
+    try:
+        status = get_license_status(force_refresh=False)
+        if int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+            if int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+                return False, status, "policy_revision_mismatch"
+    except Exception:
+        return False, None, "license_status_unavailable"
+    eff_state = str(getattr(status, "effective_state", "") or "")
+    if not eff_state and callable(getattr(status, "_resolved_effective_state", None)):
+        eff_state = str(status._resolved_effective_state() or "")
+    if not bool(getattr(status, "valid", False)) or eff_state in {"minimal_recovery", "expired_readonly"}:
+        return False, status, eff_state or str(getattr(status, "error_code", "") or "license_invalid")
+    has_mod = getattr(status, "has_module", None)
+    if not callable(has_mod) or not has_mod("topology"):
+        return False, status, "missing_module:topology"
+    if protocol is not None and not can_access_device(status, "topology", protocol=protocol, write=False):
+        return False, status, f"device_access_denied:{protocol}"
+    return True, status, eff_state or "active"
 _WAN_RECOMMENDED_ROLES = (
     "core", "distribution", "access", "edge", "border", "gateway", "router", "firewall", "sd-wan",
     "wan_edge", "internet_edge", "ce", "pe", "cpe", "dc_edge", "sdwan_edge", "security_edge", "cloud_gateway",
@@ -304,6 +334,9 @@ def _sample_value(sample: dict[str, Any], metric: str) -> float | bool | None:
     if metric == "zero_traffic":
         if _measurement_scope(sample) != "dedicated" or str(sample.get("collection_status") or "").lower() != "success":
             return None
+        flags = _json_object(sample.get("quality_flags"))
+        if flags.get("endpoint_collection_incomplete") or flags.get("endpoint_pair_incomplete"):
+            return None
         d, u = _num(sample.get("download_bps")), _num(sample.get("upload_bps"))
         return None if (d is None or u is None) else (d <= 0 and u <= 0)
     if metric.startswith("util_"):
@@ -313,7 +346,7 @@ def _sample_value(sample: dict[str, Any], metric: str) -> float | bool | None:
         return max(vals) if vals else None
     return None
 
-def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
+def _evaluate_alerts(conn, link: dict[str, Any], now: str, *, allow_zero_traffic: bool = True) -> int:
     rules = conn.execute("SELECT * FROM wan_alert_rules WHERE link_id = ? AND enabled = TRUE", (link["id"],)).fetchall()
     samples = [dict(r) for r in conn.execute(f"SELECT * FROM {_sample_table()} WHERE link_id = ? ORDER BY sampled_at DESC LIMIT 80", (link["id"],)).fetchall()]
     active_count, interval = 0, int(link.get("collection_interval_sec") or 60)
@@ -336,6 +369,8 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
         rule = dict(rule_row)
         metric = str(rule["metric"])
         if shared and (metric.startswith("util_") or metric == "zero_traffic"):
+            continue
+        if not allow_zero_traffic and metric == "zero_traffic":
             continue
         tv, rv = _num(rule.get("threshold_value")), _num(rule.get("recovery_threshold"))
         triggered = _streak(metric, lambda v: v if isinstance(v, bool) else (v is not None and tv is not None and v >= tv))
@@ -483,8 +518,18 @@ def _decode_wan_port(idx: int, first: Any, fallback: Any, *, version: str, uptim
 
 async def read_wan_ports(target: str, comm_or_prof: str | dict[str, Any], port: int, version: str, if_indexes: list[int] | tuple[int, ...], *, deadline: float | None = None, device: dict[str, Any] | None = None) -> dict[str, Any]:
     """Targeted per-ifIndex GET reader with ReadNeed coalescing, bracketed sysUpTime.0, and RFC 2863/3416 HC fallback."""
-    from services import snmp_service
     indexes = sorted({int(i) for i in if_indexes if isinstance(i, int) and not isinstance(i, bool) and i > 0})
+    allowed, _, deny_reason = _topology_entitlement_allowed(protocol="snmp")
+    if not allowed:
+        return {
+            "status": "paused_license",
+            "error_code": "topology_license_denied",
+            "error_message": deny_reason,
+            "items": [],
+            "port_statuses": {idx: {"status": "paused_license", "error_code": "topology_license_denied"} for idx in indexes},
+            "targeted_get": True,
+        }
+    from services import snmp_service
     if not indexes:
         return {"status": "success", "items": [], "port_statuses": {}}
     started_at = _now()
@@ -567,6 +612,9 @@ def _detail_for_endpoint(detail: dict[str, Any] | None, target: dict[str, Any]) 
     return out
 
 async def _collect_wan_device_snapshot(device: dict[str, Any], semaphore: asyncio.Semaphore, *, if_indexes: list[int] | tuple[int, ...] | None = None) -> dict[str, Any]:
+    allowed, _, deny_reason = _topology_entitlement_allowed(protocol="snmp")
+    if not allowed:
+        return {"status": "paused_license", "error_code": "topology_license_denied", "error_message": deny_reason, "items": []}
     from services.snmp_collection_policy_service import is_snmp_collection_enabled
     from services.vault_service import resolve_collector_credentials
     did = str(device.get("id") or "")
@@ -706,7 +754,19 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
             fresh_sec = max(180, int(_num(link.get("collection_interval_sec")) or 60) * 3)
             health, transport_st, h_reason = _derive_interface_link_state(endpoints, ep_samples) if 0 <= (_now() - sampled_dt).total_seconds() <= fresh_sec else ("unknown", "unknown", "interface_status_stale")
             link_coll_st = _managed_endpoint_collection_status(len(managed_eps), ep_samples)
-            active_alerts = _evaluate_alerts(conn, link, sampled_at)
+            endpoint_incomplete = h_reason in {"endpoint_pair_incomplete", "endpoint_collection_incomplete"} or link_coll_st != "success"
+            if endpoint_incomplete:
+                qflags["endpoint_collection_incomplete"] = True
+                if h_reason == "endpoint_pair_incomplete":
+                    qflags["endpoint_pair_incomplete"] = True
+                conn.execute(
+                    f"UPDATE {_sample_table()} SET quality_flags = ?, download_bps = NULL, upload_bps = NULL, "
+                    "download_util_pct = NULL, upload_util_pct = NULL WHERE link_id = ? AND sampled_at = ?",
+                    (json.dumps(qflags), link["id"], sampled_at),
+                )
+            active_alerts = _evaluate_alerts(conn, link, sampled_at, allow_zero_traffic=not endpoint_incomplete)
+            cur_down, cur_up = (None, None) if endpoint_incomplete else (derived["download_bps"], derived["upload_bps"])
+            cur_down_u, cur_up_u = (None, None) if endpoint_incomplete else (derived["download_util_pct"], derived["upload_util_pct"])
             prev_cur = conn.execute("SELECT consecutive_down_count FROM wan_link_current_status WHERE link_id = ?", (link["id"],)).fetchone()
             prev_down = int((dict(prev_cur).get("consecutive_down_count") or 0) if prev_cur else 0)
             conn.execute(
@@ -726,7 +786,7 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
                      last_success_at = COALESCE(excluded.last_success_at, wan_link_current_status.last_success_at),
                      consecutive_down_count = excluded.consecutive_down_count, updated_at = excluded.updated_at
                    WHERE wan_link_current_status.sampled_at IS NULL OR wan_link_current_status.sampled_at <= excluded.sampled_at""",
-                (link["id"], sampled_at, derived["download_bps"], derived["upload_bps"], derived["download_util_pct"], derived["upload_util_pct"],
+                (link["id"], sampled_at, cur_down, cur_up, cur_down_u, cur_up_u,
                  current.get("admin_status") or "unknown", status, link_coll_st, health, active_alerts, sampled_at if link_coll_st == "success" else None,
                  prev_down + 1 if transport_st == "down" else 0, str((z_s or {}).get("admin_status") or "unknown"), str((z_s or {}).get("oper_status") or "unknown"),
                  transport_st, sampled_at, scope, scope),
@@ -1222,6 +1282,9 @@ def delete_wan_link(link_id: str) -> bool:
 def run_wan_collection_once(*, scheduler_lease: Any = None) -> dict[str, Any]:
     if scheduler_lease is not None:
         scheduler_lease.require_active()
+    allowed, _, deny_reason = _topology_entitlement_allowed(protocol="snmp")
+    if not allowed:
+        return {"success": True, "status": "paused_license", "reason": deny_reason, "total": 0, "results": []}
     with _db() as conn:
         links = [dict(r) for r in conn.execute("SELECT l.*, COALESCE(a.measurement_scope, 'shared_interface') AS measurement_scope, COALESCE(a.measurement_binding_version, a.binding_version, 1) AS measurement_scope_version FROM wan_links l LEFT JOIN wan_link_endpoints a ON a.link_id = l.id AND a.side = 'A' WHERE l.enabled = TRUE ORDER BY l.id").fetchall()]
         ep_by_link: dict[str, list[dict[str, Any]]] = {}
@@ -1268,9 +1331,15 @@ def run_wan_collection_once(*, scheduler_lease: Any = None) -> dict[str, Any]:
         async def _poll_device(did: str) -> dict[str, Any]:
             if scheduler_lease is not None:
                 scheduler_lease.require_active()
+            allowed_now, _, deny_now = _topology_entitlement_allowed(protocol="snmp")
+            if not allowed_now:
+                return {"status": "paused_license", "error_code": "topology_license_denied", "error_message": deny_now, "items": []}
             if did not in devs_by_id:
                 return {"status": "device_not_found", "error_code": "device_not_found", "items": []}
-            return await _collect_wan_device_snapshot(devs_by_id[did], sem, if_indexes=sorted(indexes_by_device.get(did) or ()))
+            sig = inspect.signature(_collect_wan_device_snapshot)
+            if "if_indexes" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                return await _collect_wan_device_snapshot(devs_by_id[did], sem, if_indexes=sorted(indexes_by_device.get(did) or ()))
+            return await _collect_wan_device_snapshot(devs_by_id[did], sem)
         tasks = {did: asyncio.create_task(_poll_device(did)) for did in ordered_dids}
         async def _settle_link(link: dict[str, Any]) -> dict[str, Any]:
             dep_ids = sorted({str(ep.get("device_id")) for ep in link.get("endpoints", []) if ep.get("binding_valid") and ep.get("device_id")})

@@ -33,6 +33,39 @@ _LEGACY_ROLES = {
     "firewall": ("firewall", "security"),
 }
 _MODULE_LABELS = {"pam_sessions": "操作工作台（PAM 登录审计）", "credentials_meta": "CMDB 凭据目录", "platform_audit": "平台管理与系统审计"}
+_MODULE_REQUIRED_ENTITLEMENTS: Dict[str, tuple[str, ...]] = {
+    "overview": ("cmdb",),
+    "device_count_summary": ("cmdb",),
+    "device_profile": ("cmdb",),
+    "cmdb_base": ("cmdb",),
+    "credentials_meta": ("cmdb",),
+    "platform_audit": ("cmdb",),
+    "pam_sessions": ("pam",),
+    "racks": ("dcim",),
+    "ipam_prefix": ("ipam",),
+    "topology_neighbors": ("topology",),
+    "interface_anomalies": ("monitoring",),
+    "config_changes": ("config_basic",),
+    "config_drift": ("automation",),
+    "compliance": ("automation",),
+    "automation_inspections": ("automation",),
+    "change_orders": ("enterprise",),
+    "capacity_summary": ("dcim", "ipam"),
+    "disambiguate": (),
+}
+
+def _license_denied_response(module: str, reason: str, policy_revision: int = 0) -> Dict[str, Any]:
+    return _resp(
+        module,
+        f"## 授权提示\n\n当前授权未启用所需模块或授权状态不可核实（`{reason}`）；本次未读取数据，未调用外部模型（0 Token）。",
+        denied=True,
+        status="denied",
+        error_code=reason,
+        policy_revision=int(policy_revision),
+        evidence=[],
+        source_evidence=[],
+        fact_note=f"授权未放行（{reason}），未执行查询",
+    )
 
 def _cite(doc: str, doc_id: str) -> Dict[str, str]:
     return {"document": doc, "document_id": doc_id, "trust": "system"}
@@ -111,7 +144,7 @@ def _wrap_local_query_result(module: str, result: Dict[str, Any], *, entity_upda
         if k in result: wrapped[k] = result[k]
     return wrapped
 
-def _query_overview(actor: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _query_overview(actor: Optional[Dict[str, Any]], *, status: Any = None) -> Dict[str, Any]:
     if not isinstance(actor, dict) or not copilot_scope.current_scope():
         return _scoped_query_denied("overview", "actor_or_scope_unbound")
     scope_label = copilot_scope.scope_label()
@@ -119,42 +152,60 @@ def _query_overview(actor: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     dev_filter = f" AND ({scope_sql})" if scope_sql else ""
     total_dev = online_dev = active_alerts = critical_alerts = recent_runs = success_runs = 0
     restricted = copilot_scope.is_restricted()
-    insp_status, now = ("unknown" if restricted else "empty"), datetime.now(timezone.utc).isoformat()
+    has_mon = bool(status.has_module("monitoring")) if status is not None and callable(getattr(status, "has_module", None)) else False
+    has_auto = bool(status.has_module("automation")) if status is not None and callable(getattr(status, "has_module", None)) else False
+    alerts_status = "empty" if has_mon else "denied"
+    insp_status, now = (("unknown" if restricted else "empty") if has_auto else "denied"), datetime.now(timezone.utc).isoformat()
     try:
         with get_db_connection() as conn:
             if (row := conn.execute("SELECT COUNT(*), SUM(CASE WHEN LOWER(COALESCE(d.status, '')) IN ('online', 'up') THEN 1 ELSE 0 END) FROM devices d WHERE 1=1" + dev_filter, tuple(scope_params)).fetchone()):
                 total_dev, online_dev = int(row[0] or 0), int(row[1] or 0)
-            a_sql, a_params = copilot_scope.device_predicate("d")
-            a_filter = f" AND ({a_sql})" if a_sql else ""
-            if (arow := conn.execute("SELECT COUNT(*), SUM(CASE WHEN LOWER(COALESCE(a.severity, '')) IN ('critical', 'high', 'emergency') THEN 1 ELSE 0 END) FROM alert_events a JOIN devices d ON d.id = a.device_id WHERE COALESCE(a.resolved_at, '') = ''" + a_filter, tuple(a_params)).fetchone()):
-                active_alerts, critical_alerts = int(arow[0] or 0), int(arow[1] or 0)
-            if not restricted:
+            if has_mon:
+                a_sql, a_params = copilot_scope.device_predicate("d")
+                a_filter = f" AND ({a_sql})" if a_sql else ""
+                if (arow := conn.execute("SELECT COUNT(*), SUM(CASE WHEN LOWER(COALESCE(a.severity, '')) IN ('critical', 'high', 'emergency') THEN 1 ELSE 0 END) FROM alert_events a JOIN devices d ON d.id = a.device_id WHERE COALESCE(a.resolved_at, '') = ''" + a_filter, tuple(a_params)).fetchone()):
+                    active_alerts, critical_alerts = int(arow[0] or 0), int(arow[1] or 0)
+                    alerts_status = "success" if active_alerts else "empty"
+            if has_auto and not restricted:
                 cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
                 if (irow := conn.execute("SELECT COUNT(*), SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('completed', 'success') THEN 1 ELSE 0 END) FROM inspection_runs WHERE started_at >= ?", (cutoff,)).fetchone()):
                     recent_runs, success_runs = int(irow[0] or 0), int(irow[1] or 0)
                     insp_status = "success" if recent_runs else "empty"
     except Exception as exc:
         logger.warning("Overview query failed: %s", type(exc).__name__)
+        src_list = ["devices"] + (["alert_events"] if has_mon else []) + (["inspection_runs"] if has_auto else [])
         se = [{"status": "error", "source": "overview", "scope": scope_label, "evidence_ids": [], "data": [], "observed_at": now, "freshness": "unknown", "coverage": {"complete": False}, "truncated": False, "error_code": "OVERVIEW_QUERY_FAILED"}]
-        return _resp("overview", f"## 网络总览\n\n{scope_label}的数据读取失败，本次没有可核实的统计结果。", status="error", scope=scope_label, source=["devices", "alert_events", "inspection_runs"], observed_at=now, freshness="unknown", coverage={"complete": False, "query_performed": False}, truncated=False, error_code="OVERVIEW_QUERY_FAILED", evidence=[], source_evidence=se, entity_updates={"last_module": "overview"}, fact_note=f"{scope_label} overview 查询失败")
+        return _resp("overview", f"## 网络总览\n\n{scope_label}的数据读取失败，本次没有可核实的统计结果。", status="error", scope=scope_label, source=src_list, observed_at=now, freshness="unknown", coverage={"complete": False, "query_performed": False}, truncated=False, error_code="OVERVIEW_QUERY_FAILED", evidence=[], source_evidence=se, entity_updates={"last_module": "overview"}, fact_note=f"{scope_label} overview 查询失败")
     online_pct = round((online_dev / total_dev) * 100, 1) if total_dev else 0.0
+    alert_line = (
+        f"- **未恢复告警**：**{active_alerts}** 条（严重/高级别 **{critical_alerts}** 条）"
+        if has_mon
+        else "- **未恢复告警**：未启用监控模块（未读取告警数据）"
+    )
+    insp_line = (
+        "- **近 24 小时巡检**：未启用自动化模块（未读取巡检数据）"
+        if not has_auto
+        else ("- **近 24 小时巡检**：未知（巡检表只有跨范围汇总，本次未返回全局统计）" if insp_status == "unknown" else f"- **近 24 小时巡检任务**：共 **{recent_runs}** 次（成功 **{success_runs}** 次）")
+    )
     lines = [
         f"## Nexora 运行总览（{scope_label}，本地只读）", "",
         f"- **CMDB 在线设备**：**{online_pct}%**（{online_dev} / {total_dev} 台）",
-        f"- **未恢复告警**：**{active_alerts}** 条（严重/高级别 **{critical_alerts}** 条）",
-        "- **近 24 小时巡检**：未知（巡检表只有跨范围汇总，本次未返回全局统计）" if insp_status == "unknown" else f"- **近 24 小时巡检任务**：共 **{recent_runs}** 次（成功 **{success_runs}** 次）",
-        "", "> 设备与告警数字按当前设备授权范围查询；它们是 PostgreSQL 中的状态记录，不等同于实时探测。",
+        alert_line,
+        insp_line,
+        "", "> 以上数字仅按当前授权模块与设备范围查询；它们是 PostgreSQL 中的状态记录，不等同于实时探测。",
     ]
     se = [
         {"status": "success" if total_dev else "empty", "source": "PostgreSQL devices", "scope": scope_label, "evidence_ids": [], "data": {"total_devices": total_dev, "online_devices": online_dev, "online_pct": online_pct}, "observed_at": now, "freshness": "unknown", "coverage": {"complete": True, "visible_device_count": total_dev}, "truncated": False, "error_code": None},
-        {"status": "success" if active_alerts else "empty", "source": "PostgreSQL alert_events", "scope": scope_label, "evidence_ids": [], "data": {"active_alerts": active_alerts, "critical_alerts": critical_alerts}, "observed_at": now, "freshness": "unknown", "coverage": {"complete": True, "device_scope_applied": True}, "truncated": False, "error_code": None},
-        {"status": insp_status, "source": "PostgreSQL inspection_runs", "scope": scope_label, "evidence_ids": [], "data": {"recent_runs": recent_runs, "success_runs": success_runs} if insp_status != "unknown" else {}, "observed_at": now, "freshness": "unknown", "coverage": {"complete": insp_status != "unknown", "reason": "run totals are not device-scoped" if insp_status == "unknown" else None}, "truncated": False, "error_code": None},
+        {"status": alerts_status, "source": "PostgreSQL alert_events", "scope": scope_label, "evidence_ids": [], "data": {"active_alerts": active_alerts, "critical_alerts": critical_alerts} if has_mon else {}, "observed_at": now, "freshness": "unknown", "coverage": {"complete": has_mon, "device_scope_applied": has_mon}, "truncated": False, "error_code": None if has_mon else "MODULE_DISABLED:monitoring"},
+        {"status": insp_status, "source": "PostgreSQL inspection_runs", "scope": scope_label, "evidence_ids": [], "data": {"recent_runs": recent_runs, "success_runs": success_runs} if insp_status in {"success", "empty"} else {}, "observed_at": now, "freshness": "unknown", "coverage": {"complete": insp_status in {"success", "empty"}, "reason": "module_disabled" if not has_auto else ("run totals are not device-scoped" if insp_status == "unknown" else None)}, "truncated": False, "error_code": None if has_auto else "MODULE_DISABLED:automation"},
     ]
-    st = "partial" if insp_status == "unknown" else ("empty" if not (total_dev or active_alerts or recent_runs) else "success")
-    cites = [_cite("Nexora devices", "devices"), _cite("Nexora alert_events", "alert_events")] + ([_cite("Nexora inspection_runs", "inspection_runs")] if insp_status in {"success", "empty"} else [])
-    return _resp("overview", "\n".join(lines), matched_count=total_dev, citations=cites, entity_updates={"last_module": "overview"}, fact_note=f"{scope_label}: {online_dev}/{total_dev} CMDB 在线记录，未恢复告警 {active_alerts} 条", status=st, scope=scope_label, source=["devices", "alert_events", "inspection_runs"], observed_at=now, freshness="unknown", coverage={"visible_devices": total_dev, "alerts_complete": True, "inspections_complete": insp_status != "unknown"}, truncated=False, error_code=None, evidence=[dict(i) for i in se], source_evidence=se)
+    st = "partial" if (insp_status in {"unknown", "denied"} or alerts_status == "denied") else ("empty" if not (total_dev or active_alerts or recent_runs) else "success")
+    cites = [_cite("Nexora devices", "devices")] + ([_cite("Nexora alert_events", "alert_events")] if has_mon else []) + ([_cite("Nexora inspection_runs", "inspection_runs")] if insp_status in {"success", "empty"} else [])
+    src_list = ["devices"] + (["alert_events"] if has_mon else []) + (["inspection_runs"] if has_auto else [])
+    alert_note = f"，未恢复告警 {active_alerts} 条" if has_mon else ""
+    return _resp("overview", "\n".join(lines), matched_count=total_dev, citations=cites, entity_updates={"last_module": "overview"}, fact_note=f"{scope_label}: {online_dev}/{total_dev} CMDB 在线记录{alert_note}", status=st, scope=scope_label, source=src_list, observed_at=now, freshness="unknown", coverage={"visible_devices": total_dev, "alerts_complete": has_mon, "inspections_complete": insp_status in {"success", "empty"}}, truncated=False, error_code=None, evidence=[dict(i) for i in se], source_evidence=se)
 
-def _query_device_profile(entities: Dict[str, Any]) -> Dict[str, Any]:
+def _query_device_profile(entities: Dict[str, Any], *, status: Any = None) -> Dict[str, Any]:
     device = entities.get("device")
     if device and copilot_scope.current_scope() is not None:
         did = str(device.get("id") or "").strip() if isinstance(device, dict) else ""
@@ -163,17 +214,46 @@ def _query_device_profile(entities: Dict[str, Any]) -> Dict[str, Any]:
         target = entities.get("explicit_ip") or entities.get("explicit_hostname") or entities.get("scope_label") or "目标设备"
         cites = [] if copilot_scope.current_scope() is not None else [_cite("Nexora CMDB devices", "devices")]
         return _resp("device_profile", f"## 设备档案查询\n\n当前查询范围内未找到 **`{target}`** 的 CMDB 设备记录；它可能未纳管，或不在当前授权范围内。\n\n> 数据来源：PostgreSQL `devices` 只读快照（0 Token）。", status="empty", citations=cites, entity_updates={"last_module": "device_profile"})
-    rack_info, active_alerts = "-", 0
-    try:
-        with get_db_connection() as conn:
-            if (ar := conn.execute("SELECT COUNT(*) FROM alert_events WHERE device_id = ? AND COALESCE(resolved_at, '') = ''", (device["id"],)).fetchone()):
-                active_alerts = int(ar[0] or 0)
-            if (pr := conn.execute("SELECT pa.rack, pa.rack_unit FROM physical_assets pa JOIN devices d ON d.asset_id = pa.id WHERE d.id = ? LIMIT 1", (device["id"],)).fetchone()) and (pr[0] or pr[1]):
-                rack_info = f"{pr[0] or '-'} / {pr[1] or '-'}"
-    except Exception:
-        pass
+    has_mod = getattr(status, "has_module", None)
+    can_mon = bool(has_mod("monitoring")) if callable(has_mod) else False
+    can_dcim = bool(has_mod("dcim")) if callable(has_mod) else False
+    can_pam = bool(has_mod("pam")) if callable(has_mod) else False
+    can_cfg = bool(has_mod("config_basic")) if callable(has_mod) else False
+    can_topo = bool(has_mod("topology")) if callable(has_mod) else False
+    rack_info, rack_err = ("未启用机柜模块" if not can_dcim else "-"), False
+    active_alerts, alert_err = 0, False
+    if can_mon or can_dcim:
+        try:
+            with get_db_connection() as conn:
+                if can_mon:
+                    try:
+                        if (ar := conn.execute("SELECT COUNT(*) FROM alert_events WHERE device_id = ? AND COALESCE(resolved_at, '') = ''", (device["id"],)).fetchone()):
+                            active_alerts = int(ar[0] or 0)
+                    except Exception:
+                        alert_err = True
+                if can_dcim:
+                    try:
+                        if (pr := conn.execute("SELECT pa.rack, pa.rack_unit FROM physical_assets pa JOIN devices d ON d.asset_id = pa.id WHERE d.id = ? LIMIT 1", (device["id"],)).fetchone()) and (pr[0] or pr[1]):
+                            rack_info = f"{pr[0] or '-'} / {pr[1] or '-'}"
+                    except Exception:
+                        rack_err = True
+        except Exception:
+            if can_mon: alert_err = True
+            if can_dcim: rack_err = True
+    if rack_err: rack_info = "无法核实（数据读取失败）"
+    alert_display = "未启用监控模块" if not can_mon else ("无法核实（数据读取失败）" if alert_err else f"**{active_alerts}** 条")
     s = sanitize_data(device)
     label = f"{s.get('hostname') or '-'} ({s.get('ip_address') or '-'})"
+    suggestions = [
+        text for enabled, text in (
+            (can_pam, "「这台设备最近登录了几次」"),
+            (can_mon, "「它有告警吗」"),
+            (can_cfg, "「最近配置改过吗」"),
+            (can_topo, "「上联连着谁」"),
+            (can_dcim, "「它在哪个机柜」"),
+        ) if enabled
+    ]
+    hint_line = f"> 已锁定当前对话焦点设备，可直接继续追问：{''.join(suggestions)}（全程 0 Token）。" if suggestions else "> 已锁定当前对话焦点设备，可继续查询其基础资产档案（全程 0 Token）。"
     lines = [
         f"## 设备档案：{label}", f"查询对象：`{label}` · 来源：CMDB 只读快照（0 Token）", "",
         "| 字段 | 值 |", "|---|---|",
@@ -182,18 +262,28 @@ def _query_device_profile(entities: Dict[str, Any]) -> Dict[str, Any]:
         f"| 型号 / 版本 | {s.get('model') or '-'} / `{s.get('version') or '-'}` |",
         f"| 角色 / 状态 | {s.get('role') or '-'} / **{s.get('status') or '-'}** |",
         f"| 站点 / 机柜 U 位 | {s.get('site') or '-'} / {rack_info} |",
-        f"| 当前未恢复告警 | **{active_alerts}** 条 |", "",
-        "> 已锁定当前对话焦点设备，可直接继续追问：「这台设备最近登录了几次」「它有告警吗」「最近配置改过吗」「上联连着谁」（全程 0 Token）。",
+        f"| 当前未恢复告警 | {alert_display} |", "",
+        hint_line,
     ]
-    return _resp("device_profile", "\n".join(lines), matched_count=1, citations=[_cite("Nexora CMDB devices", "devices")], entity_updates={"active_device": device, "active_vendor": str(device.get("vendor") or "").lower() or None, "active_site": device.get("site") or None, "last_module": "device_profile"}, fact_note=f"设备 {label}，{s.get('vendor')} {s.get('model')}，状态 {s.get('status')}，未恢复告警 {active_alerts} 条")
+    alert_note = "" if not can_mon else ("，未恢复告警无法核实" if alert_err else f"，未恢复告警 {active_alerts} 条")
+    return _resp("device_profile", "\n".join(lines), matched_count=1, citations=[_cite("Nexora CMDB devices", "devices")], entity_updates={"active_device": device, "active_vendor": str(device.get("vendor") or "").lower() or None, "active_site": device.get("site") or None, "last_module": "device_profile"}, fact_note=f"设备 {label}，{s.get('vendor')} {s.get('model')}，状态 {s.get('status')}{alert_note}")
 
 def _query_pam_sessions(query: str, entities: Dict[str, Any]) -> Dict[str, Any]:
-    days, device, explicit_ip, scope_label = _days_from_query(query, 7), entities.get("device"), entities.get("explicit_ip"), entities.get("scope_label") or "全网"
+    days, device, explicit_ip, scope_label = _days_from_query(query, 7), entities.get("device"), entities.get("explicit_ip"), _device_scope_label(entities, entities.get("device"))
+    if device and copilot_scope.current_scope() is not None:
+        did = str(device.get("id") or "").strip() if isinstance(device, dict) else ""
+        device = lookup_device_in_db(device_id=did) if did else None
+        if device is None:
+            return _unavailable_target_response("pam_sessions", entities)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     rows, total_count, active_count = [], 0, 0
     try:
         with get_db_connection() as conn:
             where, params = ["created_at >= ?"], [cutoff]
+            if copilot_scope.is_restricted():
+                d_sql, d_params = copilot_scope.device_predicate("d")
+                where.append(f"EXISTS (SELECT 1 FROM devices d WHERE (d.id = pam_sessions.device_id OR (pam_sessions.device_id IS NULL AND d.ip_address = pam_sessions.target_ip)) AND ({d_sql}))")
+                params.extend(d_params)
             if device:
                 clauses = []
                 for col, val in (("device_id = ?", device.get("id")), ("target_ip = ?", device.get("ip_address")), ("LOWER(COALESCE(target_hostname, '')) = ?", str(device.get("hostname") or "").lower() or None)):
@@ -208,7 +298,7 @@ def _query_pam_sessions(query: str, entities: Dict[str, Any]) -> Dict[str, Any]:
                 rows.append({"time": str(r[0] or "-")[:19].replace("T", " "), "user": str(r[1] or "-"), "login_as": str(r[2] or "-"), "kind": str(r[3] or "ssh"), "target": str(r[4] or r[5] or "-"), "status": str(r[6] or "-"), "cmds": int(r[7] or 0), "risk": str(r[8] or "low")})
     except Exception as exc:
         logger.warning("PAM session query failed: %s", type(exc).__name__)
-        return _resp("pam_sessions", "## 操作工作台（PAM）登录记录\n\n本地 PAM 会话表只读查询失败，请稍后重试。", citations=[_cite("Nexora PAM sessions", "pam_sessions")], entity_updates={"last_module": "pam_sessions"})
+        return _resp("pam_sessions", "## 操作工作台（PAM）登录记录\n\n**无法核实**：本地 PAM 会话表只读查询失败，请稍后重试。", status="error", error_code="PAM_QUERY_FAILED", citations=[], entity_updates={"last_module": "pam_sessions"}, fact_note="PAM 登录记录查询失败，无法核实")
     safe_rows = sanitize_data(rows)
     lines = ["## 操作工作台（PAM）登录审计（本地只读）", "", f"查询范围：**{scope_label}** · 最近 **{days}** 天共登录 **{total_count}** 次（当前活跃会话 **{active_count}** 个）。"]
     if safe_rows:
@@ -217,10 +307,23 @@ def _query_pam_sessions(query: str, entities: Dict[str, Any]) -> Dict[str, Any]:
         lines.append("\n该时间范围内无登录记录。")
     lines.append("\n> 数据来源：PostgreSQL `pam_sessions` 只读快照（0 Token）。")
     updates: Dict[str, Any] = {"last_module": "pam_sessions", **({"active_device": device} if device else {})}
-    return _resp("pam_sessions", "\n".join(lines), matched_count=total_count, citations=[_cite("Nexora PAM sessions", "pam_sessions")], entity_updates=updates, fact_note=f"{scope_label} 最近 {days} 天 PAM 登录 {total_count} 次（活跃 {active_count}）")
+    return _resp("pam_sessions", "\n".join(lines), matched_count=total_count, status="success" if total_count else "empty", citations=[_cite("Nexora PAM sessions", "pam_sessions")], entity_updates=updates, fact_note=f"{scope_label} 最近 {days} 天 PAM 登录 {total_count} 次（活跃 {active_count}）")
 
 def _query_racks(entities: Dict[str, Any]) -> Dict[str, Any]:
     device, site, rows = entities.get("device"), entities.get("site"), []
+    bound = copilot_scope.current_scope()
+    if device and bound is not None:
+        did = str(device.get("id") or "").strip() if isinstance(device, dict) else ""
+        device = lookup_device_in_db(device_id=did) if did else None
+        if device is None:
+            return _unavailable_target_response("racks", entities)
+    if not device and bound is not None and copilot_scope.is_restricted():
+        if bound.site_ids is not None and not bound.site_ids:
+            if bound.device_group_ids:
+                return _scope_unsupported_response("racks")
+            return _scoped_query_denied("racks", "rack_site_scope_empty")
+        if bound.site_ids is None and bound.device_group_ids:
+            return _scope_unsupported_response("racks")
     try:
         with get_db_connection() as conn:
             if device:
@@ -229,21 +332,32 @@ def _query_racks(entities: Dict[str, Any]) -> Dict[str, Any]:
                     summary = f"## 机柜与 U 位信息\n\n查询对象：**{entities['scope_label']}**\n\n- 所在机柜：**{pr[2] or '未登记'}**\n- U 位：**{pr[3] or '未登记'}**\n- 站点：`{pr[1] or device.get('site') or '-'}`\n\n> 数据来源：PostgreSQL `physical_assets` 只读快照（0 Token）。"
                 else:
                     summary = f"## 机柜与 U 位信息\n\n查询对象：**{entities['scope_label']}** — 资产表中暂未登记该设备的机柜/U 位信息。\n\n> 数据来源：PostgreSQL `physical_assets` 只读快照（0 Token）。"
-                return _resp("racks", summary, matched_count=1 if (pr and pr[2]) else 0, citations=[_cite("Nexora physical_assets", "physical_assets")], entity_updates={"active_device": device, "last_module": "racks"}, fact_note=f"{entities['scope_label']} 机柜={pr[2] if pr else '未登记'}")
-            where, params = ("WHERE LOWER(COALESCE(datacenter, '')) LIKE ? OR LOWER(COALESCE(rack_code, '')) LIKE ?", [f"%{site.lower()}%", f"%{site.lower()}%"]) if site else ("", [])
+                return _resp("racks", summary, matched_count=1 if (pr and pr[2]) else 0, status="success" if (pr and pr[2]) else "empty", citations=[_cite("Nexora physical_assets", "physical_assets")], entity_updates={"active_device": device, "last_module": "racks"}, fact_note=f"{entities['scope_label']} 机柜={pr[2] if pr else '未登记'}")
+            clauses, params = [], []
+            if bound is not None and bound.site_ids is not None:
+                clauses.append(f"site_id IN ({','.join('?' for _ in bound.site_ids)})")
+                params.extend(bound.site_ids)
+            if site:
+                clauses.append("(LOWER(COALESCE(datacenter, '')) LIKE ? OR LOWER(COALESCE(rack_code, '')) LIKE ?)")
+                params.extend([f"%{site.lower()}%", f"%{site.lower()}%"])
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
             for r in conn.execute(f"SELECT rack_code, rack_name, datacenter, room, total_u, used_u, available_u FROM racks {where} ORDER BY available_u ASC LIMIT 20", tuple(params)).fetchall():
                 tu, uu = int(r[4] or 42), int(r[5] or 0)
                 au = int(r[6] if r[6] is not None else max(0, tu - uu))
                 rows.append({"code": str(r[0] or "-"), "name": str(r[1] or "-"), "dc": str(r[2] or r[3] or "-"), "total_u": tu, "used_u": uu, "avail_u": au, "pct": round((uu / tu) * 100, 1) if tu else 0.0})
     except Exception as exc:
         logger.warning("Rack query failed: %s", type(exc).__name__)
+        return _resp("racks", f"## 机柜与 U 位统计（本地只读）\n\n**无法核实**：查询范围 **{entities['scope_label']}** 的机柜数据读取失败，本次没有可用结论。", status="error", error_code="RACK_QUERY_FAILED", citations=[], entity_updates={"last_module": "racks"}, fact_note="机柜查询失败，无法核实")
     if not rows:
-        return _resp("racks", f"## 机柜与 U 位统计（本地只读）\n\n查询范围：**{entities['scope_label']}** — 暂未查到机柜记录（0 Token）。", citations=[_cite("Nexora racks", "racks")], entity_updates={"last_module": "racks"}, fact_note="机柜 0 条")
+        return _resp("racks", f"## 机柜与 U 位统计（本地只读）\n\n查询范围：**{entities['scope_label']}** — 暂未查到机柜记录（0 Token）。", status="empty", citations=[_cite("Nexora racks", "racks")], entity_updates={"last_module": "racks"}, fact_note="机柜 0 条")
     total_avail = sum(r["avail_u"] for r in rows)
     lines = ["## 机柜与 U 位容量（本地只读）", f"查询范围：**{entities['scope_label']}** · 共 **{len(rows)}** 个机柜，合计剩余可用 **{total_avail} U**。", "", "| 机柜编号 | 名称 | 机房 | 总 U | 已用 U | 剩余 U | 占用率 |", "|---|---|---|---:|---:|---:|---:|", *(f"| `{r['code']}` | {r['name']} | {r['dc']} | {r['total_u']} | {r['used_u']} | {r['avail_u']} | {r['pct']}% |" for r in rows), "\n> 数据来源：PostgreSQL `racks` 只读快照（0 Token）。"]
-    return _resp("racks", "\n".join(lines), matched_count=len(rows), citations=[_cite("Nexora racks", "racks")], entity_updates={"last_module": "racks"}, fact_note=f"共 {len(rows)} 个机柜，剩余 {total_avail}U")
+    return _resp("racks", "\n".join(lines), matched_count=len(rows), status="success", citations=[_cite("Nexora racks", "racks")], entity_updates={"last_module": "racks"}, fact_note=f"共 {len(rows)} 个机柜，剩余 {total_avail}U")
 
 def _query_config_drift_or_compliance(kind: str, entities: Dict[str, Any]) -> Dict[str, Any]:
+    ok, live_rev, _status, reason = copilot_scope.check_ai_entitlement("automation")
+    if not ok:
+        return _license_denied_response(kind, reason, live_rev)
     device = entities.get("device") if isinstance(entities.get("device"), dict) else None
     title = "配置漂移检查" if kind == "config_drift" else "配置合规基线检查"
     sources = ["config_drift_results"] if kind == "config_drift" else ["compliance_findings", "compliance_runs"]
@@ -364,13 +478,14 @@ def _query_automation_inspections(query: str) -> Dict[str, Any]:
                 enabled_jobs = int(jr[0] or 0)
     except Exception as exc:
         logger.warning("Automation inspection query failed: %s", type(exc).__name__)
+        return _resp("automation_inspections", "## 自动化巡检与任务摘要（本地只读）\n\n**无法核实**：本地巡检与定时任务数据读取失败，请稍后重试。", status="error", error_code="AUTOMATION_QUERY_FAILED", citations=[], entity_updates={"last_module": "automation_inspections"}, fact_note="自动化巡检查询失败，无法核实")
     lines = ["## 自动化巡检与任务摘要（本地只读）", f"最近 **{days}** 天共执行巡检 **{len(runs)}** 次；当前已启用定时任务 **{enabled_jobs}** 个。"]
     if runs:
         lines.extend(["", "| 开始时间 | 触发方式 | 状态 | 设备数 | 成功 | 失败 | 告警 |", "|---|---|---|---:|---:|---:|---:|", *(f"| {r['time']} | {r['trigger']} | {r['status']} | {r['total']} | {r['ok']} | {r['fail']} | {r['warn']} |" for r in runs)])
     else:
         lines.append("\n该时间窗口内暂无巡检执行记录。")
     lines.append("\n> 数据来源：PostgreSQL `inspection_runs` / `scheduled_jobs` 只读快照（0 Token）。")
-    return _resp("automation_inspections", "\n".join(lines), matched_count=len(runs), citations=[_cite("Nexora inspection_runs", "inspection_runs")], entity_updates={"last_module": "automation_inspections"}, fact_note=f"近 {days} 天巡检 {len(runs)} 次，启用定时任务 {enabled_jobs} 个")
+    return _resp("automation_inspections", "\n".join(lines), matched_count=len(runs), status="success" if runs else "empty", citations=[_cite("Nexora inspection_runs", "inspection_runs")], entity_updates={"last_module": "automation_inspections"}, fact_note=f"近 {days} 天巡检 {len(runs)} 次，启用定时任务 {enabled_jobs} 个")
 
 def _change_order_scope_denied(reason: str, scope_label: Optional[str] = None) -> Dict[str, Any]:
     sl = scope_label or (copilot_scope.scope_label() if copilot_scope.current_scope() is not None else "未知授权范围")
@@ -466,31 +581,34 @@ def _query_cmdb_base(query: str) -> Dict[str, Any]:
         try:
             with get_db_connection() as conn:
                 rows = [(str(r[0] or "-"), str(r[1] or "-"), str(r[2] or "-"), str(r[3] or "-")[:19]) for r in conn.execute("SELECT credential_name, credential_type, account_role, created_at FROM credentials ORDER BY created_at DESC LIMIT 20").fetchall()]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("CMDB credentials metadata query failed: %s", type(exc).__name__)
+            return _resp("credentials_meta", "## CMDB 凭据目录概览（脱敏只读）\n\n**无法核实**：本地凭据目录读取失败，请稍后重试。", status="error", error_code="CMDB_QUERY_FAILED", citations=[], entity_updates={"last_module": "cmdb_base"}, fact_note="CMDB 凭据目录查询失败，无法核实")
         lines = ["## CMDB 凭据目录概览（脱敏只读）", f"共登记 **{len(rows)}** 组凭据（仅展示名称与角色元数据，密码/私钥/Community 物理级隔离不读取）。"]
         if rows: lines.extend(["", "| 凭据名称 | 类型 | 角色 | 创建时间 |", "|---|---|---|---|", *(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} |" for r in rows)])
         lines.append("\n> 数据来源：PostgreSQL `credentials` 元数据（0 Token）。")
-        return _resp("credentials_meta", "\n".join(lines), matched_count=len(rows), citations=[_cite("Nexora credentials metadata", "credentials")], entity_updates={"last_module": "cmdb_base"}, fact_note=f"CMDB 凭据共 {len(rows)} 组")
+        return _resp("credentials_meta", "\n".join(lines), matched_count=len(rows), status="success" if rows else "empty", citations=[_cite("Nexora credentials metadata", "credentials")], entity_updates={"last_module": "cmdb_base"}, fact_note=f"CMDB 凭据共 {len(rows)} 组")
     sites = []
     try:
         with get_db_connection() as conn:
             sites = [(str(r[0] or "-"), str(r[1] or "-"), str(r[2] or "-"), str(r[3] or "active")) for r in conn.execute("SELECT site_code, site_name, city, status FROM sites ORDER BY site_code LIMIT 30").fetchall()]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("CMDB sites query failed: %s", type(exc).__name__)
+        return _resp("cmdb_base", "## CMDB 站点目录（本地只读）\n\n**无法核实**：本地站点目录读取失败，请稍后重试。", status="error", error_code="CMDB_QUERY_FAILED", citations=[], entity_updates={"last_module": "cmdb_base"}, fact_note="CMDB 站点查询失败，无法核实")
     lines = ["## CMDB 站点目录（本地只读）", f"当前共登记 **{len(sites)}** 个站点。"]
     if sites: lines.extend(["", "| 站点编号 | 站点名称 | 城市 | 状态 |", "|---|---|---|---|", *(f"| `{s[0]}` | {s[1]} | {s[2]} | {s[3]} |" for s in sites)])
     lines.append("\n> 数据来源：PostgreSQL `sites` 只读快照（0 Token）。")
-    return _resp("cmdb_base", "\n".join(lines), matched_count=len(sites), citations=[_cite("Nexora sites", "sites")], entity_updates={"last_module": "cmdb_base"}, fact_note=f"CMDB 站点共 {len(sites)} 个")
+    return _resp("cmdb_base", "\n".join(lines), matched_count=len(sites), status="success" if sites else "empty", citations=[_cite("Nexora sites", "sites")], entity_updates={"last_module": "cmdb_base"}, fact_note=f"CMDB 站点共 {len(sites)} 个")
 
 def _query_platform_audit() -> Dict[str, Any]:
     cnt = 0
     try:
         with get_db_connection() as conn:
             if (r := conn.execute("SELECT COUNT(*) FROM users").fetchone()): cnt = int(r[0] or 0)
-    except Exception:
-        pass
-    return _resp("platform_audit", f"## 平台管理概览（本地只读）\n\n- 当前系统登记账号总数：**{cnt}** 个。\n- 详细权限变更与系统操作审计请在左侧「平台管理 → 审计日志」中按时间范围检索。\n\n> 数据来源：PostgreSQL `users` 只读快照（0 Token）。", matched_count=cnt, citations=[_cite("Nexora platform users", "users")], entity_updates={"last_module": "platform_audit"}, fact_note=f"平台账号 {cnt} 个")
+    except Exception as exc:
+        logger.warning("Platform audit query failed: %s", type(exc).__name__)
+        return _resp("platform_audit", "## 平台管理概览（本地只读）\n\n**无法核实**：平台账号统计读取失败，请稍后重试。", status="error", error_code="PLATFORM_AUDIT_QUERY_FAILED", citations=[], entity_updates={"last_module": "platform_audit"}, fact_note="平台账号统计查询失败，无法核实")
+    return _resp("platform_audit", f"## 平台管理概览（本地只读）\n\n- 当前系统登记账号总数：**{cnt}** 个。\n- 详细权限变更与系统操作审计请在左侧「平台管理 → 审计日志」中按时间范围检索。\n\n> 数据来源：PostgreSQL `users` 只读快照（0 Token）。", matched_count=cnt, status="success" if cnt else "empty", citations=[_cite("Nexora platform users", "users")], entity_updates={"last_module": "platform_audit"}, fact_note=f"平台账号 {cnt} 个")
 
 def _query_device_count_summary(query: str, entities: Dict[str, Any]) -> Dict[str, Any]:
     vendor = str(entities.get("vendor") or "").strip().lower() or None
@@ -543,6 +661,16 @@ def _query_device_count_summary(query: str, entities: Dict[str, Any]) -> Dict[st
     return _resp("device_count_summary", summary, matched_count=total, status="success" if total else "empty", citations=[_cite("Nexora CMDB devices", "devices")], entity_updates={"last_module": "device_count_summary", "active_device": None}, fact_note=f"{scope_desc} 的 CMDB 快照匹配 {total} 台设备（在线 {online} / 其他状态 {offline}）")
 
 def execute_module_bus_query(module: str, query: str, entities: Dict[str, Any], *, roles: Optional[Sequence[str]] = None, actor: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    eff_mod = "credentials_meta" if (module == "cmdb_base" and ("凭据" in query.lower() or "credential" in query.lower())) else module
+    if eff_mod not in _MODULE_REQUIRED_ENTITLEMENTS:
+        ok, live_rev, _status, reason = copilot_scope.check_ai_entitlement()
+        if not ok:
+            return _license_denied_response(eff_mod, reason, live_rev)
+        return _resp(module, "## 本地只读查询\n\n暂未匹配到对应模块动作。", denied=True, status="denied", error_code="UNKNOWN_MODULE", citations=[])
+    req_mods = _MODULE_REQUIRED_ENTITLEMENTS[eff_mod]
+    ok, live_rev, lic_status, reason = copilot_scope.check_modules_entitlement(req_mods)
+    if not ok:
+        return _license_denied_response(eff_mod, reason, live_rev)
     if module in {"overview", "change_orders", "capacity_summary"}:
         if not (str((actor or {}).get("id") or (actor or {}).get("user_id") or "").strip() and str((actor or {}).get("role") or "").strip()):
             return _scoped_query_denied(module, "actor_unavailable")
@@ -551,41 +679,51 @@ def execute_module_bus_query(module: str, query: str, entities: Dict[str, Any], 
     if entities.get("scope_mode") == "ambiguous":
         bullets = "\n".join(f"- `{c}`" for c in (entities.get("ambiguous_candidates") or []))
         return _resp(module, f"## 请确认目标设备\n\n上一轮结果包含多个候选设备，为避免查错对象，请指明您要查询哪一台：\n\n{bullets}\n\n> 未调用外部模型（0 Token）。")
-    eff_mod = "credentials_meta" if (module == "cmdb_base" and ("凭据" in query.lower() or "credential" in query.lower())) else module
     eff_roles = roles or ([str(actor.get("role"))] if isinstance(actor, dict) and actor.get("role") else None)
     if not check_module_access(eff_roles, eff_mod):
         return _denied_response(eff_mod, _MODULE_LABELS.get(eff_mod, eff_mod))
     device = entities.get("device")
     device_hint = (device.get("hostname") if device else None) or entities.get("explicit_ip")
     direct = {
-        "overview": lambda: _query_overview(actor), "device_count_summary": lambda: _query_device_count_summary(query, entities),
-        "device_profile": lambda: _query_device_profile(entities), "pam_sessions": lambda: _query_pam_sessions(query, entities),
+        "overview": lambda: _query_overview(actor, status=lic_status), "device_count_summary": lambda: _query_device_count_summary(query, entities),
+        "device_profile": lambda: _query_device_profile(entities, status=lic_status), "pam_sessions": lambda: _query_pam_sessions(query, entities),
         "racks": lambda: _query_racks(entities), "config_drift": lambda: _query_config_drift_or_compliance("config_drift", entities),
         "compliance": lambda: _query_config_drift_or_compliance("compliance", entities), "automation_inspections": lambda: _query_automation_inspections(query),
         "change_orders": lambda: _query_change_orders(query, entities, actor), "cmdb_base": lambda: _query_cmdb_base(query),
         "platform_audit": _query_platform_audit,
     }
+    result: Optional[Dict[str, Any]] = None
     if module in direct:
-        return direct[module]()
-    if module == "ipam_prefix":
+        result = direct[module]()
+    elif module == "ipam_prefix":
         res = query_ipam_prefix_usage(query, prefix_hint=entities.get("prefix"), actor=actor)
-        return {**res, "module": "ipam_prefix", "entity_updates": {"active_prefix": entities.get("prefix"), "last_module": "ipam_prefix"}, "fact_note": f"IPAM 匹配 {res.get('matched_count', 0)} 个网段"}
-    local_wrapped = {
-        "topology_neighbors": (query_topology_neighbors, "拓扑链路", "条", "topology_links"),
-        "interface_anomalies": (query_interface_anomalies, "接口匹配", "个", "interfaces"),
-        "config_changes": (query_recent_config_changes, "近期配置记录", "条", "config_backups"),
-    }
-    if module in local_wrapped:
+        result = {**res, "module": "ipam_prefix", "entity_updates": {"active_prefix": entities.get("prefix"), "last_module": "ipam_prefix"}, "fact_note": f"IPAM 匹配 {res.get('matched_count', 0)} 个网段"}
+    elif module in {"topology_neighbors", "interface_anomalies", "config_changes"}:
+        local_wrapped = {
+            "topology_neighbors": (query_topology_neighbors, "拓扑链路", "条", "topology_links"),
+            "interface_anomalies": (query_interface_anomalies, "接口匹配", "个", "interfaces"),
+            "config_changes": (query_recent_config_changes, "近期配置记录", "条", "config_backups"),
+        }
         fn, label, unit, src = local_wrapped[module]
         res = fn(query, device_hint=device_hint)
         updates: Dict[str, Any] = {"last_module": module, **({"active_device": device} if device else {})}
-        return _wrap_local_query_result(module, res, entity_updates=updates, fact_note=f"{entities.get('scope_label')} {label} {res.get('matched_count', 0)} {unit}", default_source=src)
-    if module == "capacity_summary":
+        result = _wrap_local_query_result(module, res, entity_updates=updates, fact_note=f"{entities.get('scope_label')} {label} {res.get('matched_count', 0)} {unit}", default_source=src)
+    elif module == "capacity_summary":
         if copilot_scope.current_scope() is None or copilot_scope.is_restricted():
             return _scoped_query_denied("capacity_summary", "rack_scope_filter_unavailable")
         racks_res = _query_racks({"scope_label": entities.get("scope_label") or "全网"})
+        if racks_res.get("status") == "error":
+            return {**racks_res, "module": "capacity_summary", "entity_updates": {"last_module": "capacity_summary"}, "fact_note": "容量汇总未完成：机柜数据不可验证"}
         ipam_res = query_ipam_prefix_usage(query, actor=actor)
         if ipam_res.get("denied") or ipam_res.get("status") in {"error", "unknown", "stale"}:
             return {**ipam_res, "module": "capacity_summary", "summary": ipam_res.get("summary") or "容量查询的 IPAM 资源范围未获验证，本次未合并其他汇总。", "entity_updates": {"last_module": "capacity_summary"}, "fact_note": "容量汇总未完成：IPAM 范围或状态不可验证"}
-        return _resp("capacity_summary", racks_res["summary"] + "\n\n---\n\n" + ipam_res["summary"], matched_count=racks_res["matched_count"] + ipam_res["matched_count"], citations=racks_res["citations"] + ipam_res["citations"], entity_updates={"last_module": "capacity_summary"}, fact_note="容量概览（机柜 + IPAM）", status="partial" if ipam_res.get("status") == "partial" else ("success" if (racks_res["matched_count"] or ipam_res["matched_count"]) else "empty"), scope=ipam_res.get("scope") or copilot_scope.scope_label(), source=["racks", "prefixes/ip_addresses"], observed_at=ipam_res.get("observed_at"), freshness=ipam_res.get("freshness") or "unknown", coverage={"racks_count": racks_res["matched_count"], "ipam": ipam_res.get("coverage")}, truncated=bool(ipam_res.get("truncated")), error_code=ipam_res.get("error_code"), evidence=list(ipam_res.get("evidence") or []), source_evidence=ipam_res.get("source_evidence") or [])
-    return _resp(module, "## 本地只读查询\n\n暂未匹配到对应模块动作。")
+        result = _resp("capacity_summary", racks_res["summary"] + "\n\n---\n\n" + ipam_res["summary"], matched_count=racks_res["matched_count"] + ipam_res["matched_count"], citations=racks_res["citations"] + ipam_res["citations"], entity_updates={"last_module": "capacity_summary"}, fact_note="容量概览（机柜 + IPAM）", status="partial" if ipam_res.get("status") == "partial" else ("success" if (racks_res["matched_count"] or ipam_res["matched_count"]) else "empty"), scope=ipam_res.get("scope") or copilot_scope.scope_label(), source=["racks", "prefixes/ip_addresses"], observed_at=ipam_res.get("observed_at"), freshness=ipam_res.get("freshness") or "unknown", coverage={"racks_count": racks_res["matched_count"], "ipam": ipam_res.get("coverage")}, truncated=bool(ipam_res.get("truncated")), error_code=ipam_res.get("error_code"), evidence=list(ipam_res.get("evidence") or []), source_evidence=ipam_res.get("source_evidence") or [])
+    if result is None:
+        return _resp(module, "## 本地只读查询\n\n暂未匹配到对应模块动作。", denied=True, status="denied", error_code="UNKNOWN_MODULE", citations=[])
+    ok_after, rev_after, _status_after, reason_after = copilot_scope.check_modules_entitlement(req_mods)
+    if not ok_after:
+        return _license_denied_response(eff_mod, reason_after, rev_after)
+    if rev_after != live_rev:
+        return _license_denied_response(eff_mod, "policy_revision_changed_mid_request", rev_after)
+    result["policy_revision"] = rev_after
+    return result

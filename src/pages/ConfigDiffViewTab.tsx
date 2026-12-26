@@ -12,6 +12,7 @@ import type { DiffLine } from '../types';
 import Pagination from '../components/Pagination';
 import { apiRequest, authHeaders, buildQueryString } from '../api/http';
 import { useApiQuery } from '../hooks/useApiQuery';
+import { useSystem } from '../hooks/useSystem';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 
 interface DiffSnapshot {
@@ -73,6 +74,8 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   const zh = language === 'zh';
   const L = <T,>(a: T, b: T): T => (zh ? a : b);
   const navigate = useNavigate();
+  const { hasModule } = useSystem();
+  const automationAllowed = hasModule('automation');
   const safeFocusIdx = activeChangeLineIndexes.length === 0 ? 0 : Math.min(diffFocusChangeIdx, activeChangeLineIndexes.length - 1);
   const focusedLineIndex = activeChangeLineIndexes[safeFocusIdx];
   const [deviceSearch, setDeviceSearch] = useState('');
@@ -119,7 +122,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   const loadSnapshots = useCallback(async (deviceId: string, autoCompare = false) => {
     setSnapshotsLoading(true);
     try {
-      const data = await apiRequest<DiffSnapshot[]>(`/api/config-drift/device/${encodeURIComponent(deviceId)}/snapshots`);
+      const data = await apiRequest<DiffSnapshot[]>(`/api/configs/devices/${encodeURIComponent(deviceId)}/snapshots`);
       const sorted = data.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
       setSnapshots(sorted);
       const valid = sorted.filter((s) =>
@@ -163,6 +166,10 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   };
   const handleSetBaseline = async (snapshotId: string) => {
     if (!selectedDevice) return;
+    if (!automationAllowed) {
+      setAnalysisError(L('设置配置基线需要自动化模块授权', 'Setting a config baseline requires the Automation module'));
+      return;
+    }
     setBaselineSaving(snapshotId);
     try {
       await apiRequest(`/api/config-drift/device/${encodeURIComponent(selectedDevice.id)}/baseline`, {
@@ -215,6 +222,10 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   }, [analysisDeviceId, configDiffLeft?.id, configDiffRight?.id, zh]);
   const prepareRollback = useCallback(async () => {
     if (!analysisDeviceId || !configDiffLeft?.id) return;
+    if (!automationAllowed) {
+      setAnalysisError(L('生成回滚预案/执行恢复需要自动化模块授权，基础配置仅支持查看差异', 'Rollback planning requires the Automation module; basic config is diff-view only'));
+      return;
+    }
     setRollbackLoading(true);
     try {
       setRollbackPlan(await apiRequest<RollbackPlan>('/api/config-drift/rollback-preview', {
@@ -222,7 +233,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
       }));
     } catch (err) { setAnalysisError(err instanceof Error ? err.message : L('回滚方案预检失败', 'Rollback preflight failed')); }
     finally { setRollbackLoading(false); }
-  }, [analysisDeviceId, configDiffLeft?.id, zh]);
+  }, [analysisDeviceId, automationAllowed, configDiffLeft?.id, zh]);
   const filteredObjects = useMemo(() => (analysis?.objects || []).filter((i) => objectFilter === 'all' || i.object_type === objectFilter), [analysis?.objects, objectFilter]);
   const filteredRisks = useMemo(() => (analysis?.risks || []).filter((i) => riskFilter === 'all' || i.severity === riskFilter), [analysis?.risks, riskFilter]);
   const formatTime = (ts: string) => { const d = parseIsoDate(ts); return d ? d.toLocaleString(zh ? 'zh-CN' : 'en-US', { hour12: false }) : (ts || '--'); };
@@ -455,9 +466,9 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                               <span className="text-[10px] text-black/20">{timeSince(snap.timestamp)}</span>
                               <span className={`rounded px-1.5 py-px text-[8px] font-bold border ${snap.config_type === 'startup' ? 'bg-blue-50 text-blue-600 border-blue-100' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`}>{snap.config_type === 'startup' ? L('启动配置', 'Startup') : L('运行配置', 'Running')}</span>
                               {idx === 0 && <span className="rounded bg-emerald-50 px-1 py-px text-[8px] font-bold text-emerald-600">{L('最新', 'NEW')}</span>}
-                              {Boolean(snap.is_baseline) ? <span className="rounded bg-cyan-50 px-1.5 py-px text-[8px] font-bold text-cyan-700">{L('正式基线', 'BASELINE')}</span> : (
+                              {Boolean(snap.is_baseline) ? <span className="rounded bg-cyan-50 px-1.5 py-px text-[8px] font-bold text-cyan-700">{L('正式基线', 'BASELINE')}</span> : automationAllowed ? (
                                 <button type="button" disabled={baselineSaving === snap.id} onClick={(e) => { e.stopPropagation(); void handleSetBaseline(snap.id); }} className="ml-auto hidden rounded border border-black/8 px-1.5 py-0.5 text-[9px] text-black/25 hover:border-cyan-300 hover:text-cyan-700 group-hover:inline-flex disabled:opacity-40">{baselineSaving === snap.id ? '...' : L('设为基线', 'Set baseline')}</button>
-                              )}
+                              ) : null}
                               <span className={`hidden sm:inline-flex rounded-full px-1.5 py-px text-[8px] font-bold uppercase ${snap.trigger === 'manual' ? 'bg-cyan-50 text-cyan-600' : snap.trigger === 'scheduled' ? 'bg-violet-50 text-violet-600' : 'bg-amber-50 text-amber-600'}`}>{snap.trigger || 'manual'}</span>
                               {snap.vendor && <span className="hidden sm:inline text-[10px] text-black/25">{snap.vendor}</span>}
                               {snap.size != null && snap.size > 0 && <span className="hidden sm:inline text-[10px] font-mono text-black/20">{formatSize(snap.size)}</span>}
@@ -731,8 +742,8 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
               </div>
               <div className="flex h-10 shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-3 text-xs">
                 <div className="mr-auto font-sans text-[9px] text-slate-400 truncate">{L('任何回滚都只生成受控恢复方案，不会从差异页直接下发设备。', 'Rollback actions only create a governed recovery plan.')}</div>
-                <button type="button" onClick={() => void handleSetBaseline(configDiffRight.id)} disabled={baselineSaving === configDiffRight.id} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-sans text-[9px] font-bold text-slate-600 hover:border-cyan-200 hover:text-cyan-700 disabled:opacity-50">{baselineSaving === configDiffRight.id ? <Loader2 size={10} className="animate-spin" /> : <Database size={10} />}{L('设 B 为基准', 'Set B as baseline')}</button>
-                <button type="button" onClick={() => void prepareRollback()} disabled={rollbackLoading} className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 font-sans text-[9px] font-bold text-amber-700 disabled:opacity-50">{rollbackLoading ? <Loader2 size={10} className="animate-spin" /> : <RotateCcw size={10} />}{L('生成回滚预案', 'Prepare rollback')}</button>
+                <button type="button" onClick={() => void handleSetBaseline(configDiffRight.id)} disabled={!automationAllowed || baselineSaving === configDiffRight.id} title={!automationAllowed ? L('需要自动化模块授权', 'Requires Automation module') : undefined} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-sans text-[9px] font-bold text-slate-600 hover:border-cyan-200 hover:text-cyan-700 disabled:opacity-50">{baselineSaving === configDiffRight.id ? <Loader2 size={10} className="animate-spin" /> : <Database size={10} />}{L('设 B 为基准', 'Set B as baseline')}</button>
+                <button type="button" onClick={() => void prepareRollback()} disabled={!automationAllowed || rollbackLoading} title={!automationAllowed ? L('回滚预案/恢复需要自动化模块授权，当前仅支持查看差异', 'Rollback planning requires Automation module; diff view only') : undefined} className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 font-sans text-[9px] font-bold text-amber-700 disabled:opacity-50">{rollbackLoading ? <Loader2 size={10} className="animate-spin" /> : <RotateCcw size={10} />}{L('生成回滚预案', 'Prepare rollback')}</button>
                 <button type="button" onClick={() => navigate(`/change-orders?device_id=${encodeURIComponent(analysisDeviceId)}&snapshot_a=${encodeURIComponent(configDiffLeft.id)}&snapshot_b=${encodeURIComponent(configDiffRight.id)}`)} className="inline-flex items-center gap-1 rounded-lg bg-[#123b50] px-2.5 py-1 font-sans text-[9px] font-bold text-white hover:bg-[#0b2d3e]"><Zap size={10} />{L('创建工单', 'Create order')}</button>
               </div>
               {rollbackPlan && (

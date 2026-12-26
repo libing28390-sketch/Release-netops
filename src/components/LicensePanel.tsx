@@ -1,20 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
-  Clock,
   Copy,
   KeyRound,
   Lock,
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  Upload,
 } from 'lucide-react';
 import {
   setSharedLicenseData,
-  refreshSystemInfoBroadcast,
   resolveEffectiveState,
   useSystem,
   type SystemLicenseInfo,
@@ -56,10 +54,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
   );
   const [refreshing, setRefreshing] = useState(false);
   const [copiedMid, setCopiedMid] = useState(false);
-  const [licenseInput, setLicenseInput] = useState('');
-  const [activating, setActivating] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   const loadLiveLicense = async () => {
     setRefreshing(true);
@@ -98,80 +93,40 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
   const handleCopyMachineId = async () => {
     const mid = lic?.machine_id || '';
     if (!mid) return;
+    setCopyError(null);
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(mid);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(mid);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = mid;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setCopiedMid(true);
       setTimeout(() => setCopiedMid(false), 1800);
-    } catch {
-      /* noop */
-    }
-  };
-
-  const handleSelectFile = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = String(reader.result || '');
-      setLicenseInput(content);
-      setFeedback(null);
-      if (isAdmin && content.trim().startsWith('{')) {
-        void handleActivate(content);
-      }
-    };
-    reader.readAsText(file, 'utf-8');
-    event.target.value = '';
-  };
-
-  const handleActivate = async (overrideContent?: string) => {
-    const trimmed = (typeof overrideContent === 'string' ? overrideContent : licenseInput).trim();
-    if (!trimmed) {
-      setFeedback({
-        type: 'err',
-        text: isZh ? '请先上传 .lic 授权文件或粘贴完整授权内容。' : 'Please upload or paste a .lic file first.',
-      });
-      return;
-    }
-    setActivating(true);
-    setFeedback(null);
-    try {
-      const token = localStorage.getItem('netops_token') || '';
-      const resp = await fetch('/api/system/license/activate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ license_content: trimmed }),
-      });
-      const body = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const detail = body?.detail;
-        const code = typeof detail === 'object' ? detail?.code : '';
-        const msg = typeof detail === 'object' ? detail?.message : String(detail || body?.message || '');
-        setFeedback({
-          type: 'err',
-          text: formatLicenseErrorMessage(code, msg, isZh),
-        });
-        return;
-      }
-      if (body?.data) {
-        setLiveLicense(body.data);
-        setSharedLicenseData(body.data, { broadcast: true });
-      }
-      await refreshSystemInfoBroadcast();
-      setLicenseInput('');
-      setFeedback({
-        type: 'ok',
-        text: isZh ? '商业授权校验通过并已立即生效！' : 'License verified and activated immediately!',
-      });
-    } catch {
-      setFeedback({
-        type: 'err',
-        text: isZh ? '网络异常，激活请求失败。' : 'Network error while activating license.',
-      });
-    } finally {
-      setActivating(false);
+    } else {
+      setCopyError(
+        isZh
+          ? '当前浏览器阻止了自动复制，请直接选中机器码按 Ctrl+C 复制。'
+          : 'Clipboard blocked; please select the Machine ID and press Ctrl+C.',
+      );
     }
   };
 
@@ -346,7 +301,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
             </code>
             <button
               type="button"
-              onClick={handleCopyMachineId}
+              onClick={() => void handleCopyMachineId()}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                 copiedMid
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
@@ -360,6 +315,11 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
             </button>
           </div>
         </div>
+        {copyError && (
+          <p role="alert" className="mt-2 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+            {copyError}
+          </p>
+        )}
       </div>
 
       {/* Quotas */}
@@ -456,100 +416,32 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
         </div>
       </div>
 
-      {/* Offline License Activation (Admin only) */}
+      {/* Single authoritative license management entry */}
       <div className={`rounded-xl border p-4 ${cardBg}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-bold">{isZh ? '导入离线商业授权 (.lic)' : 'Activate Offline License (.lic)'}</div>
+            <div className="text-xs font-bold">
+              {isZh ? '授权激活与模块开关' : 'License Activation & Module Controls'}
+            </div>
             <p className={`mt-0.5 text-[11px] ${mutedText}`}>
               {isAdmin
                 ? isZh
-                  ? '选择或粘贴厂商签发的 .lic 证书文本，系统将校验 Ed25519 数字签名后原子生效。'
-                  : 'Upload or paste the signed .lic file to verify and activate immediately.'
+                  ? '个人中心仅提供只读状态摘要；导入 .lic 证书、预览差异及启停已购模块请统一前往独立授权管理页。'
+                  : 'Personal Center shows a read-only summary. Use the License Management page for .lic activation, previews, and module switches.'
                 : isZh
-                  ? '仅系统管理员（Administrator）可导入或更新商业授权证书。'
-                  : 'Only Administrators can import or update commercial license files.'}
+                  ? '当前为只读状态摘要；仅系统管理员（Administrator）可在独立授权管理页变更授权或模块开关。'
+                  : 'Read-only status summary. Only Administrators can activate licenses or switch modules on the License Management page.'}
             </p>
           </div>
-          {isAdmin && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".lic,.json,.txt"
-                onChange={handleSelectFile}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  isDark
-                    ? 'border-cyan-400/30 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
-                    : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                }`}
-              >
-                <Upload size={13} />
-                {isZh ? '选择 .lic 文件' : 'Choose .lic File'}
-              </button>
-            </>
-          )}
+          <a
+            href="/management/license"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-blue-700"
+          >
+            <ShieldCheck size={14} />
+            {isZh ? '前往授权管理页面' : 'Open License Management'}
+            <ArrowRight size={13} />
+          </a>
         </div>
-
-        {isAdmin && (
-          <>
-            <textarea
-              value={licenseInput}
-              onChange={(e) => {
-                setLicenseInput(e.target.value);
-                if (feedback) setFeedback(null);
-              }}
-              rows={5}
-              placeholder='{"format":"nexora-license-v1","alg":"Ed25519","payload":"...","signature":"..."}'
-              className={`w-full rounded-lg border p-2.5 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${
-                isDark
-                  ? 'border-white/15 bg-slate-900/70 text-white placeholder:text-white/25'
-                  : 'border-slate-200 bg-slate-50/60 text-slate-900 placeholder:text-slate-400'
-              }`}
-            />
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className={`inline-flex items-center gap-1 text-[11px] ${mutedText}`}>
-                <Clock size={12} />
-                {isZh ? '无需重启后端，导入后所有模块权限即时生效' : 'Takes effect immediately with zero restart'}
-              </span>
-              <button
-                type="button"
-                disabled={activating || !licenseInput.trim()}
-                onClick={() => void handleActivate()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-50"
-              >
-                <ShieldCheck size={14} />
-                {activating
-                  ? isZh
-                    ? '验签激活中...'
-                    : 'Verifying...'
-                  : isZh
-                    ? '验证并激活授权'
-                    : 'Verify & Activate'}
-              </button>
-            </div>
-            {feedback && (
-              <div
-                className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
-                  feedback.type === 'ok'
-                    ? isDark
-                      ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : isDark
-                      ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
-                      : 'border-rose-200 bg-rose-50 text-rose-700'
-                }`}
-              >
-                {feedback.text}
-              </div>
-            )}
-          </>
-        )}
       </div>
     </div>
   );

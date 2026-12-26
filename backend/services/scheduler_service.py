@@ -83,7 +83,7 @@ def get_paused_dynamic_jobs() -> dict[str, dict[str, Any]]:
 
 
 def _check_catalog_task_entitlement(task_id: str, *, stage: str = "execute") -> tuple[bool, dict[str, Any]]:
-    from core.license import enforce_license_for_action, get_live_policy_revision
+    from core.license import enforce_license_for_action, get_license_status, get_live_policy_revision
     entry = _lookup_catalog_task(task_id)
     if entry is None:
         return False, {"error_code": "LICENSE_ACTION_UNCLASSIFIED", "reason": "unclassified_task", "policy_revision": 0, "message": f"Task '{task_id}' is not registered in the entitlement catalog"}
@@ -99,6 +99,12 @@ def _check_catalog_task_entitlement(task_id: str, *, stage: str = "execute") -> 
             write=True,
             actor="scheduler",
         )
+        if live_rev > 0 and int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+            if int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+                return False, {"error_code": "LICENSE_POLICY_REVISION_MISMATCH", "reason": "policy_revision_mismatch", "policy_revision": live_rev, "message": "License policy revision could not be confirmed"}
+            if not any(status.has_module(m) for m in entry.modules):
+                return False, {"error_code": "LICENSE_MODULE_DISABLED", "reason": "license_revoked", "policy_revision": live_rev, "message": f"Task '{task_id}' entitlement is not active"}
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
         code = str(detail.get("code") or "LICENSE_MODULE_DISABLED")
@@ -111,8 +117,23 @@ def _check_catalog_task_entitlement(task_id: str, *, stage: str = "execute") -> 
     return True, {"policy_revision": live_rev, "task_id": task_id, "stage": stage}
 
 
-def _check_dynamic_job_entitlement(job: dict, *, stage: str, run_id: str = "") -> tuple[bool, dict[str, Any]]:
-    from core.license import enforce_license_for_action, get_live_policy_revision
+def _resolve_scheduler_device_protocol(device: dict) -> str:
+    raw = str(device.get("connection_method") or "").strip().lower()
+    if raw in ("", "ssh"):
+        return "ssh"
+    return raw
+
+
+def _check_dynamic_job_entitlement(
+    job: dict,
+    *,
+    stage: str,
+    run_id: str = "",
+    device: dict | None = None,
+    write: bool | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    from core.device_access_policy import can_access_device
+    from core.license import enforce_license_for_action, get_license_status, get_live_policy_revision
     jid = str(job.get("id") or "")
     raw_action = str(job.get("action_type") or "").strip().lower()
     task_id = f"dynamic_action:{raw_action}" if raw_action else ""
@@ -155,6 +176,34 @@ def _check_dynamic_job_entitlement(job: dict, *, stage: str, run_id: str = "") -
             actor=f"scheduler:{jid or 'unknown'}",
             correlation_id=run_id,
         )
+        if live_rev > 0 and int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+            if int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+                rec = _record_paused_dynamic_job(
+                    jid,
+                    action_type=raw_action,
+                    stage=stage,
+                    error_code="LICENSE_POLICY_REVISION_MISMATCH",
+                    reason="policy_revision_mismatch",
+                    message="License policy revision could not be confirmed",
+                    policy_revision=live_rev,
+                    required_modules=tuple(entry.modules),
+                    device_io=bool(entry.device_io),
+                )
+                return False, rec
+            if not any(status.has_module(m) for m in entry.modules):
+                rec = _record_paused_dynamic_job(
+                    jid,
+                    action_type=raw_action,
+                    stage=stage,
+                    error_code="LICENSE_MODULE_DISABLED",
+                    reason="license_revoked",
+                    message=f"Scheduled action '{raw_action}' entitlement is not active",
+                    policy_revision=live_rev,
+                    required_modules=tuple(entry.modules),
+                    device_io=bool(entry.device_io),
+                )
+                return False, rec
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
         code = str(detail.get("code") or "LICENSE_MODULE_DISABLED")
@@ -198,6 +247,26 @@ def _check_dynamic_job_entitlement(job: dict, *, stage: str, run_id: str = "") -
             device_io=True,
         )
         return False, rec
+
+    if device is not None and entry.device_io:
+        proto = _resolve_scheduler_device_protocol(device)
+        is_write = bool(job.get("is_config")) if write is None else bool(write)
+        if not any(
+            m not in _PILOT_NO_DEVICE_IO_MODULES and can_access_device(status, m, protocol=proto, write=is_write)
+            for m in entry.modules
+        ):
+            rec = _record_paused_dynamic_job(
+                jid,
+                action_type=raw_action,
+                stage=stage,
+                error_code="DEVICE_PROTOCOL_DENIED",
+                reason=f"protocol_not_allowed:{proto}",
+                message=f"Scheduled action '{raw_action}' is not permitted for protocol '{proto}'",
+                policy_revision=live_rev,
+                required_modules=tuple(entry.modules),
+                device_io=True,
+            )
+            return False, rec
 
     with _PAUSED_DYNAMIC_LOCK:
         _PAUSED_DYNAMIC_JOBS.pop(jid, None)
@@ -582,6 +651,15 @@ async def run_scheduled_automation_job(job_id: str, scheduled_for: datetime | st
                 "policy_revision": ent_info["policy_revision"],
                 "summary": ent_info["message"],
             }
+        if str(job_row.get("status") or "") == "paused_license" and bool(job_row.get("is_config")):
+            return {
+                "claimed": False,
+                "status": "paused",
+                "reason": "write_job_requires_reapproval_after_revocation",
+                "error_code": "WRITE_JOB_NO_AUTO_REPLAY",
+                "policy_revision": ent_info["policy_revision"],
+                "summary": "Write job was paused by license revocation and will not auto-replay without re-approval",
+            }
         try:
             ahash = manifest_hash(execution_snapshot(conn, job_row))
         except Exception as exc:
@@ -600,22 +678,25 @@ async def run_scheduled_automation_job(job_id: str, scheduled_for: datetime | st
         res = await _run_scheduled_automation_job_body(job_id, run_id=run_id)
         res = res if isinstance(res, dict) else {}
         if res.get("status") == "paused":
+            p_target = int(res.get("target_count") or 0)
+            p_ok = int(res.get("success_count") or 0)
+            p_fail = int(res.get("failed_count") or 0)
             with _db() as pconn:
                 fin = finalize_scheduled_job_run(
                     pconn,
                     job=jsnap,
                     run_id=run_id,
-                    status="skipped",
-                    target_count=0,
-                    success_count=0,
-                    failed_count=0,
+                    status="partial_failure" if p_ok > 0 else "skipped",
+                    target_count=p_target,
+                    success_count=p_ok,
+                    failed_count=p_fail,
                     summary=str(res.get("summary") or "Paused by license policy"),
                     error_code=str(res.get("error_code") or "LICENSE_MODULE_DISABLED"),
-                    execution_id=run_id,
+                    execution_id=str(res.get("execution_id") or run_id),
                     run_count_before=int(jsnap.get("run_count") or 0),
                 )
                 _mark_dynamic_job_paused(pconn, job_id, res)
-            return {**fin, "status": "paused", "error_code": res.get("error_code"), "policy_revision": res.get("policy_revision")}
+            return {**fin, "status": "paused", "target_count": p_target, "success_count": p_ok, "failed_count": p_fail, "error_code": res.get("error_code"), "policy_revision": res.get("policy_revision")}
         out = (_normalized_scheduled_run_status(res.get("status")), int(res.get("target_count") or 0), int(res.get("success_count") or 0), int(res.get("failed_count") or 0), str(res.get("summary") or ""), str(res.get("execution_id") or run_id))
     except Exception as exc:
         logger.exception("Scheduled job %s run %s raised unexpectedly", job_id, run_id)
@@ -723,6 +804,20 @@ async def _run_scheduled_automation_job_body(job_id: str, *, run_id: str) -> dic
             if not dids:
                 return _finish("skipped", target_count=0, summary="没有设备匹配已批准范围")
             if job["action_type"] == "inspection":
+                insp_entitled, insp_info = _check_dynamic_job_entitlement(job, stage="execute_inspection", run_id=run_id, write=False)
+                if not insp_entitled:
+                    _mark_dynamic_job_paused(conn, job_id, insp_info)
+                    return {
+                        "status": "paused",
+                        "target_count": len(dids),
+                        "success_count": 0,
+                        "failed_count": 0,
+                        "execution_id": run_id,
+                        "error_code": insp_info["error_code"],
+                        "reason": insp_info["reason"],
+                        "policy_revision": insp_info["policy_revision"],
+                        "summary": insp_info["message"],
+                    }
                 citems = [c.strip() for c in re.split(r"[,\n]", job["commands"]) if c.strip()] if (not job.get("script_id") and job["commands"]) else None
                 insp = await asyncio.get_event_loop().run_in_executor(None, lambda: run_inspection(scope_type="devices", scope_filter=",".join(dids), trigger_type="scheduled", schedule_id=None, created_by=f"scheduler:{job_id}", check_items=citems, use_admin_creds=bool(job.get("use_admin_creds", 0))))
                 return _finish("success" if insp.get("success") else "failed", target_count=int(insp.get("total_devices") or len(dids)), success_count=int(insp.get("success_count") or 0), failed_count=int(insp.get("failed_count") or 0), execution_id=str(insp.get("run_id") or ""), summary=str(insp.get("message") or "巡检执行已完成"))
@@ -736,6 +831,7 @@ async def _run_scheduled_automation_job_body(job_id: str, *, run_id: str) -> dic
                          (run_id, f"scheduled:{job_id}", job["name"], "mixed", json.dumps(dids), "{}", "running", 0, str(job.get("created_by") or "system"), 5, now_iso, now_iso))
             cleanup_expired_playbook_outputs(conn); conn.commit()
             tot_fail, tot_ok, fail_dets, rlock, svc = 0, 0, [], asyncio.Lock(), AutomationService(driver_type="netmiko")
+            revoked_mid_batch: dict[str, Any] | None = None
             s_beg, s_end = "---NETOPS_BEGIN---", "---NETOPS_END---"
             def _upd_dev(drid: str, st: str, emsg: str, pdata: dict, smono: float) -> None:
                 pe, pj, px, _ = protect_output(pdata)
@@ -743,16 +839,20 @@ async def _run_scheduled_automation_job_body(job_id: str, *, run_id: str) -> dic
                     c.execute("UPDATE execution_device_results SET status = ?, error_message = ?, phases_json = ?, phases_encrypted = ?, raw_output_expires_at = ?, completed_at = ?, duration_ms = ? WHERE id = ?",
                               (st, emsg, pj, pe, px, datetime.now().isoformat(), max(0, int((time.monotonic() - smono) * 1000)), drid)); c.commit()
             async def _exec_dev(did: str):
-                nonlocal tot_fail, tot_ok
-                dev_entitled, dev_ent_info = _check_dynamic_job_entitlement(job, stage="execute_device", run_id=run_id)
-                if not dev_entitled:
+                nonlocal tot_fail, tot_ok, revoked_mid_batch
+                if revoked_mid_batch is not None:
                     async with rlock:
-                        tot_fail += 1
-                        fail_dets.append(f"授权策略变更已暂停设备 {did}: {dev_ent_info['error_code']}")
+                        fail_dets.append(f"授权策略变更已暂停设备 {did}: {revoked_mid_batch['error_code']}")
                     return
                 dev = dmap.get(did)
                 if not dev:
                     async with rlock: tot_fail += 1; fail_dets.append(f"设备 {did} 不存在")
+                    return
+                dev_entitled, dev_ent_info = _check_dynamic_job_entitlement(job, stage="execute_device", run_id=run_id, device=dev, write=bool(job.get("is_config")))
+                if not dev_entitled:
+                    revoked_mid_batch = dev_ent_info
+                    async with rlock:
+                        fail_dets.append(f"授权策略变更已暂停设备 {did}: {dev_ent_info['error_code']}")
                     return
                 d = dict(dev)
                 if d.get("platform_profile_id") and not (atype == "script_run" and job.get("script_id")):
@@ -809,10 +909,25 @@ async def _run_scheduled_automation_job_body(job_id: str, *, run_id: str) -> dic
                 except Exception as exc:
                     async with rlock: tot_fail += 1; fail_dets.append(f"设备 {d['hostname'] or d['ip_address']} 异常: {exc}")
                     _upd_dev(drid, "failed", str(exc), {"execute": {"status": "failed", "commands": [], "output": str(exc)}}, smono)
-            sem = asyncio.Semaphore(10)
-            async def _thr(did: str):
-                async with sem: await _exec_dev(did)
-            await asyncio.gather(*(_thr(did) for did in dids))
+            # Execute sequentially so mid-batch license revocation halts subsequent devices deterministically.
+            for did in dids:
+                await _exec_dev(did)
+                if revoked_mid_batch is not None:
+                    break
+            if revoked_mid_batch is not None:
+                conn.execute("UPDATE playbook_executions SET status = ?, total_devices = ?, success_count = ?, failed_count = ?, updated_at = ? WHERE id = ?", ("paused_license", len(dids), tot_ok, tot_fail, datetime.now().isoformat(), run_id))
+                _mark_dynamic_job_paused(conn, job_id, revoked_mid_batch)
+                return {
+                    "status": "paused",
+                    "target_count": len(dids),
+                    "success_count": tot_ok,
+                    "failed_count": tot_fail,
+                    "execution_id": run_id,
+                    "error_code": revoked_mid_batch["error_code"],
+                    "reason": revoked_mid_batch["reason"],
+                    "policy_revision": revoked_mid_batch["policy_revision"],
+                    "summary": "；".join(fail_dets[:10]) or revoked_mid_batch["message"],
+                }
             fst = "success" if tot_fail == 0 else ("failed" if tot_ok == 0 else "partial")
             conn.execute("UPDATE playbook_executions SET status = ?, total_devices = ?, success_count = ?, failed_count = ?, updated_at = ? WHERE id = ?", (fst, len(dids), tot_ok, tot_fail, datetime.now().isoformat(), run_id))
             return _finish(fst, target_count=len(dids), success_count=tot_ok, failed_count=tot_fail, execution_id=run_id, summary="；".join(fail_dets[:10]))
@@ -849,7 +964,7 @@ def sync_scheduler_jobs(scheduler):
         if sj.id.startswith("dyn_"):
             scheduler.remove_job(sj.id)
     with _db() as conn:
-        for job in conn.execute("SELECT id, name, job_type, action_type, cron_expr, scheduled_at, status FROM scheduled_jobs WHERE enabled = 1 AND deleted_at IS NULL").fetchall():
+        for job in conn.execute("SELECT id, name, job_type, action_type, cron_expr, scheduled_at, status, is_config FROM scheduled_jobs WHERE enabled = 1 AND deleted_at IS NULL").fetchall():
             jdict = dict(job)
             jid = jdict["id"]
             entitled, ent_info = _check_dynamic_job_entitlement(jdict, stage="register")
@@ -857,6 +972,9 @@ def sync_scheduler_jobs(scheduler):
                 _mark_dynamic_job_paused(conn, jid, ent_info)
                 continue
             if str(jdict.get("status") or "") == "paused_license":
+                if bool(jdict.get("is_config")):
+                    logger.info("[SchedulerPolicy] Keeping paused write job %s inactive until re-approved", jid)
+                    continue
                 _mark_dynamic_job_resumed(conn, jid)
             try:
                 if jdict["job_type"] == "cron" and jdict["cron_expr"]:

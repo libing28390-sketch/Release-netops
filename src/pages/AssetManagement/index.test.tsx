@@ -8,6 +8,9 @@ import './importUtils';
 import { useInventoryStore } from '../../store/inventoryStore';
 import { jsonResponse, parseJsonBody, stubFetchRoutes, type FetchRouteHandler } from '../../test/http';
 
+const DEFAULT_MOCK_MODULES = ['cmdb', 'dcim', 'monitoring', 'pam', 'terminal_basic', 'config_basic'];
+let activeMockModules: string[] = [...DEFAULT_MOCK_MODULES];
+
 vi.mock('../../hooks/useSystem', () => ({
   useSystem: () => ({
     systemInfo: {
@@ -15,12 +18,12 @@ vi.mock('../../hooks/useSystem', () => ({
         valid: true,
         tier: 'commercial',
         effective_state: 'active',
-        modules: ['cmdb', 'dcim', 'monitoring', 'pam', 'terminal_basic', 'config_basic'],
+        modules: activeMockModules,
       },
     },
     loading: false,
     error: null,
-    hasModule: () => true,
+    hasModule: (mod: string) => activeMockModules.includes(mod),
     isReadOnlyModule: () => false,
     isMinimalRecovery: false,
     isExpiredReadonly: false,
@@ -143,6 +146,7 @@ const chooseWorkbook = async (file: File, onRead?: (reader: FileReader) => void)
 
 describe('AssetManagementTab request states', () => {
   beforeEach(() => {
+    activeMockModules = [...DEFAULT_MOCK_MODULES];
     vi.stubGlobal('fetch', vi.fn());
     useInventoryStore.setState(useInventoryStore.getInitialState());
     vi.mocked(XLSX.utils.sheet_to_json).mockReturnValue([
@@ -712,5 +716,120 @@ describe('AssetManagementTab request states', () => {
     expect(dumbCell.querySelector('[data-testid="dumb-device-badge"]')).toBeTruthy();
     expect(managedCell.textContent).toBe('No');
     expect(managedCell.querySelector('[data-testid="dumb-device-badge"]')).toBeNull();
+  });
+
+  describe('standalone cmdb+dcim payload hygiene (PR10)', () => {
+    const disallowedKeys = [
+      'snmp_collection_enabled', 'snmp_community', 'community', 'snmp_credential_id',
+      'snmp_credential_name', 'snmp_port', 'snmp_optical_power_mode', 'snmp_community_set',
+      'username', 'password', 'normal_username', 'normal_password',
+      'admin_username', 'admin_password', 'enable_password',
+      'credential_id', 'admin_credential_id', 'ssh_algorithm_profile',
+      'winrm_enabled', 'winrm_port', 'winrm_auth_mode', 'winrm_tls_mode',
+      'winrm_cert_fingerprint', 'web_profiles', 'remote_desktop_profiles',
+      'telemetry_config', 'telemetry_enabled', 'auth_model', 'takeover_exempt_reason',
+    ];
+    const expectNoDisallowedFields = (body: Record<string, unknown>) => {
+      for (const key of disallowedKeys) {
+        expect(Object.prototype.hasOwnProperty.call(body, key), `unexpected disallowed field "${key}"`).toBe(false);
+      }
+    };
+
+    beforeEach(() => {
+      activeMockModules = ['cmdb', 'dcim'];
+    });
+
+    it('creates a standalone asset without IP and omits all disallowed access fields', async () => {
+      stubAssetFetch((url, init) => (url === '/api/assets' && init?.method === 'POST' ? response({ ok: true }) : undefined));
+      renderAssetPage();
+      await screen.findByText('No asset records');
+      fireEvent.click(screen.getAllByRole('button', { name: 'New' })[0]);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Asset Tag' }), { target: { value: 'SRV-NOIP-001' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        const postCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === '/api/assets' && init?.method === 'POST');
+        expect(postCall).toBeDefined();
+        const body = parseJsonBody(postCall?.[1]);
+        expect(body.asset_tag).toBe('SRV-NOIP-001');
+        expect(body.management_ip).toBe('');
+        expectNoDisallowedFields(body);
+      });
+    });
+
+    it('copies a legacy asset with SNMP/credentials without sending any disallowed access fields', async () => {
+      const legacyAsset = makeAsset({
+        id: 'asset-legacy-snmp', asset_type: 'network_device', asset_tag: 'SW-LEGACY-01',
+        hostname: 'legacy-sw-01', management_ip: '', lifecycle_status: 'staging',
+        snmp_collection_enabled: true, snmp_community: 'legacy-comm', snmp_port: 161,
+        snmp_optical_power_mode: 'on', snmp_credential_id: 'snmp-cred-1',
+        normal_username: 'ops', admin_username: 'admin', credential_id: 'cred-1',
+        admin_credential_id: 'cred-2', ssh_algorithm_profile: 'legacy_break_glass',
+        winrm_enabled: true, winrm_cert_fingerprint: 'AA:BB',
+        web_profiles: [{ id: 'wp-1', profile_name: 'Web', scheme: 'https', port: 443, path: '/', enabled: true }],
+      });
+      stubAssetFetch((url, init) => (url === '/api/assets' && init?.method === 'POST' ? response({ ok: true }) : undefined), { items: [legacyAsset], summary: [1, 0] });
+      renderAssetPage();
+      await screen.findByText('legacy-sw-01');
+      fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+      expect((await screen.findByTestId('ssh-profile')).textContent).toBe('auto');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        const postCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === '/api/assets' && init?.method === 'POST');
+        expect(postCall).toBeDefined();
+        const body = parseJsonBody(postCall?.[1]);
+        expect(body.management_ip).toBe('');
+        expectNoDisallowedFields(body);
+      });
+    });
+
+    it('updates a standalone asset without sending disallowed access fields even when source asset has them', async () => {
+      const legacyAsset = makeAsset({
+        id: 'asset-edit-clean', asset_type: 'network_device', asset_tag: 'SW-EDIT-01',
+        hostname: 'edit-sw-01', management_ip: '', lifecycle_status: 'staging',
+        snmp_collection_enabled: true, snmp_community: 'legacy-comm', credential_id: 'cred-1',
+        web_profiles: [{ id: 'wp-1', profile_name: 'Web', scheme: 'https', port: 443, path: '/', enabled: true }],
+      });
+      stubAssetFetch((url, init) => (url === `/api/assets/${legacyAsset.id}` && init?.method === 'PUT' ? response({ ok: true }) : undefined), { items: [legacyAsset], summary: [1, 0] });
+      renderAssetPage();
+      await screen.findByText('edit-sw-01');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Hostname' }), { target: { value: 'edit-sw-01-renamed' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        const putCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === `/api/assets/${legacyAsset.id}` && init?.method === 'PUT');
+        expect(putCall).toBeDefined();
+        const body = parseJsonBody(putCall?.[1]);
+        expect(body.hostname).toBe('edit-sw-01-renamed');
+        expectNoDisallowedFields(body);
+      });
+    });
+
+    it('imports a no-IP workbook without injecting ssh/web_profiles or sending disallowed SNMP fields', async () => {
+      vi.mocked(XLSX.utils.sheet_to_json).mockReturnValue([
+        {
+          'Asset Tag': 'SRV-LEDGER-01',
+          Hostname: 'ledger-srv-01',
+          'Asset Type': 'server',
+          'SNMP Community': 'should-strip',
+          'SNMP Port': '161',
+          'Normal Password': 'should-strip-password',
+        },
+      ]);
+      stubAssetFetch((url, init) => (url === '/api/assets/import?detailed=true' && init?.method === 'POST'
+        ? response({ created: 1, skipped: 0, failed: 0, skipped_items: [], failed_items: [], results: [{ row: 1, status: 'created' }] })
+        : undefined));
+      renderAssetPage();
+      await screen.findByText('No asset records');
+      await chooseWorkbook(new File(['workbook'], 'ledger.xlsx'));
+      await screen.findByText(/Import done: 1 created/);
+      const importCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === '/api/assets/import?detailed=true' && init?.method === 'POST');
+      expect(importCall).toBeDefined();
+      const rows = parseJsonBody(importCall?.[1]) as unknown as Array<Record<string, unknown>>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].asset_tag).toBe('SRV-LEDGER-01');
+      expect(Object.prototype.hasOwnProperty.call(rows[0], 'connection_method')).toBe(false);
+      expectNoDisallowedFields(rows[0]);
+      expect(screen.getByRole('alert').textContent).not.toMatch(/SNMP Community\/Profile/i);
+    });
   });
 });

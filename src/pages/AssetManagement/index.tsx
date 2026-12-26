@@ -243,8 +243,45 @@ const normalizeWebProfile = (profile: any, defaultName = '', keepId = true) => (
   admin_credential_id: String(profile.admin_credential_id || '').trim(),
 });
 
-const buildFormFromAsset = (a: Asset, mode: 'edit' | 'copy') => {
+const DISALLOWED_ACCESS_EXACT_FIELDS = new Set([
+  'snmp_collection_enabled', 'snmp_community', 'community', 'snmp_credential_id',
+  'snmp_credential_name', 'snmp_port', 'snmp_optical_power_mode', 'snmp_community_set',
+  'username', 'password', 'normal_username', 'normal_password',
+  'admin_username', 'admin_password', 'enable_password',
+  'credential_id', 'admin_credential_id', 'ssh_algorithm_profile',
+  'winrm_enabled', 'winrm_port', 'winrm_auth_mode', 'winrm_tls_mode',
+  'winrm_cert_fingerprint', 'web_profiles', 'remote_desktop_profiles',
+  'telemetry_config', 'telemetry_enabled', 'auth_model', 'takeover_exempt_reason',
+  'auto_rotate', 'enable_rotation', 'password_rotation',
+  'ssh_key', 'ssh_private_key', 'ssh_password', 'ssh_username', 'ssh_port', 'ssh_user',
+]);
+const DISALLOWED_ACCESS_PREFIXES = ['snmp_v3_', 'snmp_', 'ssh_', 'telemetry_', 'winrm_', 'auto_rotate', 'pam_', 'rotation_'];
+const DISALLOWED_ACCESS_SUBSTRINGS = ['password', 'secret', 'private_key', 'snmp_community', 'community'];
+
+const stripDisallowedAccessFields = (payload: Record<string, unknown>): Record<string, unknown> => {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    const norm = key.trim().toLowerCase();
+    if (
+      DISALLOWED_ACCESS_EXACT_FIELDS.has(norm)
+      || DISALLOWED_ACCESS_PREFIXES.some(prefix => norm.startsWith(prefix))
+      || DISALLOWED_ACCESS_SUBSTRINGS.some(sub => norm.includes(sub))
+    ) {
+      continue;
+    }
+    cleaned[key] = value;
+  }
+  return cleaned;
+};
+
+const buildFormFromAsset = (
+  a: Asset,
+  mode: 'edit' | 'copy',
+  options: { deviceAccessAllowed?: boolean; monitoringAllowed?: boolean } = {},
+) => {
   const isCopy = mode === 'copy';
+  const deviceAccessAllowed = options.deviceAccessAllowed ?? true;
+  const monitoringAllowed = options.monitoringAllowed ?? true;
   const raw = a as any;
   return {
     asset_type: a.asset_type,
@@ -263,33 +300,36 @@ const buildFormFromAsset = (a: Asset, mode: 'edit' | 'copy') => {
     purchase_date: a.purchase_date, warranty_expiry: a.warranty_expiry, department: a.department, notes: a.notes,
     platform: a.asset_type === 'dumb_device' ? '' : (isCopy ? (a.platform || (a.asset_type === 'server' ? 'linux' : 'cisco_ios')) : normalizeImportedPlatform(raw.platform || (a.asset_type === 'server' ? 'linux' : 'cisco_ios'))),
     connection_method: raw.connection_method || (a.asset_type === 'dumb_device' ? 'icmp_only' : 'ssh'),
-    ssh_algorithm_profile: isCopy ? 'auto' : (a.ssh_algorithm_profile || 'auto'),
-    username: raw.username || '', password: '',
-    normal_username: raw.normal_username || '', normal_password: '',
-    admin_username: raw.admin_username || '', admin_password: '', enable_password: '',
+    ssh_algorithm_profile: (isCopy || !deviceAccessAllowed) ? 'auto' : (a.ssh_algorithm_profile || 'auto'),
+    username: deviceAccessAllowed ? (raw.username || '') : '', password: '',
+    normal_username: deviceAccessAllowed ? (raw.normal_username || '') : '', normal_password: '',
+    admin_username: deviceAccessAllowed ? (raw.admin_username || '') : '', admin_password: '', enable_password: '',
     auth_model: 'dual',
-    snmp_community: isCopy ? (a.snmp_community || '') : '',
-    snmp_port: String(raw.snmp_port || '161'),
-    snmp_collection_enabled: raw.snmp_collection_enabled !== false,
-    snmp_optical_power_mode: a.snmp_optical_power_mode || 'auto',
-    snmp_credential_id: raw.snmp_credential_id || '',
-    snmp_community_set: Boolean(raw.snmp_community_set),
+    snmp_community: (isCopy && deviceAccessAllowed) ? (a.snmp_community || '') : '',
+    snmp_port: deviceAccessAllowed ? String(raw.snmp_port || '161') : '161',
+    snmp_collection_enabled: (deviceAccessAllowed && monitoringAllowed) ? raw.snmp_collection_enabled !== false : false,
+    snmp_optical_power_mode: (deviceAccessAllowed && monitoringAllowed) ? (a.snmp_optical_power_mode || 'auto') : 'auto',
+    snmp_credential_id: deviceAccessAllowed ? (raw.snmp_credential_id || '') : '',
+    snmp_community_set: deviceAccessAllowed ? Boolean(raw.snmp_community_set) : false,
     management_port: String(a.management_port ?? '22'),
-    winrm_enabled: Boolean(a.winrm_enabled), winrm_port: String(a.winrm_port ?? 5986),
+    winrm_enabled: deviceAccessAllowed ? Boolean(a.winrm_enabled) : false, winrm_port: String(a.winrm_port ?? 5986),
     winrm_auth_mode: a.winrm_auth_mode || 'ntlm', winrm_tls_mode: a.winrm_tls_mode || 'pin_fingerprint',
-    winrm_cert_fingerprint: a.winrm_cert_fingerprint || '',
+    winrm_cert_fingerprint: deviceAccessAllowed ? (a.winrm_cert_fingerprint || '') : '',
     device_category: a.device_category || '', function: a.function || '', zone: a.zone || 'Unknown',
     power_watts: a.power_watts != null ? String(a.power_watts) : '',
-    credential_id: raw.credential_id || '', admin_credential_id: raw.admin_credential_id || '',
+    credential_id: deviceAccessAllowed ? (raw.credential_id || '') : '',
+    admin_credential_id: deviceAccessAllowed ? (raw.admin_credential_id || '') : '',
     tag_ids: (a.tags || []).filter(t => t.category !== 'system_auto').map(t => t.id),
-    web_profiles: (a.web_profiles || []).map(p => ({
-      ...(isCopy ? {} : p),
-      profile_name: p.profile_name, scheme: p.scheme, port: String(p.port), path: p.path, enabled: p.enabled,
-      credential_mode: p.credential_mode || 'inherit_asset',
-      normal_username: p.normal_username || '', normal_password: '',
-      admin_username: p.admin_username || '', admin_password: '',
-      credential_id: p.credential_id || '', admin_credential_id: p.admin_credential_id || '',
-    })),
+    web_profiles: deviceAccessAllowed
+      ? (a.web_profiles || []).map(p => ({
+        ...(isCopy ? {} : p),
+        profile_name: p.profile_name, scheme: p.scheme, port: String(p.port), path: p.path, enabled: p.enabled,
+        credential_mode: p.credential_mode || 'inherit_asset',
+        normal_username: p.normal_username || '', normal_password: '',
+        admin_username: p.admin_username || '', admin_password: '',
+        credential_id: p.credential_id || '', admin_credential_id: p.admin_credential_id || '',
+      }))
+      : [],
   };
 };
 
@@ -298,6 +338,15 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const dcimAllowed = hasModule('dcim');
   const monitoringAllowed = hasModule('monitoring');
   const pamAllowed = hasModule('pam');
+  const deviceAccessAllowed = (
+    monitoringAllowed
+    || pamAllowed
+    || hasModule('ipam')
+    || hasModule('topology')
+    || hasModule('config_basic')
+    || hasModule('terminal_basic')
+    || hasModule('automation')
+  );
   const requireManagementIp = monitoringAllowed || pamAllowed;
   const terminalAllowed = hasModule('terminal_basic') || pamAllowed;
   const readOnlyAssets = isExpiredReadonly && isReadOnlyModule('cmdb') && !hasModule('cmdb');
@@ -596,17 +645,25 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const clearAllFilters = () => { setSearch(''); setTypeFilter('all'); setStatusFilter('all'); setTagFilter([]); setVendorFilter('all'); setDcFilter('all'); setDeptFilter('all'); setLifecycleFilter('all'); setDeviceCategoryFilter(''); setSeverityFilter('all'); };
   const openAdd = () => {
     setEditingAsset(null); editFormBaselineRef.current = null;
-    setForm({ ...EMPTY_FORM, snmp_collection_enabled: true });
+    setForm({
+      ...EMPTY_FORM,
+      snmp_collection_enabled: monitoringAllowed,
+      snmp_optical_power_mode: monitoringAllowed ? EMPTY_FORM.snmp_optical_power_mode : 'auto',
+    });
     setModalError(null); setShowEnableSecret(false); setShowModal(true);
   };
   const openEdit = (a: Asset) => {
     setEditingAsset(a); setModalError(null);
-    setShowEnableSecret(!!(a as any).enable_password_set || !!(a as any).enable_password);
-    const editForm = buildFormFromAsset(a, 'edit');
+    setShowEnableSecret(deviceAccessAllowed && (!!(a as any).enable_password_set || !!(a as any).enable_password));
+    const editForm = buildFormFromAsset(a, 'edit', { deviceAccessAllowed, monitoringAllowed });
     editFormBaselineRef.current = { ...editForm, tag_ids: [...editForm.tag_ids], web_profiles: editForm.web_profiles.map((p: any) => ({ ...p })) };
     setForm(editForm); setShowModal(true);
   };
-  const openCopy = (a: Asset) => { setEditingAsset(null); editFormBaselineRef.current = null; setForm(buildFormFromAsset(a, 'copy')); setModalError(null); setShowModal(true); };
+  const openCopy = (a: Asset) => {
+    setEditingAsset(null); editFormBaselineRef.current = null;
+    setForm(buildFormFromAsset(a, 'copy', { deviceAccessAllowed, monitoringAllowed }));
+    setModalError(null); setShowModal(true);
+  };
   const startRotationPoll = useCallback((assetId: string) => {
     if (!pamAllowed) return;
     if (rotationPollRef.current) clearInterval(rotationPollRef.current);
@@ -672,7 +729,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           }
         }
       }
-      const data = await apiRequest<any>(url, { method: editingAsset ? 'PUT' : 'POST', body: JSON.stringify(requestPayload) });
+      const finalPayload = deviceAccessAllowed ? requestPayload : stripDisallowedAccessFields(requestPayload);
+      const data = await apiRequest<any>(url, { method: editingAsset ? 'PUT' : 'POST', body: JSON.stringify(finalPayload) });
       setShowModal(false); setShowProductionConfirm(false);
       void fetchAssets({ silent: true });
       const summaryFields = ['asset_type', 'status', 'lifecycle_status', 'vendor', 'platform', 'site_id', 'department'] as const;
@@ -912,7 +970,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     try {
       const { formatAssetImportError, getMissingSnmpCredentialRows, limitImportErrorDetails } = await import('./importUtils');
       if (!isCurrent()) return;
-      const r = await fetch('/api/assets/import?detailed=true', { method: 'POST', headers: authHeaders(true), body: JSON.stringify(payload) });
+      const requestPayload = deviceAccessAllowed
+        ? payload
+        : payload.map(row => stripDisallowedAccessFields(row as Record<string, unknown>));
+      const r = await fetch('/api/assets/import?detailed=true', { method: 'POST', headers: authHeaders(true), body: JSON.stringify(requestPayload) });
       if (!isCurrent()) return;
       if (!r.ok) {
         const error = await r.json().catch(() => null);
@@ -989,7 +1050,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       const serialRefreshDetails = serialRefreshRows.slice(0, 8).map(i => zh ? `第 ${i.row || '?'} 行${i.hostname ? `（${i.hostname}）` : ''}：正在使用已登记的 SNMP 配置重新采集整机 SN` : `Row ${i.row || '?'}${i.hostname ? ` (${i.hostname})` : ''}: refreshing chassis serials with the asset's saved SNMP profile`);
       const serialSyncSkippedDetails = serialSyncRows.filter(i => i.status === 'skipped' && i.message).slice(0, 8).map(i => zh ? `第 ${i.row || '?'} 行${i.hostname ? `（${i.hostname}）` : ''}：${i.message}` : `Row ${i.row || '?'}${i.hostname ? ` (${i.hostname})` : ''}: ${i.message}`);
       const createdRows = resultRows ? new Set(resultRows.filter(i => i.status === 'created').map(i => Number(i.row))) : undefined;
-      const missingSnmpRows = Number(res.created) > 0 ? getMissingSnmpCredentialRows(payload, createdRows) : [];
+      const missingSnmpRows = deviceAccessAllowed && Number(res.created) > 0 ? getMissingSnmpCredentialRows(requestPayload, createdRows) : [];
       const missingSnmpDetails = missingSnmpRows.map(i => zh ? `第 ${i.row} 条（${i.identity}）：未填写 SNMP 社区名或 SNMPv2/v3 Profile，主机名和型号无法自动同步。请补充其中一项；SSH 登录凭据不能代替 SNMP 凭据。` : `Item ${i.row} (${i.identity}): no SNMP Community or SNMPv2/v3 profile was supplied, so hostname and model cannot sync automatically. Configure either one; SSH credentials do not replace SNMP credentials.`);
       const importDetails = [...failedDetails, ...missingSnmpDetails, ...platformBindingDetails, ...serialRefreshDetails, ...serialSyncSkippedDetails, ...skippedDetails];
       const telemetrySummary = res.telemetry_setup && typeof res.telemetry_setup === 'object' ? res.telemetry_setup as Record<string, unknown> : {};
@@ -1185,14 +1246,16 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
             if (rowHasMismatch || rowHasSnmpErr || rowHasSshErr) continue;
             if (!obj.planned_start_u && obj.rack_unit && /^\d+$/.test(obj.rack_unit)) obj.planned_start_u = obj.rack_unit;
             else if (!obj.rack_unit && obj.planned_start_u && /^\d+$/.test(obj.planned_start_u)) obj.rack_unit = obj.planned_start_u;
-            obj.ssh_algorithm_profile = obj.ssh_algorithm_profile || 'auto';
+            if (deviceAccessAllowed) obj.ssh_algorithm_profile = obj.ssh_algorithm_profile || 'auto';
             mapped.push(obj);
             rowOrigins.push(origin);
           }
         }
-        for (const ws of managementEntrySheets) {
-          const parsed = await u.parseManagementMethodSheet(ws, mapped);
-          managementMethods.push(...parsed.rows); managementMethodErrors.push(...parsed.errors);
+        if (deviceAccessAllowed) {
+          for (const ws of managementEntrySheets) {
+            const parsed = await u.parseManagementMethodSheet(ws, mapped);
+            managementMethods.push(...parsed.rows); managementMethodErrors.push(...parsed.errors);
+          }
         }
         const allPreflightErrors = [...snmpPreflightErrors, ...sshProfilePreflightErrors, ...templateMismatchRows];
         if (allPreflightErrors.length > 0) {
@@ -1204,11 +1267,17 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           setFeedbackMsg({ type: 'error', text, details: u.limitImportErrorDetails(allPreflightErrors, zh) });
           return;
         }
-        const merged = u.mergeManagementMethods(mapped, managementMethods, { defaultSshForMissingAssets: true });
-        const remoteDesktopMerged = u.mergeRemoteDesktopProfiles(merged.assets, remoteDesktopProfiles);
-        const telemetryMerged = u.mergeTelemetrySubscriptions(remoteDesktopMerged.assets, telemetrySubscriptions);
-        const methodErrors = [...managementMethodErrors, ...merged.errors, ...remoteDesktopProfileErrors, ...remoteDesktopMerged.errors, ...telemetrySubscriptionErrors, ...telemetryMerged.errors];
-        if (methodErrors.length > 0) { setFeedbackMsg({ type: 'error', text: zh ? '导入工作表配置存在错误，请检查管理入口、远程桌面或 Telemetry 采集工作表' : 'Import worksheet configuration has errors; check the management entry, remote desktop, or Telemetry collection sheet', details: u.limitImportErrorDetails(methodErrors, zh) }); return; }
+        let preparedAssets: Record<string, unknown>[];
+        if (deviceAccessAllowed) {
+          const merged = u.mergeManagementMethods(mapped, managementMethods, { defaultSshForMissingAssets: true });
+          const remoteDesktopMerged = u.mergeRemoteDesktopProfiles(merged.assets, remoteDesktopProfiles);
+          const telemetryMerged = u.mergeTelemetrySubscriptions(remoteDesktopMerged.assets, telemetrySubscriptions);
+          const methodErrors = [...managementMethodErrors, ...merged.errors, ...remoteDesktopProfileErrors, ...remoteDesktopMerged.errors, ...telemetrySubscriptionErrors, ...telemetryMerged.errors];
+          if (methodErrors.length > 0) { setFeedbackMsg({ type: 'error', text: zh ? '导入工作表配置存在错误，请检查管理入口、远程桌面或 Telemetry 采集工作表' : 'Import worksheet configuration has errors; check the management entry, remote desktop, or Telemetry collection sheet', details: u.limitImportErrorDetails(methodErrors, zh) }); return; }
+          preparedAssets = telemetryMerged.assets;
+        } else {
+          preparedAssets = mapped.map(row => stripDisallowedAccessFields(row));
+        }
         if (!mapped.length) { setFeedbackMsg({ type: 'error', text: zh ? '未找到有效 data 行' : 'No valid rows found' }); return; }
         const existingRackKeys = new Set<string>();
         allRacks.forEach(rack => {
@@ -1228,8 +1297,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           }
         });
         const missingList = Object.values(missingMap);
-        if (missingList.length > 0) { setPendingImportPayload(telemetryMerged.assets); setPendingImportRowOrigins(rowOrigins); setMissingRacks(missingList); setShowValidationModal(true); }
-        else await doImport(telemetryMerged.assets, rowOrigins);
+        if (missingList.length > 0) { setPendingImportPayload(preparedAssets); setPendingImportRowOrigins(rowOrigins); setMissingRacks(missingList); setShowValidationModal(true); }
+        else await doImport(preparedAssets, rowOrigins);
       } catch { if (isCurrent()) setFeedbackMsg({ type: 'error', text: zh ? '文件解析失败' : 'Failed to parse' }); }
     };
     reader.readAsArrayBuffer(file);

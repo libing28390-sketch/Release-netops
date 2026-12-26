@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import difflib
 import hashlib
 import json
 import logging
@@ -34,6 +35,8 @@ SCHEDULE_KEY, DEFAULT_SCHEDULE = 'backup_schedule', {'enabled': True, 'cron': '0
 RETENTION_KEY, DEFAULT_RETENTION = 'backup_retention', {'max_days': 90, 'max_per_device': 30}
 BACKUP_CONCURRENCY = int(os.environ.get('BACKUP_CONCURRENCY', '10'))
 _backup_runs: dict[str, dict] = {}
+_license_policy_revision_seen: int | None = None
+_MANUAL_BACKUP_ALLOWED_TRIGGERS = {'manual', 'retry'}
 _NON_SERVER_ASSET_SQL = "LOWER(COALESCE(NULLIF(TRIM(pa.asset_type), ''), 'network_device')) NOT IN ('server', 'host', 'physical_server')"
 _PUBLISHED_BACKUP_ACTION_SQL = (
     "EXISTS (SELECT 1 FROM platform_profiles bp JOIN platform_releases br ON br.id = bp.current_release_id AND br.status = 'PUBLISHED' "
@@ -70,6 +73,118 @@ def _db():
         yield conn
     finally:
         conn.close()
+def _is_admin(user) -> bool:
+    return isinstance(user, dict) and user.get('role') == 'Administrator'
+def _redact_config_text(content: str) -> str:
+    return '\n'.join(redact_config_line(line) for line in str(content or '').split('\n'))
+def _get_live_license_status():
+    """Return LicenseStatus synced with persisted policy_revision (fail closed)."""
+    global _license_policy_revision_seen
+    from core.license import get_license_status, get_live_policy_revision
+    live_rev = int(get_live_policy_revision())
+    if _license_policy_revision_seen is None or live_rev != _license_policy_revision_seen:
+        status = get_license_status(force_refresh=True)
+        _license_policy_revision_seen = live_rev
+    else:
+        status = get_license_status()
+        if live_rev > 0 and int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+    if live_rev > 0 and int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+        raise RuntimeError(f'policy_revision mismatch (live={live_rev}, cached={getattr(status, "policy_revision", 0)})')
+    return status
+def _automation_access_allowed(
+    device: dict | None = None,
+    *,
+    write: bool = False,
+) -> tuple[bool, str, int]:
+    """Check live policy_revision-aware automation entitlement (fail closed)."""
+    from core.device_access_policy import can_access_device
+    try:
+        status = _get_live_license_status()
+    except Exception:
+        logger.exception("[Config Automation] Failed to verify live license status; failing closed")
+        return False, 'license_check_failed', 0
+    policy_rev = int(getattr(status, 'policy_revision', 0) or 0)
+    if not status.has_module('automation'):
+        return False, 'license_revoked', policy_rev
+    if device is None:
+        return True, '', policy_rev
+    protocol = _resolve_config_backup_protocol(device)
+    if can_access_device(status, 'automation', protocol=protocol, write=write):
+        return True, protocol, policy_rev
+    return False, f'protocol_not_allowed:{protocol}', policy_rev
+def _require_live_automation_access(*, write: bool = False) -> int:
+    """Fail closed immediately when live policy_revision revokes automation."""
+    allowed, reason, policy_rev = _automation_access_allowed(write=write)
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                'code': 'LICENSE_MODULE_DISABLED',
+                'module': 'automation',
+                'reason': reason,
+                'policy_revision': policy_rev,
+                'message': 'Automation entitlement is not active',
+            },
+        )
+    return policy_rev
+def _resolve_config_backup_protocol(device: dict) -> str:
+    raw = str(device.get('connection_method') or '').strip().lower()
+    if raw == 'telnet':
+        return 'telnet'
+    if raw in ('', 'ssh'):
+        return 'ssh'
+    return raw
+def _config_basic_access_allowed(
+    device: dict | None = None,
+    *,
+    write: bool = False,
+    allow_automation: bool = False,
+) -> tuple[bool, str, int]:
+    """Check live policy_revision-aware config_basic entitlement (fail closed)."""
+    from core.device_access_policy import can_access_device
+    try:
+        status = _get_live_license_status()
+    except Exception:
+        logger.exception("[Config Backup] Failed to verify live license status; failing closed")
+        return False, 'license_check_failed', 0
+    policy_rev = int(getattr(status, 'policy_revision', 0) or 0)
+    has_basic = bool(status.has_module('config_basic'))
+    has_auto = bool(allow_automation and status.has_module('automation'))
+    if not has_basic and not has_auto:
+        return False, 'license_revoked', policy_rev
+    if device is None:
+        if write:
+            return False, 'write_not_permitted', policy_rev
+        return True, '', policy_rev
+    protocol = _resolve_config_backup_protocol(device)
+    if has_basic and can_access_device(status, 'config_basic', protocol=protocol, write=write):
+        return True, protocol, policy_rev
+    if has_auto and can_access_device(status, 'automation', protocol=protocol, write=write):
+        return True, protocol, policy_rev
+    return False, f'protocol_not_allowed:{protocol}', policy_rev
+def _require_live_config_basic_access(*, allow_automation: bool = True) -> int:
+    """Fail closed immediately when live policy_revision revokes config_basic."""
+    allowed, reason, policy_rev = _config_basic_access_allowed(allow_automation=allow_automation)
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                'code': 'LICENSE_MODULE_DISABLED',
+                'module': 'config_basic',
+                'reason': reason,
+                'message': 'Configuration management entitlement is not active',
+            },
+        )
+    return policy_rev
+def _device_edit_scope_sql(conn, user, *, alias: str = 'd') -> tuple[str, list[str]]:
+    if not isinstance(user, dict):
+        return '1 = 0', []
+    if _is_admin(user):
+        return '', []
+    scope = allowed_resource_scope(conn, user, 'asset', 'update')
+    dev_pred, dev_params = device_scope_predicate(scope, device_alias=alias)
+    return dev_pred, [str(v) for v in dev_params] if dev_pred else []
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
 def _utc_now_iso() -> str:
@@ -108,6 +223,15 @@ class ScheduleUpdate(BaseModel):
 class RetentionUpdate(BaseModel):
     max_days: int = Field(default=90, ge=1, le=3650)
     max_per_device: int = Field(default=30, ge=1, le=5000)
+
+class ManualBackupRequest(BaseModel):
+    device_ids: list[str] = Field(default_factory=list, max_length=200)
+    trigger: str = Field(default='manual', max_length=32)
+    collect_startup_config: bool = False
+
+class ManualSingleBackupRequest(BaseModel):
+    trigger: str = Field(default='manual', max_length=32)
+    collect_startup_config: bool = False
 def _build_device_scope_tree(rows: list[dict]) -> list[dict]:
     root = {"id": "root", "kind": "root", "label": "All assets", "count": 0, "branch": {}, "children": []}
     def node(parent: dict, nid: str, kind: str, label: str, branch: dict) -> dict:
@@ -348,7 +472,8 @@ def list_devices_with_backups(
     return {'items': [{k: i[k] for k in keys} for i in eligible[offset:offset + page_size]], 'total': len(eligible), 'page': page, 'page_size': page_size, 'tree': _build_device_scope_tree(eligible)}
 
 @router.get('/configs/snapshots')
-def list_snapshots(device_id: str = None, hostname: str = None, ip_address: str = None, config_type: str = Query(default=None, description="Filter by config_type: running | startup"), q: str = None):
+def list_snapshots(device_id: str = None, hostname: str = None, ip_address: str = None, config_type: str = Query(default=None, description="Filter by config_type: running | startup"), q: str = None, user=require_role('Viewer')):
+    _require_live_config_basic_access(allow_automation=True)
     where, params = [], []
     if device_id:
         where.append('cs.device_id = ?')
@@ -364,9 +489,78 @@ def list_snapshots(device_id: str = None, hostname: str = None, ip_address: str 
         fuzzy = f"%{q.strip().lower()}%"
         where.append("(LOWER(cs.hostname) LIKE ? OR LOWER(COALESCE(d.ip_address, '')) LIKE ?)")
         params.extend([fuzzy, fuzzy])
-    sql = 'SELECT cs.*, d.ip_address FROM config_snapshots cs LEFT JOIN devices d ON d.id = cs.device_id' + (f" WHERE {' AND '.join(where)}" if where else '') + ' ORDER BY cs.timestamp DESC'
     with _db() as conn:
+        scope_filter, scope_params = _snapshot_scope_filter(conn, user)
+        if scope_filter:
+            where.append(scope_filter)
+            params.extend(scope_params)
+        sql = 'SELECT cs.*, d.ip_address FROM config_snapshots cs LEFT JOIN devices d ON d.id = cs.device_id' + (f" WHERE {' AND '.join(where)}" if where else '') + ' ORDER BY cs.timestamp DESC'
         return [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+
+@router.get('/configs/devices/{device_id}/snapshots')
+def list_device_snapshots_for_diff(device_id: str, user=require_role('Viewer')):
+    """List config snapshots for a device under config_basic (no drift/automation dependency)."""
+    _require_live_config_basic_access(allow_automation=True)
+    with _db() as conn:
+        scope_sql, scope_params = _run_device_scope_sql(conn, user)
+        dev_where = 'd.id = ?' + (f' AND {scope_sql}' if scope_sql else '')
+        if not conn.execute(f'SELECT d.id FROM devices d WHERE {dev_where}', tuple([device_id, *scope_params])).fetchone():
+            raise HTTPException(status_code=404, detail='Device not found')
+        rows = conn.execute('''
+            SELECT cs.id, cs.device_id, cs.hostname, cs.vendor, cs.timestamp, cs.trigger, cs.author,
+                   cs.tag, cs.size, cs.integrity_status, cs.validation_status,
+                   cs.validation_message, cs.config_type, cs.collection_source,
+                   cs.collection_task_id, cs.change_ticket_id, cs.line_count,
+                   CASE WHEN cb.snapshot_id IS NOT NULL THEN 1 ELSE 0 END AS is_baseline
+            FROM config_snapshots cs
+            LEFT JOIN config_baselines cb
+              ON cb.snapshot_id = cs.id
+             AND cb.device_id = cs.device_id
+             AND cb.config_type = 'running'
+            WHERE cs.device_id = ?
+            ORDER BY cs.timestamp DESC
+        ''', (device_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+@router.get('/configs/diff')
+def diff_snapshots(
+    left_id: str = Query(..., min_length=1),
+    right_id: str = Query(..., min_length=1),
+    mode: str = Query(default='normalized'),
+    user=require_role('Viewer'),
+):
+    """Read-only snapshot diff under config_basic with role-based redaction."""
+    _require_live_config_basic_access(allow_automation=True)
+    norm_mode = str(mode or 'normalized').strip().lower()
+    if norm_mode not in ('normalized', 'raw'):
+        raise HTTPException(status_code=422, detail='mode must be normalized or raw')
+    if left_id == right_id:
+        raise HTTPException(status_code=422, detail='Cannot diff a snapshot against itself')
+    left_row, left_raw = _load_and_read_snapshot(left_id, user)
+    right_row, right_raw = _load_and_read_snapshot(right_id, user)
+    redacted = not _is_admin(user)
+    left_text = _normalize_config_content(left_raw) if norm_mode == 'normalized' else (_redact_config_text(left_raw) if redacted else left_raw)
+    right_text = _normalize_config_content(right_raw) if norm_mode == 'normalized' else (_redact_config_text(right_raw) if redacted else right_raw)
+    diff_lines = list(difflib.unified_diff(
+        left_text.splitlines(),
+        right_text.splitlines(),
+        fromfile=f"{left_row['hostname']}:{left_row['id']}",
+        tofile=f"{right_row['hostname']}:{right_row['id']}",
+        lineterm='',
+    ))
+    added = sum(1 for line in diff_lines if line.startswith('+') and not line.startswith('+++'))
+    removed = sum(1 for line in diff_lines if line.startswith('-') and not line.startswith('---'))
+    def _meta(row):
+        return {
+            'id': row['id'], 'device_id': row['device_id'], 'hostname': row['hostname'],
+            'vendor': row['vendor'] or '', 'timestamp': row['timestamp'], 'trigger': row['trigger'] or '',
+            'config_type': row.get('config_type') if isinstance(row, dict) else (row['config_type'] if 'config_type' in row.keys() else 'running'),
+        }
+    return {
+        'left': _meta(left_row), 'right': _meta(right_row), 'mode': norm_mode,
+        'redacted': redacted, 'read_only': True,
+        'added_lines': added, 'removed_lines': removed, 'lines': diff_lines,
+    }
 
 @router.get('/configs/latest-backups')
 def list_latest_backups(search: str = Query(default='', description='Search hostname or IP'), page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100)):
@@ -509,11 +703,12 @@ def get_backup_run(run_id: str, site: str = Query(default=''), status: str = Que
 
 @router.post('/configs/snapshots', status_code=201)
 def create_snapshot(body: SnapshotCreate, user=require_role('Operator')):
+    _require_live_config_basic_access(allow_automation=True)
     actor_name = str(user.get('username') or body.author or 'unknown')
     actor_role = str(user.get('role') or 'Operator')
     if user.get('role') != 'Administrator':
         with _db() as conn:
-            scope = allowed_resource_scope(conn, user, 'asset', 'edit')
+            scope = allowed_resource_scope(conn, user, 'asset', 'update')
             dev_pred, dev_params = device_scope_predicate(scope, device_alias='d')
             if dev_pred:
                 row = conn.execute(f"SELECT d.id FROM devices d WHERE d.id = ? AND {dev_pred}", tuple([body.device_id, *dev_params])).fetchone()
@@ -547,11 +742,14 @@ def create_snapshot(body: SnapshotCreate, user=require_role('Operator')):
 
 @router.get('/configs/snapshots/{snap_id}/content')
 def get_snapshot_content(snap_id: str, user=require_role('Viewer')):
+    _require_live_config_basic_access(allow_automation=True)
     row, content = _load_and_read_snapshot(snap_id, user)
     meta, stored_hash = _config_snapshot_metadata(content), row['raw_hash'] or ''
     integrity = 'verified' if content and stored_hash and meta['raw_hash'] == stored_hash else ('legacy_unverified' if content and not stored_hash else 'hash_mismatch')
+    redacted = not _is_admin(user)
+    safe_content = _redact_config_text(content) if redacted else content
     return {
-        'id': snap_id, 'content': content, 'hostname': row['hostname'], 'vendor': row['vendor'] or '',
+        'id': snap_id, 'content': safe_content, 'redacted': redacted, 'hostname': row['hostname'], 'vendor': row['vendor'] or '',
         'timestamp': row['timestamp'], 'trigger': row['trigger'] or '', 'device_id': row['device_id'],
         'size': row['size'] or 0, 'raw_hash': stored_hash, 'normalized_hash': row['normalized_hash'] or '',
         'line_count': row['line_count'] or meta['line_count'], 'section_count': row['section_count'] or meta['section_count'],
@@ -565,10 +763,28 @@ def get_snapshot_content(snap_id: str, user=require_role('Viewer')):
 
 @router.get('/configs/snapshots/{snap_id}/download')
 def download_snapshot(snap_id: str, user=require_role('Viewer')):
+    policy_rev = _require_live_config_basic_access(allow_automation=True)
     row, content = _load_and_read_snapshot(snap_id, user)
+    redacted = not _is_admin(user)
+    output_content = _redact_config_text(content) if redacted else content
     ts_str = row['timestamp'].replace(':', '').replace('-', '').replace('T', '_').split('.')[0]
     safe_host = re.sub(r'[^A-Za-z0-9._-]+', '_', str(row['hostname'] or 'config')).strip('._') or 'config'
-    return Response(content=content, media_type='text/plain', headers={'Content-Disposition': f'attachment; filename="{safe_host}_{ts_str}.cfg"'})
+    log_audit_event(
+        event_type='CONFIG_SNAPSHOT_DOWNLOAD',
+        category='data_access',
+        severity='low',
+        status='success',
+        summary=f"Downloaded config snapshot for {row['hostname']}",
+        actor_username=str(user.get('username') or 'unknown'),
+        actor_role=str(user.get('role') or 'Viewer'),
+        target_type='config_snapshot',
+        target_id=snap_id,
+        target_name=row['hostname'],
+        device_id=row['device_id'],
+        snapshot_id=snap_id,
+        details={'redacted': redacted, 'policy_revision': policy_rev, 'size': len(output_content.encode('utf-8'))},
+    )
+    return Response(content=output_content, media_type='text/plain', headers={'Content-Disposition': f'attachment; filename="{safe_host}_{ts_str}.cfg"'})
 
 @router.delete('/configs/snapshots/{snap_id}')
 def delete_snapshot(snap_id: str, user=require_role('Administrator')):
@@ -649,28 +865,43 @@ def get_backup_stats():
     }}
 
 @router.get('/configs/search')
-def search_configs(q: str = '', limit: int = 50):
+def search_configs(q: str = '', limit: int = 50, user=require_role('Viewer')):
+    _require_live_config_basic_access(allow_automation=True)
     if not q or len(q.strip()) < 2:
         return []
     query = q.strip().lower()
+    redacted = not _is_admin(user)
     with _db() as conn:
+        scope_filter, scope_params = _snapshot_scope_filter(conn, user)
+        scope_where = f' WHERE {scope_filter}' if scope_filter else ''
         device_map = {d['id']: dict(d) for d in conn.execute('SELECT id, hostname, ip_address, platform FROM devices').fetchall()}
-        latest_snaps = conn.execute(f"SELECT cs.* FROM config_snapshots cs {_LATEST_SNAP_JOIN.format(cs='cs', alias='latest')} ORDER BY cs.timestamp DESC").fetchall()
+        latest_snaps = conn.execute(
+            f"SELECT cs.* FROM config_snapshots cs {_LATEST_SNAP_JOIN.format(cs='cs', alias='latest')}{scope_where} ORDER BY cs.timestamp DESC",
+            tuple(scope_params),
+        ).fetchall()
     results, files_read = [], 0
     for snap in (dict(s) for s in latest_snaps):
         if files_read >= 200 or len(results) >= limit:
             break
-        if not snap.get('file_path'):
-            continue
         files_read += 1
-        if not (content := read_legacy_content(snap['file_path'])):
+        try:
+            content = read_snapshot_content(snap)
+        except StorageError:
+            content = ''
+        if not content:
             continue
         lines = content.split('\n')
-        matches = [{'line': i + 1, 'content': line, 'context': [{'line': j + 1, 'content': lines[j]} for j in range(max(0, i - 1), min(len(lines), i + 2))]} for i, line in enumerate(lines) if query in line.lower()]
+        def _fmt(raw_line: str) -> str:
+            return redact_config_line(raw_line) if redacted else raw_line
+        matches = [
+            {'line': i + 1, 'content': _fmt(line), 'context': [{'line': j + 1, 'content': _fmt(lines[j])} for j in range(max(0, i - 1), min(len(lines), i + 2))]}
+            for i, line in enumerate(lines)
+            if query in line.lower()
+        ]
         if not matches:
             continue
         dev = device_map.get(snap['device_id'], {})
-        results.append({'device_id': snap['device_id'], 'hostname': snap.get('hostname') or dev.get('hostname', ''), 'ip_address': dev.get('ip_address', ''), 'platform': dev.get('platform', ''), 'vendor': snap.get('vendor', ''), 'snapshot_id': snap['id'], 'snapshot_time': snap.get('timestamp', ''), 'total_matches': len(matches), 'matches': matches[:30]})
+        results.append({'device_id': snap['device_id'], 'hostname': snap.get('hostname') or dev.get('hostname', ''), 'ip_address': dev.get('ip_address', ''), 'platform': dev.get('platform', ''), 'vendor': snap.get('vendor', ''), 'snapshot_id': snap['id'], 'snapshot_time': snap.get('timestamp', ''), 'redacted': redacted, 'total_matches': len(matches), 'matches': matches[:30]})
     return sorted(results, key=lambda x: x['total_matches'], reverse=True)[:limit]
 def _get_global_var_json(key: str, default: dict) -> dict:
     with _db() as conn:
@@ -685,12 +916,14 @@ def _get_schedule_from_db() -> dict:
 
 @router.get('/configs/schedule')
 def get_schedule():
+    _require_live_automation_access(write=False)
     cfg = _get_schedule_from_db()
     cfg.setdefault('cron', _cron_from_cfg(cfg))
     return cfg
 
 @router.put('/configs/schedule')
 def update_schedule(body: ScheduleUpdate):
+    _require_live_automation_access(write=True)
     cron_expr = body.cron.strip()
     try:
         from croniter import croniter
@@ -705,12 +938,14 @@ def update_schedule(body: ScheduleUpdate):
 
 @router.post('/configs/run-now')
 async def trigger_backup_now(user=require_role('Administrator')):
+    _require_live_automation_access(write=True)
     run_id = uuid.uuid4().hex
-    asyncio.create_task(run_scheduled_backup(run_id=run_id, author=str(user.get('username') or 'admin')))
+    asyncio.create_task(run_scheduled_backup(run_id=run_id, author=str(user.get('username') or 'admin'), trigger='scheduled'))
     return {'status': 'started', 'run_id': run_id, 'message': 'Config backup triggered. Poll /configs/run-now/{run_id}/progress for status.'}
 
 @router.post('/configs/backup-runs/{run_id}/retry-failed')
 async def retry_backup_run_failed(run_id: str, user=require_role('Administrator')):
+    _require_live_automation_access(write=True)
     with _db() as conn:
         if not conn.execute('SELECT id FROM config_backup_runs WHERE id = ?', (run_id,)).fetchone():
             raise HTTPException(status_code=404, detail='Backup run not found')
@@ -729,12 +964,14 @@ async def retry_backup_run_failed(run_id: str, user=require_role('Administrator'
 
 @router.get('/configs/run-now/{run_id}/progress')
 def get_backup_progress(run_id: str):
+    _require_live_automation_access(write=False)
     if not (entry := _backup_runs.get(run_id)):
         raise HTTPException(status_code=404, detail='Run not found or already expired')
     return entry
 
 @router.get('/configs/schedule/preview')
 def preview_schedule(n: int = Query(default=10, ge=1, le=50)):
+    _require_live_automation_access(write=False)
     from croniter import croniter
     from services.config_backup_command_service import is_config_backup_candidate
     cfg = _get_schedule_from_db()
@@ -750,10 +987,12 @@ def _get_retention_from_db() -> dict:
 
 @router.get('/configs/retention')
 def get_retention():
+    _require_live_automation_access(write=False)
     return _get_retention_from_db()
 
 @router.put('/configs/retention')
 def update_retention(body: RetentionUpdate):
+    _require_live_automation_access(write=True)
     cfg = {'max_days': body.max_days, 'max_per_device': body.max_per_device}
     _save_global_var_json(RETENTION_KEY, cfg)
     return cfg
@@ -787,6 +1026,10 @@ def reschedule_backup_policies():
     for job in scheduler.get_jobs():
         if job.id == 'daily_backup' or job.id.startswith('config_backup_policy:'):
             scheduler.remove_job(job.id)
+    allowed, reason, policy_rev = _automation_access_allowed(write=False)
+    if not allowed:
+        logger.warning("[Scheduler] Skipped registering config backup policies (reason=%s, policy_revision=%s)", reason, policy_rev)
+        return
     with _db() as conn:
         policies = config_backup_policy_service.list_enabled_policies(conn)
     for policy in policies:
@@ -795,6 +1038,11 @@ def reschedule_backup_policies():
         except Exception:
             logger.exception("[Scheduler] Could not register config backup policy %s", policy.get('id'))
 def reschedule_backup(cfg: dict):
+    allowed, reason, policy_rev = _automation_access_allowed(write=False)
+    if not allowed:
+        logger.warning("[Scheduler] Skipped backup schedule sync (reason=%s, policy_revision=%s)", reason, policy_rev)
+        reschedule_backup_policies()
+        return
     cron_expr = str(cfg.get('cron') or '').strip() or _cron_from_cfg(cfg)
     with _db() as conn:
         config_backup_policy_service.sync_default_policy_from_legacy(conn, enabled=bool(cfg.get('enabled', True)), cron_expr=cron_expr)
@@ -823,6 +1071,12 @@ def _persist_backup_snapshots(device: dict, output: str, startup_output: str, me
     _insert_snapshot_row(snap_id=snap_id, device_id=device['id'], hostname=device['hostname'], vendor=vendor, ts=ts, trigger=run_trigger, author=run_author, tag='', size=len(output.encode('utf-8')), metadata=metadata, storage_fields=storage_fields, task_id=persisted_run_id, policy_id=policy_id, config_type='running', has_unsaved=has_unsaved, unsaved_summary=unsaved_summary)
     return snap_id, startup_snap_id, has_unsaved, unsaved_summary, storage_fields
 async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None = None, author: str | None = None, device_ids: list[str] | None = None, trigger: str | None = None):
+    allowed_run, access_reason_run, policy_rev_run = _automation_access_allowed(write=False)
+    if not allowed_run:
+        logger.warning("[Scheduled Backup] Paused policy=%s (reason=%s, policy_revision=%s)", policy_id or 'legacy-all', access_reason_run, policy_rev_run)
+        if run_id:
+            _backup_runs[run_id] = {'run_id': run_id, 'total': 0, 'skipped': 0, 'done': 0, 'success': 0, 'failed': 0, 'finished': True, 'finished_at': _time.time(), 'paused': True, 'reason': access_reason_run, 'policy_revision': policy_rev_run, 'devices': [], 'started_at': _time.time()}
+        return {'status': 'paused', 'reason': access_reason_run, 'policy_revision': policy_rev_run, 'success': 0, 'failed': 0, 'skipped': 0}
     from core.platform_utils import normalize_device_platform
     from services.automation_service import AutomationService
     from services.config_backup_command_service import get_config_backup_platform, get_default_config_backup_commands, is_compatible_published_config_action, is_config_backup_candidate, is_network_device_for_config_backup
@@ -835,9 +1089,9 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
             return logger.error("[Scheduled Backup] Policy %s no longer exists", policy_id)
         if target_ids:
             ph = ','.join('?' for _ in target_ids)
-            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, d.status, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online' AND d.id IN ({ph})", tuple(target_ids)).fetchall()
+            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online' AND d.id IN ({ph})", tuple(target_ids)).fetchall()
         else:
-            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, d.status, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online'").fetchall()
+            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online'").fetchall()
         devices = config_backup_policy_service.filter_devices_by_scope(conn, device_rows, policy.get('scope')) if policy else [dict(r) for r in device_rows]
     p = policy or {}
     run_concurrency, run_retry_count, run_timeout = int(p.get('concurrency') or BACKUP_CONCURRENCY), int(p.get('retry_count') or 0), max(60, int(p.get('timeout_seconds') or 60))
@@ -871,6 +1125,9 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
         return {'success': bool(res.get('success')), 'output': str(res.get('raw_output') or ''), 'error': res.get('error') or res.get('error_code')}
     async def _backup_one(device) -> dict:
         nonlocal success_count, failed_count
+        allowed, access_reason, _policy_rev = _automation_access_allowed(device, write=False)
+        if not allowed:
+            return {'hostname': device['hostname'], 'status': 'skipped', 'reason': '授权未启用' if access_reason in ('license_revoked', 'license_check_failed') else '协议不允许', 'detail': access_reason}
         plat = normalize_device_platform(device.get('vendor'), device.get('platform'))
         default_cmds = get_default_config_backup_commands(device.get('vendor'), plat)
         use_profile = not default_cmds and is_compatible_published_config_action(device.get('vendor'), device.get('platform'), device.get('backup_profile_vendor'), device.get('backup_profile_platform_code'), device.get('backup_profile_parser_platform'), has_published_profile_action=bool(device.get('has_published_backup_action')))
@@ -892,6 +1149,9 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
         results = None
         async with sem:
             for attempt in range(run_retry_count + 1):
+                allowed_now, reason_now, _rev_now = _automation_access_allowed(device, write=False)
+                if not allowed_now:
+                    return {'hostname': device['hostname'], 'status': 'skipped', 'reason': '授权已撤销' if reason_now in ('license_revoked', 'license_check_failed') else '协议不允许', 'detail': reason_now}
                 try:
                     if use_profile:
                         results = [await _run_profile_action(d, 'get_running_config')]
@@ -951,10 +1211,12 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
     await asyncio.gather(*(_run_with_progress(dev) for dev in eligible))
     try:
         _finish_backup_run(persisted_run_id)
-        try:
-            await asyncio.to_thread(_sync_backup_failure_alerts, persisted_run_id)
-        except Exception:
-            logger.exception("[Scheduled Backup] Could not update failure alerts for run %s", persisted_run_id)
+        alerts_allowed, _, _ = _automation_access_allowed(write=False)
+        if alerts_allowed:
+            try:
+                await asyncio.to_thread(_sync_backup_failure_alerts, persisted_run_id)
+            except Exception:
+                logger.exception("[Scheduled Backup] Could not update failure alerts for run %s", persisted_run_id)
     except Exception:
         logger.exception("[Scheduled Backup] Could not finalize backup run %s", persisted_run_id)
     logger.info("[Scheduled Backup] Done - %d succeeded, %d failed, %d skipped. Concurrency limit: %d. Total elapsed time: %.2f seconds.", success_count, failed_count, skipped_count, run_concurrency, _time.time() - start_time)
@@ -964,8 +1226,375 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
             await asyncio.sleep(600)
             _backup_runs.pop(run_id, None)
         asyncio.create_task(_expire())
-    if not target_ids:
+    if not target_ids and _automation_access_allowed(write=False)[0]:
         try:
             _cleanup_expired_snapshots(policy_id=policy_id or '', max_days=int(policy.get('retention_days', 90)) if policy else None, max_per_device=int(policy.get('max_versions_per_device', 30)) if policy else None)
         except Exception as exc:
             logger.error("[Retention Cleanup] Error: %s", exc)
+
+_MANUAL_DEVICE_COLS = (
+    "d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, "
+    f"d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, "
+    "d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, "
+    "d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, "
+    "d.admin_credential_id, d.credential_source, d.vault_path, d.management_port"
+)
+
+def _load_manual_backup_devices(conn, user, requested_ids: list[str]) -> list[dict]:
+    scope_sql, scope_params = _device_edit_scope_sql(conn, user, alias='d')
+    scope_clause = f' AND {scope_sql}' if scope_sql else ''
+    base_sql = (
+        f"SELECT {_MANUAL_DEVICE_COLS} FROM devices d "
+        "LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+        "LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id"
+    )
+    if requested_ids:
+        unique_ids = list(dict.fromkeys(str(did).strip() for did in requested_ids if str(did).strip()))
+        if not unique_ids:
+            return []
+        ph = ','.join('?' for _ in unique_ids)
+        rows = conn.execute(
+            f"{base_sql} WHERE d.id IN ({ph}){scope_clause}",
+            tuple([*unique_ids, *scope_params]),
+        ).fetchall()
+        found = {str(r['id']): dict(r) for r in rows}
+        if len(found) != len(unique_ids):
+            raise HTTPException(status_code=404, detail='Device not found')
+        return [found[did] for did in unique_ids]
+    where = f"WHERE {_NON_SERVER_ASSET_SQL}{scope_clause}"
+    rows = conn.execute(f"{base_sql} {where} ORDER BY d.hostname, d.id", tuple(scope_params)).fetchall()
+    return [dict(r) for r in rows]
+
+def _manual_backup_failure(device: dict, reason: str, detail: str) -> dict:
+    return {
+        'device_id': str(device['id']),
+        'hostname': device.get('hostname') or str(device['id']),
+        'status': 'failed',
+        'reason': reason,
+        'detail': detail,
+        'snapshot_id': None,
+    }
+
+async def _execute_manual_backup_for_device(
+    device: dict,
+    *,
+    run_id: str,
+    actor_name: str,
+    actor_role: str,
+    trigger: str,
+    collect_startup: bool,
+    sem: asyncio.Semaphore,
+) -> tuple[dict, dict | None]:
+    from core.platform_utils import normalize_device_platform
+    from services.automation_service import AutomationService
+    from services.config_backup_command_service import (
+        get_config_backup_platform,
+        get_default_config_backup_commands,
+        is_compatible_published_config_action,
+    )
+    from services.vault_service import resolve_device_credentials
+    allowed, access_reason, policy_rev = _config_basic_access_allowed(device, write=False, allow_automation=False)
+    if not allowed:
+        is_lic = access_reason in ('license_revoked', 'license_check_failed')
+        return _manual_backup_failure(
+            device,
+            '授权已撤销' if is_lic else '接入方式不支持',
+            'config_basic 授权已停用或无法核验，已中止设备读取' if is_lic else f'当前配置备份仅支持 SSH/Telnet 只读接入（当前：{access_reason}）',
+        ), None
+    asset_type = str(device.get('asset_type') or '').strip().lower()
+    if asset_type in ('server', 'host', 'physical_server'):
+        return _manual_backup_failure(device, '非网络设备', '服务器资产不支持网络设备配置备份'), None
+    ip_address = str(device.get('ip_address') or '').strip()
+    if not ip_address:
+        return _manual_backup_failure(device, '缺失接入信息', '设备未配置管理 IP 地址，无法发起只读配置备份'), None
+    if ip_address in MOCK_IPS:
+        return _manual_backup_failure(device, '模拟地址', '本地回环地址不支持真实配置采集'), None
+    plat = normalize_device_platform(device.get('vendor'), device.get('platform'))
+    default_cmds = get_default_config_backup_commands(device.get('vendor'), plat)
+    use_profile = not default_cmds and is_compatible_published_config_action(
+        device.get('vendor'), device.get('platform'),
+        device.get('backup_profile_vendor'), device.get('backup_profile_platform_code'),
+        device.get('backup_profile_parser_platform'),
+        has_published_profile_action=bool(device.get('has_published_backup_action')),
+    )
+    if default_cmds:
+        plat = get_config_backup_platform(device.get('vendor'), plat)
+    if not default_cmds and not use_profile:
+        return _manual_backup_failure(device, '厂商未适配', '该厂商尚无默认配置备份命令或已发布的配置采集动作'), None
+    ssh_opts = {
+        **{k: 60 for k in ('conn_timeout', 'timeout', 'banner_timeout', 'auth_timeout', 'blocking_timeout', 'read_timeout', 'command_read_timeout')},
+        'session_timeout': 120,
+    }
+    d = {**dict(device), 'platform': plat, **ssh_opts}
+    creds = resolve_device_credentials(d)
+    user_val = creds.get('admin_username') or creds.get('username') or ''
+    pass_val = creds.get('admin_password') or creds.get('password') or ''
+    if not user_val or not pass_val:
+        return _manual_backup_failure(device, '缺失凭证', '未配置可用登录账号或密码，请在资产中绑定凭证'), None
+    d.update({'username': user_val, 'password': pass_val, 'enable_password': creds.get('enable_password') or ''})
+    cmds = [(default_cmds or {}).get('get_running_config', ''), *(([(default_cmds or {}).get('get_startup_config', '')]) if collect_startup else [])]
+    output = startup_output = ''
+    results = None
+    async with sem:
+        allowed_now, reason_now, policy_rev = _config_basic_access_allowed(device, write=False, allow_automation=False)
+        if not allowed_now:
+            is_lic = reason_now in ('license_revoked', 'license_check_failed')
+            return _manual_backup_failure(
+                device,
+                '授权已撤销' if is_lic else '接入方式不支持',
+                'config_basic 授权已停用或无法核验，已中止设备连接' if is_lic else f'当前配置备份仅支持 SSH/Telnet 只读接入（当前：{reason_now}）',
+            ), None
+        try:
+            if use_profile:
+                from services.platform_registry_service import execute_platform_action
+                res = await asyncio.to_thread(
+                    execute_platform_action,
+                    str(d['id']),
+                    'get_running_config',
+                    user={'id': f"config-backup:{d['id']}", 'username': actor_name, 'role': 'Administrator', 'tenant_id': d.get('tenant_id') or ''},
+                    connection_options=ssh_opts,
+                    include_raw_output=True,
+                )
+                results = [{'success': bool(res.get('success')), 'output': str(res.get('raw_output') or ''), 'error': res.get('error') or res.get('error_code')}]
+                if collect_startup and results[0]['success']:
+                    st_res = await asyncio.to_thread(
+                        execute_platform_action,
+                        str(d['id']),
+                        'get_startup_config',
+                        user={'id': f"config-backup:{d['id']}", 'username': actor_name, 'role': 'Administrator', 'tenant_id': d.get('tenant_id') or ''},
+                        connection_options=ssh_opts,
+                        include_raw_output=True,
+                    )
+                    results.append({'success': bool(st_res.get('success')), 'output': str(st_res.get('raw_output') or ''), 'error': st_res.get('error') or st_res.get('error_code')})
+            else:
+                svc = AutomationService(driver_type='netmiko')
+                results = await asyncio.get_event_loop().run_in_executor(svc.orchestrator.executor, lambda: svc.execute_commands(d, cmds, is_config=False))
+            if results and results[0].get('success', False):
+                output = results[0].get('output') or results[0].get('stdout') or ''
+                startup_output = (results[1].get('output') or results[1].get('stdout') or '') if (collect_startup and len(results) > 1 and results[1].get('success', False)) else ''
+        except Exception as exc:
+            logger.warning("[Manual Backup] Exception for %s: %s", device.get('hostname'), type(exc).__name__)
+            return _manual_backup_failure(device, '连接失败', str(exc)), None
+    if _looks_like_backup_error(output) or output.startswith('% '):
+        err_str = (results[0].get('error') or results[0].get('stderr') or 'No config output') if (results and results[0]) else 'No connection could be established'
+        from drivers.ssh_compat import diagnose_ssh_failure
+        from services.connection_profile import resolve_ssh_port
+        reason, detail = diagnose_ssh_failure(str(err_str), ip_address, port=resolve_ssh_port(d))
+        return _manual_backup_failure(device, reason, detail), None
+    meta = _config_snapshot_metadata(output)
+    if meta['integrity_status'] != 'verified':
+        return _manual_backup_failure(
+            device,
+            '完整性校验失败',
+            _INTEGRITY_ERROR_DETAILS.get(meta.get('truncation_reason', ''), '配置内容未通过完整性校验，未覆盖上一有效快照'),
+        ), None
+    vendor = _vendor_from_platform(plat, str(device.get('vendor') or 'Other'))
+    snap_id, st_snap_id, has_unsaved, unsaved_summary, fields = _persist_backup_snapshots(
+        device, output, startup_output, meta,
+        vendor=vendor, run_trigger=trigger, run_author=actor_name,
+        persisted_run_id=run_id, policy_id='', collect_startup=collect_startup,
+    )
+    redacted = actor_role != 'Administrator'
+    safe_content = _redact_config_text(output) if redacted else output
+    size = len(output.encode('utf-8'))
+    snapshot_payload = {
+        'id': snap_id, 'device_id': str(device['id']), 'hostname': device['hostname'],
+        'ip_address': ip_address, 'vendor': vendor, 'timestamp': fields[10],
+        'trigger': trigger, 'author': actor_name, 'tag': '', 'size': size,
+        'content': safe_content, 'redacted': redacted,
+        'storage_backend': fields[0], 'storage_status': fields[8], 'storage_error': fields[9],
+        'startup_snapshot_id': st_snap_id, 'has_unsaved_changes': bool(has_unsaved),
+        'unsaved_diff_summary': unsaved_summary, **meta,
+    }
+    log_audit_event(
+        event_type='CONFIG_SNAPSHOT_CREATE',
+        category='change_control',
+        severity='low',
+        status='success',
+        summary=f"Manual config backup succeeded for {device['hostname']}",
+        actor_username=actor_name,
+        actor_role=actor_role,
+        target_type='config_snapshot',
+        target_id=snap_id,
+        target_name=device['hostname'],
+        device_id=str(device['id']),
+        snapshot_id=snap_id,
+        details={'trigger': trigger, 'run_id': run_id, 'policy_revision': policy_rev, 'size': size, 'raw_hash': meta['raw_hash'], 'storage_status': fields[8]},
+    )
+    return {
+        'device_id': str(device['id']),
+        'hostname': device['hostname'],
+        'status': 'success',
+        'reason': '',
+        'detail': '',
+        'size': size,
+        'snapshot_id': snap_id,
+        'startup_snapshot_id': st_snap_id,
+        'raw_hash': meta['raw_hash'],
+        'normalized_hash': meta['normalized_hash'],
+        'integrity_status': meta['integrity_status'],
+        'storage_status': fields[8],
+    }, snapshot_payload
+
+async def _run_manual_backup(
+    *,
+    devices: list[dict],
+    user: dict,
+    trigger: str,
+    collect_startup: bool,
+) -> dict:
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    actor_name = str(user.get('username') or 'unknown')
+    actor_role = str(user.get('role') or 'Operator')
+    run_device_rows = _create_backup_run(
+        run_id,
+        trigger=trigger,
+        author=actor_name,
+        devices=devices,
+        eligible_ids={str(d['id']) for d in devices},
+        policy_id='',
+        policy_snapshot=json.dumps({'mode': 'config_basic_manual', 'trigger': trigger}, ensure_ascii=False),
+    )
+    sem = asyncio.Semaphore(max(1, min(BACKUP_CONCURRENCY, 10)))
+    results: list[dict] = []
+    snapshots: dict[str, dict] = {}
+    for device in devices:
+        started = _time.perf_counter()
+        result, snap_payload = await _execute_manual_backup_for_device(
+            device,
+            run_id=run_id,
+            actor_name=actor_name,
+            actor_role=actor_role,
+            trigger=trigger,
+            collect_startup=collect_startup,
+            sem=sem,
+        )
+        duration_ms = round((_time.perf_counter() - started) * 1000)
+        if row_id := run_device_rows.get(str(device['id'])):
+            _record_backup_run_device(row_id, result=result, finished_at=_utc_now_iso(), duration_ms=duration_ms)
+        if result.get('status') == 'failed':
+            log_audit_event(
+                event_type='CONFIG_MANUAL_BACKUP_FAILED',
+                category='change_control',
+                severity='low',
+                status='failure',
+                summary=f"Manual config backup failed for {result.get('hostname')}",
+                actor_username=actor_name,
+                actor_role=actor_role,
+                target_type='device',
+                target_id=str(device['id']),
+                target_name=result.get('hostname'),
+                device_id=str(device['id']),
+                details={'run_id': run_id, 'trigger': trigger, 'reason': result.get('reason') or '', 'detail': result.get('detail') or ''},
+            )
+        results.append(result)
+        if snap_payload is not None:
+            snapshots[str(device['id'])] = snap_payload
+    _finish_backup_run(run_id)
+    success_n = sum(1 for r in results if r.get('status') == 'success')
+    failed_n = sum(1 for r in results if r.get('status') == 'failed')
+    skipped_n = sum(1 for r in results if r.get('status') == 'skipped')
+    _backup_runs[run_id] = {
+        'run_id': run_id, 'total': len(results), 'skipped': skipped_n,
+        'done': len(results), 'success': success_n, 'failed': failed_n,
+        'finished': True, 'finished_at': _time.time(), 'devices': results,
+        'started_at': _time.time(),
+    }
+    return {
+        'run_id': run_id,
+        'status': 'completed' if failed_n == 0 else ('partial' if success_n > 0 else 'failed'),
+        'total': len(results),
+        'success': success_n,
+        'failed': failed_n,
+        'skipped': skipped_n,
+        'devices': results,
+        'snapshots': snapshots,
+    }
+
+@router.post('/configs/manual-backup')
+async def trigger_manual_backup(body: ManualBackupRequest, user=require_role('Operator')):
+    """Manual read-only config backup under config_basic (no monitoring/automation/pam required)."""
+    _require_live_config_basic_access(allow_automation=False)
+    trigger = str(body.trigger or 'manual').strip().lower()
+    if trigger not in _MANUAL_BACKUP_ALLOWED_TRIGGERS:
+        raise HTTPException(status_code=422, detail='Manual backup trigger must be manual or retry')
+    with _db() as conn:
+        devices = _load_manual_backup_devices(conn, user, body.device_ids)
+    return await _run_manual_backup(
+        devices=devices,
+        user=user,
+        trigger=trigger,
+        collect_startup=bool(body.collect_startup_config),
+    )
+
+@router.post('/configs/devices/{device_id}/backup')
+async def backup_single_device_manual(
+    device_id: str,
+    body: ManualSingleBackupRequest | None = None,
+    user=require_role('Operator'),
+):
+    """Manual read-only config backup for a single authorized device under config_basic."""
+    _require_live_config_basic_access(allow_automation=False)
+    req = body or ManualSingleBackupRequest()
+    trigger = str(req.trigger or 'manual').strip().lower()
+    if trigger not in _MANUAL_BACKUP_ALLOWED_TRIGGERS:
+        raise HTTPException(status_code=422, detail='Manual backup trigger must be manual or retry')
+    with _db() as conn:
+        devices = _load_manual_backup_devices(conn, user, [device_id])
+    device = devices[0]
+    allowed, reason, _policy_rev = _config_basic_access_allowed(device, write=False, allow_automation=False)
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                'code': 'LICENSE_MODULE_DISABLED' if reason in ('license_revoked', 'license_check_failed') else 'DEVICE_PROTOCOL_DENIED',
+                'module': 'config_basic',
+                'reason': reason,
+                'message': 'Device read-only backup is not permitted under current license or protocol',
+            },
+        )
+    run = await _run_manual_backup(
+        devices=[device],
+        user=user,
+        trigger=trigger,
+        collect_startup=bool(req.collect_startup_config),
+    )
+    item = run['devices'][0]
+    return {
+        'run_id': run['run_id'],
+        'device_id': device_id,
+        'status': item['status'],
+        'reason': item.get('reason') or '',
+        'detail': item.get('detail') or '',
+        'snapshot_id': item.get('snapshot_id'),
+        'snapshot': run['snapshots'].get(device_id),
+        'result': item,
+    }
+
+@router.post('/configs/manual-backup/{run_id}/retry-failed')
+async def retry_manual_backup_failed(run_id: str, user=require_role('Operator')):
+    """Retry failed devices from a previous manual backup run under config_basic."""
+    _require_live_config_basic_access(allow_automation=False)
+    with _db() as conn:
+        if not conn.execute('SELECT id FROM config_backup_runs WHERE id = ?', (run_id,)).fetchone():
+            raise HTTPException(status_code=404, detail='Backup run not found')
+        scope_sql, scope_params = _device_edit_scope_sql(conn, user, alias='d')
+        scope_clause = f' AND {scope_sql}' if scope_sql else ''
+        if scope_sql:
+            visible = int(conn.execute(f"SELECT COUNT(*) AS c {_RUN_DEVICE_FROM} WHERE rd.run_id = ? AND {_NON_SERVER_ASSET_SQL}{scope_clause}", tuple([run_id, *scope_params])).fetchone()['c'] or 0)
+            if visible == 0:
+                raise HTTPException(status_code=404, detail='Backup run not found')
+        rows = conn.execute(
+            f"SELECT DISTINCT rd.device_id {_RUN_DEVICE_FROM} WHERE rd.run_id = ? AND rd.device_id IS NOT NULL AND {_NON_SERVER_ASSET_SQL} AND (rd.status = 'failed' OR rd.status IS NULL OR rd.status NOT IN ('success', 'skipped')){scope_clause}",
+            tuple([run_id, *scope_params]),
+        ).fetchall()
+        retry_ids = [str(r['device_id']) for r in rows if r['device_id']]
+        if not retry_ids:
+            raise HTTPException(status_code=400, detail='No failed or unknown devices to retry in this batch')
+        devices = _load_manual_backup_devices(conn, user, retry_ids)
+    return await _run_manual_backup(
+        devices=devices,
+        user=user,
+        trigger='retry',
+        collect_startup=False,
+    )

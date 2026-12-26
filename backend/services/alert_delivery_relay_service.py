@@ -211,6 +211,31 @@ def _release_publish_failure(*, delivery_id: str, generation: int, relay_id: str
     finally:
         connection.close()
 
+def _monitoring_entitlement_allowed() -> tuple[bool, int, str]:
+    """Check live policy_revision-aware monitoring entitlement (fail closed)."""
+    from core.license import get_license_status, get_live_policy_revision
+
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        return False, 0, 'policy_state_unavailable'
+    try:
+        status = get_license_status(force_refresh=False)
+        if int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+    except Exception:
+        return False, live_rev, 'license_status_unavailable'
+    eff_state = str(getattr(status, 'effective_state', '') or '')
+    if not eff_state and callable(getattr(status, '_resolved_effective_state', None)):
+        eff_state = str(status._resolved_effective_state() or '')
+    if not bool(getattr(status, 'valid', False)) or eff_state in {'minimal_recovery', 'expired_readonly'}:
+        return False, live_rev, eff_state or str(getattr(status, 'error_code', '') or 'license_invalid')
+    has_mod = getattr(status, 'has_module', None)
+    if not callable(has_mod) or not has_mod('monitoring'):
+        return False, live_rev, 'missing_module:monitoring'
+    return True, live_rev, eff_state or 'active'
+
+
 def publish_ready_alert_deliveries(*, limit: int = 50) -> dict[str, int]:
     """Publish due rows, leaving all delivery retries and truth in PostgreSQL."""
     try:
@@ -219,6 +244,10 @@ def publish_ready_alert_deliveries(*, limit: int = 50) -> dict[str, int]:
         raise ValueError('limit must be an integer') from exc
     counts = {'claimed': 0, 'published': 0, 'failed': 0}
     if claim_limit == 0:
+        return counts
+    allowed, live_rev, reason = _monitoring_entitlement_allowed()
+    if not allowed:
+        logger.debug('Alert publish paused (reason=%s, policy_revision=%s)', reason, live_rev)
         return counts
     relay_id = str(uuid.uuid4())
     deliveries = _claim_ready_deliveries(limit=claim_limit, relay_id=relay_id)
@@ -250,6 +279,17 @@ def publish_ready_alert_deliveries(*, limit: int = 50) -> dict[str, int]:
     return counts
 
 def relay_alert_deliveries_once(*, limit: int = 50) -> dict[str, int]:
+    allowed, live_rev, reason = _monitoring_entitlement_allowed()
+    if not allowed:
+        logger.debug('Alert delivery relay paused (reason=%s, policy_revision=%s)', reason, live_rev)
+        return {
+            'claimed': 0,
+            'published': 0,
+            'failed': 0,
+            'recovered': 0,
+            'terminal_failures': 0,
+            'paused': 1,
+        }
     from services.monitoring_notification_outbox_service import recover_expired_alert_delivery_leases
     recovered = recover_expired_alert_delivery_leases(limit=limit)
     published = publish_ready_alert_deliveries(limit=limit)

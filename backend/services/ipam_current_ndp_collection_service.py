@@ -11,7 +11,38 @@ from services.ipam_current_endpoint_observation_service import ( begin_current_e
 from services.snmp_collection_policy_service import is_snmp_collection_enabled
 logger = logging.getLogger(__name__)
 _SOURCE = "ndp"
+_INELIGIBLE_DEVICE_STATUSES = frozenset({"offline", "decommissioned", "inactive", "maintenance", "retired", "disabled"})
 _UNKNOWN_CONTEXT = { "context_source": "snmp",  "context_type": "unknown",  "local_context_key": "",  "local_context_name": "",}
+
+
+def _ipam_entitlement_allowed(*, force_refresh: bool = False) -> tuple[bool, int, str]:
+    """Check live policy_revision-aware ipam entitlement (fail closed)."""
+    from core.device_access_policy import can_access_device
+    from core.license import get_license_status, get_live_policy_revision
+
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        return False, 0, "policy_state_unavailable"
+    try:
+        status = get_license_status(force_refresh=force_refresh)
+        if not force_refresh and int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+    except Exception:
+        return False, live_rev, "license_status_unavailable"
+    if int(getattr(status, "policy_revision", 0) or 0) != live_rev:
+        return False, live_rev, "policy_revision_mismatch"
+    eff_state = str(getattr(status, "effective_state", "") or "")
+    if not eff_state and callable(getattr(status, "_resolved_effective_state", None)):
+        eff_state = str(status._resolved_effective_state() or "")
+    if not bool(getattr(status, "valid", False)) or eff_state in {"minimal_recovery", "expired_readonly"}:
+        return False, live_rev, eff_state or str(getattr(status, "error_code", "") or "license_invalid")
+    has_mod = getattr(status, "has_module", None)
+    if not callable(has_mod) or not has_mod("ipam"):
+        return False, live_rev, "missing_module:ipam"
+    if not can_access_device(status, "ipam", protocol="snmp", write=False):
+        return False, live_rev, "device_access_denied:snmp"
+    return True, live_rev, eff_state or "active"
 _DEVICE_SELECT = (
     "SELECT id, hostname, ip_address, status, platform, snmp_collection_enabled, "
     "snmp_port, snmp_credential_id, credential_id, admin_credential_id, asset_id, "
@@ -182,6 +213,9 @@ def _collect_context(
             run_id=run_id, error_code=err,
         )
         return {**result, "error_code": err}
+    allowed, _rev, reason = _ipam_entitlement_allowed()
+    if not allowed:
+        return {**result, "status": "skipped", "error_code": "entitlement_revoked", "skip_reason": reason}
     comm = {**profile, "context_name": str(spec.get("request_context_name") or "")} if version == "3" else str(profile.get("community") or "")
     try:
         records = asyncio.run(snmp_service.collect_ipv6_neighbor_table(  target_ip, comm, port=int(profile.get("port") or device.get("snmp_port") or 161), version=version, ))
@@ -214,18 +248,32 @@ def _collect_context(
 
 def run_current_ndp_collection( *, device_ids: set[str] | list[str] | tuple[str, ...] | None = None, collection_run_id: str = "",) -> dict[str, Any]:
     """Refresh the replaceable current IPv6 neighbor projection only."""
+    run_id = str(collection_run_id or uuid.uuid4())
+    allowed, policy_rev, reason = _ipam_entitlement_allowed(force_refresh=True)
+    if not allowed:
+        return {
+            "collection_run_id": run_id, "status": "skipped", "coverage_status": "not_collected",
+            "skip_reason": reason, "policy_revision": policy_rev,
+            "devices_seen": 0, "eligible_devices": 0, "devices_skipped": 0,
+            "contexts_attempted": 0, "contexts_uncovered": 0,
+            "collected_entries": 0, "device_results": [],
+        }
     norm_ids = None if device_ids is None else {str(d).strip() for d in device_ids if str(d).strip()}
     devices, mappings_by_device = _load_current_collection_inputs(norm_ids)
-    run_id = str(collection_run_id or uuid.uuid4())
     results: list[dict[str, Any]] = []
     total_contexts = total_entries = uncovered_contexts = skipped_contexts = skipped_devices = eligible_devices = 0
+    revoked_reason = ""
     for device in devices:
+        dev_allowed, policy_rev, dev_reason = _ipam_entitlement_allowed()
+        if not dev_allowed:
+            revoked_reason = dev_reason
+            break
         dev_id = str(device.get("id") or "").strip()
         mappings = mappings_by_device.get(dev_id, [])
-        if str(device.get("status") or "").strip().casefold() != "online":
+        if str(device.get("status") or "").strip().casefold() in _INELIGIBLE_DEVICE_STATUSES:
             skipped_contexts += len(mappings)
             skipped_devices += 1
-            results.append({"device_id": dev_id, "status": "skipped", "context_count": 0, "uncovered_contexts": len(mappings), "entry_count": 0})
+            results.append({"device_id": dev_id, "status": "skipped", "context_count": 0, "uncovered_contexts": len(mappings), "entry_count": 0, "error_code": "device_inactive"})
             continue
         if not is_snmp_collection_enabled(device):
             skipped_contexts += len(mappings)
@@ -265,9 +313,14 @@ def run_current_ndp_collection( *, device_ids: set[str] | list[str] | tuple[str,
                 device=device, spec=spec, generation=generations[ident], profile=profile,
                 configured=True, version=version, attempted_at=attempted_at, run_id=run_id,
             )
+            if cr.get("error_code") == "entitlement_revoked":
+                revoked_reason = str(cr.get("skip_reason") or "entitlement_revoked")
+                break
             ctx_results.append(cr)
             total_contexts += 1
             total_entries += int(cr.get("entry_count") or 0)
+        if revoked_reason:
+            break
         uncovered_contexts += uncovered
         ctx_failed = any(i.get("status") not in {"complete", "scope_unknown"} for i in ctx_results)
         res_status = ( "partial" if ctx_failed or uncovered  else ("scope_unknown" if any(i.get("status") == "scope_unknown" for i in ctx_results) else "complete"))
@@ -282,7 +335,11 @@ def run_current_ndp_collection( *, device_ids: set[str] | list[str] | tuple[str,
         or any(i.get("status") not in {"complete", "scope_unknown", "skipped"} for i in results)
     )
     not_collected = ( total_contexts == 0 and uncovered_contexts == 0 and skipped_contexts == 0  and all(i.get("status") == "skipped" for i in results))
-    if not devices or not_collected:
+    if revoked_reason and total_contexts == 0:
+        status, coverage = "skipped", "not_collected"
+    elif revoked_reason:
+        status, coverage = "partial", "partial"
+    elif not devices or not_collected:
         status, coverage = "skipped", "not_collected"
     elif overall_partial:
         status, coverage = "partial", "partial"
@@ -290,9 +347,13 @@ def run_current_ndp_collection( *, device_ids: set[str] | list[str] | tuple[str,
         status, coverage = "success", "scope_unknown"
     else:
         status, coverage = "success", "complete"
-    return {
+    payload = {
         "collection_run_id": run_id, "status": status, "coverage_status": coverage,
+        "policy_revision": policy_rev,
         "devices_seen": len(devices), "eligible_devices": eligible_devices, "devices_skipped": skipped_devices,
         "contexts_attempted": total_contexts, "contexts_uncovered": uncovered_contexts + skipped_contexts,
         "collected_entries": total_entries, "device_results": results,
     }
+    if revoked_reason:
+        payload["skip_reason"] = revoked_reason
+    return payload

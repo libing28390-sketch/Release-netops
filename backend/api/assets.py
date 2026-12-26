@@ -99,12 +99,19 @@ _DISALLOWED_DCIM_EXTRA_EXACT = frozenset({'u_start', 'rack', 'device_type_id', '
 
 def _asset_license_flags() -> tuple[bool, bool, bool, bool]:
     """Return (has_monitoring, has_pam, has_dcim, is_ledger_only) from active license."""
+    from core.device_access_policy import has_any_device_access_module
     from core.license import get_license_status
     st = get_license_status()
     has_mon = st.has_module('monitoring')
     has_pam = st.has_module('pam')
     has_dcim = st.has_module('dcim')
-    return has_mon, has_pam, has_dcim, (not has_mon and not has_pam)
+    return has_mon, has_pam, has_dcim, (not has_any_device_access_module(st))
+
+def _require_asset_protocol(protocol: str, *, required_module: str, message: str, row_number: int | None = None) -> None:
+    from core.device_access_policy import allowed_device_protocols
+    from core.license import get_license_status
+    if protocol not in allowed_device_protocols(get_license_status()):
+        _raise_module_disabled(required_module, row_number=row_number, message=message)
 
 def _online_status_sql(has_monitoring: bool) -> str:
     return _ONLINE_STATUS_SQL if has_monitoring else "'unmonitored'"
@@ -128,7 +135,7 @@ def _raise_disallowed_pilot_field(field: str, *, row_number: int | None = None) 
         'code': 'FIELD_NOT_ALLOWED_IN_LICENSE_MODE',
         'error_type': 'disallowed_field',
         'field': field,
-        'message': f"当前纯资产台账模式不允许提交字段「{field}」（未启用 monitoring/pam 模块）。",
+        'message': f"当前纯资产台账模式不允许提交字段「{field}」（当前未启用任何设备接入模块）。",
     }
     if row_number is not None:
         detail['row'] = row_number
@@ -1869,9 +1876,7 @@ def list_asset_ssh_profiles(asset_id: str, _user=require_role('Viewer')):
 
 @router.post('/assets/{asset_id}/ssh-profiles', status_code=201)
 def create_asset_ssh_profile(asset_id: str, body: SSHAccessProfileInput, _user=require_role('Operator')):
-    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
-    if is_ledger_only:
-        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持配置 SSH 访问入口。')
+    _require_asset_protocol('ssh', required_module='pam', message='当前许可证未启用支持 SSH 的设备接入模块，不支持配置 SSH 访问入口。')
     with _db_tx() as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         pid, now = f'ssh-profile-{uuid.uuid4().hex}', _utc_now()
@@ -1883,9 +1888,7 @@ def create_asset_ssh_profile(asset_id: str, body: SSHAccessProfileInput, _user=r
 
 @router.put('/assets/{asset_id}/ssh-profiles/{profile_id}')
 def update_asset_ssh_profile(asset_id: str, profile_id: str, body: SSHAccessProfileInput, _user=require_role('Operator')):
-    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
-    if is_ledger_only:
-        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持修改 SSH 访问入口。')
+    _require_asset_protocol('ssh', required_module='pam', message='当前许可证未启用支持 SSH 的设备接入模块，不支持修改 SSH 访问入口。')
     with _db_tx() as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         updated = conn.execute(
@@ -1898,9 +1901,7 @@ def update_asset_ssh_profile(asset_id: str, profile_id: str, body: SSHAccessProf
 
 @router.delete('/assets/{asset_id}/ssh-profiles/{profile_id}')
 def delete_asset_ssh_profile(asset_id: str, profile_id: str, _user=require_role('Administrator')):
-    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
-    if is_ledger_only:
-        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持删除 SSH 访问入口。')
+    _require_asset_protocol('ssh', required_module='pam', message='当前许可证未启用支持 SSH 的设备接入模块，不支持删除 SSH 访问入口。')
     with _db_tx() as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         deleted = conn.execute('DELETE FROM asset_ssh_access_profiles WHERE id = ? AND asset_id = ?', (profile_id, asset_id))
@@ -1910,9 +1911,7 @@ def delete_asset_ssh_profile(asset_id: str, profile_id: str, _user=require_role(
 
 @router.post('/assets/{asset_id}/web-profiles')
 def create_asset_web_profile(asset_id: str, body: WebAccessProfileInput, _user=require_role("Operator")):
-    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
-    if is_ledger_only:
-        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持配置 Web 访问凭据。')
+    _require_asset_protocol('web', required_module='pam', message='当前许可证未启用 pam 模块，不支持配置 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         existing = _get_asset_web_profiles(conn, asset_id)
@@ -1923,9 +1922,7 @@ def create_asset_web_profile(asset_id: str, body: WebAccessProfileInput, _user=r
 
 @router.put('/assets/{asset_id}/web-profiles/{profile_id}')
 def update_asset_web_profile(asset_id: str, profile_id: str, body: WebAccessProfileInput, _user=require_role("Operator")):
-    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
-    if is_ledger_only:
-        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持修改 Web 访问凭据。')
+    _require_asset_protocol('web', required_module='pam', message='当前许可证未启用 pam 模块，不支持修改 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         existing = _get_asset_web_profiles(conn, asset_id)
@@ -1938,9 +1935,7 @@ def update_asset_web_profile(asset_id: str, profile_id: str, body: WebAccessProf
 
 @router.delete('/assets/{asset_id}/web-profiles/{profile_id}')
 def delete_asset_web_profile(asset_id: str, profile_id: str, _user=require_role("Administrator")):
-    _has_mon, _has_pam, _has_dcim, is_ledger_only = _asset_license_flags()
-    if is_ledger_only:
-        _raise_module_disabled('pam', message='当前纯资产台账模式未启用 monitoring/pam 模块，不支持删除 Web 访问凭据。')
+    _require_asset_protocol('web', required_module='pam', message='当前许可证未启用 pam 模块，不支持删除 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         _load_scoped_asset(conn, asset_id, _user, 'update')
         if not conn.execute('SELECT id FROM asset_web_access_profiles WHERE id = ? AND asset_id = ?', (profile_id, asset_id)).fetchone():
@@ -1996,6 +1991,8 @@ def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _u
     has_monitoring, has_pam, has_dcim, is_ledger_only = _asset_license_flags()
     _reject_disallowed_dcim_fields(body, has_dcim=has_dcim)
     _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only)
+    if not is_ledger_only and body.web_profiles:
+        _require_asset_protocol('web', required_module='pam', message='当前许可证未启用 pam 模块，不支持配置 Web 访问凭据。')
     with closing(get_db_connection()) as conn:
         if not is_ledger_only:
             _pre_resolve_credential(conn, body)
@@ -2094,6 +2091,8 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
         _enforce_asset_row_scope(_user, row, 'update')
         _reject_disallowed_dcim_fields(body, has_dcim=has_dcim, existing_row=row)
         _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only, existing_row=row)
+        if not is_ledger_only and body.web_profiles:
+            _require_asset_protocol('web', required_module='pam', message='当前许可证未启用 pam 模块，不支持配置 Web 访问凭据。')
         prod = str(row['lifecycle_status'] or '').strip().lower() == 'production'
         req_ip = getattr(body, 'management_ip', None)
         eff_method_for_ip = str(getattr(body, 'connection_method', None) or row['connection_method'] or '').strip().lower()
@@ -2830,6 +2829,11 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
         def _import_one(body: AssetImportCreate, row_number: int) -> dict:
             _reject_disallowed_dcim_fields(body, has_dcim=has_dcim, row_number=row_number)
             _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only, row_number=row_number)
+            if not is_ledger_only and body.web_profiles:
+                _require_asset_protocol('web', required_module='pam', row_number=row_number, message='当前许可证未启用 pam 模块，不支持配置 Web 访问凭据。')
+            if not is_ledger_only and body.remote_desktop_profiles:
+                for _rd_profile in body.remote_desktop_profiles:
+                    _require_asset_protocol(str(_rd_profile.protocol or '').strip().lower(), required_module='pam', row_number=row_number, message='当前许可证未启用 pam 模块，不支持配置远程桌面入口。')
             if body.telemetry_config and body.asset_type != 'network_device':
                 raise HTTPException(status_code=422, detail={'code': 'ASSET_TELEMETRY_NETWORK_ONLY', 'message': '首发 Telemetry 配置只适用于华为或华三网络设备。', 'row': row_number, 'field': 'telemetry_config'})
             imported_hostname = str(body.hostname or '').strip()

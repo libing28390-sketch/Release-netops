@@ -35,6 +35,7 @@ REMOTE_DESKTOP_MAX_SECONDS = 8 * 60 * 60
 REMOTE_DESKTOP_LEASE_SECONDS = 60
 REMOTE_DESKTOP_LEASE_REFRESH_SECONDS = 10
 REMOTE_DESKTOP_STATUS_POLL_SECONDS = 2
+LICENSE_RECHECK_INTERVAL_SECONDS = 12.0
 MAX_WS_FRAME_BYTES = 16 * 1024 * 1024
 _DIAGNOSTIC_GUACAMOLE_INSTRUCTIONS = frozenset({ "ack", "args", "audio", "connect", "disconnect", "error", "image", "nop", "ready", "select", "size", "sync", "timezone", "video", })
 _ERROR_MESSAGES = { "REMOTE_DESKTOP_CONNECT_TIMEOUT": "Remote desktop connection timed out", "REMOTE_DESKTOP_FRAME_TOO_LARGE": "Remote desktop message exceeded the allowed size", }
@@ -178,12 +179,15 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
         enforce_asset_scope(user, asset, "view")
         device_row = conn.execute("SELECT * FROM devices WHERE asset_id = ? ORDER BY id LIMIT 1", (payload.asset_id,)).fetchone()
         device = dict(device_row) if device_row else None
-        from api.pam import _authorize_pam_session_create, _verify_mfa_totp
+        from api.pam import _authorize_pam_session_create, _check_live_session_entitlement, _raise_session_license_error, _verify_mfa_totp
         _authorize_pam_session_create(user, asset, device, conn=conn)
         profile = _profile_for_session(conn, payload.asset_id, str(payload.profile_id or "").strip(), str(payload.protocol or "").strip().lower())
         protocol = str(profile.get("protocol") or "").lower()
         if (payload.protocol and str(payload.protocol).lower() != protocol) or protocol not in {"rdp", "vnc"}:
             raise HTTPException(status_code=404, detail="Remote desktop profile not found")
+        entitled, _lic_status, ent_reason = _check_live_session_entitlement(("pam",), protocol=protocol, write=True)
+        if not entitled:
+            _raise_session_license_error(ent_reason, required_module="pam", message="Remote desktop sessions require the PAM module")
         device_id = str((device or {}).get("id") or "")
         fingerprint = request_fingerprint( asset_id=payload.asset_id, device_id=device_id, profile_id=str(profile.get("id") or ""), protocol=protocol, access_level=payload.access_level, reason=reason, )
         replay = find_idempotent_session(conn, username=username, session_kind="remote_desktop", request_id=payload.request_id, fingerprint=fingerprint)
@@ -205,15 +209,22 @@ def create_remote_desktop_session(payload: RemoteDesktopSessionInput, user: dict
             """INSERT INTO pam_sessions ( id, tenant_id, asset_id, device_id, requester_username, access_level, session_kind, login_username, connect_method, target_ip, target_port, target_hostname, status, session_token, token_expires_at, token_consumed, remote_desktop_protocol, remote_desktop_profile_id, remote_desktop_ticket_hash, remote_desktop_requester_id, client_request_id, client_request_fingerprint, client_request_token, remote_desktop_recording_closed, recording_status, storage_status, created_at, updated_at ) VALUES ( ?, ?, ?, ?, ?, ?, 'remote_desktop', ?, 'web', ?, ?, ?, 'pending', NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, FALSE, 'not_started', 'LEGACY', ?, ? )""",
             ( session_id, tenant_id_for_write(user=user), payload.asset_id, device_id, username, payload.access_level, login_username, target_host, int(profile["port"]), target_name, expires.isoformat(), protocol, str(profile["id"]), ticket_hash, requester_id, req_id, fingerprint, encrypt_request_token(ticket) if req_id else "", now, now, ),
         )
-        log_audit_event(
-            event_type="pam.remote_desktop_session.created", category="access",
-            severity="warning" if payload.access_level == "admin" else "info", status="open",
-            summary=f"PAM {protocol.upper()} session requested for {target_name}",
-            actor_id=requester_id, actor_username=username, actor_role=str(user.get("role") or ""),
-            target_type="asset", target_id=payload.asset_id, target_name=target_name, device_id=device_id or None,
-            details={"session_id": session_id, "protocol": protocol, "profile_id": str(profile["id"]), "access_level": payload.access_level, "reason": reason},
-            conn=conn,
-        )
+        try:
+            log_audit_event(
+                event_type="pam.remote_desktop_session.created", category="access",
+                severity="warning" if payload.access_level == "admin" else "info", status="open",
+                summary=f"PAM {protocol.upper()} session requested for {target_name}",
+                actor_id=requester_id, actor_username=username, actor_role=str(user.get("role") or ""),
+                target_type="asset", target_id=payload.asset_id, target_name=target_name, device_id=device_id or None,
+                details={"session_id": session_id, "protocol": protocol, "profile_id": str(profile["id"]), "access_level": payload.access_level, "reason": reason},
+                conn=conn,
+            )
+        except Exception as exc:
+            conn.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "PAM_AUDIT_UNAVAILABLE", "message": "Audit service unavailable; remote desktop session rejected"},
+            ) from exc
         conn.commit()
         return { "session_id": session_id, "session_token": ticket, "expires_at": expires.isoformat(), "protocol": protocol, "connect": {"ws_url": f"/api/pam/remote-desktop-ws/{ticket}"}, }
 @router.post("/pam/remote-desktop-sessions")
@@ -262,6 +273,15 @@ def _claim_ticket(ticket: str, lease_owner: str) -> dict:
             raise HTTPException(status_code=409, detail="Remote desktop profile is disabled")
         profile = dict(profile)
         protocol, access_level = str(session.get("remote_desktop_protocol") or ""), str(session.get("access_level") or "normal")
+        from api.pam import _check_live_session_entitlement
+        entitled, _lic_status, _ent_reason = _check_live_session_entitlement(("pam",), protocol=protocol or "rdp", write=True)
+        if not entitled:
+            conn.execute(
+                "UPDATE pam_sessions SET status = 'closed', closed_at = ?, close_reason = 'license_revoked', updated_at = ? WHERE id = ?",
+                (utc_iso(), utc_iso(), session["id"]),
+            )
+            conn.commit()
+            raise HTTPException(status_code=403, detail="Remote desktop license revoked")
         username, password = resolve_remote_desktop_credentials(conn, asset, profile, protocol, access_level)
         now = _now()
         updated = conn.execute(
@@ -417,7 +437,7 @@ async def _proxy_tunnel(websocket: WebSocket, claimed: dict, lease_owner: str) -
         if not _supports_guacamole_subprotocol(websocket.headers.get("sec-websocket-protocol")):
             raise RuntimeError("REMOTE_DESKTOP_SUBPROTOCOL_REQUIRED")
         await websocket.accept(subprotocol="guacamole")
-        relay_started, opened_at, last_refresh, session_active = True, time.monotonic(), 0.0, False
+        relay_started, opened_at, last_refresh, last_license_check, session_active = True, time.monotonic(), 0.0, time.monotonic(), False
         async def client_to_guacamole() -> None:
             nonlocal client_frames
             while True:
@@ -469,13 +489,28 @@ async def _proxy_tunnel(websocket: WebSocket, claimed: dict, lease_owner: str) -
             if current >= deadline:
                 close_reason = "maximum_duration"
                 break
+            if current - last_license_check >= LICENSE_RECHECK_INTERVAL_SECONDS:
+                from api.pam import _check_live_session_entitlement, _safe_close_ws
+                allowed, _st, lic_reason = await asyncio.to_thread(
+                    _check_live_session_entitlement,
+                    ("pam",),
+                    protocol=protocol,
+                    write=True,
+                )
+                if not allowed:
+                    close_reason = "license_revoked"
+                    logger.warning("Remote desktop session %s revoked (%s); disconnecting", session_id, lic_reason)
+                    await _send_client_error(websocket, 4403, "Remote desktop license revoked; session disconnected")
+                    await _safe_close_ws(websocket, code=4403, reason="license_revoked")
+                    break
+                last_license_check = current
             if current - last_refresh >= REMOTE_DESKTOP_LEASE_REFRESH_SECONDS:
                 if not await asyncio.to_thread(_heartbeat_and_check, session_id, lease_owner, True):
                     close_reason = "session_revoked"
                     break
                 last_refresh = current
-            await asyncio.sleep(REMOTE_DESKTOP_STATUS_POLL_SECONDS)
-        if not ready_event.is_set() and error is None:
+            await asyncio.sleep(min(REMOTE_DESKTOP_STATUS_POLL_SECONDS, LICENSE_RECHECK_INTERVAL_SECONDS))
+        if not ready_event.is_set() and error is None and close_reason not in {"license_revoked", "session_revoked"}:
             try:
                 await asyncio.wait_for(ready_event.wait(), timeout=20)
             except asyncio.TimeoutError:
@@ -491,7 +526,7 @@ async def _proxy_tunnel(websocket: WebSocket, claimed: dict, lease_owner: str) -
             if task:
                 try:
                     await task
-                except Exception:
+                except (asyncio.CancelledError, Exception):
                     pass
         if upstream is not None:
             try:

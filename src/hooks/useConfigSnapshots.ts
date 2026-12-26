@@ -1,21 +1,9 @@
 import { useCallback, useEffect } from 'react';
 import type { ConfigSnapshot, Device, SessionUser, User as UserType } from '../types';
-import { getVendorFromPlatform } from '../types';
 import type { Language } from '../i18n.tsx';
 import { useConfigStore } from '../store/configStore';
 import { authHeaders } from '../api/http';
-import { getDefaultConfigBackupCommands } from '../utils/configBackupCommands';
-
-const MOCK_IPS = ['127.0.0.1', '0.0.0.0', 'localhost'];
-const NETWORK_PLATFORM_KEYWORDS = [
-  'cisco', 'arista', 'rgos', 'ruijie', 'juniper', 'junos', 'huawei', 'vrp', 'h3c', 'comware',
-  'zte', 'zxros', 'raisecom', 'maipu', 'mypower', 'dptech', 'conplat', 'fortinet', 'fortios',
-];
-
-const isNetworkDevice = (platform?: string, vendor?: string) => {
-  const identity = `${platform || ''} ${vendor || ''}`.toLowerCase();
-  return NETWORK_PLATFORM_KEYWORDS.some((kw) => identity.includes(kw));
-};
+import { useSystem } from './useSystem';
 
 interface UseConfigSnapshotsArgs {
   devices: Device[];
@@ -42,6 +30,8 @@ export const useConfigSnapshots = ({
   activeTab,
   configPage,
 }: UseConfigSnapshotsArgs) => {
+  const { hasModule } = useSystem();
+  const automationAllowed = hasModule('automation');
   const configSnapshotKeyword = useConfigStore((s) => s.configSnapshotKeyword);
   const setConfigSnapshotKeyword = useConfigStore((s) => s.setConfigSnapshotKeyword);
   const configCenterDevice = useConfigStore((s) => s.configCenterDevice);
@@ -105,6 +95,7 @@ export const useConfigSnapshots = ({
     return '';
   }, []);
   const loadScheduleConfig = useCallback(async () => {
+    if (!automationAllowed) return;
     try {
       const resp = await fetch('/api/configs/schedule', { headers: authHeaders() });
       if (resp.ok) {
@@ -115,8 +106,9 @@ export const useConfigSnapshots = ({
     } catch {
       // ignore
     }
-  }, [setScheduleEnabled, setScheduleCron]);
+  }, [automationAllowed, setScheduleEnabled, setScheduleCron]);
   const loadRetentionConfig = useCallback(async () => {
+    if (!automationAllowed) return;
     try {
       const resp = await fetch('/api/configs/retention', { headers: authHeaders() });
       if (resp.ok) {
@@ -127,9 +119,14 @@ export const useConfigSnapshots = ({
     } catch {
       // ignore
     }
-  }, [setRetentionDays, setRetentionMaxPerDevice]);
-  // Load schedule config once on auth
-  useEffect(() => { if (isAuthenticated) { loadScheduleConfig(); loadRetentionConfig(); } }, [isAuthenticated, loadScheduleConfig, loadRetentionConfig]);
+  }, [automationAllowed, setRetentionDays, setRetentionMaxPerDevice]);
+  // Load schedule config once on auth only when automation is enabled
+  useEffect(() => {
+    if (isAuthenticated && automationAllowed) {
+      loadScheduleConfig();
+      loadRetentionConfig();
+    }
+  }, [isAuthenticated, automationAllowed, loadScheduleConfig, loadRetentionConfig]);
   // Trigger snapshot load when entering relevant config tab.
   useEffect(() => {
     if (activeTab !== 'config') return;
@@ -141,114 +138,63 @@ export const useConfigSnapshots = ({
   }, [activeTab, configPage, configCenterDevice?.id, loadConfigSnapshots]);
   const takeConfigSnapshot = useCallback(async (
     device: Device,
-    trigger: ConfigSnapshot['trigger'] = 'manual',
+    trigger: ConfigSnapshot['trigger'] | 'retry' = 'manual',
   ): Promise<ConfigSnapshot | null> => {
-    if (MOCK_IPS.includes(device.ip_address || '')) {
-      showToast(
-        language === 'zh'
-          ? `${device.hostname} (${device.ip_address}) 为模拟设备，无法备份真实配置`
-          : `${device.hostname} (${device.ip_address}) is a mock device, cannot backup real config`,
-        'error',
-      );
-      return null;
-    }
-    if (!isNetworkDevice(device.platform, device.vendor)) {
-      showToast(
-        language === 'zh'
-          ? `${device.hostname} 不是网络设备，跳过配置备份`
-          : `${device.hostname} is not a network device, backup skipped`,
-        'error',
-      );
-      return null;
-    }
+    const manualTrigger = trigger === 'retry' ? 'retry' : 'manual';
     setIsTakingSnapshot(true);
     try {
-      let configContent = '';
-      let fetchSuccess = false;
-      try {
-        const backupCommands = getDefaultConfigBackupCommands(device.vendor, device.platform);
-        if (!backupCommands) {
-          showToast(
-            language === 'zh'
-              ? `${device.hostname} 的厂商尚无默认配置备份命令`
-              : `No default config backup command is mapped for ${device.hostname}`,
-            'error',
-          );
-          return null;
-        }
-        const execResp = await fetch('/api/execute', {
-          method: 'POST',
-          headers: authHeaders(true),
-          body: JSON.stringify({
-            device_id: device.id,
-            command: backupCommands.running,
-            isConfig: false,
-            // `show running-config` requires privileged exec mode; force admin.
-            auth_role: 'admin',
-            author: currentUser.username || 'admin',
-            actor_id: currentUser.id,
-            actor_role: currentUser.role || currentUserRecord?.role || 'Administrator',
-          }),
-        });
-        if (execResp.ok) {
-          const execData = await execResp.json();
-          const output = execData.output || '';
-          const lower = output.toLowerCase();
-          const isErrorOutput =
-            !output.trim()
-            || output.startsWith('[Mock ')
-            || output.startsWith('% ')
-            || lower.includes('% invalid input')
-            || lower.includes('% permission denied')
-            || lower.includes('% authorization failed')
-            || lower.includes('command not found');
-          if (!isErrorOutput) {
-            configContent = output;
-            fetchSuccess = true;
-          }
-        }
-      } catch {
-        // device unreachable
-      }
-      if (!fetchSuccess || !configContent.trim()) {
+      const resp = await fetch(`/api/configs/devices/${encodeURIComponent(device.id)}/backup`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ trigger: manualTrigger }),
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        const detail = typeof err?.detail === 'string'
+          ? err.detail
+          : (err?.detail?.message || err?.detail?.reason || `HTTP ${resp.status}`);
         showToast(
           language === 'zh'
-            ? `${device.hostname} 配置获取失败（请检查特权账号或设备权限）`
-            : `Failed to fetch config from ${device.hostname} (check admin credentials)`,
+            ? `${device.hostname} 配置备份失败：${detail}`
+            : `Backup failed for ${device.hostname}: ${detail}`,
           'error',
         );
         return null;
       }
-      const saveResp = await fetch('/api/configs/snapshots', {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({
-          device_id: device.id,
-          hostname: device.hostname,
-          vendor: device.vendor || getVendorFromPlatform(device.platform),
-          content: configContent,
-          trigger,
-          author: currentUser.username || 'admin',
-          actor_id: currentUser.id,
-          actor_role: currentUser.role || currentUserRecord?.role || 'Administrator',
-        }),
-      });
-      if (saveResp.ok) {
-        const snap = (await saveResp.json()) as ConfigSnapshot;
-        snap.content = configContent;
+      const data = await resp.json();
+      if (data?.status === 'success' && data?.snapshot) {
+        const snap = data.snapshot as ConfigSnapshot;
         setConfigSnapshots((prev) => [snap, ...prev]);
         showToast(`${t('snapshotSaved')} ${device.hostname}`, 'success');
         return snap;
       }
-      showToast('Failed to persist snapshot', 'error');
-    } catch {
-      showToast('Snapshot failed', 'error');
+      const reasonText = [data?.reason, data?.detail].filter(Boolean).join('：');
+      showToast(
+        language === 'zh'
+          ? `${device.hostname} 配置备份失败${reasonText ? `（${reasonText}）` : ''}`
+          : `Backup failed for ${device.hostname}${reasonText ? ` (${reasonText})` : ''}`,
+        'error',
+      );
+      return null;
+    } catch (err) {
+      showToast(
+        (language === 'zh' ? '配置备份请求失败：' : 'Snapshot request failed: ')
+          + (err instanceof Error ? err.message : String(err)),
+        'error',
+      );
     } finally {
       setIsTakingSnapshot(false);
     }
     return null;
-  }, [setIsTakingSnapshot, setConfigSnapshots, showToast, language, t, currentUser, currentUserRecord,]);
+  }, [setIsTakingSnapshot, setConfigSnapshots, showToast, language, t]);
   const saveScheduleConfig = useCallback(async () => {
+    if (!automationAllowed) {
+      showToast(
+        language === 'zh' ? '定时备份策略需要自动化模块授权' : 'Scheduled backup policies require the Automation module',
+        'error',
+      );
+      return;
+    }
     setScheduleLoading(true);
     try {
       const resp = await fetch('/api/configs/schedule', { method: 'PUT', headers: authHeaders(true), body: JSON.stringify({ enabled: scheduleEnabled, cron: scheduleCron }), });
@@ -273,7 +219,7 @@ export const useConfigSnapshots = ({
     } finally {
       setScheduleLoading(false);
     }
-  }, [scheduleEnabled, scheduleCron, retentionDays, retentionMaxPerDevice, setScheduleLoading, showToast, t]);
+  }, [automationAllowed, language, scheduleEnabled, scheduleCron, retentionDays, retentionMaxPerDevice, setScheduleLoading, showToast, t]);
   const handleSearchConfigSnapshots = useCallback(async (query = configSnapshotKeyword) => {
     await loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true, q: query });
   }, [configSnapshotKeyword, configCenterDevice?.id, loadConfigSnapshots]);
@@ -282,56 +228,52 @@ export const useConfigSnapshots = ({
     await loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true, q: '' });
   }, [configCenterDevice?.id, loadConfigSnapshots, setConfigSnapshotKeyword]);
   const handleRunBackupAllOnline = useCallback(async () => {
-    const online = devices.filter( (device) => device.status === 'online' && !MOCK_IPS.includes(device.ip_address || '') && isNetworkDevice(device.platform, device.vendor), );
-    if (online.length === 0) {
-      showToast( language === 'zh' ? '没有可备份的在线网络设备（Linux / 服务器不支持配置备份）' : 'No online network devices to backup (servers not supported)', 'error',);
-      return;
-    }
     setIsTakingSnapshot(true);
     try {
-      const resp = await fetch('/api/configs/run-now', { method: 'POST', headers: authHeaders(true), });
+      const resp = await fetch('/api/configs/manual-backup', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ device_ids: [], trigger: 'manual' }),
+      });
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
+        const detail = typeof err?.detail === 'string'
+          ? err.detail
+          : (err?.detail?.message || err?.detail?.reason || `HTTP ${resp.status}`);
         showToast(
-          (language === 'zh' ? '触发备份失败' : 'Failed to trigger backup')
-            + (err?.detail ? `: ${err.detail}` : ` (HTTP ${resp.status})`),
+          (language === 'zh' ? '触发备份失败：' : 'Failed to trigger backup: ') + detail,
           'error',
         );
         return;
       }
-      const { run_id } = await resp.json();
-      setActiveBackupRunId(run_id || null);
-      showToast(`${t('backupStarted')} (${online.length} ${t('devicesOnline')})`, 'info');
-      if (run_id) {
-        const pollInterval = window.setInterval(async () => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          try {
-            const pr = await fetch(`/api/configs/run-now/${run_id}/progress`, {headers: authHeaders(),});
-            if (!pr.ok) {
-              window.clearInterval(pollInterval);
-              return;
-            }
-            const progress = await pr.json();
-            try {
-              await loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true });
-            } catch {
-              // ignore
-            }
-            if (progress.finished) {
-              window.clearInterval(pollInterval);
-              setTimeout(() => { setActiveBackupRunId(null); }, 3000);
-              const { success, failed } = progress;
-              showToast(
-                language === 'zh'
-                  ? `备份完成：${success} 成功${failed > 0 ? `，${failed} 失败` : ''}`
-                  : `Backup complete: ${success} succeeded${failed > 0 ? `, ${failed} failed` : ''}`,
-                failed > 0 ? 'error' : 'success',
-              );
-            }
-          } catch {
-            window.clearInterval(pollInterval);
-          }
-        }, 2000);
+      const data = await resp.json();
+      const runId = data?.run_id || null;
+      setActiveBackupRunId(runId);
+      await loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true });
+      const total = Number(data?.total || 0);
+      const success = Number(data?.success || 0);
+      const failed = Number(data?.failed || 0);
+      if (total === 0) {
+        showToast(
+          language === 'zh' ? '没有可备份的授权网络设备' : 'No authorized network devices available to back up',
+          'info',
+        );
+      } else {
+        const firstFailure = Array.isArray(data?.devices)
+          ? data.devices.find((item: { status?: string; hostname?: string; reason?: string }) => item?.status === 'failed')
+          : null;
+        const failHint = firstFailure
+          ? ` (${firstFailure.hostname || ''}: ${firstFailure.reason || 'failed'})`
+          : '';
+        showToast(
+          language === 'zh'
+            ? `备份完成：${success} 成功${failed > 0 ? `，${failed} 失败${failHint}` : ''}`
+            : `Backup complete: ${success} succeeded${failed > 0 ? `, ${failed} failed${failHint}` : ''}`,
+          failed > 0 ? 'error' : 'success',
+        );
+      }
+      if (runId) {
+        setTimeout(() => { setActiveBackupRunId(null); }, 3000);
       }
     } catch (err) {
       showToast(
@@ -342,7 +284,7 @@ export const useConfigSnapshots = ({
     } finally {
       setIsTakingSnapshot(false);
     }
-  }, [devices, language, t, showToast, setIsTakingSnapshot, setActiveBackupRunId, loadConfigSnapshots, configCenterDevice?.id,]);
+  }, [language, showToast, setIsTakingSnapshot, setActiveBackupRunId, loadConfigSnapshots, configCenterDevice?.id]);
   const handleBackupSingleDevice = useCallback(async (deviceId: string) => {
     const device = devices.find((d) => d.id === deviceId);
     if (!device) return;
@@ -371,14 +313,15 @@ export const useConfigSnapshots = ({
     showToast(copied ? t('configCopied') : (language === 'zh' ? '复制失败' : 'Copy failed'), copied ? 'success' : 'error');
   }, [loadSnapshotContent, copyTextWithFallback, language, showToast, t]);
   const handleRunScheduledBackupNow = useCallback(async () => {
-    const online = devices.filter((device) => device.status === 'online');
-    showToast(`${t('backupStarted')} (${online.length} ${t('devicesOnline')})`, 'info');
-    for (const device of online) {
-      await takeConfigSnapshot(device, 'scheduled');
+    if (!automationAllowed) {
+      showToast(
+        language === 'zh' ? '定时备份策略需要自动化模块授权，请使用手动备份' : 'Scheduled backup requires the Automation module; use manual backup instead',
+        'error',
+      );
+      return;
     }
-    showToast(t('backupComplete'), 'success');
-    await loadConfigSnapshots();
-  }, [devices, showToast, t, takeConfigSnapshot, loadConfigSnapshots]);
+    await handleRunBackupAllOnline();
+  }, [automationAllowed, language, showToast, handleRunBackupAllOnline]);
   return {
     loadConfigSnapshots,
     loadSnapshotContent,

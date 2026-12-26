@@ -49,21 +49,33 @@ describe('LicensePanel and LicenseModuleGuard', () => {
   beforeEach(() => { resetSystemInfoCache(); });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); resetSystemInfoCache(); });
 
-  it('renders trial status, machine id, and activates a license document', async () => {
-    const trialLic = makeLic();
-    const commercialLic = makeLic({ tier: 'commercial', trial_active: false, license_id: 'NX-20261222-ABCD1234', customer_id: 'Acme DC', company: 'Acme DC', edition: 'Standard', days_remaining: 365, modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim'], rack_limit: 50 });
-    const fetchMock = stubFetchRoutes((url, init) => {
-      if (url.includes('/api/system/license/activate') && init?.method === 'POST') return jsonResponse({ success: true, data: commercialLic });
+  it('renders read-only license summary, HTTP-safe machine ID copy, and links to /management/license without duplicate activation form', async () => {
+    const trialLic = makeLic({ company: 'Acme DC', edition: 'Trial' });
+    const fetchMock = stubFetchRoutes((url) => {
       if (url.includes('/api/system/license')) return jsonResponse({ success: true, data: trialLic });
       return jsonResponse(sysInfo('Trial', trialLic));
     });
-    render(<LicensePanel language="zh" resolvedTheme="light" currentRole="Administrator" />);
-    expect(await screen.findByText(/30 天全功能免费试用中/)).toBeTruthy();
-    expect(screen.getByText('NXM-TESTFINGERPRINT001')).toBeTruthy();
-    fireEvent.change(screen.getByPlaceholderText(/nexora-license-v1/), { target: { value: '{"format":"nexora-license-v1","alg":"Ed25519","payload":"a","signature":"b"}' } });
-    fireEvent.click(screen.getByRole('button', { name: /验证并激活授权/ }));
-    expect(await screen.findByText(/商业授权校验通过并已立即生效/)).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledWith('/api/system/license/activate', expect.objectContaining({ method: 'POST' }));
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = document.execCommand;
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const execCommandMock = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { value: execCommandMock, configurable: true });
+    try {
+      render(<LicensePanel language="zh" resolvedTheme="light" currentRole="Administrator" />);
+      expect(await screen.findByText(/30 天全功能免费试用中/)).toBeTruthy();
+      expect(screen.getByText('NXM-TESTFINGERPRINT001')).toBeTruthy();
+      expect(screen.queryByPlaceholderText(/nexora-license-v1/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /验证并激活授权/ })).toBeNull();
+      const link = screen.getByRole('link', { name: /前往授权管理页面/ });
+      expect(link.getAttribute('href')).toBe('/management/license');
+      fireEvent.click(screen.getByRole('button', { name: /复制/ }));
+      expect(execCommandMock).toHaveBeenCalledWith('copy');
+      expect(await screen.findByText(/已复制/)).toBeTruthy();
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/system/license/activate'))).toBe(false);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true });
+      Object.defineProperty(document, 'execCommand', { value: originalExecCommand, configurable: true });
+    }
   });
 
   it('blocks locked paid route and renders Base route in Free degraded mode', async () => {

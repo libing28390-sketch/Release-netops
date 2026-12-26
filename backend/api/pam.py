@@ -40,6 +40,9 @@ from services.vault_service import resolve_device_credentials
 router, ws_router = APIRouter(), APIRouter()
 logger = logging.getLogger(__name__)
 PAM_SESSION_TOKEN_TTL_MINUTES = 20
+LICENSE_RECHECK_INTERVAL_SECONDS = 12.0
+_MANDATORY_PAM_GOVERNANCE_MODES = frozenset({'pam_mandatory', 'strict_pam', 'pam_required'})
+_UNAVAILABLE_LICENSE_REASONS = frozenset({'policy_state_unavailable', 'license_status_unavailable'})
 _active_sessions: dict[str, dict] = {}
 mfa_store: dict[str, dict] = {}
 _ANSI_ESCAPE_RE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
@@ -125,6 +128,93 @@ def _load_scoped_session(conn, session_id: str, user, *, detail: str = 'Session 
     if isinstance(user, dict) and not _pam_session_tenant_allowed(user, data.get('tenant_id')):
         raise HTTPException(status_code=404, detail=detail)
     return data
+def _is_mandatory_pam_target(device: dict | None, asset: dict | None) -> bool:
+    """Return True when a target requires PAM control and must never downgrade to terminal_basic."""
+    dev = device or {}
+    ast = asset or {}
+    try:
+        if int(dev.get('is_managed') or 0) == 1:
+            return True
+    except (TypeError, ValueError):
+        pass
+    gov = str(ast.get('credential_governance_mode') or '').strip().lower()
+    return gov in _MANDATORY_PAM_GOVERNANCE_MODES
+
+def _get_live_license_status_fail_closed() -> tuple[bool, object | None, str]:
+    """Check live policy_revision-aware license status (fail closed)."""
+    from core.license import get_license_status, get_live_policy_revision
+    try:
+        live_rev = int(get_live_policy_revision())
+    except Exception:
+        return False, None, 'policy_state_unavailable'
+    try:
+        status = get_license_status(force_refresh=False)
+        if int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+    except Exception:
+        return False, None, 'license_status_unavailable'
+    eff_state = str(getattr(status, 'effective_state', '') or '')
+    if not eff_state and callable(getattr(status, '_resolved_effective_state', None)):
+        eff_state = str(status._resolved_effective_state() or '')
+    if not bool(getattr(status, 'valid', False)) or eff_state in {
+        'minimal_recovery',
+        'expired_readonly',
+        'policy_state_unavailable',
+        'license_status_unavailable',
+    }:
+        return False, status, eff_state or str(getattr(status, 'error_code', '') or 'license_invalid')
+    return True, status, eff_state or 'active'
+
+def _check_live_session_entitlement(
+    required_modules: tuple[str, ...],
+    *,
+    protocol: str = 'ssh',
+    write: bool = True,
+) -> tuple[bool, object | None, str]:
+    """Verify at least one required module is live-entitled with device access (fail closed)."""
+    from core.device_access_policy import can_access_device
+    ok, status, reason = _get_live_license_status_fail_closed()
+    if not ok or status is None:
+        return False, status, reason
+    mods = tuple(str(m).strip().lower() for m in required_modules if str(m).strip())
+    if not mods:
+        return False, status, 'missing_required_module'
+    if not any(can_access_device(status, mod, protocol=protocol, write=write) for mod in mods):
+        has_mod = getattr(status, 'has_module', None)
+        if callable(has_mod) and any(bool(has_mod(mod)) for mod in mods):
+            return False, status, f'device_access_denied:{protocol}'
+        return False, status, f"module_revoked:{','.join(mods)}"
+    return True, status, reason
+
+def _required_ws_modules_for_session(
+    session: dict,
+    device: dict | None,
+    asset: dict | None,
+    status: object | None = None,
+) -> tuple[str, ...]:
+    """Determine authorizing module(s) for a session without downgrading mandatory/privileged PAM."""
+    level = str(session.get('access_level') or 'normal').strip().lower()
+    kind = str(session.get('session_kind') or 'ssh_terminal').strip().lower()
+    if level == 'admin' or kind != 'ssh_terminal' or _is_mandatory_pam_target(device, asset):
+        return ('pam',)
+    has_mod = getattr(status, 'has_module', None)
+    if callable(has_mod):
+        has_term = bool(has_mod('terminal_basic'))
+        has_pam = bool(has_mod('pam'))
+        if has_pam and not has_term:
+            return ('pam',)
+        if has_term and not has_pam:
+            return ('terminal_basic',)
+    return ('terminal_basic', 'pam')
+
+def _raise_session_license_error(reason: str, *, required_module: str, message: str) -> None:
+    if reason in _UNAVAILABLE_LICENSE_REASONS:
+        raise HTTPException(status_code=503, detail={'code': reason.upper(), 'message': 'License state unavailable'})
+    raise HTTPException(
+        status_code=403,
+        detail={'code': 'LICENSE_MODULE_DISABLED', 'module': required_module, 'message': message},
+    )
+
 def _authorize_pam_session_create(user: dict, asset: dict, device: dict | None = None, *, conn=None) -> None:
     if ROLE_HIERARCHY.get(str(user.get('role') or ''), 0) < ROLE_HIERARCHY['Operator']:
         raise HTTPException(status_code=403, detail='Insufficient permissions')
@@ -305,6 +395,21 @@ def create_session(payload: SessionCreateIn, request: Request):
         level = (payload.access_level or 'normal').strip().lower()
         if level not in ('normal', 'admin'):
             raise HTTPException(status_code=400, detail='Invalid access_level')
+        mandatory_pam = _is_mandatory_pam_target(device, asset)
+        requires_pam = (level == 'admin') or mandatory_pam
+        req_mods = ('pam',) if requires_pam else ('terminal_basic', 'pam')
+        entitled, lic_status, ent_reason = _check_live_session_entitlement(req_mods, protocol='ssh', write=True)
+        if not entitled:
+            err_msg = (
+                'Privileged access requires the PAM module'
+                if level == 'admin'
+                else 'Mandatory PAM target requires the PAM module and cannot downgrade to terminal_basic'
+                if mandatory_pam
+                else 'Terminal access requires the terminal_basic or pam module'
+            )
+            _raise_session_license_error(ent_reason, required_module='pam' if requires_pam else 'terminal_basic', message=err_msg)
+        has_mod = getattr(lic_status, 'has_module', None)
+        controlled_pam_op = requires_pam or (callable(has_mod) and bool(has_mod('pam')) and not bool(has_mod('terminal_basic')))
         fingerprint = request_fingerprint(asset_id=payload.asset_id, device_id=str(device.get('id') or ''), profile_id=endpoint_id, protocol='ssh', access_level=level, reason=payload.reason)
         if replay := find_idempotent_session(conn, username=requester, session_kind='ssh_terminal', request_id=payload.request_id, fingerprint=fingerprint):
             return _session_created_response(replay['id'], replay['replay_token'], replay.get('access_level') or level, replay['asset_id'], asset.get('hostname') or '', replay.get('target_ip') or ip)
@@ -325,13 +430,25 @@ def create_session(payload: SessionCreateIn, request: Request):
                VALUES (?, ?, ?, ?, ?, ?, 'ssh_terminal', ?, ?, ?, ?, ?, 'connecting', ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
             (session_id, tenant_id_for_write(user=auth_session), payload.asset_id, device['id'], requester, level, creds['username'], payload.connect_method, ip, target_port, asset.get('hostname') or device.get('hostname') or ip, session_token, _future_utc(PAM_SESSION_TOKEN_TTL_MINUTES), ssh_profile_id, req_id, fingerprint, encrypt_request_token(session_token) if req_id else '', now, now),
         )
-        conn.commit()
-    log_audit_event(
-        event_type='pam.session.created', category='access', severity='info' if level == 'normal' else 'warning', status='open',
-        summary=f'PAM session created for {asset.get("hostname") or ip} ({level})',
-        actor_username=requester, target_type='asset', target_id=payload.asset_id, target_name=asset.get('hostname') or ip, device_id=device['id'],
-        details={'session_id': session_id, 'access_level': level, 'connect_method': payload.connect_method, 'target_port': target_port, 'ssh_profile_id': ssh_profile_id, 'endpoint_id': endpoint_id, 'source_type': source_type, 'ssh_algorithm_profile': normalize_ssh_algorithm_profile(device.get('ssh_algorithm_profile') or asset.get('ssh_algorithm_profile')), 'reason': payload.reason},
-    )
+        audit_kwargs = dict(
+            event_type='pam.session.created', category='access', severity='info' if level == 'normal' else 'warning', status='open',
+            summary=f'PAM session created for {asset.get("hostname") or ip} ({level})',
+            actor_username=requester, target_type='asset', target_id=payload.asset_id, target_name=asset.get('hostname') or ip, device_id=device['id'],
+            details={'session_id': session_id, 'access_level': level, 'connect_method': payload.connect_method, 'target_port': target_port, 'ssh_profile_id': ssh_profile_id, 'endpoint_id': endpoint_id, 'source_type': source_type, 'ssh_algorithm_profile': normalize_ssh_algorithm_profile(device.get('ssh_algorithm_profile') or asset.get('ssh_algorithm_profile')), 'reason': payload.reason},
+        )
+        if controlled_pam_op:
+            try:
+                log_audit_event(**audit_kwargs, conn=conn)
+            except Exception as exc:
+                conn.rollback()
+                raise HTTPException(
+                    status_code=503,
+                    detail={'code': 'PAM_AUDIT_UNAVAILABLE', 'message': 'Audit service unavailable; controlled PAM operation rejected'},
+                ) from exc
+            conn.commit()
+        else:
+            conn.commit()
+            log_audit_event(**audit_kwargs)
     return _session_created_response(session_id, session_token, level, asset['id'], asset.get('hostname') or '', ip)
 
 @router.get('/pam/sessions')
@@ -341,11 +458,31 @@ def list_sessions(
     page_size: int = Query(20, ge=1, le=200), user=require_permission('pam', 'view'),
 ):
     from api.system import expire_pending_terminal_relays
-    _enforce_requester_scope(requester_username, user)
+    lic_ok, lic_status, lic_reason = _get_live_license_status_fail_closed()
+    if not lic_ok or lic_status is None:
+        _raise_session_license_error(lic_reason, required_module='terminal_basic', message='License invalid or expired')
+    has_mod = getattr(lic_status, 'has_module', None)
+    has_pam = callable(has_mod) and bool(has_mod('pam'))
+    has_terminal = callable(has_mod) and bool(has_mod('terminal_basic'))
+    if not has_pam and not has_terminal:
+        _raise_session_license_error('missing_module', required_module='terminal_basic', message='Session history requires terminal_basic or pam')
+    if not has_pam:
+        actor_name = str(user.get('username') or '').strip() if isinstance(user, dict) else ''
+        requested = str(requester_username or '').strip()
+        if requested and requested != actor_name:
+            raise HTTPException(
+                status_code=403,
+                detail={'code': 'LICENSE_MODULE_DISABLED', 'module': 'pam', 'message': 'Viewing another user session history requires PAM'},
+            )
+        requester_username = actor_name
+    else:
+        _enforce_requester_scope(requester_username, user)
     with _db_conn() as conn:
         expire_pending_terminal_relays(conn, _utc_now())
         session_cols = _pam_session_columns(conn)
         conds, params = [], []
+        if not has_pam:
+            conds.append("COALESCE(session_kind, 'ssh_terminal') = 'ssh_terminal'")
         tenant_id = (tenant_scope_for_user(user) or ('tenant-default' if TENANT_ISOLATION_ENABLED else None)) if isinstance(user, dict) else None
         if TENANT_ISOLATION_ENABLED and tenant_id and 'tenant_id' in session_cols:
             conds.append("(tenant_id = ? OR tenant_id = 'tenant-default' OR tenant_id IS NULL)")
@@ -543,6 +680,28 @@ async def _pam_terminal_ws_body(websocket: WebSocket, session_token: str):
         await websocket.close(code=1011, reason='Device not found')
         return
     device, asset = dict(dev_row), dict(asset_row) if asset_row else {}
+    lic_ok, lic_status, _lic_reason = await asyncio.to_thread(_get_live_license_status_fail_closed)
+    required_modules = _required_ws_modules_for_session(session, device, asset, status=lic_status)
+    if not lic_ok or lic_status is None:
+        _update_session_status(session_id, 'closed', close_reason='license_revoked')
+        await _safe_send_ws_text(websocket, json.dumps({'type': 'error', 'code': 'LICENSE_REVOKED', 'message': 'License expired or unavailable; session rejected'}))
+        await _safe_close_ws(websocket, code=4403, reason='license_revoked')
+        return
+    entitled, _ent_status, ent_reason = await asyncio.to_thread(
+        _check_live_session_entitlement,
+        required_modules,
+        protocol='ssh',
+        write=True,
+    )
+    if not entitled:
+        logger.warning('[PAM] Session %s rejected by live entitlement (%s, required=%s)', session_id, ent_reason, required_modules)
+        _update_session_status(session_id, 'closed', close_reason='license_revoked')
+        await _safe_send_ws_text(websocket, json.dumps({'type': 'error', 'code': 'LICENSE_REVOKED', 'message': 'Required module revoked; mandatory PAM targets cannot downgrade to terminal_basic'}))
+        await _safe_close_ws(websocket, code=4403, reason='license_revoked')
+        return
+    from core.app_bootstrap import register_active_websocket
+    register_active_websocket(websocket, required_modules, asyncio.get_running_loop())
+    has_pam_mod = callable(getattr(lic_status, 'has_module', None)) and bool(lic_status.has_module('pam'))
     creds = _resolve_session_creds(device, asset, session['access_level'])
     username, password = creds['username'], creds['password']
     ip, port = session['target_ip'] or device.get('ip_address') or '', resolve_ssh_port(session if session.get('target_port') else device)
@@ -582,16 +741,32 @@ async def _pam_terminal_ws_body(websocket: WebSocket, session_token: str):
         except Exception:
             pass
         return
-    recording_path, start_time = str(recording_spool_path(session_id, '.cast')), time.time()
-    try:
-        with open(recording_path, 'w', encoding='utf-8') as f:
-            f.write(json.dumps({"version": 2, "width": 80, "height": 24, "timestamp": int(start_time), "title": f"PAM Session: {username}@{ip}", "env": {"TERM": "xterm-256color"}}) + "\n")
-    except Exception as exc:
-        logger.warning(f"Failed to initialize recording for {session_id}: {exc}")
-        recording_path = ""
+    recording_path, start_time = (str(recording_spool_path(session_id, '.cast')) if has_pam_mod else ''), time.time()
+    if recording_path:
+        try:
+            with open(recording_path, 'w', encoding='utf-8') as f:
+                f.write(json.dumps({"version": 2, "width": 80, "height": 24, "timestamp": int(start_time), "title": f"PAM Session: {username}@{ip}", "env": {"TERM": "xterm-256color"}}) + "\n")
+        except Exception as exc:
+            logger.warning(f"Failed to initialize recording for {session_id}: {exc}")
+            recording_path = ""
     _update_session_status(session_id, 'active', recording_spool_path=recording_path)
     _active_sessions[session_id] = {'ws': websocket, 'loop': asyncio.get_running_loop()}
-    log_audit_event(event_type='pam.session.connected', category='access', severity='info', status='open', summary=f'PAM terminal connected: {username}@{ip} (session {session_id})', target_type='session', target_id=session_id, device_id=session['device_id'], details={'login_username': username, 'target_ip': ip, 'access_level': session['access_level'], 'recording': recording_path})
+    try:
+        log_audit_event(event_type='pam.session.connected', category='access', severity='info', status='open', summary=f'PAM terminal connected: {username}@{ip} (session {session_id})', target_type='session', target_id=session_id, device_id=session['device_id'], details={'login_username': username, 'target_ip': ip, 'access_level': session['access_level'], 'recording': recording_path})
+    except Exception as audit_exc:
+        if required_modules == ('pam',):
+            logger.error('[PAM] Connected audit write failed for controlled session %s: %s', session_id, audit_exc)
+            _active_sessions.pop(session_id, None)
+            for closer in (ssh_proc.close, ssh_conn.close):
+                try:
+                    closer()
+                except Exception:
+                    pass
+            _update_session_status(session_id, 'error', close_reason='audit_unavailable')
+            await _safe_send_ws_text(websocket, json.dumps({'type': 'error', 'code': 'PAM_AUDIT_UNAVAILABLE', 'message': 'Audit service unavailable; controlled PAM session rejected'}))
+            await _safe_close_ws(websocket, code=1011, reason='audit_unavailable')
+            return
+        logger.warning('[PAM] Connected audit write failed for basic session %s: %s', session_id, audit_exc)
     if client_ref[0] and client_ref[0].auth_banner_text:
         banner = client_ref[0].auth_banner_text
         banner = banner if banner.endswith(('\r\n', '\n')) else banner + '\r\n'
@@ -682,10 +857,30 @@ async def _pam_terminal_ws_body(websocket: WebSocket, session_token: str):
                     await _safe_send_ws_text(websocket, json.dumps({'type': 'notice', 'level': 'error', 'message': '\r\n\x1b[31m[系统提示] 会话空闲超时（5 分钟），已自动断开。\x1b[0m\r\n'}))
                     logger.info(f"[PAM] Session {session_id} idle timeout ({IDLE_TIMEOUT_SECONDS}s), disconnecting")
                     return
-        tasks = [asyncio.create_task(c) for c in (upstream(), downstream(), _session_heartbeat(session_id), idle_watchdog())]
+        async def license_watchdog():
+            while True:
+                await asyncio.sleep(LICENSE_RECHECK_INTERVAL_SECONDS)
+                allowed, _st, reason = await asyncio.to_thread(
+                    _check_live_session_entitlement,
+                    required_modules,
+                    protocol='ssh',
+                    write=True,
+                )
+                if not allowed:
+                    await _safe_send_ws_text(websocket, json.dumps({
+                        'type': 'notice',
+                        'level': 'error',
+                        'code': 'LICENSE_REVOKED',
+                        'message': '\r\n\x1b[31m[系统提示] 授权已失效或模块已停用，会话已自动断开。\x1b[0m\r\n',
+                    }))
+                    logger.warning('[PAM] Session %s revoked (%s); disconnecting', session_id, reason)
+                    return reason
+        tasks = [asyncio.create_task(c) for c in (upstream(), downstream(), _session_heartbeat(session_id), idle_watchdog(), license_watchdog())]
         _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         if any(t.done() and t.get_coro().__name__ == 'idle_watchdog' for t in tasks):
             close_reason = 'idle_timeout'
+        elif any(t.done() and t.get_coro().__name__ == 'license_watchdog' for t in tasks):
+            close_reason = 'license_revoked'
         for t in pending:
             t.cancel()
         if pending:
@@ -702,7 +897,7 @@ async def _pam_terminal_ws_body(websocket: WebSocket, session_token: str):
                 closer()
             except Exception:
                 pass
-        await _safe_close_ws(websocket, code=1000, reason=close_reason)
+        await _safe_close_ws(websocket, code=4403 if close_reason == 'license_revoked' else 1000, reason=close_reason)
         if audit_tasks:
             try:
                 await asyncio.wait_for(asyncio.gather(*tuple(audit_tasks), return_exceptions=True), timeout=5.0)

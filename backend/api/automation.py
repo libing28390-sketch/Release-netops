@@ -22,6 +22,86 @@ from services.scheduled_job_authorization import ( authorize_job_resource, manif
 from services.vault_service import resolve_device_credentials
 router = APIRouter()
 logger = logging.getLogger(__name__)
+_license_policy_revision_seen: int | None = None
+def _get_live_license_status():
+    """Return LicenseStatus synced with persisted policy_revision (fail closed)."""
+    global _license_policy_revision_seen
+    from core.license import get_license_status, get_live_policy_revision
+    live_rev = int(get_live_policy_revision())
+    if _license_policy_revision_seen is None or live_rev != _license_policy_revision_seen:
+        status = get_license_status(force_refresh=True)
+        _license_policy_revision_seen = live_rev
+    else:
+        status = get_license_status()
+        if live_rev > 0 and int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+    if live_rev > 0 and int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+        raise RuntimeError(f'policy_revision mismatch (live={live_rev}, cached={getattr(status, "policy_revision", 0)})')
+    return status
+def _resolve_automation_protocol(device: dict) -> str:
+    raw = str(device.get('connection_method') or '').strip().lower()
+    if raw in ('', 'ssh'):
+        return 'ssh'
+    return raw
+def _automation_access_allowed(
+    device: dict | None = None,
+    *,
+    protocol: str | None = None,
+    write: bool = False,
+) -> tuple[bool, str, int]:
+    """Check live policy_revision-aware automation entitlement (fail closed)."""
+    from core.device_access_policy import can_access_device
+    try:
+        status = _get_live_license_status()
+    except Exception:
+        logger.exception("[Automation] Failed to verify live license status; failing closed")
+        return False, 'license_check_failed', 0
+    policy_rev = int(getattr(status, 'policy_revision', 0) or 0)
+    if not status.has_module('automation'):
+        return False, 'license_revoked', policy_rev
+    if device is None and protocol is None:
+        return True, '', policy_rev
+    target_proto = str(protocol).strip().lower() if protocol is not None else _resolve_automation_protocol(device or {})
+    if can_access_device(status, 'automation', protocol=target_proto, write=write):
+        return True, target_proto, policy_rev
+    return False, f'protocol_not_allowed:{target_proto}', policy_rev
+def _require_live_automation_access(
+    *,
+    device: dict | None = None,
+    protocol: str | None = None,
+    write: bool = False,
+) -> int:
+    """Fail closed immediately when live policy_revision revokes automation."""
+    allowed, reason, policy_rev = _automation_access_allowed(device, protocol=protocol, write=write)
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                'code': 'LICENSE_MODULE_DISABLED' if reason in ('license_revoked', 'license_check_failed') else 'DEVICE_PROTOCOL_DENIED',
+                'module': 'automation',
+                'reason': reason,
+                'policy_revision': policy_rev,
+                'message': 'Automation entitlement is not active or does not permit this operation',
+            },
+        )
+    return policy_rev
+def _require_live_monitoring_or_automation_icmp() -> int:
+    """Live policy check for shared /devices/ping (monitoring or automation)."""
+    try:
+        status = _get_live_license_status()
+    except Exception:
+        logger.exception("[Automation] Failed to verify live license status for ping; failing closed")
+        raise HTTPException(
+            status_code=403,
+            detail={'code': 'LICENSE_MODULE_DISABLED', 'module': 'automation', 'reason': 'license_check_failed', 'policy_revision': 0, 'message': 'Unable to verify license entitlement'},
+        )
+    policy_rev = int(getattr(status, 'policy_revision', 0) or 0)
+    if not (status.has_module('monitoring') or status.has_module('automation')):
+        raise HTTPException(
+            status_code=403,
+            detail={'code': 'LICENSE_MODULE_DISABLED', 'module': 'automation', 'reason': 'license_revoked', 'policy_revision': policy_rev, 'message': 'Monitoring or automation entitlement is required'},
+        )
+    return policy_rev
 _HIGH_RISK_SCRIPT_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"(?i)\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-[a-z]*f[a-z]*r\b", "强制递归删除文件 (rm -rf)"),
     (r"(?i)\bmkfs(?:\.[a-z0-9]+)?\b", "格式化磁盘分区 (mkfs)"),
@@ -244,6 +324,7 @@ def _audit_script(conn, event_type: str, script_id: str, name: str, user: dict, 
     log_audit_event( event_type=event_type, category='automation', severity=severity, status=status, summary=summary, actor_id=str(user.get('user_id') or user.get('id') or '').strip(), actor_username=str(user.get('username') or '').strip(), actor_role=user.get('role'), target_type='script', target_id=script_id, target_name=str(name or script_id), details=details or {}, conn=conn, )
 @router.post("/scripts/validate")
 async def validate_script_endpoint(payload: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=False)
     content, script_type = str(payload.get("content") or ""), str(payload.get("script_type") or "shell")
     syntax_errors, syntax_warnings = _validate_script_syntax(content, script_type)
     risk = _scan_script_risks(content)
@@ -261,6 +342,7 @@ async def read_scripts(
     page_size: int = Query(20, ge=1, le=100),
     user: dict = Depends(get_viewer),
 ):
+    _require_live_automation_access(write=False)
     with _db() as conn:
         clauses, params = [], []
         tenant_id = None if is_global_administrator(user) else tenant_scope_for_user(user)
@@ -306,6 +388,7 @@ async def read_scripts(
         return { 'items': [_enrich_script_row(dict(row)) for row in rows], 'total': total, 'page': page, 'page_size': page_size, 'total_pages': max(1, (total + page_size - 1) // page_size), }
 @router.get("/scripts/approvers")
 def list_script_approvers(user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=False)
     tenant_id = _script_tenant_for_actor(user)
     enforce_resource_scope(user, 'script', 'submit', tenant_id=tenant_id)
     with _db() as conn:
@@ -323,6 +406,7 @@ def list_script_approvers(user: dict = Depends(get_operator)):
         return {'items': items}
 @router.post("/scripts")
 async def create_script(script: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=True)
     script_id = str(script.get('id') or '').strip()
     tenant_id = _script_tenant_for_actor(user, script.get('tenant_id') or '')
     enforce_resource_scope(user, 'script', 'create', tenant_id=tenant_id)
@@ -355,6 +439,7 @@ async def create_script(script: dict = Body(...), user: dict = Depends(get_opera
             raise HTTPException(status_code=409 if 'unique' in str(e).lower() else 500, detail='Failed to create script')
 @router.put("/scripts/{script_id}")
 async def update_script(script_id: str, script: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=True)
     now = datetime.now(timezone.utc).isoformat()
     actor_id = str(user.get('user_id') or user.get('id') or '').strip()
     with _db(rollback_on_error=True) as conn:
@@ -415,6 +500,7 @@ async def update_script(script_id: str, script: dict = Body(...), user: dict = D
             raise HTTPException(status_code=500, detail='Failed to update script')
 @router.delete("/scripts/{script_id}")
 async def delete_script(script_id: str, user: dict = Depends(get_admin)):
+    _require_live_automation_access(write=True)
     with _db(rollback_on_error=True) as conn:
         row = conn.execute('SELECT * FROM scripts WHERE id = ?', (script_id,)).fetchone()
         if not row:
@@ -465,6 +551,7 @@ async def _execute_approved_change_order( conn, *, order_number: str, requested_
     from api.change_orders.helpers import ( APPROVAL_SNAPSHOT_VERSION, approval_snapshot_hash, assert_change_order_window_open, assert_explicit_execution_profile, assert_order_mfa_valid, resolve_active_order_implementer, )
     from drivers.ssh_compat import contains_paging_prompt
     from services.pam_audit_service import redact_output
+    initial_policy_rev = _require_live_automation_access(write=True)
     if database_module._USE_PG:
         conn.execute('SELECT id FROM change_orders WHERE order_number = ? FOR UPDATE', (order_number,))
     row = conn.execute('SELECT id FROM change_orders WHERE order_number = ?', (order_number,)).fetchone()
@@ -526,12 +613,26 @@ async def _execute_approved_change_order( conn, *, order_number: str, requested_
     conn.execute( "UPDATE change_orders SET result_detail_json = ?, updated_at = ? WHERE id = ? AND status = 'implementing'", (json.dumps(updated_detail, ensure_ascii=False, sort_keys=True), started_at, str(order['id'])), )
     conn.commit()
     service, batch_results = AutomationService(), {}
+    revoked_mid_batch: tuple[str, int] | None = None
     for device_id in requested_device_ids:
         device = devices_by_id[device_id]
+        use_op = _is_h3c_read_only_command_batch(device, approved_commands)
+        if revoked_mid_batch is None:
+            allowed_now, access_reason, current_rev = _automation_access_allowed(device, write=not use_op)
+            if not allowed_now:
+                revoked_mid_batch = (access_reason, current_rev)
+        if revoked_mid_batch is not None:
+            batch_results[device_id] = {
+                'status': 'paused',
+                'reason': revoked_mid_batch[0],
+                'policy_revision': revoked_mid_batch[1],
+                'output': 'Paused: automation license revoked mid-batch; device not executed',
+                'commands': approved_commands,
+            }
+            continue
         try:
             creds = _resolve_execution_credentials(device, auth_role)
             device.update({'username': creds['username'], 'password': creds['password'], 'enable_password': creds['enable_password']})
-            use_op = _is_h3c_read_only_command_batch(device, approved_commands)
             rows = await asyncio.get_event_loop().run_in_executor(None, lambda d=device, op=use_op: service.execute_commands(d, approved_commands, is_config=not op))
             lines, all_success = [], bool(rows)
             if use_op and len(rows) != len(approved_commands):
@@ -556,13 +657,14 @@ async def _execute_approved_change_order( conn, *, order_number: str, requested_
             safe_error, _ = redact_output(str(exc))
             _record_instant_execution(device_id, f"ChangeOrder {order_number}", approved_commands, 'failed', platform=device.get('platform') or 'unknown', error=safe_error, device_info=device)
             batch_results[device_id] = {'status': 'failed', 'output': f'Error: {safe_error}', 'commands': approved_commands}
-    execution_status = 'completed' if all(v['status'] == 'success' for v in batch_results.values()) else 'partial_failure'
+    execution_status = 'paused_license' if revoked_mid_batch is not None else ('completed' if all(v['status'] == 'success' for v in batch_results.values()) else 'partial_failure')
     statuses = {k: v['status'] for k, v in batch_results.items()}
+    audit_policy_rev = revoked_mid_batch[1] if revoked_mid_batch is not None else initial_policy_rev
     log_audit_event(
         event_type='CHANGE_ORDER_EXECUTION', category='change_order', severity='high', status=execution_status,
         summary=f"Executed approved change order {order_number}", actor_id=actor_id, actor_username=actor_name, actor_role=user.get('role'),
         target_type='change_order', target_id=str(order.get('id') or ''), target_name=order_number,
-        details={'order_number': order_number, 'execution_request_hash': execution_fingerprint, 'device_count': len(requested_device_ids), 'command_count': len(approved_commands), 'result_statuses': statuses},
+        details={'order_number': order_number, 'execution_request_hash': execution_fingerprint, 'device_count': len(requested_device_ids), 'command_count': len(approved_commands), 'result_statuses': statuses, 'policy_revision': audit_policy_rev},
         conn=conn,
     )
     if database_module._USE_PG:
@@ -574,9 +676,10 @@ async def _execute_approved_change_order( conn, *, order_number: str, requested_
     latest_detail['execution_results'] = exec_results
     conn.execute( 'UPDATE change_orders SET result_detail_json = ?, updated_at = ? WHERE id = ?', (json.dumps(latest_detail, ensure_ascii=False, sort_keys=True), datetime.now(timezone.utc).isoformat(), str(order['id'])), )
     conn.commit()
-    return {'status': execution_status, 'results': batch_results}
+    return {'status': execution_status, 'results': batch_results, **({'policy_revision': revoked_mid_batch[1]} if revoked_mid_batch is not None else {})}
 @router.post("/execute")
 async def execute_task(request: Request, payload: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=bool(payload.get('isConfig') or payload.get('change_ticket') or payload.get('order_number')))
     raw_device_ids = payload.get('device_ids', [])
     if isinstance(raw_device_ids, str):
         try:
@@ -621,6 +724,7 @@ async def execute_task(request: Request, payload: dict = Body(...), user: dict =
             raise HTTPException(status_code=404, detail='One or more target devices were not found')
         actions: dict[str, list[str]] = {}
         for target_id in device_ids:
+            _require_live_automation_access(device=devices_by_id[target_id], write=False)
             _assert_operational_data_device_scope(user, devices_by_id[target_id])
             actions[target_id] = []
             for command in commands:
@@ -633,9 +737,26 @@ async def execute_task(request: Request, payload: dict = Body(...), user: dict =
                 except PlatformRegistryError as exc:
                     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         results: dict[str, dict] = {}
-        for target_id in device_ids:
+        revoked_mid_batch: tuple[str, int] | None = None
+        for idx, target_id in enumerate(device_ids):
+            if revoked_mid_batch is None:
+                allowed_now, access_reason, current_rev = _automation_access_allowed(devices_by_id[target_id], write=False)
+                if not allowed_now:
+                    if idx == 0:
+                        raise HTTPException(
+                            status_code=403,
+                            detail={'code': 'LICENSE_MODULE_DISABLED' if access_reason in ('license_revoked', 'license_check_failed') else 'DEVICE_PROTOCOL_DENIED', 'module': 'automation', 'reason': access_reason, 'policy_revision': current_rev, 'message': 'Automation entitlement is not active or does not permit this operation'},
+                        )
+                    revoked_mid_batch = (access_reason, current_rev)
+            if revoked_mid_batch is not None:
+                results[target_id] = {'status': 'paused', 'reason': revoked_mid_batch[0], 'policy_revision': revoked_mid_batch[1], 'output': 'Paused: automation license revoked mid-batch; device not executed', 'commands': []}
+                continue
             action_rows, outputs = [], []
             for command, action_code in zip(commands, actions[target_id]):
+                allowed_cmd, cmd_reason, cmd_rev = _automation_access_allowed(devices_by_id[target_id], write=False)
+                if not allowed_cmd:
+                    revoked_mid_batch = (cmd_reason, cmd_rev)
+                    break
                 try:
                     result = execute_platform_action(target_id, action_code, user=user, include_raw_output=True)
                 except PlatformRegistryError as exc:
@@ -643,15 +764,24 @@ async def execute_task(request: Request, payload: dict = Body(...), user: dict =
                 output = str(result.get('raw_output') or '')
                 action_rows.append({ 'command': command, 'action_code': action_code, 'success': bool(result.get('success')), 'output': output, 'records': result.get('records') or [], 'parse_status': result.get('parse_status'), 'error': result.get('error') or '', })
                 outputs.append(output or json.dumps(result.get('records') or [], ensure_ascii=False))
+            if revoked_mid_batch is not None and not action_rows:
+                if idx == 0:
+                    raise HTTPException(
+                        status_code=403,
+                        detail={'code': 'LICENSE_MODULE_DISABLED', 'module': 'automation', 'reason': revoked_mid_batch[0], 'policy_revision': revoked_mid_batch[1], 'message': 'Automation entitlement is not active'},
+                    )
+                results[target_id] = {'status': 'paused', 'reason': revoked_mid_batch[0], 'policy_revision': revoked_mid_batch[1], 'output': 'Paused: automation license revoked mid-batch; device not executed', 'commands': []}
+                continue
             output_text = '\n'.join(outputs)
-            success = all(item['success'] for item in action_rows)
-            _record_instant_execution( target_id, payload.get('task_name') or 'Published Platform Action Query', commands, 'completed' if success else 'failed', platform=devices_by_id[target_id].get('platform') or 'unknown', output=output_text, device_info=devices_by_id[target_id], )
-            results[target_id] = {'status': 'success' if success else 'failed', 'output': output_text, 'commands': action_rows}
+            success = all(item['success'] for item in action_rows) and revoked_mid_batch is None
+            _record_instant_execution( target_id, payload.get('task_name') or 'Published Platform Action Query', commands, 'completed' if success else ('paused_license' if revoked_mid_batch is not None else 'failed'), platform=devices_by_id[target_id].get('platform') or 'unknown', output=output_text, device_info=devices_by_id[target_id], )
+            results[target_id] = {'status': 'paused' if (revoked_mid_batch is not None and len(action_rows) < len(actions[target_id])) else ('success' if success else 'failed'), 'output': output_text, 'commands': action_rows, **({'policy_revision': revoked_mid_batch[1]} if revoked_mid_batch is not None else {})}
         if len(device_ids) > 1:
-            return {'status': 'completed', 'results': results}
-        return {'status': 'success' if results[device_ids[0]]['status'] == 'success' else 'failed', **results[device_ids[0]]}
+            return {'status': 'paused_license' if revoked_mid_batch is not None else 'completed', 'results': results, **({'policy_revision': revoked_mid_batch[1]} if revoked_mid_batch is not None else {})}
+        return {'status': results[device_ids[0]]['status'], **results[device_ids[0]]}
 @router.get("/config-approval/approvers")
 def list_config_approval_approvers(user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=False)
     requester_id = str(user.get('user_id') or user.get('id') or '').strip()
     if not requester_id:
         raise HTTPException(status_code=401, detail='Authenticated user ID is unavailable')
@@ -725,6 +855,7 @@ def _build_approval_manifest(approval_type: str, payload: dict, user: dict) -> d
     return {'operation': source, 'requester_id': requester_id, 'tenant_id': tenant_id, 'approval_type': approval_type}
 @router.post("/config-approval/request")
 async def request_config_approval(payload: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=True)
     approval_type = str(payload.get('approval_type') or 'config').strip()
     if approval_type not in {'config', 'scheduled_job', 'scheduled_job_delete', 'execution_plan', 'alert_rule', 'alert_rule_delete'}:
         raise HTTPException(status_code=400, detail='不支持的审批业务类型')
@@ -747,6 +878,7 @@ async def request_config_approval(payload: dict = Body(...), user: dict = Depend
     return {"success": True, "approval_token": token, "approval_type": approval_type, "approval_seq": approval_sequence_number(token)}
 @router.post("/config-approval/verify")
 async def verify_config_approval(payload: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_automation_access(write=True)
     approval_type = str(payload.get('approval_type') or '').strip() or None
     if not approval_type:
         raise HTTPException(status_code=400, detail='审批类型不能为空')
@@ -758,6 +890,7 @@ async def verify_config_approval(payload: dict = Body(...), user: dict = Depends
     return {"success": True}
 @router.post("/devices/ping")
 async def ping_device(payload: dict = Body(...), user: dict = Depends(get_operator)):
+    _require_live_monitoring_or_automation_icmp()
     import ipaddress
     raw_ip = str(payload.get('ip_address') or '').strip() if isinstance(payload, dict) else ''
     try:
