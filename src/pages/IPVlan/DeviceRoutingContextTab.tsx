@@ -27,7 +27,7 @@ interface AddressSpaceOption {
   vrf_name: string | null;
 }
 
-interface DeviceRoutingContextTabProps { language: string; t: (key: string) => string;}
+interface DeviceRoutingContextTabProps { language: string; t: (key: string) => string; currentUserRole?: string;}
 
 type MappingFormMode = 'create' | 'edit' | null;
 
@@ -131,8 +131,10 @@ const formatTimestamp = (value: string | null, zh: boolean): string => {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(zh ? 'zh-CN' : 'en-US');
 };
 
-const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ language }) => {
+const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ language, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
   const [devices, setDevices] = useState<DeviceOption[]>([]);
   const [addressSpaces, setAddressSpaces] = useState<AddressSpaceOption[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
@@ -143,6 +145,7 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
   const [lookupsError, setLookupsError] = useState('');
   const [mappings, setMappings] = useState<RoutingContextMapping[]>([]);
   const [candidates, setCandidates] = useState<RoutingContextCandidate[]>([]);
+  const [candidatesError, setCandidatesError] = useState('');
   const [candidateSpaceSelection, setCandidateSpaceSelection] = useState<Record<string, string>>({});
   const [confirmingCandidateKey, setConfirmingCandidateKey] = useState('');
   const [bulkMapping, setBulkMapping] = useState(false);
@@ -159,14 +162,41 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
   const [saving, setSaving] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState<RoutingContextMapping | null>(null);
   const mappingRequestId = useRef(0);
+  const lookupsControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      lookupsControllerRef.current?.abort();
+    };
+  }, []);
+  const effectiveWriteBlocked = writeDenied || !canWrite;
   const selectedDevice = useMemo( () => devices.find((device) => device.id === selectedDeviceId) || null, [devices, selectedDeviceId], );
   const filteredDevices = useMemo(() => {
     const query = deviceSearchQuery.trim().toLocaleLowerCase();
     return query ? devices.filter((device) => deviceSearchText(device).includes(query)) : devices;
   }, [devices, deviceSearchQuery]);
-  const compatibleAddressSpaces = useMemo( () => addressSpaces.filter((space) => space.kind === form.context_type), [addressSpaces, form.context_type], );
+  const addressSpacesByKind = useMemo(() => ({
+    vrf: addressSpaces.filter((space) => space.kind === 'vrf'),
+    global: addressSpaces.filter((space) => space.kind === 'global'),
+  }), [addressSpaces]);
+  const compatibleAddressSpaces = useMemo( () => addressSpacesByKind[form.context_type] || [], [addressSpacesByKind, form.context_type], );
+  const activeGlobalSources = useMemo(() => new Set(
+    mappings
+      .filter((m) => m.status === 'active' && m.context_type === 'global')
+      .map((m) => m.context_source),
+  ), [mappings]);
+  const visibleCandidates = useMemo(() => candidates.filter((candidate) => !(
+    candidate.context_type === 'global' && activeGlobalSources.has(candidate.context_source)
+  )), [candidates, activeGlobalSources]);
+  const pendingVisibleCandidateCount = useMemo(
+    () => visibleCandidates.filter((c) => c.mapping_status === 'pending').length,
+    [visibleCandidates],
+  );
   const selectDevice = (device: DeviceOption) => {
     setWriteDenied(false);
+    setCandidateSpaceSelection({});
     setSelectedDeviceId(device.id);
     setDeviceSearchQuery('');
     setDevicePickerOpen(false);
@@ -192,12 +222,20 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
     }
   };
   const loadLookups = useCallback(async () => {
+    lookupsControllerRef.current?.abort();
+    const controller = new AbortController();
+    lookupsControllerRef.current = controller;
     setLookupsLoading(true);
     setLookupsError('');
     setMutationError('');
     setWriteDenied(false);
+    setBulkMappedDone(false);
     try {
-      const [devicePayload, addressSpacePayload] = await Promise.all([ apiRequest<unknown>('/api/devices?mode=light'), apiRequest<unknown>('/api/ipam/address-spaces'), ]);
+      const [devicePayload, addressSpacePayload] = await Promise.all([
+        apiRequest<unknown>('/api/devices?mode=light', { signal: controller.signal }),
+        apiRequest<unknown>('/api/ipam/address-spaces', { signal: controller.signal }),
+      ]);
+      if (controller.signal.aborted) return;
       const nextDevices = unwrapItems<DeviceOption>(devicePayload).filter((device) => Boolean(device.id));
       const nextAddressSpaces = unwrapItems<AddressSpaceOption>(addressSpacePayload) .filter((space) => Boolean(space.id) && (space.kind === 'vrf' || space.kind === 'global'));
       setDevices(nextDevices);
@@ -207,6 +245,7 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
         setSelectedDeviceId((current) => current || urlDeviceId);
       }
     } catch (error) {
+      if (controller.signal.aborted) return;
       setDevices([]);
       setAddressSpaces([]);
       setLookupsError(displayError(
@@ -216,11 +255,13 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
         zh ? '当前账号没有读取设备或地址空间的权限。' : 'You do not have permission to view devices or address spaces.',
       ));
     } finally {
-      setLookupsLoading(false);
+      if (!controller.signal.aborted) setLookupsLoading(false);
     }
   }, [zh]);
   const loadMappings = useCallback(async (deviceId: string) => {
     const requestId = ++mappingRequestId.current;
+    setCandidateSpaceSelection({});
+    setCandidatesError('');
     if (!deviceId) {
       setMappings([]);
       setCandidates([]);
@@ -231,18 +272,34 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
     setMappingsLoading(true);
     setMappingsError('');
     try {
-      const [payload, candidatePayload] = await Promise.all([
+      const [mappingsResult, candidatesResult] = await Promise.allSettled([
         listRoutingContextMappings(deviceId),
-        listRoutingContextCandidates(deviceId).catch(() => ({ items: [] as RoutingContextCandidate[] })),
+        listRoutingContextCandidates(deviceId),
       ]);
       if (requestId !== mappingRequestId.current) return;
+      if (mappingsResult.status === 'rejected') {
+        throw mappingsResult.reason;
+      }
+      const payload = mappingsResult.value;
       if (!Array.isArray(payload.items)) throw new Error('Invalid routing-context mapping response.');
       setMappings(payload.items);
-      setCandidates(Array.isArray(candidatePayload?.items) ? candidatePayload.items : []);
+      if (candidatesResult.status === 'fulfilled') {
+        setCandidates(Array.isArray(candidatesResult.value?.items) ? candidatesResult.value.items : []);
+        setCandidatesError('');
+      } else {
+        setCandidates([]);
+        setCandidatesError(displayError(
+          candidatesResult.reason,
+          zh,
+          zh ? '加载自动发现路由上下文候选失败，请重试。' : 'Failed to load discovered routing context candidates. Please retry.',
+          zh ? '当前账号没有查看路由上下文候选的权限。' : 'You do not have permission to view routing context candidates.',
+        ));
+      }
     } catch (error) {
       if (requestId !== mappingRequestId.current) return;
       setMappings([]);
       setCandidates([]);
+      setCandidatesError('');
       if (error instanceof ApiError && error.status === 403) setWriteDenied(true);
       setMappingsError(displayError(
         error,
@@ -327,13 +384,13 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
     }
   };
   const candidateRowKey = (candidate: RoutingContextCandidate) => (
-    `${candidate.context_source}:${candidate.context_type}:${candidate.local_context_key}`
+    `${candidate.device_id}:${candidate.context_source}:${candidate.context_type}:${candidate.local_context_key}`
   );
   const suggestedCandidateSpace = (candidate: RoutingContextCandidate) => {
     if (candidate.context_type !== 'vrf' || candidate.mapping_status !== 'pending' || !candidate.security_tenant_id) return '';
     const localName = candidate.local_context_key.trim().toLowerCase();
     if (!localName) return '';
-    const matches = addressSpaces.filter((space) => space.status === 'active' && space.kind === 'vrf'
+    const matches = addressSpacesByKind.vrf.filter((space) => space.status === 'active'
       && space.security_tenant_id === candidate.security_tenant_id
       && space.vrf_name?.trim().toLowerCase() === localName);
     return matches.length === 1 ? matches[0].id : '';
@@ -398,19 +455,26 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
   );
   const activeGlobalSpace = useMemo( () => addressSpaces.find((space) => space.status === 'active' && space.kind === 'global') || null, [addressSpaces], );
   const handleBulkMapAllGlobal = async () => {
-    if (!activeGlobalSpace || devices.length === 0 || bulkMapping) return;
+    if (!activeGlobalSpace || devices.length === 0 || bulkMapping || effectiveWriteBlocked) return;
     setBulkMapping(true);
     setBulkMappingNotice('');
     setMutationError('');
     let created = 0;
     let skipped = 0;
     let failed = 0;
+    let authStoppedError: unknown = null;
+    const tasks: Array<{ deviceId: string; source: 'cli' | 'snmp' }> = [];
     for (const dev of devices) {
-      for (const source of ['cli', 'snmp'] as const) {
+      tasks.push({ deviceId: dev.id, source: 'cli' }, { deviceId: dev.id, source: 'snmp' });
+    }
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < tasks.length && !authStoppedError && mountedRef.current) {
+        const current = tasks[cursor++];
         try {
           await createRoutingContextMapping({
-            device_id: dev.id,
-            context_source: source,
+            device_id: current.deviceId,
+            context_source: current.source,
             context_type: 'global',
             local_context_key: 'global',
             local_context_name: 'Global',
@@ -419,7 +483,12 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
           created += 1;
         } catch (err: any) {
           const status = Number(err?.status || err?.statusCode || 0);
-          if (status === 401 || status === 403 || status >= 500) {
+          if (status === 401 || status === 403) {
+            failed += 1;
+            authStoppedError = err;
+            return;
+          }
+          if (status >= 500) {
             failed += 1;
           } else {
             // Backend rejects duplicate (device_id, context_source, local_context_key) with 400/409
@@ -427,6 +496,17 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
           }
         }
       }
+    };
+    const concurrency = Math.min(4, tasks.length);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (!mountedRef.current) return;
+    if (authStoppedError) {
+      setMutationError(showMutationError(
+        authStoppedError,
+        zh ? '批量映射因认证或权限不足已中止。' : 'Bulk mapping stopped due to authentication or permission failure.',
+      ));
+      setBulkMapping(false);
+      return;
     }
     const targetDeviceId = selectedDeviceId || devices[0]?.id || '';
     if (!selectedDeviceId && targetDeviceId) {
@@ -435,6 +515,7 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
     if (targetDeviceId) {
       await loadMappings(targetDeviceId);
     }
+    if (!mountedRef.current) return;
     if (failed === 0) {
       setBulkMappedDone(true);
     }
@@ -456,12 +537,12 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
         className="overflow-visible"
         actions={(
           <div className="flex flex-wrap items-center gap-2">
-            {activeGlobalSpace && devices.length > 0 && (
+            {canWrite && activeGlobalSpace && devices.length > 0 && (
               <ActionButton
                 icon={GitBranch}
                 variant={bulkMappedDone ? 'default' : 'accent'}
                 onClick={() => void handleBulkMapAllGlobal()}
-                disabled={bulkMapping || bulkMappedDone || lookupsLoading || writeDenied}
+                disabled={bulkMapping || bulkMappedDone || lookupsLoading || effectiveWriteBlocked}
               >
                 {bulkMapping
                   ? (zh ? '批量映射中…' : 'Mapping…')
@@ -481,9 +562,11 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
             >
               {lookupsLoading || mappingsLoading ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新' : 'Refresh')}
             </ActionButton>
-            <ActionButton icon={Plus} variant="primary" onClick={openCreateForm} disabled={!selectedDeviceId || lookupsLoading || lookupsError !== '' || mappingsLoading || mappingsError !== '' || writeDenied}>
-              {zh ? '新增映射' : 'Add mapping'}
-            </ActionButton>
+            {canWrite && (
+              <ActionButton icon={Plus} variant="primary" onClick={openCreateForm} disabled={!selectedDeviceId || lookupsLoading || lookupsError !== '' || mappingsLoading || mappingsError !== '' || effectiveWriteBlocked}>
+                {zh ? '新增映射' : 'Add mapping'}
+              </ActionButton>
+            )}
           </div>
         )}
         extras={(
@@ -571,10 +654,11 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 py-4 sm:px-6 sm:py-5">
         {lookupsError && renderError(lookupsError, () => void loadLookups())}
         {!lookupsError && mappingsError && renderError(mappingsError, () => void loadMappings(selectedDeviceId))}
+        {!lookupsError && !mappingsError && candidatesError && renderError(candidatesError, () => void loadMappings(selectedDeviceId))}
         {mutationError && (
           <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{mutationError}</div>
         )}
-        {selectedDeviceId && !mappingsLoading && !mappingsError && candidates.length > 0 && (
+        {selectedDeviceId && !mappingsLoading && !mappingsError && visibleCandidates.length > 0 && (
           <section
             className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 shadow-2xs"
             aria-label={zh ? '已采集路由上下文候选' : 'Discovered routing context candidates'}
@@ -590,10 +674,10 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-900/60 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                  {zh ? `待确认 ${candidates.filter((c) => c.mapping_status === 'pending').length}` : `${candidates.filter((c) => c.mapping_status === 'pending').length} pending`}
+                  {zh ? `待确认 ${pendingVisibleCandidateCount}` : `${pendingVisibleCandidateCount} pending`}
                 </span>
                 <span className="rounded-full bg-slate-100 dark:bg-zinc-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
-                  {zh ? `共 ${candidates.length} 项` : `${candidates.length} total`}
+                  {zh ? `共 ${visibleCandidates.length} 项` : `${visibleCandidates.length} total`}
                 </span>
               </div>
             </div>
@@ -609,14 +693,9 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                   </tr>
                 </thead>
                 <tbody>
-                  {candidates
-                    .filter((candidate) => !(
-                      candidate.context_type === 'global'
-                      && mappings.some( (m) => m.status === 'active' && m.context_type === 'global' && m.context_source === candidate.context_source,)
-                    ))
-                    .map((candidate) => {
+                  {visibleCandidates.map((candidate) => {
                     const key = candidateRowKey(candidate);
-                    const matchingSpaces = candidate.context_type === 'unknown' ? [] : addressSpaces.filter((space) => space.kind === candidate.context_type);
+                    const matchingSpaces = candidate.context_type === 'unknown' ? [] : (addressSpacesByKind[candidate.context_type] || []);
                     const suggestedSpace = suggestedCandidateSpace(candidate);
                     const selectedSpace = candidateSpaceSelection[key] ?? suggestedSpace;
                     const isConfirming = confirmingCandidateKey === key;
@@ -662,6 +741,10 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                             <span className="inline-flex rounded-full border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                               {zh ? `已归属 · ${candidate.address_space_name || candidate.address_space_id}` : `Mapped · ${candidate.address_space_name || candidate.address_space_id}`}
                             </span>
+                          ) : candidate.mapping_status === 'disabled' ? (
+                            <span className="inline-flex rounded-full border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 px-2.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-zinc-400">
+                              {zh ? `已停用${candidate.address_space_name ? ` · ${candidate.address_space_name}` : ''}` : `Disabled${candidate.address_space_name ? ` · ${candidate.address_space_name}` : ''}`}
+                            </span>
                           ) : candidate.mapping_status === 'unknown_context' ? (
                             <span className="inline-flex rounded-full border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 px-2.5 py-0.5 text-[10px] font-bold text-slate-600 dark:text-zinc-400">
                               {zh ? '缺少可靠上下文（待确认）' : 'Unreliable context (pending)'}
@@ -674,30 +757,36 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                         </td>
                         <td className="px-4 py-3 text-right">
                           {candidate.mapping_status === 'pending' && candidate.can_confirm ? (
-                            <div className="inline-flex items-center justify-end gap-2">
-                              <select
-                                aria-label={`${zh ? '目标地址空间' : 'Target address space'} ${candidate.local_context_key}`}
-                                value={selectedSpace}
-                                onChange={(event) => setCandidateSpaceSelection((prev) => ({ ...prev, [key]: event.target.value }))}
-                                disabled={isConfirming || writeDenied}
-                                className="h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 text-xs text-slate-700 dark:text-zinc-200 outline-none focus:border-cyan-500"
-                              >
-                                <option value="">{zh ? '选择目标地址空间…' : 'Select address space…'}</option>
-                                {matchingSpaces.map((space) => (
-                                  <option key={space.id} value={space.id}>
-                                    {addressSpaceLabel(space, zh)}{space.id === suggestedSpace ? (zh ? '（同名建议）' : ' (name match)') : ''}
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                disabled={!selectedSpace || isConfirming || writeDenied}
-                                onClick={() => void handleConfirmCandidate(candidate)}
-                                className="h-8 rounded-lg bg-cyan-600 px-3 text-xs font-semibold text-white hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-                              >
-                                {isConfirming ? (zh ? '确认中…' : 'Confirming…') : (zh ? '确认归属' : 'Confirm')}
-                              </button>
-                            </div>
+                            canWrite ? (
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <select
+                                  aria-label={`${zh ? '目标地址空间' : 'Target address space'} ${candidate.local_context_key}`}
+                                  value={selectedSpace}
+                                  onChange={(event) => setCandidateSpaceSelection((prev) => ({ ...prev, [key]: event.target.value }))}
+                                  disabled={isConfirming || effectiveWriteBlocked}
+                                  className="h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 text-xs text-slate-700 dark:text-zinc-200 outline-none focus:border-cyan-500"
+                                >
+                                  <option value="">{zh ? '选择目标地址空间…' : 'Select address space…'}</option>
+                                  {matchingSpaces.map((space) => (
+                                    <option key={space.id} value={space.id}>
+                                      {addressSpaceLabel(space, zh)}{space.id === suggestedSpace ? (zh ? '（同名建议）' : ' (name match)') : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={!selectedSpace || isConfirming || effectiveWriteBlocked}
+                                  onClick={() => void handleConfirmCandidate(candidate)}
+                                  className="h-8 rounded-lg bg-cyan-600 px-3 text-xs font-semibold text-white hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isConfirming ? (zh ? '确认中…' : 'Confirming…') : (zh ? '确认归属' : 'Confirm')}
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 dark:text-zinc-500">{zh ? '只读' : 'Read-only'}</span>
+                            )
+                          ) : candidate.mapping_status === 'disabled' ? (
+                            <span className="text-[11px] text-slate-500 dark:text-zinc-400">{zh ? '映射已停用（可在下方重新启用）' : 'Disabled (re-enable below)'}</span>
                           ) : candidate.mapping_status === 'unknown_context' ? (
                             <span className="text-[11px] text-slate-400 dark:text-zinc-500"> {zh ? 'SNMP 未携带 VRF，可忽略或手动映射' : 'No VRF in SNMP; ignore or map manually'} </span>
                           ) : (
@@ -803,7 +892,7 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                         </td>
                         <td className="px-4 py-3.5 whitespace-nowrap text-xs text-slate-500 dark:text-zinc-400">{formatTimestamp(mapping.last_verified_at, zh)}</td>
                         <td className="px-4 py-3.5 text-right">
-                          {!writeDenied && (
+                          {!effectiveWriteBlocked && (
                             <ActionIconGroup label={zh ? '上下文映射操作' : 'Context mapping actions'}>
                               <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEditForm(mapping)} />
                               {mapping.status === 'active' && (

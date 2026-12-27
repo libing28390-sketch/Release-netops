@@ -89,7 +89,15 @@ def _trace_identity_confirms_access_terminal(identity: dict[str, Any]) -> bool:
         and not identity.get('is_trunk')
     )
 
-def _load_trace_port_identity( conn,  device_id: str,  port: str,  vlan_id: Any = None,) -> dict[str, Any]:
+def _load_trace_port_identity(
+    conn,
+    device_id: str,
+    port: str,
+    vlan_id: Any = None,
+    *,
+    preloaded_interfaces: list[dict[str, Any]] | None = None,
+    preloaded_vlan_port_obs: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Expand a MAC-table port into its logical bundle and physical members.
 
     The MAC table may report ``BAGG15`` while topology discovery persists the
@@ -115,17 +123,20 @@ def _load_trace_port_identity( conn,  device_id: str,  port: str,  vlan_id: Any 
         'member_interface_ids': set(),
         'vlan_port_observation': None,
     }
-    try:
-        rows = [dict(row) for row in conn.execute(
-            '''SELECT id, device_id, interface_name, interface_type,
-                      parent_interface_id, channel_group, switchport_mode,
-                      access_vlan, last_seen
-               FROM interfaces WHERE device_id = ?''',
-            (device_id,),
-        ).fetchall()]
-    except Exception as exc:
-        logger.debug('[IPLocator] trace interface inventory lookup failed for %s/%s: %s', device_id, port, exc)
-        return identity
+    if preloaded_interfaces is not None:
+        rows = preloaded_interfaces
+    else:
+        try:
+            rows = [dict(row) for row in conn.execute(
+                '''SELECT id, device_id, interface_name, interface_type,
+                          parent_interface_id, channel_group, switchport_mode,
+                          access_vlan, last_seen
+                   FROM interfaces WHERE device_id = ?''',
+                (device_id,),
+            ).fetchall()]
+        except Exception as exc:
+            logger.debug('[IPLocator] trace interface inventory lookup failed for %s/%s: %s', device_id, port, exc)
+            return identity
     by_id = {str(row.get('id')): row for row in rows if row.get('id')}
     direct_rows = [ row for row in rows  if requested_norm and normalize_interface_name(row.get('interface_name') or '').lower() == requested_norm]
     identity['has_interface_record'] = bool(direct_rows)
@@ -133,62 +144,81 @@ def _load_trace_port_identity( conn,  device_id: str,  port: str,  vlan_id: Any 
     current_interface_observation = None
     parsed_vlan_id = _parse_vlan_id(vlan_id)
     if requested_norm and parsed_vlan_id is not None:
-        try:
-            observation = conn.execute(
-                '''SELECT p.vlan_id, p.interface_name, p.port_mode, p.tagging,
-                          p.observed_at AS vlan_observed_at,
-                          i.interface_name AS observed_interface_name,
-                          i.interface_type AS observed_interface_type,
-                          i.description AS observed_description,
-                          i.admin_status AS observed_admin_status,
-                          i.oper_status AS observed_oper_status,
-                          i.observed_at AS interface_observed_at
-                   FROM cmdb_device_vlan_port_observations p
-                   JOIN cmdb_collection_snapshots vlan_snapshot
-                     ON vlan_snapshot.device_id = p.device_id
-                    AND vlan_snapshot.domain = 'vlan_inventory'
-                    AND vlan_snapshot.successful_generation = p.generation
-                   LEFT JOIN cmdb_device_interface_observations i
-                     ON i.device_id = p.device_id
-                    AND LOWER(i.normalized_interface_name) = LOWER(p.normalized_interface_name)
-                   LEFT JOIN cmdb_collection_snapshots interface_snapshot
-                     ON interface_snapshot.device_id = i.device_id
-                    AND interface_snapshot.domain = 'interface_inventory'
-                    AND interface_snapshot.successful_generation = i.generation
-                   WHERE p.device_id = ?
-                     AND p.vlan_id = ?
-                     AND LOWER(p.normalized_interface_name) = ?
-                     AND (i.device_id IS NULL OR interface_snapshot.successful_generation IS NOT NULL)
-                   ORDER BY p.observed_at DESC
-                   LIMIT 1''',
-                (device_id, parsed_vlan_id, requested_norm),
-            ).fetchone()
-            if observation:
-                current_vlan_port = dict(observation)
-                identity['vlan_port_observation'] = {
-                    'vlan_id': int(current_vlan_port.get('vlan_id') or 0),
-                    'port_mode': str(current_vlan_port.get('port_mode') or 'unknown'),
-                    'tagging': str(current_vlan_port.get('tagging') or 'unknown'),
-                    'observed_at': current_vlan_port.get('vlan_observed_at'),
+        observation = None
+        if preloaded_vlan_port_obs is not None:
+            observation = preloaded_vlan_port_obs.get(requested_norm)
+        else:
+            sp_name = '_nexora_port_id_sp'
+            sp_created = False
+            try:
+                try:
+                    conn.execute(f'SAVEPOINT {sp_name}')
+                    sp_created = True
+                except Exception:
+                    sp_created = False
+                observation = conn.execute(
+                    '''SELECT p.vlan_id, p.interface_name, p.port_mode, p.tagging,
+                              p.observed_at AS vlan_observed_at,
+                              i.interface_name AS observed_interface_name,
+                              i.interface_type AS observed_interface_type,
+                              i.description AS observed_description,
+                              i.admin_status AS observed_admin_status,
+                              i.oper_status AS observed_oper_status,
+                              i.observed_at AS interface_observed_at
+                       FROM cmdb_device_vlan_port_observations p
+                       JOIN cmdb_collection_snapshots vlan_snapshot
+                         ON vlan_snapshot.device_id = p.device_id
+                        AND vlan_snapshot.domain = 'vlan_inventory'
+                        AND vlan_snapshot.successful_generation = p.generation
+                       LEFT JOIN cmdb_device_interface_observations i
+                         ON i.device_id = p.device_id
+                        AND LOWER(i.normalized_interface_name) = LOWER(p.normalized_interface_name)
+                       LEFT JOIN cmdb_collection_snapshots interface_snapshot
+                         ON interface_snapshot.device_id = i.device_id
+                        AND interface_snapshot.domain = 'interface_inventory'
+                        AND interface_snapshot.successful_generation = i.generation
+                       WHERE p.device_id = ?
+                         AND p.vlan_id = ?
+                         AND LOWER(p.normalized_interface_name) = ?
+                         AND (i.device_id IS NULL OR interface_snapshot.successful_generation IS NOT NULL)
+                       ORDER BY p.observed_at DESC
+                       LIMIT 1''',
+                    (device_id, parsed_vlan_id, requested_norm),
+                ).fetchone()
+                if sp_created:
+                    conn.execute(f'RELEASE SAVEPOINT {sp_name}')
+            except Exception as exc:
+                if sp_created:
+                    try:
+                        conn.execute(f'ROLLBACK TO SAVEPOINT {sp_name}')
+                        conn.execute(f'RELEASE SAVEPOINT {sp_name}')
+                    except Exception:
+                        pass
+                # Older catalogs or incomplete snapshot migrations must fail closed.
+                logger.debug( '[IPLocator] current VLAN port identity unavailable for %s/%s/%s: %s',  device_id,  parsed_vlan_id,  port,  exc,)
+        if observation:
+            current_vlan_port = dict(observation)
+            identity['vlan_port_observation'] = {
+                'vlan_id': int(current_vlan_port.get('vlan_id') or 0),
+                'port_mode': str(current_vlan_port.get('port_mode') or 'unknown'),
+                'tagging': str(current_vlan_port.get('tagging') or 'unknown'),
+                'observed_at': current_vlan_port.get('vlan_observed_at'),
+            }
+            if current_vlan_port.get('observed_interface_type'):
+                current_interface_observation = {
+                    'interface_name': current_vlan_port.get('observed_interface_name') or port,
+                    'interface_type': current_vlan_port.get('observed_interface_type'),
+                    'description': current_vlan_port.get('observed_description') or '',
+                    'admin_status': current_vlan_port.get('observed_admin_status') or 'unknown',
+                    'oper_status': current_vlan_port.get('observed_oper_status') or 'unknown',
+                    'switchport_mode': current_vlan_port.get('port_mode') or 'unknown',
+                    'access_vlan': parsed_vlan_id if current_vlan_port.get('port_mode') == 'access' else None,
+                    'native_vlan': None,
+                    'allowed_vlans': '',
+                    '_current_cmdb_snapshot': True,
                 }
-                if current_vlan_port.get('observed_interface_type'):
-                    current_interface_observation = {
-                        'interface_name': current_vlan_port.get('observed_interface_name') or port,
-                        'interface_type': current_vlan_port.get('observed_interface_type'),
-                        'description': current_vlan_port.get('observed_description') or '',
-                        'admin_status': current_vlan_port.get('observed_admin_status') or 'unknown',
-                        'oper_status': current_vlan_port.get('observed_oper_status') or 'unknown',
-                        'switchport_mode': current_vlan_port.get('port_mode') or 'unknown',
-                        'access_vlan': parsed_vlan_id if current_vlan_port.get('port_mode') == 'access' else None,
-                        'native_vlan': None,
-                        'allowed_vlans': '',
-                        '_current_cmdb_snapshot': True,
-                    }
-                    direct_rows.append(current_interface_observation)
-                    identity['has_interface_record'] = True
-        except Exception as exc:
-            # Older catalogs or incomplete snapshot migrations must fail closed.
-            logger.debug( '[IPLocator] current VLAN port identity unavailable for %s/%s/%s: %s',  device_id,  parsed_vlan_id,  port,  exc,)
+                direct_rows.append(current_interface_observation)
+                identity['has_interface_record'] = True
     logical_ids: set[str] = set()
     parent_ids: set[str] = set()
     for row in direct_rows:

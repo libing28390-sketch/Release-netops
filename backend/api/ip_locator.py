@@ -113,12 +113,30 @@ async def _locator_run_is_currently_authorized(run: dict, user: dict) -> bool:
         return False
     return {d.strip() for d in orig_ids}.issubset({d.strip() for d in cur_ids})
 
+def _scope_for_user(user: dict) -> tuple[str | None, list[str]]:
+    return tenant_scope_for_user(user), _authorized_locator_device_ids(user, online_only=False)
+
+def _managed_device_ids_for_ips(ips: list[str]) -> list[str]:
+    clean_ips = sorted({str(ip or '').strip() for ip in ips if str(ip or '').strip()})
+    if not clean_ips:
+        return []
+    conn = get_db_connection()
+    try:
+        marks = ','.join('?' for _ in clean_ips)
+        rows = conn.execute(f"SELECT id FROM devices WHERE ip_address IN ({marks})", tuple(clean_ips)).fetchall()
+        return [str(r['id']) for r in rows if r['id']]
+    finally:
+        conn.close()
+
 async def _run_op_or_404(run_id: str, user: dict, *, cancel: bool = False):
     try:
         owner = _owner_id(user)
-        run = _resolve_task_fn('get_locator_run', _ORIG_GET_RUN)(run_id, owner_id=owner)
+        get_fn = _resolve_task_fn('get_locator_run', _ORIG_GET_RUN)
+        run = await asyncio.to_thread(get_fn, run_id, owner_id=owner)
         if run is not None and await _locator_run_is_currently_authorized(run, user):
-            run = _resolve_task_fn('cancel_locator_run', _ORIG_CANCEL_RUN)(run_id, owner_id=owner) if cancel else run
+            if cancel:
+                cancel_fn = _resolve_task_fn('cancel_locator_run', _ORIG_CANCEL_RUN)
+                run = await asyncio.to_thread(cancel_fn, run_id, owner_id=owner)
         else:
             run = None
     except Exception as exc:
@@ -206,7 +224,8 @@ async def api_create_locator_run(body: IPLocatorRunRequest, background_tasks: Ba
     try:
         dev_ids = await _validate_run_scope(body, user)
         scope_hash = _locator_scope_hash(body, user, dev_ids)
-        run = _task_service.create_locator_run(
+        run = await asyncio.to_thread(
+            _task_service.create_locator_run,
             owner_id=_owner_id(user), target_ip=body.ip, tenant_id=tenant_id_for_write(user=user),
             scope_hash=scope_hash, network_domain_id=body.network_domain_id, site_id=body.site_id,
             vrf_name=body.vrf or 'default', start_device_id=body.start_device_id, force_refresh=body.force_refresh,
@@ -234,13 +253,16 @@ async def api_cancel_locator_run(run_id: str, user=require_role("Viewer")):
 async def api_locate_ip(body: IPLocateRequest, user=require_role("Viewer")):
     try:
         dev_ids = await asyncio.to_thread(_authorized_locator_device_ids, user)
+        req_tenant = tenant_id_for_write(user=user)
         trace_result = await trace_ip_async(
-            body.ip, tenant_id=tenant_id_for_write(user=user), force_refresh=body.force_refresh,
+            body.ip, tenant_id=req_tenant, force_refresh=body.force_refresh,
             enable_ping=bool(getattr(body, 'enable_ping', False)), authorized_device_ids=dev_ids,
             route_fresh_seconds=int(getattr(settings, 'IP_LOCATOR_ROUTE_FRESH_SECONDS', 300)),
             deadline_seconds=int(getattr(settings, 'IP_LOCATOR_TASK_DEADLINE_SECONDS', 180)),
         )
-        result = await asyncio.to_thread(add_legacy_compatibility, trace_result)
+        result = await asyncio.to_thread(
+            add_legacy_compatibility, trace_result, tenant_id=req_tenant, authorized_device_ids=dev_ids,
+        )
     except Exception as exc:
         logger.error("[IPLocator] locate failed for %s: %s", body.ip, exc)
         raise HTTPException(status_code=500, detail=f'IP 定位查询失败: {exc}')
@@ -250,7 +272,8 @@ async def api_locate_ip(body: IPLocateRequest, user=require_role("Viewer")):
 
 @router.get('/ip-locator/arp-table')
 async def api_get_arp_table(user=require_role("Viewer")):
-    return await get_arp_table_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_arp_table_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 def _arp_sweep_message(sweep: dict, total: int) -> str:
     collected, eligible = int(sweep.get('collected_entries') or 0), int(sweep.get('eligible_devices') or 0)
@@ -274,11 +297,12 @@ def _arp_sweep_message(sweep: dict, total: int) -> str:
 @router.post('/ip-locator/arp-sweep')
 async def api_trigger_arp_sweep(user=require_role("Operator")):
     try:
-        sweep = await run_arp_sweep_async() or {}
+        tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+        sweep = await run_arp_sweep_async(device_ids=set(dev_ids)) or {}
         if not sweep.get('skipped'):
             from services.ip_locator_service import project_endpoint_evidence
             await asyncio.to_thread(project_endpoint_evidence)
-        table = await get_arp_table_async()
+        table = await get_arp_table_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
         return {'success': True, 'message': _arp_sweep_message(sweep, table['total']), 'data': table, 'sweep': sweep}
     except Exception as exc:
         logger.error("[ARP Sweep] manual trigger failed: %s", exc)
@@ -292,10 +316,15 @@ async def api_trigger_nsot_sweep(background_tasks: BackgroundTasks, user=require
 
 @router.get('/ip-locator/mac-changes')
 async def api_get_mac_changes(limit: int = Query(default=200, ge=1, le=1000), offset: int = Query(default=0, ge=0), user=require_role("Viewer")):
-    return await get_mac_changes_async(limit, offset)
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_mac_changes_async(limit, offset, authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.post('/ip-locator/probe')
 async def api_connectivity_probe(body: ConnectivityProbeRequest, user=require_role("Viewer")):
+    if body.source_device_id:
+        allowed_ids = set(await asyncio.to_thread(_authorized_locator_device_ids, user, online_only=False))
+        if str(body.source_device_id) not in allowed_ids:
+            raise HTTPException(status_code=404, detail='源设备不存在或超出当前授权范围')
     try:
         result = await run_probe_async(
             target=body.target, tests=body.tests, tcp_ports=body.tcp_ports,
@@ -309,6 +338,13 @@ async def api_connectivity_probe(body: ConnectivityProbeRequest, user=require_ro
 
 @router.post('/ip-locator/diagnose')
 async def api_path_diagnose(body: PathDiagnoseRequest, user=require_role("Viewer")):
+    _, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    allowed_set = set(dev_ids)
+    if TENANT_ISOLATION_ENABLED and not allowed_set:
+        raise HTTPException(status_code=404, detail='当前授权范围内没有可访问的设备')
+    matched_ids = await asyncio.to_thread(_managed_device_ids_for_ips, [body.source_ip, body.target_ip])
+    if any(dev_id not in allowed_set for dev_id in matched_ids):
+        raise HTTPException(status_code=404, detail='诊断目标或源设备超出当前授权范围')
     try:
         result = await run_diagnose_async( source_ip=body.source_ip, target_ip=body.target_ip, port=body.port,  protocol=body.protocol, vrf=body.vrf, src_vrf=body.src_vrf,)
     except Exception:
@@ -319,30 +355,37 @@ async def api_path_diagnose(body: PathDiagnoseRequest, user=require_role("Viewer
 
 @router.get('/ip-locator/network-endpoints')
 async def api_get_network_endpoints(user=require_role("Viewer")):
-    return await get_network_endpoints_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_network_endpoints_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.get('/ip-locator/ip-inventory')
 async def api_get_ip_inventory(user=require_role("Viewer")):
-    return await get_ip_inventory_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_ip_inventory_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.get('/ip-locator/route-cache')
 async def api_get_route_cache(user=require_role("Viewer")):
-    return await get_route_cache_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_route_cache_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.get('/ip-locator/routing-neighbors')
 async def api_get_routing_neighbors(user=require_role("Viewer")):
-    return await get_routing_neighbors_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_routing_neighbors_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.get('/ip-locator/bfd-sessions')
 async def api_get_bfd_sessions(user=require_role("Viewer")):
     from services.ip_locator_inventory import get_bfd_sessions_async
-    return await get_bfd_sessions_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_bfd_sessions_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.get('/ip-locator/bgp-routes')
 async def api_get_bgp_routes(user=require_role("Viewer")):
-    return await get_bgp_routes_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_bgp_routes_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)
 
 @router.get('/ip-locator/bgp-route-stats')
 async def api_get_bgp_route_stats(user=require_role("Viewer")):
     from services.ip_locator_inventory import get_bgp_route_stats_async
-    return await get_bgp_route_stats_async()
+    tenant_id, dev_ids = await asyncio.to_thread(_scope_for_user, user)
+    return await get_bgp_route_stats_async(authorized_device_ids=dev_ids, tenant_id=tenant_id)

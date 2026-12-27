@@ -4,7 +4,25 @@ import ipaddress
 from typing import Any
 from core.interface_utils import normalize_interface_name
 
-def resolve_current_fhrp_observation_scope( observation: dict[str, Any],  interface_ip_observations: list[dict[str, Any]],) -> dict[str, Any]:
+def index_fhrp_interface_ip_observations(
+    interface_ip_observations: list[dict[str, Any]],
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Pre-index CMDB interface IP observations by ``(device_id, normalized_interface_name)``."""
+    index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for raw in interface_ip_observations:
+        row = dict(raw)
+        row_device_id = str(row.get("source_device_id") or row.get("device_id") or "").strip()
+        row_interface = str(row.get("normalized_interface_name") or row.get("interface_name") or "").strip()
+        normalized_row_interface = normalize_interface_name(row_interface).strip().casefold()
+        if not row_device_id or not normalized_row_interface:
+            continue
+        index.setdefault((row_device_id, normalized_row_interface), []).append(row)
+    return index
+
+def resolve_current_fhrp_observation_scope(
+    observation: dict[str, Any],
+    interface_ip_observations: list[dict[str, Any]] | dict[tuple[str, str], list[dict[str, Any]]],
+) -> dict[str, Any]:
     """Resolve a group interface only when its latest CMDB interface scope is unique.
 
     The FHRP brief commands report the local interface but not a trustworthy
@@ -22,13 +40,19 @@ def resolve_current_fhrp_observation_scope( observation: dict[str, Any],  interf
         address_family = 0
     candidates: dict[tuple[str, str, str], dict[str, Any]] = {}
     unresolved = False
-    for raw in interface_ip_observations:
+    if isinstance(interface_ip_observations, dict):
+        matched_rows = interface_ip_observations.get((device_id, normalized_interface), ())
+    else:
+        matched_rows = []
+        for raw in interface_ip_observations:
+            row = dict(raw)
+            row_device_id = str(row.get("source_device_id") or row.get("device_id") or "").strip()
+            row_interface = str(row.get("normalized_interface_name") or row.get("interface_name") or "").strip()
+            normalized_row_interface = normalize_interface_name(row_interface).strip().casefold()
+            if row_device_id == device_id and normalized_row_interface == normalized_interface:
+                matched_rows.append(row)
+    for raw in matched_rows:
         row = dict(raw)
-        row_device_id = str(row.get("source_device_id") or row.get("device_id") or "").strip()
-        row_interface = str( row.get("normalized_interface_name") or row.get("interface_name") or "").strip()
-        normalized_row_interface = normalize_interface_name(row_interface).strip().casefold()
-        if row_device_id != device_id or normalized_row_interface != normalized_interface:
-            continue
         ip_value = str(row.get("ip_address") or row.get("address") or "").strip()
         try:
             ip_family = ipaddress.ip_address(ip_value).version

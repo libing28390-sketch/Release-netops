@@ -43,10 +43,10 @@ def _locate_from_entries(locs: list[dict], link_map: dict[tuple[str, str], tuple
     if not locs:
         return None
     sw_to_loc = {e['device_id']: e for e in locs}
-    access = [e for e in locs if (e['device_id'], normalize_port(e['interface_name']).lower()) not in link_map
-              and not any(kw in str(e['interface_name'] or '').lower() for kw in _TRUNK_KEYWORDS)]
+    access = [e for e in locs if (e['device_id'], normalize_port(e.get('interface_name') or '').lower()) not in link_map
+              and not any(kw in str(e.get('interface_name') or '').lower() for kw in _TRUNK_KEYWORDS)]
     if access:
-        best = max(access, key=lambda x: x.get('last_updated', ''))
+        best = max(access, key=lambda x: _timestamp_key(x.get('last_updated')))
         return {'switch_id': best['device_id'], 'port': best['interface_name'], 'vlan': str(best.get('vlan_id') or ''), 'confidence': '98% (Access Port)'}
     curr = next(iter(sw_to_loc))
     visited = {curr}
@@ -112,8 +112,8 @@ def track_and_locate_endpoints():
             dev = device_map.get(sw_id, {})
             site = dev.get('site_name') or dev.get('site') or dev.get('hostname') or '未分配站点'
             ex = existing_by_ip.get(ip)
-            first_seen = ex['first_seen'] if ex else last_seen
-            if ex and (ex['switch_id'] != sw_id or ex['switch_port'] != port or ex['vlan'] != vlan):
+            first_seen = (ex.get('first_seen') or last_seen) if ex else last_seen
+            if ex and (str(ex['switch_id'] or '') != str(sw_id or '') or str(ex['switch_port'] or '') != str(port or '') or str(ex['vlan'] or '') != vlan):
                 drift_rows.append((str(uuid.uuid4()), ip, mac_norm, ex['switch_id'], ex['switch_port'], ex['vlan'], sw_id, port, vlan, 'drift', last_seen))
             endpoint_rows.append((
                 f"{ip}_{mac_norm}", ip, mac_norm, dev.get('hostname') or '', lookup_vendor(mac_norm), '', 'host',
@@ -141,6 +141,10 @@ def track_and_locate_endpoints():
             conn.commit()
             logger.info("[Endpoint Tracker] Successfully localized %d endpoints.", len(endpoint_rows))
     except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         logger.exception("[Endpoint Tracker] Error in track_and_locate_endpoints: %s", exc)
     finally:
         conn.close()

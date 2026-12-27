@@ -12,7 +12,7 @@ import { authHeaders } from '../../api/http';
 import { cachedIpamFetchJson, invalidateIpamReferenceCache } from './ipamReferenceCache';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
 import { DEFAULT_TENANT_ID } from '../../types/cmdb';
-import { isValidIPv4, isValidIPv6, toNum } from './helpers';
+import { isValidIPv4, isValidIPv6, ipInSubnet, toNum } from './helpers';
 import { buildVisibleIpamExportData, fetchAllIpamExportItems } from './ipamExport';
 import IPPoolTab from './IPPoolTab';
 import InterfaceImportReview, { type InterfaceImportRequest } from './InterfaceImportReview';
@@ -31,7 +31,7 @@ interface Prefix {
   vrf_id: string | null; vrf_name: string | null; address_space_id?: string | null;
   address_space_name?: string | null; address_space_kind?: 'global' | 'vrf' | null;
   scope_status?: 'resolved' | 'scope_pending' | string;
-  vlan_id: number | null; vlan_name: string | null; site_id: string | null; site_name: string | null; site_code: string | null;
+  vlan_id: number | null; vlan_pk?: string | null; vlan_name: string | null; site_id: string | null; site_name: string | null; site_code: string | null;
   tenant_id: string | null; tenant_name: string | null; status: string; name: string; gateway: string; description: string;
   total_ips: number; used_ips: number; registered_ips?: number; reserved_ips?: number; allocatable_free_ips?: number;
   effective_used_ips?: number; effective_utilization?: number; container_child_ips?: number; container_utilization?: number;
@@ -49,7 +49,7 @@ interface AddressSpaceResolutionPreview { expected_updated_at: string; source_sp
 interface AddressSpaceBatchResolutionItem { prefix_id: string; prefix: string; site_name?: string; current_address_space_id?: string | null; current_vrf_id?: string | null; expected_updated_at: string; expected_revision: number; impact?: ImpactCounts; blockers?: AddressSpaceBlocker[]; can_confirm: boolean; }
 interface AddressSpaceBatchResolutionPreview { address_space_id: string; target_space?: AddressSpace; expected_target_revision?: number | null; selected_count: number; can_confirm: boolean; items: AddressSpaceBatchResolutionItem[]; totals?: ImpactCounts; blockers?: Array<{ prefix_id?: string; prefix?: string; message?: string; code?: string }>; }
 interface PendingCreateRequest { fingerprint: string; key: string; }
-interface PrefixManagementTabProps { language: string; t: (key: string) => string; }
+interface PrefixManagementTabProps { language: string; t: (key: string) => string; currentUserRole?: string; }
 interface InterfacePrefixCandidate {
   candidate_id: string; prefix: string; tenant_id: string; site_id: string | null; vrf_id: string | null;
   address_space_id?: string | null; status: 'existing' | 'to_create' | 'scope_pending';
@@ -180,13 +180,6 @@ const addressSpaceBlockerLabel = (blocker: AddressSpaceBlocker, zh: boolean): st
   return BLOCKER_LABELS_ZH[blocker.code || ''] || message;
 };
 
-const formatPrefixTimestamp = (value: string | undefined, language: string): string => {
-  const raw = String(value || '').trim();
-  if (!raw) return '—';
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US', { hour12: false });
-};
-
 const parseAddressRoles = (value: string | undefined): Array<{ address_role?: string }> => {
   if (!value) return [];
   try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.filter((i) => i && typeof i === 'object') : []; } catch { return []; }
@@ -242,7 +235,7 @@ const computeUsableIpDetails = (prefix: string, gateway: string, excludeNetBroad
   }
   if (mask < 0 || mask > 128 || !isValidIPv6(ipStr)) return null;
   const isMassive = 128 - mask >= 60, total = isMassive ? -1 : Math.pow(2, 128 - mask);
-  const hasNetBroadcast = mask <= 126, gatewayValidAndInSubnet = hasGateway && isValidIPv6(gatewayIp);
+  const hasNetBroadcast = mask <= 126, gatewayValidAndInSubnet = hasGateway && isValidIPv6(gatewayIp) && ipInSubnet(gatewayIp, ipStr, mask);
   const usable = isMassive ? -1 : Math.max(0, total - (hasNetBroadcast && excludeNetBroadcast ? 1 : 0) - (gatewayValidAndInSubnet && excludeGateway ? 1 : 0));
   return {
     total, usable, networkIp: ipStr, broadcastIp: 'N/A', hasNetBroadcast, hasGateway, gatewayValidAndInSubnet, gatewayIp,
@@ -322,11 +315,11 @@ function ImpactStatsGrid({ impact, zh }: { impact?: ImpactCounts; zh: boolean })
 }
 
 interface PrefixRowActionsProps {
-  prefix: Prefix; zh: boolean;
+  prefix: Prefix; zh: boolean; canWrite: boolean;
   onEdit: () => void; onResolveOwnership: () => void; onMoveOwnership: () => void; onManagePools: () => void; onDelete: () => void;
 }
 
-function PrefixRowActions({ prefix, zh, onEdit, onResolveOwnership, onMoveOwnership, onManagePools, onDelete }: PrefixRowActionsProps) {
+function PrefixRowActions({ prefix, zh, canWrite, onEdit, onResolveOwnership, onMoveOwnership, onManagePools, onDelete }: PrefixRowActionsProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuId = React.useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -344,15 +337,19 @@ function PrefixRowActions({ prefix, zh, onEdit, onResolveOwnership, onMoveOwners
   useEffect(() => { if (menuOpen) menuRef.current?.querySelector<HTMLElement>('a[href], button')?.focus(); }, [menuOpen]);
   const runAction = (fn: () => void) => { setMenuOpen(false); fn(); };
   const menuButtons = [
-    { label: zh ? '编辑网段（用途、网关等）' : 'Edit prefix (purpose, gateway, etc.)', onClick: onEdit, cls: 'text-gray-700 hover:bg-gray-50 focus-visible:ring-cyan-500' },
-    { label: hasConfirmedOwnership ? (zh ? '迁移网络归属' : 'Move network ownership') : (zh ? '确认网络归属' : 'Confirm network ownership'), onClick: hasConfirmedOwnership ? onMoveOwnership : onResolveOwnership, cls: 'text-gray-700 hover:bg-gray-50 focus-visible:ring-cyan-500' },
+    ...(canWrite ? [
+      { label: zh ? '编辑网段（用途、网关等）' : 'Edit prefix (purpose, gateway, etc.)', onClick: onEdit, cls: 'text-gray-700 hover:bg-gray-50 focus-visible:ring-cyan-500' },
+      { label: hasConfirmedOwnership ? (zh ? '迁移网络归属' : 'Move network ownership') : (zh ? '确认网络归属' : 'Confirm network ownership'), onClick: hasConfirmedOwnership ? onMoveOwnership : onResolveOwnership, cls: 'text-gray-700 hover:bg-gray-50 focus-visible:ring-cyan-500' },
+    ] : []),
     { label: zh ? '管理地址池' : 'Manage address pools', onClick: onManagePools, cls: 'text-gray-700 hover:bg-gray-50 focus-visible:ring-cyan-500' },
-    { label: zh ? '删除' : 'Delete', onClick: onDelete, cls: 'text-rose-700 hover:bg-rose-50 focus-visible:ring-rose-500' },
+    ...(canWrite ? [{ label: zh ? '删除' : 'Delete', onClick: onDelete, cls: 'text-rose-700 hover:bg-rose-50 focus-visible:ring-rose-500' }] : []),
   ];
   return (
     <div ref={rootRef} className="relative inline-flex items-center gap-1 whitespace-nowrap text-[11px]">
       <Link to={`/ipam/ips?prefix_id=${encodeURIComponent(prefix.id)}&view=all`} className="inline-flex items-center rounded-lg border border-cyan-200 bg-cyan-50/70 px-2 py-1.5 font-semibold text-cyan-800 hover:bg-cyan-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500" title={zh ? `查看 ${prefix.prefix} 下的 IP` : `View IPs in ${prefix.prefix}`}>{zh ? '查看 IP' : 'IPs'}</Link>
-      <button type="button" onClick={onEdit} className="inline-flex items-center rounded-lg border border-gray-200 bg-white px-2 py-1.5 font-semibold text-gray-700 hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500" title={zh ? `编辑 ${prefix.prefix}` : `Edit ${prefix.prefix}`}>{zh ? '编辑' : 'Edit'}</button>
+      {canWrite && (
+        <button type="button" onClick={onEdit} className="inline-flex items-center rounded-lg border border-gray-200 bg-white px-2 py-1.5 font-semibold text-gray-700 hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500" title={zh ? `编辑 ${prefix.prefix}` : `Edit ${prefix.prefix}`}>{zh ? '编辑' : 'Edit'}</button>
+      )}
       <button ref={triggerRef} type="button" aria-haspopup="true" aria-expanded={menuOpen} aria-controls={menuId} aria-label={zh ? `管理 ${prefix.prefix}` : `Manage ${prefix.prefix}`} onClick={() => setMenuOpen((c) => !c)} onKeyDown={(e) => { if (e.key === 'ArrowDown' && !menuOpen) { e.preventDefault(); setMenuOpen(true); } }} className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 font-bold text-gray-600 hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500">
         <span>{zh ? '更多' : 'More'}</span><MoreHorizontal size={14} aria-hidden="true" />
       </button>
@@ -368,11 +365,19 @@ function PrefixRowActions({ prefix, zh, onEdit, onResolveOwnership, onMoveOwners
   );
 }
 
-const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }) => {
+const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, currentUserRole }) => {
   const treeTableRef = useRef<HTMLTableElement>(null);
   const tableScrollContainerRef = useRef<HTMLDivElement>(null);
   const prefixTableRef = useRef<HTMLTableElement>(null);
   const hasLoadedPrefixDataRef = useRef(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadRequestIdRef = useRef(0);
+  const treeAbortRef = useRef<AbortController | null>(null);
+  const modalLookupAbortRef = useRef<AbortController | null>(null);
+  const parentPrefixesAbortRef = useRef<AbortController | null>(null);
+  const vlanAutoResolvedForPrefixRef = useRef<string>('');
+  const interfaceCandidateAbortRef = useRef<AbortController | null>(null);
+  const selectedInterfaceCandidatesRef = useRef<Set<string>>(new Set());
   const pendingCreateRequest = useRef<PendingCreateRequest | null>(null);
   const pendingInterfaceGeneration = useRef<PendingCreateRequest | null>(null);
   const interfaceCandidateRequestId = useRef(0);
@@ -380,12 +385,19 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
   const gatewayCandidateRequestId = useRef(0);
   const navigate = useNavigate();
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
   const [prefixes, setPrefixes] = useState<Prefix[]>([]);
+  const [parentPrefixes, setParentPrefixes] = useState<Prefix[]>([]);
   const [treeData, setTreeData] = useState<Prefix[]>([]);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState('');
+  const [treeRetryNonce, setTreeRetryNonce] = useState(0);
   const [classificationSummary, setClassificationSummary] = useState<PrefixClassificationSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [viewMode, setViewMode] = useState<'table' | 'tree'>('table');
   const [familyFilter, setFamilyFilter] = useState<'all' | 'ipv4' | 'ipv6'>('all');
   const [siteFilter, setSiteFilter] = useState('all');
@@ -486,24 +498,64 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
   const [confirmApplySuggestions, setConfirmApplySuggestions] = useState(false);
   const [applyingSuggestions, setApplyingSuggestions] = useState(false);
   const [suggestionApplyError, setSuggestionApplyError] = useState('');
-  const findVrfAddressSpace = (vrfId: string | null | undefined) => addressSpaces.find((s) => s.kind === 'vrf' && s.vrf_id === vrfId && s.status === 'active');
-  const interfaceCandidateAddressSpaceId = (c: InterfacePrefixCandidate) => selectedInterfaceSpaces[c.candidate_id] || c.address_space_id || findVrfAddressSpace(c.vrf_id)?.id || '';
-  const interfaceCandidateHasResolvedSpace = (c: InterfacePrefixCandidate) => Boolean(selectedInterfaceSpaces[c.candidate_id] || c.address_space_id || (!c.vrf_scope_pending && c.vrf_id && findVrfAddressSpace(c.vrf_id)));
-  const interfaceCandidateNeedsManualSpace = (c: InterfacePrefixCandidate) => Boolean(c.vrf_scope_pending || (!c.vrf_id && !c.address_space_id));
-  const interfaceCandidateAllowsSpace = (c: InterfacePrefixCandidate, s: AddressSpace) => {
+  const findVrfAddressSpace = useCallback(
+    (vrfId: string | null | undefined) => addressSpaces.find((s) => s.kind === 'vrf' && s.vrf_id === vrfId && s.status === 'active'),
+    [addressSpaces],
+  );
+  const interfaceCandidateAddressSpaceId = useCallback(
+    (c: InterfacePrefixCandidate) => selectedInterfaceSpaces[c.candidate_id] || c.address_space_id || findVrfAddressSpace(c.vrf_id)?.id || '',
+    [selectedInterfaceSpaces, findVrfAddressSpace],
+  );
+  const interfaceCandidateHasResolvedSpace = useCallback(
+    (c: InterfacePrefixCandidate) => Boolean(selectedInterfaceSpaces[c.candidate_id] || c.address_space_id || (!c.vrf_scope_pending && c.vrf_id && findVrfAddressSpace(c.vrf_id))),
+    [selectedInterfaceSpaces, findVrfAddressSpace],
+  );
+  const interfaceCandidateNeedsManualSpace = useCallback(
+    (c: InterfacePrefixCandidate) => Boolean(c.vrf_scope_pending || (!c.vrf_id && !c.address_space_id)),
+    [],
+  );
+  const interfaceCandidateAllowsSpace = useCallback((c: InterfacePrefixCandidate, s: AddressSpace) => {
     const vrfKeys = interfaceCandidateVrfKeys(c);
     return s.status === 'active' && (!c.tenant_id || s.security_tenant_id === c.tenant_id) && (vrfKeys.length === 0 || (s.kind === 'vrf' && vrfKeys.every((k) => k === s.vrf_id)));
-  };
-  const interfaceCandidateSpaceOptions = (c: InterfacePrefixCandidate) => addressSpaces.filter((s) => interfaceCandidateAllowsSpace(c, s));
-  const selectedInterfaceCandidateItems = Array.from(selectedInterfaceCandidates)
-    .map((id) => selectedInterfaceCandidateSnapshots[id] || interfaceCandidates.find((c) => c.candidate_id === id))
-    .filter((c): c is InterfacePrefixCandidate => Boolean(c));
-  const selectedInterfacePendingScopeCandidates = selectedInterfaceCandidateItems.filter((c) => Boolean(c.vrf_scope_pending) && !interfaceCandidateHasResolvedSpace(c));
-  const selectedInterfaceUnscopedCandidates = selectedInterfacePendingScopeCandidates.filter((c) => interfaceCandidateVrfKeys(c).length === 0);
-  const selectedInterfaceCommonVrfSpaces = addressSpaces.filter((s) => s.status === 'active' && s.kind === 'vrf' && selectedInterfacePendingScopeCandidates.length > 0 && selectedInterfacePendingScopeCandidates.every((c) => interfaceCandidateAllowsSpace(c, s)));
-  const activeGlobalInterfaceSpaces = addressSpaces.filter((s) => s.status === 'active' && s.kind === 'global');
-  const selectedInterfaceCommonGlobalSpaces = activeGlobalInterfaceSpaces.filter((s) => selectedInterfaceUnscopedCandidates.length > 0 && selectedInterfaceUnscopedCandidates.every((c) => !c.tenant_id || c.tenant_id === s.security_tenant_id));
-  const selectedInterfaceCandidatesMissingSpace = selectedInterfaceCandidateItems.filter((c) => !interfaceCandidateHasResolvedSpace(c) && Boolean(c.vrf_scope_pending || !c.vrf_id));
+  }, []);
+  const interfaceCandidateSpaceOptions = useCallback(
+    (c: InterfacePrefixCandidate) => addressSpaces.filter((s) => interfaceCandidateAllowsSpace(c, s)),
+    [addressSpaces, interfaceCandidateAllowsSpace],
+  );
+  const selectedInterfaceCandidateItems = useMemo(
+    () => Array.from(selectedInterfaceCandidates)
+      .map((id) => selectedInterfaceCandidateSnapshots[id] || interfaceCandidates.find((c) => c.candidate_id === id))
+      .filter((c): c is InterfacePrefixCandidate => Boolean(c)),
+    [selectedInterfaceCandidates, selectedInterfaceCandidateSnapshots, interfaceCandidates],
+  );
+  const selectedInterfacePendingScopeCandidates = useMemo(
+    () => selectedInterfaceCandidateItems.filter((c) => Boolean(c.vrf_scope_pending) && !interfaceCandidateHasResolvedSpace(c)),
+    [selectedInterfaceCandidateItems, interfaceCandidateHasResolvedSpace],
+  );
+  const selectedInterfaceUnscopedCandidates = useMemo(
+    () => selectedInterfacePendingScopeCandidates.filter((c) => interfaceCandidateVrfKeys(c).length === 0),
+    [selectedInterfacePendingScopeCandidates],
+  );
+  const selectedInterfaceCommonVrfSpaces = useMemo(
+    () => addressSpaces.filter((s) => s.status === 'active' && s.kind === 'vrf' && selectedInterfacePendingScopeCandidates.length > 0 && selectedInterfacePendingScopeCandidates.every((c) => interfaceCandidateAllowsSpace(c, s))),
+    [addressSpaces, selectedInterfacePendingScopeCandidates, interfaceCandidateAllowsSpace],
+  );
+  const activeGlobalInterfaceSpaces = useMemo(
+    () => addressSpaces.filter((s) => s.status === 'active' && s.kind === 'global'),
+    [addressSpaces],
+  );
+  const activeAddressSpaces = useMemo(
+    () => addressSpaces.filter((i) => i.status === 'active'),
+    [addressSpaces],
+  );
+  const selectedInterfaceCommonGlobalSpaces = useMemo(
+    () => activeGlobalInterfaceSpaces.filter((s) => selectedInterfaceUnscopedCandidates.length > 0 && selectedInterfaceUnscopedCandidates.every((c) => !c.tenant_id || c.tenant_id === s.security_tenant_id)),
+    [activeGlobalInterfaceSpaces, selectedInterfaceUnscopedCandidates],
+  );
+  const selectedInterfaceCandidatesMissingSpace = useMemo(
+    () => selectedInterfaceCandidateItems.filter((c) => !interfaceCandidateHasResolvedSpace(c) && Boolean(c.vrf_scope_pending || !c.vrf_id)),
+    [selectedInterfaceCandidateItems, interfaceCandidateHasResolvedSpace],
+  );
   const selectedInterfaceCandidateMetadataMissing = selectedInterfaceCandidates.size - selectedInterfaceCandidateItems.length;
   const selectedInterfaceHasMissingSpace = selectedInterfaceCandidatesMissingSpace.length > 0 || selectedInterfaceCandidateMetadataMissing > 0;
   const selectedInterfaceMissingSpaceLabels = selectedInterfaceCandidatesMissingSpace.map((c) => c.prefix);
@@ -512,18 +564,36 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       ? `已选候选中有 ${selectedInterfaceCandidatesMissingSpace.length + selectedInterfaceCandidateMetadataMissing} 项尚未确认地址空间${selectedInterfaceMissingSpaceLabels.length > 0 ? `：${selectedInterfaceMissingSpaceLabels.slice(0, 3).join('、')}${selectedInterfaceMissingSpaceLabels.length > 3 ? '…' : ''}` : ''}。请先批量或逐项选择地址空间，再生成。`
       : `${selectedInterfaceCandidatesMissingSpace.length + selectedInterfaceCandidateMetadataMissing} selected candidates still need an address space${selectedInterfaceMissingSpaceLabels.length > 0 ? `: ${selectedInterfaceMissingSpaceLabels.slice(0, 3).join(', ')}${selectedInterfaceMissingSpaceLabels.length > 3 ? '…' : ''}` : ''}. Choose a space for each candidate before generating.`)
     : '';
-  const gatewayCandidateDevices = Array.from(new Map((gatewayCandidates?.endpoints || []).filter((ep) => ep.device_id).map((ep) => [ep.device_id as string, ep])).values());
+  const gatewayCandidateDevices = useMemo(
+    () => Array.from(new Map((gatewayCandidates?.endpoints || []).filter((ep) => ep.device_id).map((ep) => [ep.device_id as string, ep])).values()),
+    [gatewayCandidates],
+  );
+  const sitesById = useMemo(() => new Map(sites.map((s: any) => [s.id, s])), [sites]);
+  const filteredDevices = useMemo(() => {
+    const q = gatewayDeviceSearch.trim().toLowerCase();
+    return devices.filter((d: any) => !q || String(d.id) === form.gateway_device_id || String(d.hostname || '').toLowerCase().includes(q) || String(d.ip_address || '').toLowerCase().includes(q));
+  }, [devices, gatewayDeviceSearch, form.gateway_device_id]);
+  const sortedScopedVlans = useMemo(() => {
+    const activeSiteId = form.site_id || devices.find((d: any) => String(d.id) === form.gateway_device_id)?.site_id || '';
+    const scoped = activeSiteId ? vlans.filter((v) => !v.site_id || v.site_id === activeSiteId || v.id === form.vlan_id) : vlans;
+    const seen = new Set<string>();
+    return [...scoped].sort((a, b) => Number(a.vlan_id || 0) - Number(b.vlan_id || 0)).filter((i) => {
+      if (i.id === form.vlan_id) return true;
+      const k = `${i.vlan_id}|${i.name || ''}|${i.site_id || ''}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).map((i) => ({ item: i, activeSiteId, site: sitesById.get(i.site_id) }));
+  }, [vlans, devices, sitesById, form.site_id, form.gateway_device_id, form.vlan_id]);
   const canUseTreeView = canUsePrefixTreeView({ q: search, site: siteFilter, status: statusFilter, classification: classificationFilter });
   const usableIpDetails = useMemo(() => computeUsableIpDetails(form.prefix, form.gateway, excludeNetBroadcast, excludeGateway, zh), [form.prefix, form.gateway, excludeNetBroadcast, excludeGateway, zh]);
   const fetchLookups = useCallback(async () => {
     const headers = authHeaders();
     setAddressSpacesLoading(true); setAddressSpacesError('');
     try {
-      const [sitesRes, spacesRes, vlansRes, devicesRes] = await Promise.all([
+      const [sitesRes, spacesRes] = await Promise.all([
         cachedIpamFetchJson('/api/cmdb/sites', { headers }),
         cachedIpamFetchJson('/api/ipam/address-spaces', { headers }),
-        cachedIpamFetchJson('/api/cmdb/vlans', { headers }),
-        cachedIpamFetchJson('/api/devices?mode=light', { headers }),
       ]);
       const unwrap = (j: any) => (Array.isArray(j) ? j : (j?.data ?? j?.items ?? []));
       if (sitesRes.ok) setSites(unwrap(sitesRes.data));
@@ -535,50 +605,181 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
         setAddressSpaces([]);
         setAddressSpacesError(httpErrMsg(spacesRes.status, zh, '当前账号没有查看地址空间的权限。', 'You do not have permission to view address spaces.', p?.detail || (zh ? '加载地址空间失败，请重试。' : 'Failed to load address spaces.')));
       }
-      if (vlansRes.ok) setVlans(unwrap(vlansRes.data));
-      if (devicesRes.ok) setDevices(unwrap(devicesRes.data));
     } catch (e) {
       console.error('Failed to load CMDB lookup data:', e);
       setAddressSpacesError(zh ? '加载地址空间失败，请检查网络后重试。' : 'Failed to load address spaces. Check the connection and retry.');
     } finally { setAddressSpacesLoading(false); }
   }, [zh]);
+  useEffect(() => {
+    if (!showAddEdit) {
+      modalLookupAbortRef.current?.abort();
+      modalLookupAbortRef.current = null;
+      return undefined;
+    }
+    const controller = new AbortController();
+    modalLookupAbortRef.current?.abort();
+    modalLookupAbortRef.current = controller;
+    const headers = authHeaders();
+    const unwrap = (j: any) => (Array.isArray(j) ? j : (j?.data ?? j?.items ?? []));
+    void Promise.all([
+      cachedIpamFetchJson('/api/cmdb/vlans', { headers, signal: controller.signal }),
+      cachedIpamFetchJson('/api/devices?mode=light', { headers, signal: controller.signal }),
+    ])
+      .then(([vlansRes, devicesRes]) => {
+        if (controller.signal.aborted) return;
+        if (vlansRes.ok) setVlans(unwrap(vlansRes.data));
+        if (devicesRes.ok) setDevices(unwrap(devicesRes.data));
+      })
+      .catch(() => { /* best-effort modal dropdown lookups; aborted requests ignored */ });
+    return () => {
+      controller.abort();
+      if (modalLookupAbortRef.current === controller) modalLookupAbortRef.current = null;
+    };
+  }, [showAddEdit]);
+  useEffect(() => {
+    if (!showAddEdit || !editingPrefix || editingPrefix.vlan_pk || editingPrefix.vlan_id == null || vlans.length === 0) return;
+    if (vlanAutoResolvedForPrefixRef.current === editingPrefix.id) return;
+    const matched = vlans.find((v) => Number(v.vlan_id) === Number(editingPrefix.vlan_id) && (!editingPrefix.site_id || v.site_id === editingPrefix.site_id))
+      || vlans.find((v) => Number(v.vlan_id) === Number(editingPrefix.vlan_id));
+    vlanAutoResolvedForPrefixRef.current = editingPrefix.id;
+    if (matched?.id) {
+      setForm((c) => (c.vlan_id ? c : { ...c, vlan_id: String(matched.id) }));
+    }
+  }, [showAddEdit, editingPrefix, vlans]);
+  useEffect(() => {
+    if (!showAddEdit || editingPrefix || !showSubnetRecommendation) {
+      parentPrefixesAbortRef.current?.abort();
+      parentPrefixesAbortRef.current = null;
+      return undefined;
+    }
+    const controller = new AbortController();
+    parentPrefixesAbortRef.current?.abort();
+    parentPrefixesAbortRef.current = controller;
+    cachedIpamFetchJson<Prefix[]>('/api/ipam/subnets?include_metrics=false', { headers: authHeaders(), signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted || !res.ok) return;
+        const data = res.data as unknown;
+        const list = Array.isArray(data) ? data : (Array.isArray((data as { items?: unknown })?.items) ? (data as { items: Prefix[] }).items : []);
+        setParentPrefixes(list);
+      })
+      .catch(() => { /* aborted or best-effort */ });
+    return () => {
+      controller.abort();
+      if (parentPrefixesAbortRef.current === controller) parentPrefixesAbortRef.current = null;
+    };
+  }, [showAddEdit, editingPrefix, showSubnetRecommendation]);
+  useEffect(() => {
+    selectedInterfaceCandidatesRef.current = selectedInterfaceCandidates;
+  }, [selectedInterfaceCandidates]);
+  useEffect(() => {
+    if (search.trim() === '') {
+      setDebouncedSearch((prev) => (prev === '' ? prev : ''));
+      setPage(1);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => (prev === search ? prev : search));
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  useEffect(() => {
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+    setSelectedRevisions((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [debouncedSearch, siteFilter, statusFilter, familyFilter, classificationFilter, page, pageSize]);
   const loadData = useCallback(async (options?: { silent?: boolean }) => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const requestId = ++loadRequestIdRef.current;
     const silent = options?.silent === true || hasLoadedPrefixDataRef.current;
+    let reloadingPage = false;
     if (!silent) setLoading(true);
     setLoadError('');
     try {
       const headers = authHeaders();
-      const prefixQuery = buildPrefixListQuery({ q: search, site: siteFilter, status: statusFilter, family: familyFilter, page, pageSize, classification: classificationFilter });
-      const summaryQuery = buildPrefixClassificationSummaryQuery({ q: search, site: siteFilter, status: statusFilter, family: familyFilter });
+      const prefixQuery = buildPrefixListQuery({ q: debouncedSearch, site: siteFilter, status: statusFilter, family: familyFilter, page, pageSize, classification: classificationFilter });
+      const summaryQuery = buildPrefixClassificationSummaryQuery({ q: debouncedSearch, site: siteFilter, status: statusFilter, family: familyFilter });
       const [prefixRes, summaryRes] = await Promise.all([
-        fetch(`/api/ipam/subnets?${prefixQuery.toString()}`, { headers }),
-        fetch(`/api/ipam/prefixes/classification-summary?${summaryQuery.toString()}`, { headers }),
+        fetch(`/api/ipam/subnets?${prefixQuery.toString()}`, { headers, signal: controller.signal }),
+        fetch(`/api/ipam/prefixes/classification-summary?${summaryQuery.toString()}`, { headers, signal: controller.signal }),
       ]);
+      if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
       if (prefixRes.ok) {
         const p = await prefixRes.json();
-        setPrefixes(Array.isArray(p) ? p : (p.items || []));
-        setTotalPrefixes(Array.isArray(p) ? p.length : Number(p.total || 0));
+        if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
+        const nextItems: Prefix[] = Array.isArray(p) ? p : (p.items || []);
+        const nextTotal = Array.isArray(p) ? p.length : Number(p.total || 0);
+        const totalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
+        setTotalPrefixes(nextTotal);
         hasLoadedPrefixDataRef.current = true;
+        if (page > totalPages) {
+          reloadingPage = true;
+          setPage(totalPages);
+        } else {
+          setPrefixes(nextItems);
+          setSelectedRevisions((cur) => {
+            if (Object.keys(cur).length === 0) return cur;
+            let changed = false;
+            const next = { ...cur };
+            for (const item of nextItems) {
+              if (item.id in next && next[item.id] !== item.revision) {
+                next[item.id] = item.revision;
+                changed = true;
+              }
+            }
+            return changed ? next : cur;
+          });
+        }
       } else {
         setLoadError(httpErrMsg(prefixRes.status, zh, '当前账号没有查看网段的权限。', 'You do not have permission to view prefixes.', zh ? '加载网段列表失败，请重试。' : 'Failed to load prefixes. Please retry.'));
       }
-      if (summaryRes.ok) setClassificationSummary(await summaryRes.json());
-      else {
-        setClassificationSummary(null);
-        if (prefixRes.ok) setLoadError(summaryRes.status === 401 || summaryRes.status === 403 ? (zh ? '当前账号无法读取网段分类汇总。' : 'You do not have permission to view the prefix summary.') : (zh ? '加载网段分类汇总失败。' : 'Failed to load prefix classification summary.'));
+      if (!reloadingPage) {
+        if (summaryRes.ok) {
+          const summaryData = await summaryRes.json();
+          if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
+          setClassificationSummary(summaryData);
+        } else {
+          setClassificationSummary(null);
+          if (prefixRes.ok) setLoadError(summaryRes.status === 401 || summaryRes.status === 403 ? (zh ? '当前账号无法读取网段分类汇总。' : 'You do not have permission to view the prefix summary.') : (zh ? '加载网段分类汇总失败。' : 'Failed to load prefix classification summary.'));
+        }
       }
     } catch (e) {
+      if (controller.signal.aborted || requestId !== loadRequestIdRef.current) return;
       console.error(e);
       setLoadError(zh ? '加载网段信息失败，请检查网络后重试。' : 'Failed to load prefix data. Check the connection and retry.');
-    } finally { if (!silent) setLoading(false); }
-  }, [search, siteFilter, statusFilter, familyFilter, page, pageSize, classificationFilter, zh]);
+    } finally {
+      if (!reloadingPage && requestId === loadRequestIdRef.current) setLoading(false);
+    }
+  }, [debouncedSearch, siteFilter, statusFilter, familyFilter, page, pageSize, classificationFilter, zh]);
   useEffect(() => { void loadData(); }, [loadData]);
+  useEffect(() => () => {
+    loadAbortRef.current?.abort();
+    treeAbortRef.current?.abort();
+    modalLookupAbortRef.current?.abort();
+    parentPrefixesAbortRef.current?.abort();
+    interfaceCandidateAbortRef.current?.abort();
+  }, []);
   useEffect(() => { void fetchLookups(); }, [fetchLookups]);
   useEffect(() => {
-    if (viewMode === 'tree' && search === '') {
-      fetch('/api/ipam/subnets/tree', { headers: authHeaders() }).then((r) => (r.ok ? r.json() : [])).then(setTreeData).catch(console.error);
-    }
-  }, [viewMode, search]);
+    if (viewMode !== 'tree' || search !== '') return;
+    treeAbortRef.current?.abort();
+    const controller = new AbortController();
+    treeAbortRef.current = controller;
+    setTreeLoading(true);
+    setTreeError('');
+    fetch('/api/ipam/subnets/tree', { headers: authHeaders(), signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(httpErrMsg(r.status, zh, '当前账号没有查看网段层次树的权限。', 'You do not have permission to view the prefix tree.', zh ? `加载层次树失败 (HTTP ${r.status})` : `Failed to load prefix tree (HTTP ${r.status})`)))))
+      .then((data) => { if (!controller.signal.aborted) setTreeData(Array.isArray(data) ? data : []); })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setTreeData([]);
+          setTreeError(err instanceof Error ? err.message : (zh ? '加载层次树失败，请重试。' : 'Failed to load prefix tree. Retry.'));
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) setTreeLoading(false); });
+    return () => controller.abort();
+  }, [viewMode, search, treeRetryNonce, zh]);
   useEffect(() => {
     if (!showDeleteConfirm) {
       setDeletePreview(null); setDeletePreviewLoading(false); setDeletePreviewError('');
@@ -704,23 +905,28 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     return () => controller.abort();
   }, [showBatchAddressSpaceModal, batchAddressSpaceTargetId, selectedIds, zh]);
   const clearInterfaceSelection = () => {
+    selectedInterfaceCandidatesRef.current = new Set();
     setSelectedInterfaceCandidates(new Set()); setSelectedInterfaceCandidateSnapshots({}); setSelectedInterfaceSpaces({});
     setBulkInterfaceSpaceId(''); setBulkGlobalInterfaceSpaceId(''); setInterfaceGenerationScopeError('');
   };
   const loadInterfaceCandidates = async (requestedPage = 1, status: InterfaceCandidateFilter = interfaceCandidateFilter, searchQuery = interfaceCandidateSearch) => {
+    interfaceCandidateAbortRef.current?.abort();
+    const controller = new AbortController();
+    interfaceCandidateAbortRef.current = controller;
     const requestId = ++interfaceCandidateRequestId.current;
     setInterfaceCandidatesLoading(true); setInterfaceGenerationError(''); setInterfaceGenerationScopeError('');
     try {
       const query = new URLSearchParams({ page: String(requestedPage), page_size: '25', status });
       if (searchQuery.trim()) query.set('q', searchQuery.trim());
-      const res = await fetch(`/api/ipam/prefixes/interface-candidates?${query.toString()}`, { headers: authHeaders() });
+      const res = await fetch(`/api/ipam/prefixes/interface-candidates?${query.toString()}`, { headers: authHeaders(), signal: controller.signal });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || requestId !== interfaceCandidateRequestId.current) return;
       if (!res.ok) throw new Error(httpErrMsg(res.status, zh, '当前账号没有读取接口候选项的权限。', 'You do not have permission to read interface candidates.', data?.detail || (zh ? '无法读取当前接口采集结果。' : 'Unable to load interface collection.')));
-      if (requestId !== interfaceCandidateRequestId.current) return;
+      const activeSelection = selectedInterfaceCandidatesRef.current;
       const candidates: InterfacePrefixCandidate[] = Array.isArray(data?.candidates) ? data.candidates : [];
       setInterfaceCandidates(candidates);
-      setSelectedInterfaceCandidateSnapshots((cur) => { const n = { ...cur }; candidates.forEach((c) => { if (selectedInterfaceCandidates.has(c.candidate_id)) n[c.candidate_id] = c; }); return n; });
-      setSelectedInterfaceSpaces((cur) => { const n = { ...cur }; candidates.forEach((c) => { if (selectedInterfaceCandidates.has(c.candidate_id) && !c.vrf_scope_pending) delete n[c.candidate_id]; }); return n; });
+      setSelectedInterfaceCandidateSnapshots((cur) => { const n = { ...cur }; candidates.forEach((c) => { if (activeSelection.has(c.candidate_id)) n[c.candidate_id] = c; }); return n; });
+      setSelectedInterfaceSpaces((cur) => { const n = { ...cur }; candidates.forEach((c) => { if (activeSelection.has(c.candidate_id) && !c.vrf_scope_pending) delete n[c.candidate_id]; }); return n; });
       setInterfaceSkipped(Array.isArray(data?.skipped) ? data.skipped : []);
       setInterfaceCandidateSummary({
         candidate_count: Number(data?.candidate_count || 0), existing_count: Number(data?.existing_count || 0),
@@ -728,10 +934,15 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
         vrf_pending_count: Number(data?.vrf_pending_count || 0), skipped_count: Number(data?.skipped_count || 0),
       });
       setInterfaceCandidatePage({ page: Number(data?.page || requestedPage), page_size: Number(data?.page_size || 25), filtered_count: Number(data?.filtered_count || 0), total_pages: Number(data?.total_pages || 0) });
-    } catch (error) { if (requestId === interfaceCandidateRequestId.current) setInterfaceGenerationError(error instanceof Error ? error.message : String(error)); }
-    finally { if (requestId === interfaceCandidateRequestId.current) setInterfaceCandidatesLoading(false); }
+    } catch (error) {
+      if (controller.signal.aborted || requestId !== interfaceCandidateRequestId.current) return;
+      setInterfaceGenerationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (!controller.signal.aborted && requestId === interfaceCandidateRequestId.current) setInterfaceCandidatesLoading(false);
+    }
   };
   const openInterfaceGeneration = async () => {
+    if (!canWrite) return;
     setInterfaceGenerationError(''); setInterfaceGenerationResult(''); clearInterfaceSelection();
     setInterfaceCandidateFilter('all'); setInterfaceCandidateSearchInput(''); setInterfaceCandidateSearch('');
     setInterfaceCandidatePage((c) => ({ ...c, page: 1 })); setShowSkippedDetails(false); setShowGenerateAllPendingConfirm(false);
@@ -798,6 +1009,8 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       let candidateIds = Array.from(selectedInterfaceCandidates);
       const overrides = Object.fromEntries(Object.entries(selectedInterfaceSpaces).filter(([id, sid]) => candidateIds.includes(id) && Boolean(sid) && selectedInterfaceCandidateItems.some((c) => c.candidate_id === id && !c.address_space_id)));
       if (allPending) {
+        setInterfaceGenerationLoading(true);
+        setInterfaceGenerationError('');
         try {
           const firstRes = await fetch('/api/ipam/prefixes/interface-candidates?page=1&page_size=100&status=to_create', { headers: authHeaders() });
           const firstPage = await firstRes.json().catch(() => ({}));
@@ -809,7 +1022,14 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
             if (!res.ok || !Array.isArray(pageData.candidates)) throw new Error(pageData?.detail || (zh ? '待创建候选已变化，请刷新后重试。' : 'Pending candidates changed. Refresh and retry.'));
             candidateIds.push(...pageData.candidates.map((c: InterfacePrefixCandidate) => c.candidate_id));
           }
-        } catch (err) { setInterfaceGenerationError(err instanceof Error ? err.message : String(err)); return; }
+        } catch (err) {
+          setShowGenerateAllPendingConfirm(false);
+          setInterfaceGenerationError(err instanceof Error ? err.message : String(err));
+          return;
+        } finally {
+          setInterfaceGenerationLoading(false);
+        }
+        setShowGenerateAllPendingConfirm(false);
       }
       setInterfaceImportReviewRequest({ candidate_ids: candidateIds, ...(Object.keys(overrides).length > 0 ? { address_space_overrides: overrides } : {}) });
       return;
@@ -834,16 +1054,29 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     finally { setInterfaceGenerationLoading(false); }
   };
   const openForm = (p: Prefix | null = null) => {
+    if (!canWrite) return;
     pendingCreateRequest.current = null; gatewayCandidateRequestId.current += 1;
+    vlanAutoResolvedForPrefixRef.current = '';
+    setGatewayDeviceSearch('');
     setGatewayCandidates(null); setGatewayCandidatesError(''); setGatewayCandidatesLoading(false); setErrorMsg('');
     setParentSubnetId(''); setDesiredPrefixLen(24); setShowSubnetRecommendation(false); setShowIpPlanningHelper(false);
     setIsSaving(false); setExcludeNetBroadcast(true); setExcludeGateway(true);
     if (p) {
       gatewayBindingSourceRef.current = p.gateway_device_id || p.gateway_interface_id ? 'manual' : 'none';
+      const resolvedVlanPk = p.vlan_pk
+        ? String(p.vlan_pk)
+        : p.vlan_id != null
+          ? String(
+              vlans.find((v) => Number(v.vlan_id) === Number(p.vlan_id) && (!p.site_id || v.site_id === p.site_id))?.id
+              ?? vlans.find((v) => Number(v.vlan_id) === Number(p.vlan_id))?.id
+              ?? ''
+            )
+          : '';
+      if (p.vlan_pk || resolvedVlanPk) vlanAutoResolvedForPrefixRef.current = p.id;
       setEditingPrefix(p);
       setForm({
         prefix: p.prefix, name: p.name || '', vrf_id: p.vrf_id || '', address_space_id: p.address_space_id || '',
-        vlan_id: p.vlan_id ? String(p.vlan_id) : '', site_id: p.site_id || '', status: p.status || 'active',
+        vlan_id: resolvedVlanPk, site_id: p.site_id || '', status: p.status || 'active',
         gateway: p.gateway || '', description: p.description || '',
         network_type: p.network_type === 'user' ? 'user_access' : (p.network_type || DEFAULT_NEW_PREFIX_NETWORK_TYPE),
         gateway_device_id: p.gateway_device_id || '', gateway_interface_id: p.gateway_interface_id || '', traceable: p.traceable ?? 1,
@@ -890,17 +1123,40 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     finally { setGlobalSpaceCreating(false); }
   };
   const openScopeModal = (prefix: Prefix, mode: 'resolve' | 'move') => {
+    if (!canWrite) return;
     setScopeResolutionMode(mode); setScopeResolutionPrefix(prefix); setScopeResolutionSpaceId('');
     setScopeResolutionPreview(null); setScopeResolutionConfirmed(false); setScopeResolutionError('');
   };
   const openBatchAddressSpaceResolution = () => {
-    if (selectedIds.size === 0) return;
+    if (!canWrite || selectedIds.size === 0) return;
     setBatchAddressSpaceTargetId(''); setBatchAddressSpacePreview(null); setBatchAddressSpaceConfirmed(false); setBatchAddressSpaceError(''); setShowBatchAddressSpaceModal(true);
   };
   const refreshTreeIfActive = async () => {
     if (viewMode === 'tree' && !search) {
-      const r = await fetch('/api/ipam/subnets/tree', { headers: authHeaders() });
-      if (r.ok) setTreeData(await r.json());
+      treeAbortRef.current?.abort();
+      const controller = new AbortController();
+      treeAbortRef.current = controller;
+      setTreeLoading(true);
+      setTreeError('');
+      try {
+        const r = await fetch('/api/ipam/subnets/tree', { headers: authHeaders(), signal: controller.signal });
+        if (!controller.signal.aborted) {
+          if (r.ok) {
+            const data = await r.json();
+            if (!controller.signal.aborted) setTreeData(Array.isArray(data) ? data : []);
+          } else {
+            setTreeData([]);
+            setTreeError(httpErrMsg(r.status, zh, '当前账号没有查看网段层次树的权限。', 'You do not have permission to view the prefix tree.', zh ? `加载层次树失败 (HTTP ${r.status})` : `Failed to load prefix tree (HTTP ${r.status})`));
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setTreeData([]);
+          setTreeError(err instanceof Error ? err.message : (zh ? '加载层次树失败，请重试。' : 'Failed to load prefix tree. Retry.'));
+        }
+      } finally {
+        if (!controller.signal.aborted) setTreeLoading(false);
+      }
     }
   };
   const clearRowSelection = () => { setSelectedIds(new Set()); setSelectedRevisions({}); };
@@ -948,7 +1204,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     } catch { setErrorMsg(zh ? '获取推荐子网出错' : 'Error fetching suggested prefix'); }
   };
   const handleSave = async () => {
-    if (isSaving) return;
+    if (isSaving || !canWrite) return;
     setErrorMsg('');
     if (!form.prefix) { setErrorMsg(zh ? 'Prefix网段是必填项' : 'Prefix CIDR is required'); return; }
     if (!editingPrefix && !form.address_space_id) { setErrorMsg(zh ? '请选择明确的地址空间；不能根据站点或空 VRF 自动推断。' : 'Select an explicit address space. Site or an empty VRF cannot determine it.'); return; }
@@ -966,7 +1222,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
         headers: { ...authHeaders(true), ...(!editingPrefix ? { 'Idempotency-Key': getPendingRequestKey(pendingCreateRequest, payload) } : {}) },
         body: JSON.stringify(payload),
       });
-      if (res.ok) { invalidateIpamReferenceCache('/api/ipam/subnets'); if (!editingPrefix) pendingCreateRequest.current = null; setShowAddEdit(false); await loadData({ silent: true }); }
+      if (res.ok) { invalidateIpamReferenceCache('/api/ipam/subnets'); if (!editingPrefix) pendingCreateRequest.current = null; setShowAddEdit(false); await loadData({ silent: true }); await refreshTreeIfActive(); }
       else {
         const err = await res.json().catch(() => ({}));
         const detailText = Array.isArray(err.detail) ? err.detail.map((i: any) => i?.msg || JSON.stringify(i)).join('；') : typeof err.detail === 'string' ? err.detail : (err.detail ? JSON.stringify(err.detail) : '');
@@ -976,7 +1232,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     finally { setIsSaving(false); }
   };
   const handleDelete = async (id: string) => {
-    if (singleDeleting) return;
+    if (singleDeleting || !canWrite) return;
     const prefix = prefixes.find((i) => i.id === id) || findPrefixInTree(treeData, id);
     if (!prefix) {
       setSingleDeleteError(zh ? '未在当前列表中找到该网段，请关闭后刷新重试。' : 'Prefix not found in current list. Refresh and retry.');
@@ -998,6 +1254,8 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       setSingleDeleteProgress(80);
       setSingleDeleteStage(zh ? '删除已提交，正在刷新网段列表…' : 'Deleted. Refreshing prefix list…');
       invalidateIpamReferenceCache('/api/ipam/subnets');
+      setSelectedIds((cur) => { if (!cur.has(id)) return cur; const next = new Set(cur); next.delete(id); return next; });
+      setSelectedRevisions((cur) => { if (!(id in cur)) return cur; const next = { ...cur }; delete next[id]; return next; });
       await loadData({ silent: true });
       await refreshTreeIfActive();
       setSingleDeleteProgress(100);
@@ -1011,7 +1269,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     }
   };
   const handleBatchDelete = async () => {
-    if (batchDeleting || selectedIds.size === 0) return;
+    if (batchDeleting || !canWrite || selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
     const missingRev = ids.filter((id) => typeof selectedRevisions[id] !== 'number');
     if (missingRev.length > 0) {
@@ -1050,7 +1308,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     }
   };
   const handleBatchNetworkTypeUpdate = async () => {
-    if (batchNetworkTypeUpdating || selectedIds.size === 0) return;
+    if (batchNetworkTypeUpdating || !canWrite || selectedIds.size === 0) return;
     setBatchNetworkTypeError(''); setBatchNetworkTypeResult(''); setBatchNetworkTypeUpdating(true);
     const selectedCount = selectedIds.size;
     const expected_revisions = Object.fromEntries(Array.from(selectedIds, (id) => [id, selectedRevisions[id]]));
@@ -1069,14 +1327,20 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     } catch { setBatchNetworkTypeError(zh ? '网络请求失败，所选网段未更新，请重试。' : 'The request failed; selected prefixes were not updated. Retry.'); }
     finally { setBatchNetworkTypeUpdating(false); }
   };
-  const suggestedPrefixes = prefixes.filter((i) => i.suggested_network_type && !i.manual_override && (!i.network_type || i.network_type === 'unclassified'));
-  const suggestionGroups = suggestedPrefixes.reduce<Record<string, Prefix[]>>((acc, item) => { const k = String(item.suggested_network_type); (acc[k] = acc[k] || []).push(item); return acc; }, {});
+  const suggestedPrefixes = useMemo(
+    () => prefixes.filter((i) => i.suggested_network_type && !i.manual_override && (!i.network_type || i.network_type === 'unclassified')),
+    [prefixes],
+  );
+  const suggestionGroups = useMemo(
+    () => suggestedPrefixes.reduce<Record<string, Prefix[]>>((acc, item) => { const k = String(item.suggested_network_type); (acc[k] = acc[k] || []).push(item); return acc; }, {}),
+    [suggestedPrefixes],
+  );
   const suggestionReasonLabel = (reason?: string) =>
     reason === 'device_management_ip' ? (zh ? '网段内地址是 CMDB 设备的管理 IP' : 'Contains a CMDB device management IP')
       : reason === 'loopback_interface' ? (zh ? '网段内地址都配置在 Loopback 接口上' : 'All addresses are on loopback interfaces')
       : reason === 'point_to_point_mask' ? (zh ? '/30、/31 掩码，典型的设备互联链路' : '/30 or /31 mask: a point-to-point link') : '';
   const handleApplySuggestions = async () => {
-    if (applyingSuggestions || suggestedPrefixes.length === 0) return;
+    if (applyingSuggestions || !canWrite || suggestedPrefixes.length === 0) return;
     setApplyingSuggestions(true); setBatchNetworkTypeResult(''); setSuggestionApplyError('');
     let applied = 0; const failures: string[] = [];
     try {
@@ -1118,7 +1382,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     const flatten = (p: Prefix): Prefix[] => [p, ...(p.children || []).flatMap(flatten)];
     const allPrefixes = viewMode === 'tree'
       ? treeData.filter(matchFamily).flatMap(flatten)
-      : await fetchAllIpamExportItems<Prefix>('/api/ipam/subnets', buildPrefixListQuery({ q: search, site: siteFilter, status: statusFilter, family: familyFilter, page: 1, pageSize, classification: classificationFilter }));
+      : await fetchAllIpamExportItems<Prefix>('/api/ipam/subnets', buildPrefixListQuery({ q: debouncedSearch, site: siteFilter, status: statusFilter, family: familyFilter, page: 1, pageSize, classification: classificationFilter }));
     const roleText = (p: Prefix) => {
       const nt = NETWORK_TYPES[p.network_type || ''] || NETWORK_TYPES.unclassified, roles = parseAddressRoles(p.address_roles_json);
       return [
@@ -1132,25 +1396,15 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       ].filter(Boolean).join(' · ');
     };
     return buildVisibleIpamExportData(table, [
-      { header: zh ? 'Prefix网段' : 'Prefix / CIDR', value: (p) => p.prefix },
-      { header: zh ? '网段名称' : 'Name', value: (p) => p.name || '-' },
+      { header: zh ? '网段 / 名称' : 'Prefix / Name', value: (p) => (p.name && p.name.trim() && p.name.trim() !== p.prefix ? `${p.prefix} (${p.name.trim()})` : p.prefix) },
       { header: zh ? '用途' : 'Role', value: roleText },
-      { header: zh ? '网络归属' : 'Network ownership', value: (p) => prefixAddressSpaceLabel(p, zh) },
-      { header: zh ? '所属VLAN' : 'VLAN', value: (p) => (p.vlan_id ? `VLAN ${p.vlan_id}` : '-') },
-      { header: zh ? '网关IP' : 'Gateway IP', value: (p) => p.gateway || '-' },
-      { header: zh ? '网关设备' : 'Gateway Device', value: (p) => p.gateway_device_name || '-' },
-      { header: zh ? '物理站点' : 'Site', value: (p) => p.site_name || p.site_code || '-' },
-      { header: zh ? '创建时间' : 'Created At', value: (p) => formatPrefixTimestamp(p.created_at, language) },
-      { header: zh ? '网段状态' : 'Status', value: (p) => prefixStatusLabel(p.status, zh) },
-      { header: zh ? '登记及网关数' : 'Allocated IPs', value: (p) => p.used_ips ?? 0 },
-      { header: zh ? '保留/不可分配IP数' : 'Reserved / Blocked IPs', value: (p) => p.reserved_ips ?? 0 },
-      { header: zh ? '实际可分配IP数' : 'Allocatable Free IPs', value: (p) => p.allocatable_free_ips ?? '—' },
-      { header: zh ? '活跃发现IP数' : 'Active Discovery IPs', value: (p) => p.active_ips ?? 0 },
-      { header: zh ? '可用容量' : 'Usable Capacity', value: (p) => p.total_ips ?? 0 },
-      { header: zh ? '利用率' : 'Utilization', value: (p) => `${p.utilization ?? 0}%` },
-      { header: zh ? '实际占用率' : 'Effective Utilization', value: (p) => `${p.effective_utilization ?? p.utilization ?? 0}%` },
+      { header: zh ? '网络归属' : 'Ownership', value: (p) => prefixAddressSpaceLabel(p, zh) },
+      { header: 'VLAN', value: (p) => (p.vlan_id ? `VLAN ${p.vlan_id}` : '-') },
+      { header: zh ? '网关 / 设备' : 'Gateway / Device', value: (p) => ([p.gateway, p.gateway_device_name].filter(Boolean).join(' · ') || '-') },
+      { header: zh ? '状态' : 'Status', value: (p) => prefixStatusLabel(p.status, zh) },
+      { header: zh ? '容量 / 利用率' : 'Capacity / Util', value: (p) => `${p.used_ips ?? 0} / ${p.total_ips ?? 0} (${p.utilization ?? 0}%)` },
     ], allPrefixes);
-  }, [viewMode, treeData, matchFamily, search, siteFilter, statusFilter, familyFilter, classificationFilter, pageSize, zh, language]);
+  }, [viewMode, treeData, matchFamily, debouncedSearch, siteFilter, statusFilter, familyFilter, classificationFilter, pageSize, zh]);
   const classificationCards = classificationSummary ? [
     { key: 'unclassified', label: zh ? '用途未确定' : 'Purpose unconfirmed', value: classificationSummary.unclassified_count, tone: 'text-slate-700 bg-slate-100' },
     { key: 'mixed', label: zh ? '混合网段' : 'Mixed', value: classificationSummary.mixed_count, tone: 'text-amber-700 bg-amber-50' },
@@ -1215,7 +1469,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     const displayNode = matchedSpace ? { ...node, address_space_kind: node.address_space_kind || matchedSpace.kind, address_space_name: node.address_space_name || matchedSpace.name, vrf_name: node.vrf_name || matchedSpace.vrf_name } : node;
     const statusCls = node.status === 'active' ? 'bg-emerald-50 text-emerald-700 border border-emerald-500/15' : node.status === 'reserved' ? 'bg-amber-50 text-amber-700 border border-amber-500/15' : 'bg-rose-50 text-rose-700 border border-rose-500/15';
     const dotCls = node.status === 'active' ? 'bg-emerald-500' : node.status === 'reserved' ? 'bg-amber-500' : 'bg-rose-500';
-    const actionsNode = <PrefixRowActions prefix={node} zh={zh} onEdit={() => openForm(node)} onResolveOwnership={() => openScopeModal(node, 'resolve')} onMoveOwnership={() => openScopeModal(node, 'move')} onManagePools={() => setPoolManagerPrefix(node)} onDelete={() => setShowDeleteConfirm(node.id)} />;
+    const actionsNode = <PrefixRowActions prefix={node} zh={zh} canWrite={canWrite} onEdit={() => openForm(node)} onResolveOwnership={() => openScopeModal(node, 'resolve')} onMoveOwnership={() => openScopeModal(node, 'move')} onManagePools={() => setPoolManagerPrefix(node)} onDelete={() => setShowDeleteConfirm(node.id)} />;
     const utilPct = Math.min(100, Math.max(0, Number(node.utilization || 0)));
     const utilBarCls = utilPct >= 85 ? 'bg-rose-500' : utilPct >= 65 ? 'bg-amber-500' : 'bg-cyan-500';
     return (
@@ -1236,7 +1490,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
             {!isTree && Boolean(node.cross_site_reuse) && <span title={zh ? '同一租户、相同 CIDR 位于不同站点，且已有相同明确地址空间归属，因此显示为跨站点复用提示；它不等同于地址冲突。未映射重复记录会单列待裁决。' : 'The same tenant and CIDR appear at different sites with the same explicit address-space mapping, so this is shown as a cross-site reuse notice, not an address-conflict finding. Unmapped duplicates are listed separately as pending.'} className="inline-flex items-center gap-0.5 whitespace-nowrap px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-blue-50 text-blue-700 border border-blue-200">{zh ? '跨站点复用' : 'Cross-site reuse'}</span>}
           </div>
         </td>
-        <td className="whitespace-nowrap px-3 py-2.5 text-xs font-medium"><PrefixNetworkOwnershipCell prefix={displayNode} zh={zh} onQuickResolve={() => openScopeModal(node, 'resolve')} /></td>
+        <td className="whitespace-nowrap px-3 py-2.5 text-xs font-medium"><PrefixNetworkOwnershipCell prefix={displayNode} zh={zh} onQuickResolve={canWrite ? () => openScopeModal(node, 'resolve') : undefined} /></td>
         <td className="whitespace-nowrap px-3 py-2.5">{node.vlan_id ? <span className="whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-600 border border-indigo-500/10">VLAN {node.vlan_id}</span> : <span className="text-xs text-gray-300">—</span>}</td>
         <td className="px-3 py-2.5 max-w-[190px]">
           <div className="truncate font-mono text-xs font-semibold text-gray-700">{node.gateway || <span className="font-sans font-normal text-gray-300">—</span>}</div>
@@ -1291,7 +1545,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     if (item.kind === 'site') {
       return (
         <tr key={`site-${item.siteKey}`} className="border-b border-cyan-100 bg-cyan-50/50">
-          <td colSpan={9} className="px-4 py-2">
+          <td colSpan={canWrite ? 9 : 8} className="px-4 py-2">
             <button type="button" onClick={() => setCollapsedSites((c) => ({ ...c, [item.siteKey]: !c[item.siteKey] }))} className="flex w-full items-center justify-between text-left">
               <span className="inline-flex items-center gap-2 text-xs font-bold text-cyan-800">{item.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}{item.siteLabel}</span>
               <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-cyan-700 shadow-xs">{zh ? '本页网段' : 'Prefixes on page'}</span>
@@ -1304,7 +1558,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
     const hasDistinctName = Boolean(node.name && node.name.trim() && node.name.trim() !== node.prefix);
     return (
       <tr key={node.id} className={`hover:bg-gray-50/60 transition-colors border-b border-gray-100 group ${isSelected ? 'bg-cyan-50/20' : ''}`}>
-        <td className="pl-4 pr-2 py-2.5 w-10"><input type="checkbox" checked={isSelected} onChange={() => toggleSelectRow(node.id)} className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500" /></td>
+        {canWrite && <td className="pl-4 pr-2 py-2.5 w-10"><input type="checkbox" checked={isSelected} onChange={() => toggleSelectRow(node.id)} className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500" /></td>}
         <td className="px-3 py-2.5 max-w-[210px]">
           <button type="button" onClick={() => navigate(`/ipam/ips?prefix_id=${encodeURIComponent(node.id)}&view=all`)} className="whitespace-nowrap font-mono text-xs font-bold text-cyan-700 hover:text-cyan-800 hover:underline">{node.prefix}</button>
           {hasDistinctName && (
@@ -1328,7 +1582,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
   const tableHeaders = (isTree: boolean) => (
     <thead className="sticky top-0 z-20">
       <tr className="border-b border-gray-100 bg-gray-50/90 text-[11px] font-bold text-gray-500 select-none">
-        {!isTree && <th className="pl-4 pr-2 py-3 w-10"><input type="checkbox" aria-label={zh ? '选择本页可见网段' : 'Select visible prefixes on this page'} checked={areAllVisiblePrefixIdsSelected(selectedIds, visiblePrefixIds)} onChange={toggleSelectAll} className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500" /></th>}
+        {!isTree && canWrite && <th className="pl-4 pr-2 py-3 w-10"><input type="checkbox" aria-label={zh ? '选择本页可见网段' : 'Select visible prefixes on this page'} checked={areAllVisiblePrefixIdsSelected(selectedIds, visiblePrefixIds)} onChange={toggleSelectAll} className="rounded border-gray-300 text-cyan-600 focus:ring-cyan-500" /></th>}
         <th className={isTree ? 'pl-5 pr-3 py-3' : 'px-3 py-3'}>{zh ? '网段 / 名称' : 'Prefix / Name'}</th>
         <th className="px-3 py-3">{zh ? '用途' : 'Role'}</th>
         <th className="px-3 py-3">{zh ? '网络归属' : 'Ownership'}</th>
@@ -1364,8 +1618,12 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <TableExportMenu tableRef={viewMode === 'tree' ? treeTableRef : prefixTableRef} exportData={exportData} filename="ipam-prefixes" language={zh ? 'zh' : 'en'} disabled={loading} />
-            <ActionButton icon={RefreshCw} variant="accent" onClick={() => void openInterfaceGeneration()}>{zh ? '从设备接口导入' : 'Import from Interfaces'}</ActionButton>
-            <ActionButton icon={Plus} variant="primary" onClick={() => openForm(null)}>{zh ? '新增网段' : 'Add Prefix'}</ActionButton>
+            {canWrite && (
+              <>
+                <ActionButton icon={RefreshCw} variant="accent" onClick={() => void openInterfaceGeneration()}>{zh ? '从设备接口导入' : 'Import from Interfaces'}</ActionButton>
+                <ActionButton icon={Plus} variant="primary" onClick={() => openForm(null)}>{zh ? '新增网段' : 'Add Prefix'}</ActionButton>
+              </>
+            )}
           </div>
         }
         extras={
@@ -1391,7 +1649,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
             </div>
             <div className="relative min-w-[200px] flex-1 md:max-w-xs">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); if (viewMode === 'tree') setViewMode('table'); }} placeholder={zh ? '搜索前缀、网段、名称...' : 'Search prefixes, subnets...'} className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-black/10 bg-white outline-none focus:border-cyan-400 font-medium" />
+              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); if (viewMode === 'tree') setViewMode('table'); }} placeholder={zh ? '搜索前缀、网段、名称...' : 'Search prefixes, subnets...'} className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-black/10 bg-white outline-none focus:border-cyan-400 font-medium" />
             </div>
           </div>
         }
@@ -1434,7 +1692,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
           </div>
         </div>
       )}
-      {suggestedPrefixes.length > 0 && (
+      {canWrite && suggestedPrefixes.length > 0 && (
         <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
           <p className="min-w-0 flex-1 font-semibold">
             {zh ? `本页有 ${suggestedPrefixes.length} 个网段待确认用途：` : `${suggestedPrefixes.length} prefixes have suggested purposes: `}
@@ -1455,7 +1713,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
       {batchNetworkTypeResult && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">{batchNetworkTypeResult}</div>}
       {batchAddressSpaceResult && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">{batchAddressSpaceResult}</div>}
       {batchDeleteResult && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">{batchDeleteResult}</div>}
-      {selectedIds.size > 0 && (
+      {canWrite && selectedIds.size > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-200 bg-cyan-50/80 px-3.5 py-2" aria-label={zh ? '所选网段操作' : 'Selected prefix actions'}>
           <div className="text-xs font-bold text-cyan-900">{zh ? `已选 ${selectedIds.size} 个网段` : `${selectedIds.size} prefixes selected`}</div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1471,14 +1729,23 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
           {loading ? (
             <div className="h-full flex items-center justify-center text-xs text-gray-400 font-semibold">{zh ? '加载中...' : 'Loading prefixes data...'}</div>
           ) : viewMode === 'tree' ? (
-            <table ref={treeTableRef} className="nx-data-table w-full min-w-[980px] text-left">
-              {tableHeaders(true)}
-              <tbody>{renderVirtualizedBody(8, zh ? '无层次树数据' : 'No subnet structure tree available', (idx) => { const row = flattenedTreeRows[idx]; return row ? renderTreeRow(row.node, row.depth) : null; })}</tbody>
-            </table>
+            treeLoading ? (
+              <div role="status" className="h-full flex items-center justify-center text-xs text-gray-400 font-semibold">{zh ? '正在加载层次树…' : 'Loading hierarchy tree…'}</div>
+            ) : treeError ? (
+              <div role="alert" className="h-full flex flex-col items-center justify-center gap-2 px-4 text-center text-xs font-semibold text-rose-700">
+                <span>{treeError}</span>
+                <button type="button" onClick={() => setTreeRetryNonce((n) => n + 1)} className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-rose-700 hover:bg-rose-50">{zh ? '重试' : 'Retry'}</button>
+              </div>
+            ) : (
+              <table ref={treeTableRef} className="nx-data-table w-full min-w-[980px] text-left">
+                {tableHeaders(true)}
+                <tbody>{renderVirtualizedBody(8, zh ? '无层次树数据' : 'No subnet structure tree available', (idx) => { const row = flattenedTreeRows[idx]; return row ? renderTreeRow(row.node, row.depth) : null; })}</tbody>
+              </table>
+            )
           ) : (
             <table ref={prefixTableRef} className="nx-data-table w-full min-w-[1040px] text-left">
               {tableHeaders(false)}
-              <tbody>{renderVirtualizedBody(9, zh ? '无前缀网段数据' : 'No prefixes data registered', (idx) => { const row = flatDisplayRows[idx]; return row ? renderFlatRow(row) : null; })}</tbody>
+              <tbody>{renderVirtualizedBody(canWrite ? 9 : 8, zh ? '无前缀网段数据' : 'No prefixes data registered', (idx) => { const row = flatDisplayRows[idx]; return row ? renderFlatRow(row) : null; })}</tbody>
             </table>
           )}
         </div>
@@ -1695,11 +1962,11 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
               {zh ? '所属地址空间 *' : 'Address space *'}
               <select aria-label={zh ? '所属地址空间' : 'Address space'} value={form.address_space_id} onChange={(e) => { const s = addressSpaces.find((i) => i.id === e.target.value); setForm((c) => ({ ...c, address_space_id: e.target.value, vrf_id: s?.vrf_id || '' })); }} disabled={addressSpacesLoading || Boolean(editingPrefix)} className="mt-1.5 h-10 w-full rounded-xl border border-cyan-100 bg-white px-3 text-xs font-medium text-gray-800 disabled:cursor-not-allowed disabled:bg-gray-100">
                 <option value="">{addressSpacesLoading ? (zh ? '正在加载地址空间…' : 'Loading address spaces…') : (zh ? '请选择，不会自动推断' : 'Select explicitly; no scope is inferred')}</option>
-                {addressSpaces.filter((i) => i.status === 'active').map((i) => <option key={i.id} value={i.id}>{addressSpaceOptionLabel(i, zh)}</option>)}
+                {activeAddressSpaces.map((i) => <option key={i.id} value={i.id}>{addressSpaceOptionLabel(i, zh)}</option>)}
               </select>
             </label>
             {addressSpacesError && <p role="alert" className="text-[10px] font-medium text-rose-700">{addressSpacesError}</p>}
-            {!addressSpacesError && addressSpaces.filter((i) => i.status === 'active').length === 0 && !addressSpacesLoading && <p role="status" className="text-[10px] text-amber-800">{zh ? '当前没有可选地址空间。创建一个全局空间，或先在 CMDB 中创建 VRF。' : 'No address spaces are available. Create a global space or add a VRF in CMDB.'}</p>}
+            {!addressSpacesError && activeAddressSpaces.length === 0 && !addressSpacesLoading && <p role="status" className="text-[10px] text-amber-800">{zh ? '当前没有可选地址空间。创建一个全局空间，或先在 CMDB 中创建 VRF。' : 'No address spaces are available. Create a global space or add a VRF in CMDB.'}</p>}
             {form.address_space_id && (() => {
               const sel = addressSpaces.find((i) => i.id === form.address_space_id);
               return <p className="text-[10px] text-gray-600">{sel?.kind === 'vrf' ? (zh ? `VRF：${sel.vrf_name || form.vrf_id || '—'}；物理站点只表示位置，不参与地址空间判定。` : `VRF: ${sel.vrf_name || form.vrf_id || '—'}; site records location only.`) : (zh ? '已明确选择独立全局地址空间；物理站点只表示位置，不参与地址空间判定。' : 'An explicit global address space is selected. Site records location only.')}</p>;
@@ -1766,7 +2033,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <select value={parentSubnetId} onChange={(e) => setParentSubnetId(e.target.value)} className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs">
                         <option value="">{zh ? '— 选择父网段 —' : '— Select parent —'}</option>
-                        {prefixes.map((p) => <option key={p.id} value={p.id}>{p.prefix} {p.name ? `(${p.name})` : ''}</option>)}
+                        {parentPrefixes.map((p) => <option key={p.id} value={p.id}>{p.prefix} {p.name ? `(${p.name})` : ''}</option>)}
                       </select>
                       <div className="flex gap-2">
                         <input type="number" value={desiredPrefixLen} onChange={(e) => setDesiredPrefixLen(parseInt(e.target.value, 10) || 24)} min={1} max={128} className="w-24 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs" />
@@ -1799,7 +2066,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
                 {form.gateway_device_id && !devices.some((d: any) => String(d.id) === form.gateway_device_id) && !gatewayCandidateDevices.some((ep) => ep.device_id === form.gateway_device_id) && (
                   <option value={form.gateway_device_id}>{gatewayCandidates?.selected?.device_id === form.gateway_device_id ? gatewayCandidates.selected.device_name || form.gateway_device_id : form.gateway_device_id}</option>
                 )}
-                {devices.filter((d: any) => { const q = gatewayDeviceSearch.trim().toLowerCase(); return !q || String(d.id) === form.gateway_device_id || String(d.hostname || '').toLowerCase().includes(q) || String(d.ip_address || '').toLowerCase().includes(q); }).map((d: any) => <option key={d.id} value={d.id}>{d.hostname} ({d.ip_address})</option>)}
+                {filteredDevices.map((d: any) => <option key={d.id} value={d.id}>{d.hostname} ({d.ip_address})</option>)}
                 {gatewayCandidateDevices.filter((ep) => !devices.some((d: any) => String(d.id) === ep.device_id)).map((ep) => <option key={ep.device_id} value={ep.device_id || ''}>{gatewayCandidateEndpointLabel(ep, zh)}</option>)}
               </select>
               {(gatewayCandidatesLoading || gatewayCandidatesError || gatewayCandidates) && (
@@ -1830,19 +2097,18 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '关联VLAN' : 'VLAN'}</label>
-                    <select value={form.vlan_id} onChange={(e) => setForm({ ...form, vlan_id: e.target.value })} className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50">
+                    <select value={form.vlan_id} onChange={(e) => { vlanAutoResolvedForPrefixRef.current = editingPrefix?.id || '__manual__'; setForm({ ...form, vlan_id: e.target.value }); }} className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50">
                       <option value="">{zh ? '请选择VLAN' : 'None'}</option>
-                      {(() => {
-                        const activeSiteId = form.site_id || devices.find((d: any) => String(d.id) === form.gateway_device_id)?.site_id || '';
-                        const scoped = activeSiteId ? vlans.filter((v) => !v.site_id || v.site_id === activeSiteId || v.id === form.vlan_id) : vlans;
-                        const seen = new Set<string>();
-                        return [...scoped].sort((a, b) => Number(a.vlan_id || 0) - Number(b.vlan_id || 0)).filter((i) => {
-                          if (i.id === form.vlan_id) return true;
-                          const k = `${i.vlan_id}|${i.name || ''}|${i.site_id || ''}`;
-                          if (seen.has(k)) return false;
-                          seen.add(k); return true;
-                        }).map((i) => { const s = sites.find((x) => x.id === i.site_id); return <option key={i.id} value={i.id}>VLAN {i.vlan_id} ({i.name}){!activeSiteId && s ? ` · ${s.site_name || s.site_code}` : ''}</option>; });
-                      })()}
+                      {form.vlan_id && !vlans.some((v) => String(v.id) === form.vlan_id) && (
+                        <option value={form.vlan_id}>
+                          {editingPrefix?.vlan_id != null
+                            ? `VLAN ${editingPrefix.vlan_id}${editingPrefix.vlan_name ? ` (${editingPrefix.vlan_name})` : ''}`
+                            : form.vlan_id}
+                        </option>
+                      )}
+                      {sortedScopedVlans.map(({ item: i, activeSiteId, site: s }) => (
+                        <option key={i.id} value={i.id}>VLAN {i.vlan_id} ({i.name}){!activeSiteId && s ? ` · ${s.site_name || s.site_code}` : ''}</option>
+                      ))}
                     </select>
                   </div>
                   <div className="space-y-1.5">
@@ -2039,9 +2305,10 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
         submitting={batchDeleting}
         submitLabel={batchDeleting ? (zh ? '正在批量删除…' : 'Deleting…') : (zh ? '确定批量删除' : 'Batch Delete')}
         submitDisabled={
-          batchDeletePreview !== null &&
-          !batchDeletePreview.can_delete &&
-          !(batchDeletePreview.can_force_delete_active_ips && batchForceDeleteActiveIps)
+          batchDeletePreviewLoading ||
+          (batchDeletePreview !== null &&
+            !batchDeletePreview.can_delete &&
+            !(batchDeletePreview.can_force_delete_active_ips && batchForceDeleteActiveIps))
         }
         onSubmit={handleBatchDelete}
       >
@@ -2114,7 +2381,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
           )}
           {!batchDeletePreview && batchDeletePreviewError && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
-              {zh ? '未能预先拉取依赖明细，点击确认后仍由服务端校验；若网段内仍有活跃 IP，请勾选下方选项一并清理。' : 'Dependency preview unavailable; server checks still apply.'}
+              {zh ? '未能预先拉取依赖明细，点击确认后仍由服务端校验；若网段内仍有活跃 IP、地址池、VIP 或租约，删除将被阻止。' : 'Dependency preview unavailable; server checks still apply and active IPs, pools, VIPs, or leases will block deletion.'}
             </div>
           )}
         </div>
@@ -2131,7 +2398,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t }
         </div>
       </CrudModal>
       <CrudModal open={Boolean(poolManagerPrefix)} onClose={() => setPoolManagerPrefix(null)} title={zh ? '网段分配范围 / 地址池' : 'Prefix Allocation Ranges / Pools'} description={poolManagerPrefix ? `${poolManagerPrefix.prefix}${poolManagerPrefix.name ? ` · ${poolManagerPrefix.name}` : ''}` : undefined} size="xl" language={language} hideSubmit cancelLabel={zh ? '关闭' : 'Close'}>
-        {poolManagerPrefix && <div className="h-[68vh] min-h-[420px] overflow-hidden"><IPPoolTab language={language} t={t} prefixId={poolManagerPrefix.id} embedded /></div>}
+        {poolManagerPrefix && <div className="h-[68vh] min-h-[420px] overflow-hidden"><IPPoolTab language={language} t={t} prefixId={poolManagerPrefix.id} embedded currentUserRole={currentUserRole} /></div>}
       </CrudModal>
     </div>
   );

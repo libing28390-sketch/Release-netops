@@ -81,11 +81,42 @@ export function getReconciliationEmptyMessage(
   const labels: Record<ReconciliationTab, [string, string]> = {
     undocumented: ['未发现漏登记 IP。', 'No undocumented IPs found.'],
     mismatched: ['未发现 IPAM 登记与当前观察不一致。', 'No IPAM registration mismatches found.'],
-    stale: ['本轮完整采集没有观察到这些已登记 IP。', 'These registered IPs were not observed in the latest complete collection.'],
+    stale: ['未发现本轮完整采集遗漏的已登记 IP。', 'No stale registered IPs were detected in the latest complete collection.'],
     unscoped: ['没有归属待确认的观察记录。', 'No observations need scope confirmation.'],
     unavailable: ['当前没有来源不可用记录。', 'No unavailable sources were reported.'],
   };
   return labels[tab][zh ? 0 : 1];
+}
+
+const firstSourceDevice = (item: Record<string, unknown>): Record<string, unknown> | null => {
+  const sources = Array.isArray(item.source_devices) ? item.source_devices : [];
+  const first = sources[0];
+  return first && typeof first === 'object' && !Array.isArray(first) ? first as Record<string, unknown> : null;
+};
+
+export function getReconciliationObservationId(
+  item: Record<string, unknown>,
+  tab?: ReconciliationTab,
+): string {
+  if (typeof item.observation_id === 'string' && item.observation_id.trim()) {
+    return item.observation_id.trim();
+  }
+  const sourceObsId = firstSourceDevice(item)?.observation_id;
+  if (typeof sourceObsId === 'string' && sourceObsId.trim()) {
+    return sourceObsId.trim();
+  }
+  if (tab === 'undocumented' && typeof item.id === 'string' && item.id.trim()) {
+    return item.id.trim();
+  }
+  return '';
+}
+
+export function getReconciliationTimestampStatus(item: Record<string, unknown>): string {
+  if (typeof item.timestamp_status === 'string' && item.timestamp_status.trim()) {
+    return item.timestamp_status.trim();
+  }
+  const sourceTs = firstSourceDevice(item)?.timestamp_status;
+  return typeof sourceTs === 'string' && sourceTs.trim() ? sourceTs.trim() : '';
 }
 
 export interface MacCalibrationCandidate {
@@ -99,11 +130,19 @@ export interface MacCalibrationCandidate {
   evidence_status?: string | null;
   timestamp_status?: string | null;
   calibration_safe?: boolean;
+  source_devices?: Array<Record<string, unknown>> | null;
 }
 
 export function canCalibrateMac(item: MacCalibrationCandidate): boolean {
+  const record = item as Record<string, unknown>;
+  const source = firstSourceDevice(record);
+  const observationId = getReconciliationObservationId(record);
+  const timestampStatus = getReconciliationTimestampStatus(record);
+  const calibrationSafe = typeof item.calibration_safe === 'boolean'
+    ? item.calibration_safe
+    : source?.calibration_safe;
   return Boolean(
-    item.observation_id
+    observationId
     && item.ipam_address_id
     && item.ipam_mac?.trim()
     && item.observed_mac?.trim()
@@ -111,8 +150,8 @@ export function canCalibrateMac(item: MacCalibrationCandidate): boolean {
     && item.mac_mismatch === true
     && item.scope_status === 'resolved'
     && item.evidence_status === 'recent'
-    && item.timestamp_status === 'valid'
-    && item.calibration_safe === true,
+    && timestampStatus === 'valid'
+    && calibrationSafe === true,
   );
 }
 

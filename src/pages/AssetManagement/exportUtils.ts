@@ -58,20 +58,33 @@ export function formatAssetExportValue(
     }
     case 'rack': return asset.rack || '—';
     case 'rack_unit': {
-      const rackUnit = String(asset.rack_unit || '').trim().replace(/^u+/i, '');
-      return rackUnit ? `U${rackUnit}` : '—';
+      const raw = String(asset.rack_unit || '').trim();
+      if (!raw) return '—';
+      if (/^\d+(?:-\d+)?$/.test(raw)) return `U${raw}`;
+      if (/^u+(\d+(?:-\d+)?)$/i.test(raw)) return `U${raw.replace(/^u+/i, '')}`;
+      return raw;
     }
     case 'status': {
       const status = asset.online_status || (asset.status === 'active' ? 'online' : asset.status === 'inactive' ? 'offline' : 'pending');
       if (status === 'online') return zh ? '在线' : 'Online';
       if (status === 'offline') return zh ? '离线' : 'Offline';
+      if (status === 'unmonitored') return zh ? '未监控' : 'Unmonitored';
       return zh ? '待确认' : 'Pending';
     }
     case 'tags':
       return asset.tags?.length ? asset.tags.map((tag) => zh ? tag.label_zh || tag.label : tag.label).filter(Boolean).join(' · ') : '—';
     case 'vendor': return asset.vendor || '—';
     case 'model': return asset.model || '—';
-    case 'serial_number': return asset.serial_number || '—';
+    case 'serial_number': {
+      const direct = String(asset.serial_number || '').trim();
+      if (direct) return direct;
+      const memberSerials = Array.from(new Set(
+        (asset.chassis_members || [])
+          .map((member) => String(member?.serial_number || '').trim())
+          .filter(Boolean),
+      ));
+      return memberSerials.length > 0 ? memberSerials.join(' / ') : '—';
+    }
     case 'management_ip': return asset.management_ip || '—';
     case 'ssh_algorithm_profile': {
       const profile = asset.ssh_algorithm_profile || 'auto';

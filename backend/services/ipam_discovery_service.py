@@ -223,6 +223,44 @@ def _insert_observation(
     )
     return max(0, int(getattr(cursor, "rowcount", 0) or 0))
 
+def _insert_observations_batch(
+    conn, items: list[dict[str, Any]], *, snapshot_id: str, source_type: str, device_id: str,
+    source_device_name: str, scope: dict[str, Any], projected_at: str,
+) -> int:
+    if not items:
+        return 0
+    from database.core import execute_values_batch
+    values: list[tuple[Any, ...]] = []
+    seen_identities: set[str] = set()
+    for item in items:
+        ip, mac = item["ip"], item["mac"]
+        interface_name, vlan = item["interface_name"], item["vlan"]
+        parsed, ts_status = _parse_time(item["raw_timestamp"])
+        observed_at = _iso(parsed) if parsed and ts_status == "valid" else None
+        identity = _observation_identity(source_type=source_type, device_id=device_id, scope=scope, ip=ip or "", mac=mac or "", interface_name=interface_name, vlan=vlan)
+        if identity in seen_identities:
+            continue
+        seen_identities.add(identity)
+        values.append((
+            _stable_id(f"ipam-discovery-observation:{snapshot_id}:{identity}"),
+            snapshot_id, source_type, device_id, source_device_name,
+            scope.get("tenant_id"), scope.get("site_id"), scope.get("vrf_id"),
+            scope.get("vrf_context_status") or "unknown", scope.get("scope_status") or "scope_pending",
+            ip, mac, interface_name, vlan, identity, observed_at, ts_status, projected_at,
+        ))
+    if not values:
+        return 0
+    execute_values_batch(
+        conn,
+        """INSERT INTO ipam_discovery_observations
+           (id, snapshot_id, source_type, source_device_id, source_device_name, tenant_id, site_id, vrf_id,
+            vrf_context_status, scope_status, ip, mac, interface_name, vlan, source_identity_key,
+            source_observed_at, timestamp_status, projected_at)
+           VALUES %s ON CONFLICT (snapshot_id, source_identity_key) DO NOTHING""",
+        values,
+    )
+    return len(values)
+
 def _device_scope_sig(scope: dict[str, Any], device: dict[str, Any]) -> str:
     return _digest([scope, device.get("device_name"), device.get("asset_id"), device.get("site_id"), device.get("site"), device.get("asset_site_id")])
 
@@ -231,9 +269,12 @@ def run_ipam_discovery_projection() -> dict[str, Any]:
     now, retention_days = _utc_now(), _retention_days()
     projected_at, retention_cutoff = _iso(now) or now.isoformat(), _iso(now - timedelta(days=retention_days))
     result = {"snapshots_created": 0, "observations_created": 0, "complete_arp_snapshots": 0, "unavailable_arp_snapshots": 0, "mac_positive_snapshots": 0, "retention_days": retention_days}
+    lock_acquired = False
+    committed = False
     conn = get_db_connection()
     try:
         conn.execute("SELECT pg_advisory_lock(?, ?)", _PROJECTION_LOCK_KEY)
+        lock_acquired = True
         conn.commit()
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         devices, sites, vrfs = _device_catalog(conn)
@@ -245,13 +286,13 @@ def run_ipam_discovery_projection() -> dict[str, Any]:
         macs_by_device: dict[str, list[dict[str, Any]]] = {}
         for r in conn.execute("SELECT id, device_id, mac_address, interface_name, vlan_id, entry_type, last_updated FROM mac_table ORDER BY device_id, mac_address, interface_name, id").fetchall():
             macs_by_device.setdefault(str(r["device_id"] or ""), []).append(dict(r))
-        def _record_snap(collector: str, dev_id: str, dev_name: str, scope: dict[str, Any], source_version: str, counter_key: str, **snap_kw) -> str:
+        def _record_snap(collector: str, dev_id: str, dev_name: str, scope: dict[str, Any], source_version: str, counter_key: str, **snap_kw) -> tuple[str, bool]:
             created = conn.execute("SELECT 1 FROM ipam_discovery_snapshots WHERE collector = ? AND device_id = ? AND source_version = ?", (collector, dev_id, source_version)).fetchone() is None
             sid = _insert_snapshot(conn, collector=collector, device_id=dev_id, source_device_name=dev_name, scope=scope, source_version=source_version, projected_at=projected_at, **snap_kw)
             if created:
                 result["snapshots_created"] += 1
                 result[counter_key] += 1
-            return sid
+            return sid, created
         for device_id in sorted(set(arps_by_device) | set(statuses)):
             status, rows = statuses.get(device_id), arps_by_device.get(device_id, [])
             metadata = _json_object(status.get("metadata_json")) if status else {}
@@ -264,45 +305,59 @@ def run_ipam_discovery_projection() -> dict[str, Any]:
             scope_sig = _device_scope_sig(scope, device)
             rows_sig = _digest([[r.get("ip_address"), _normalized_mac(r.get("mac_address")), r.get("interface_name"), str(r.get("vlan_id") or ""), r.get("last_updated")] for r in rows])
             dev_name = str(device.get("device_name") or device_id)
-            snapshot_id = _record_snap(
+            snapshot_id, created = _record_snap(
                 "arp", device_id, dev_name, scope, f"run:{run_id}:scope:{scope_sig}" if complete and run_id else f"raw:{_digest([rows_sig, scope_sig])}",
                 "complete_arp_snapshots" if complete else "unavailable_arp_snapshots",
                 source_run_id=run_id, source_status=str(status.get("status") if status else "unknown"),
                 coverage_status=cov_status, coverage_complete=complete, coverage_reason=cov_reason, entry_count=len(rows), observed_at=observed_at,
             )
-            for row in rows:
-                ip, mac = _normalized_ip(row.get("ip_address")), _normalized_mac(row.get("mac_address"))
-                if ip or mac:
-                    result["observations_created"] += _insert_observation(conn, snapshot_id=snapshot_id, source_type="arp", device_id=device_id, source_device_name=dev_name, scope=scope, ip=ip or None, mac=mac or None, interface_name=str(row.get("interface_name") or "").strip(), vlan=str(row.get("vlan_id") or "").strip(), raw_timestamp=row.get("last_updated"), projected_at=projected_at)
+            if not created:
+                continue
+            arp_items = [
+                {"ip": ip or None, "mac": mac or None, "interface_name": str(row.get("interface_name") or "").strip(), "vlan": str(row.get("vlan_id") or "").strip(), "raw_timestamp": row.get("last_updated")}
+                for row in rows
+                if (ip := _normalized_ip(row.get("ip_address"))) or (mac := _normalized_mac(row.get("mac_address")))
+            ]
+            result["observations_created"] += _insert_observations_batch(conn, arp_items, snapshot_id=snapshot_id, source_type="arp", device_id=device_id, source_device_name=dev_name, scope=scope, projected_at=projected_at)
         for device_id, rows in sorted(macs_by_device.items()):
             norm_rows = [{"mac": mac, "interface_name": str(r.get("interface_name") or "").strip(), "vlan": str(r.get("vlan_id") or "").strip(), "entry_type": str(r.get("entry_type") or "").strip(), "last_updated": str(r.get("last_updated") or "")} for r in rows if (mac := _normalized_mac(r.get("mac_address")))]
             if not norm_rows: continue
             device = devices.get(device_id, {"id": device_id})
             scope, dev_name = _resolve_device_scope(device, sites, vrfs, {}), str(device.get("device_name") or device_id)
             valid_times = [p for p, st in (_parse_time(r.get("last_updated")) for r in norm_rows) if p and st == "valid"]
-            snapshot_id = _record_snap(
+            snapshot_id, created = _record_snap(
                 "mac", device_id, dev_name, scope, f"raw:{_digest([norm_rows, _device_scope_sig(scope, device)])}", "mac_positive_snapshots",
                 source_run_id="", source_status="observed", coverage_status="unavailable", coverage_complete=False,
                 coverage_reason="mac_collector_generation_not_recorded", entry_count=len(norm_rows),
                 observed_at=_iso(max(valid_times)) if valid_times and len(valid_times) == len(norm_rows) else None,
             )
-            for row in norm_rows:
-                result["observations_created"] += _insert_observation(conn, snapshot_id=snapshot_id, source_type="mac", device_id=device_id, source_device_name=dev_name, scope=scope, ip=None, mac=row["mac"], interface_name=row["interface_name"], vlan=row["vlan"], raw_timestamp=row["last_updated"], projected_at=projected_at)
+            if not created:
+                continue
+            mac_items = [
+                {"ip": None, "mac": row["mac"], "interface_name": row["interface_name"], "vlan": row["vlan"], "raw_timestamp": row["last_updated"]}
+                for row in norm_rows
+            ]
+            result["observations_created"] += _insert_observations_batch(conn, mac_items, snapshot_id=snapshot_id, source_type="mac", device_id=device_id, source_device_name=dev_name, scope=scope, projected_at=projected_at)
         conn.execute("DELETE FROM ipam_discovery_snapshots old WHERE old.projected_at < ? AND EXISTS (SELECT 1 FROM ipam_discovery_snapshots newer WHERE newer.collector = old.collector AND newer.device_id = old.device_id AND (newer.projected_at, newer.id) > (old.projected_at, old.id))", (retention_cutoff,))
         conn.commit()
+        committed = True
         from services.ipam_read_cache import bump_ipam_read_cache
         bump_ipam_read_cache()
         return result
     except Exception:
-        conn.rollback()
+        if not committed:
+            conn.rollback()
         logger.exception("IPAM discovery projection failed")
         raise
     finally:
-        try:
-            conn.execute("SELECT pg_advisory_unlock(?, ?)", _PROJECTION_LOCK_KEY)
-            conn.commit()
-        except Exception:
-            pass
+        if lock_acquired:
+            try:
+                if not committed:
+                    conn.rollback()
+                conn.execute("SELECT pg_advisory_unlock(?, ?)", _PROJECTION_LOCK_KEY)
+                conn.commit()
+            except Exception:
+                logger.warning("Failed to release IPAM discovery projection lock", exc_info=True)
         conn.close()
 
 def _verify_observed_time(observed_raw: Any, expected_raw: Any) -> datetime:
@@ -423,33 +478,67 @@ def _evidence_status(row: dict[str, Any], now: datetime) -> tuple[str, str, date
     return ("recent" if now - observed_at <= timedelta(minutes=recent_mins) else "historical"), "valid", observed_at
 
 def _decorate_observations(rows: list[dict[str, Any]], conn, now: datetime, ipam_by_scope_override: dict[tuple[str, str, str, str], list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
+    from services.ip_locator_service import endpoint_access_port_evidence, normalize_interface_name
     sites, vrfs = _catalog_scope(conn)
     ipam_by_scope = _ipam_address_index(conn)[0] if ipam_by_scope_override is None else ipam_by_scope_override
     access_port_cache, vlan_vrf_cache, local_mac_ports, access_vlan_cache, port_generation_cache = {}, {}, {}, {}, {}
+    row_device_ids = sorted({str(r.get("source_device_id") or "").strip() for r in rows if r.get("source_device_id")})
+    preloaded_ifaces_by_dev: dict[str, dict[str, list[dict[str, Any]]]] = {did: {} for did in row_device_ids}
+    preloaded_topo_by_dev: dict[str, set[str]] = {did: set() for did in row_device_ids}
+    if row_device_ids:
+        marks = _in_ph(len(row_device_ids))
+        for gen in conn.execute(
+            f"SELECT device_id, status, transport, last_success_at, metadata_json FROM device_collection_status WHERE collector = 'endpoint_port_attributes' AND device_id IN ({marks})",
+            tuple(row_device_ids),
+        ).fetchall():
+            gd = dict(gen)
+            port_generation_cache[str(gd.get("device_id") or "")] = gd
+        for did in row_device_ids:
+            port_generation_cache.setdefault(did, {})
+        for item in conn.execute(
+            f"SELECT device_id, interface_name, access_vlan, last_seen FROM interfaces WHERE device_id IN ({marks})",
+            tuple(row_device_ids),
+        ).fetchall():
+            it = dict(item)
+            did = str(it.get("device_id") or "")
+            norm_if = normalize_interface_name(str(it.get("interface_name") or "")).lower()
+            if did in preloaded_ifaces_by_dev and norm_if:
+                preloaded_ifaces_by_dev[did].setdefault(norm_if, []).append(it)
+        for tl in conn.execute(
+            f"SELECT source_device_id, source_port, target_device_id, target_port FROM topology_links WHERE source_device_id IN ({marks}) OR target_device_id IN ({marks})",
+            tuple(row_device_ids + row_device_ids),
+        ).fetchall():
+            for side in ("source", "target"):
+                edev = str(tl[f"{side}_device_id"] or "")
+                ename = normalize_interface_name(str(tl[f"{side}_port"] or "")).strip().lower()
+                if edev in preloaded_topo_by_dev and ename:
+                    preloaded_topo_by_dev[edev].add(ename)
     def matches_access_vlan(row: dict[str, Any], vlan: str) -> bool:
-        from services.ip_locator_service import normalize_interface_name
         device_id, name = str(row.get('source_device_id') or ''), normalize_interface_name(str(row.get('interface_name') or '')).lower()
         key = (device_id, name, str(row.get('source_observed_at') or ''))
         if key not in access_vlan_cache:
-            if device_id not in port_generation_cache:
-                gen = conn.execute("SELECT status, transport, last_success_at, metadata_json FROM device_collection_status WHERE device_id = ? AND collector = 'endpoint_port_attributes'", (device_id,)).fetchone()
-                port_generation_cache[device_id] = dict(gen) if gen else {}
-            gen = port_generation_cache[device_id]
+            gen = port_generation_cache.get(device_id, {})
             gen_ports = _json_object(gen.get('metadata_json')).get('interfaces') or []
             access_vlan_cache[key] = set()
             if gen.get('status') != 'success' or gen.get('transport') != 'snmp' or name not in {normalize_interface_name(str(i)).lower() for i in gen_ports}: return False
             (mac_time, mac_state), (gen_time, gen_state) = _parse_time(row.get('source_observed_at')), _parse_time(gen.get('last_success_at'))
             if not mac_time or mac_state != 'valid' or not gen_time or gen_state != 'valid' or abs(gen_time - mac_time) > timedelta(minutes=5): return False
-            for item in conn.execute('SELECT interface_name, access_vlan, last_seen FROM interfaces WHERE device_id = ?', (device_id,)).fetchall():
-                if normalize_interface_name(str(item['interface_name'] or '')).lower() != name: continue
+            for item in preloaded_ifaces_by_dev.get(device_id, {}).get(name, ()):
                 attr_time, attr_state = _parse_time(item['last_seen'])
                 if attr_state == 'valid' and attr_time and abs(attr_time - mac_time) <= timedelta(minutes=5):
                     access_vlan_cache[key].add(_normalize_vlan_number(item['access_vlan']))
         return access_vlan_cache[key] == {vlan}
     def access_port_status(row: dict[str, Any]) -> str:
-        from services.ip_locator_service import endpoint_access_port_evidence
-        key = (str(row.get('source_device_id') or ''), str(row.get('interface_name') or ''))
-        if key not in access_port_cache: access_port_cache[key] = endpoint_access_port_evidence(conn, *key)
+        device_id, iface_name = str(row.get('source_device_id') or ''), str(row.get('interface_name') or '')
+        key = (device_id, iface_name)
+        if key not in access_port_cache:
+            norm_name = normalize_interface_name(iface_name).strip().lower()
+            if not device_id or not norm_name:
+                access_port_cache[key] = 'unknown'
+            elif not preloaded_ifaces_by_dev.get(device_id, {}).get(norm_name):
+                access_port_cache[key] = 'uplink' if norm_name in preloaded_topo_by_dev.get(device_id, ()) else 'unknown'
+            else:
+                access_port_cache[key] = endpoint_access_port_evidence(conn, *key)
         return access_port_cache[key]
     conflict_groups, recent_arp_counts, current_mac_ports, recent_window = {}, {}, {}, timedelta(minutes=_recent_minutes())
     for row in rows:
@@ -680,8 +769,6 @@ def list_discovered_endpoints(
     with _db_conn() as conn:
         now = _utc_now()
         raw_rows = _load_projected_observations(conn)
-        if visible_scopes is not None:
-            raw_rows = [r for r in raw_rows if (str(r.get("tenant_id") or ""), str(r.get("site_id") or "")) in visible_scopes]
         items = _decorate_observations(raw_rows, conn, now)
         if network_scope == "business_vlan":
             prefixes_by_scope, infra_addrs, scoped_items = _load_active_prefix_scopes(conn), _infrastructure_addresses(conn), []
@@ -734,14 +821,18 @@ def list_discovered_endpoints(
             "sites": site_options, "vrfs": vrf_options, "devices": _option_list(devs_by_id), "network_scope": network_scope,
         }
 
-def get_discovered_endpoint(observation_id: str) -> dict[str, Any] | None:
+def get_discovered_endpoint(observation_id: str, *, visible_scopes: set[tuple[str, str]] | None = None) -> dict[str, Any] | None:
     with _db_conn() as conn:
         now = _utc_now()
         latest = next((i for i in _decorate_observations(_load_projected_observations(conn), conn, now) if i.get("id") == observation_id), None)
         if not latest: return None
+        if visible_scopes is not None and (str(latest.get("tenant_id") or ""), str(latest.get("site_id") or "")) not in visible_scopes:
+            return None
         raw_rows = _load_projected_observations(conn, ip=latest["ip"], mac=latest.get("mac"), history=True) if (latest.get("scope_status") == "resolved" and latest.get("ip")) else _load_projected_observations(conn, observation_id=observation_id, history=True)
         latest_key, evidence = _terminal_identity_key(latest), []
         for item, row in zip(_decorate_observations(raw_rows, conn, now), raw_rows):
+            if visible_scopes is not None and (str(item.get("tenant_id") or ""), str(item.get("site_id") or "")) not in visible_scopes:
+                continue
             scoped_mac = bool(
                 latest.get("scope_status") == "resolved" and latest.get("vrf_context_status") in {"explicit_vrf", "explicit_global"}
                 and item.get("source_type") == "mac" and item.get("scope_status") == "resolved"
@@ -753,8 +844,7 @@ def get_discovered_endpoint(observation_id: str) -> dict[str, Any] | None:
         return {**latest, "source_evidence_count": len(evidence), "observations": evidence}
 
 def _acquire_projection_lock(conn) -> None:
-    conn.execute("SELECT pg_advisory_lock(?, ?)", _PROJECTION_LOCK_KEY)
-    conn.commit()
+    conn.execute("SELECT pg_advisory_xact_lock(?, ?)", _PROJECTION_LOCK_KEY)
 
 def _assert_latest_raw_arp_observation(conn, row: dict[str, Any]) -> None:
     if str(row.get("source_type") or "") != "arp" or not row.get("ip"): raise ValueError("registration_requires_ip_observation")
@@ -854,8 +944,11 @@ def _filter_unique_ids(staged: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ids[k] = ids.get(k, 0) + 1
     return [item for item in staged if ids.get(str(item.get("id") or "")) == 1]
 
-def _current_arp_ndp_projection(conn) -> list[dict[str, Any]]:
-    return [*_current_endpoint_projection(conn, observation_source="arp"), *_current_endpoint_projection(conn, observation_source="ndp")]
+def _current_arp_ndp_projection(conn, *, target_ip: str | None = None) -> list[dict[str, Any]]:
+    return [
+        *_current_endpoint_projection(conn, observation_source="arp", target_ip=target_ip),
+        *_current_endpoint_projection(conn, observation_source="ndp", target_ip=target_ip),
+    ]
 
 def _current_obs_base(
     row: dict[str, Any], *, obs_id: str, tenant_id: str, site_id: str, site_name: str, resolved: bool,
@@ -991,16 +1084,23 @@ def _classify_current_fdb_path(interface_metadata: dict[str, Any] | None, aggreg
 
 def _current_fdb_path_metadata(conn, source_rows: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
     from core.interface_utils import normalize_interface_name
-    from services.topology_service import _load_interface_aggregation_map
+    from services.topology_service import _load_interface_aggregation_indexes
     device_ids = sorted({str(r.get('source_device_id') or '').strip() for r in source_rows if r.get('source_device_id')})
     if not device_ids: return {}
     marks = _in_ph(len(device_ids))
+    scoped_iface_rows = [
+        dict(raw)
+        for raw in conn.execute(
+            f"SELECT id, device_id, interface_name, interface_type, switchport_mode, parent_interface_id, channel_group, aggregation_protocol, speed, bandwidth, admin_status, oper_status FROM interfaces WHERE device_id IN ({marks})",
+            tuple(device_ids),
+        ).fetchall()
+    ]
     iface_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for raw in conn.execute(f"SELECT id, device_id, interface_name, interface_type, switchport_mode FROM interfaces WHERE device_id IN ({marks})", tuple(device_ids)).fetchall():
-        r = dict(raw)
+    for r in scoped_iface_rows:
         if (norm := normalize_interface_name(str(r.get('interface_name') or '')).strip().lower()):
             iface_by_key.setdefault((str(r.get('device_id') or ''), norm), []).append(r)
-    agg_map, topo_kinds, device_id_set = _load_interface_aggregation_map(conn), {}, set(device_ids)
+    agg_map = _load_interface_aggregation_indexes(conn, set(), interface_rows=scoped_iface_rows)[0]
+    topo_kinds, device_id_set = {}, set(device_ids)
     for raw in conn.execute(f"SELECT source_device_id, source_port, source_port_normalized, target_device_id, target_port, target_port_normalized, link_kind, status FROM topology_links WHERE source_device_id IN ({marks}) OR target_device_id IN ({marks})", tuple(device_ids + device_ids)).fetchall():
         link = dict(raw)
         if str(link.get('status') or '').strip().lower() not in {'up', 'degraded'}: continue
@@ -1071,16 +1171,25 @@ def _current_fdb_endpoint_projection(conn, *, device_id: str = "", target_mac: s
                 i.update({"path_ambiguity": True, "path_ambiguity_reason": "multiple_current_fdb_paths_for_mac_vlan_scope", "switch_location_status": "ambiguous"})
     return _filter_unique_ids(staged)
 
-def _find_unique_current_obs(conn, observation_id: str, *, supersede: bool = False) -> dict[str, Any]:
-    rows = _current_arp_ndp_projection(conn)
+def _find_unique_current_obs(
+    conn, observation_id: str, *, supersede: bool = False,
+    device_id: str = "", observation_source: str = "", target_ip: str | None = None,
+) -> dict[str, Any]:
+    if observation_source in {"arp", "ndp"}:
+        rows = _current_endpoint_projection(conn, device_id=device_id, observation_source=observation_source, target_ip=target_ip)
+    else:
+        rows = _current_arp_ndp_projection(conn, target_ip=target_ip)
     if supersede: rows = _supersede_older_endpoint_context_observations(rows)
     matches = [i for i in rows if i.get("id") == observation_id]
     if not matches: raise LookupError("observation_not_current")
     if len(matches) != 1: raise ValueError("observation_version_ambiguous")
     return matches[0]
 
-def _current_endpoint_is_current(conn, observation_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    displayed = _find_unique_current_obs(conn, observation_id)
+def _current_endpoint_is_current(
+    conn, observation_id: str, *,
+    device_id: str = "", observation_source: str = "", target_ip: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    displayed = _find_unique_current_obs(conn, observation_id, device_id=device_id, observation_source=observation_source, target_ip=target_ip)
     obs_src = str(displayed.get("observation_source") or displayed.get("source_type") or "arp")
     if obs_src not in {"arp", "ndp"}: raise ValueError("observation_source_not_supported_for_ip_action")
     ctx_src, ctx_type, local_key = str(displayed.get("context_source") or ""), str(displayed.get("context_type") or ""), str(displayed.get("local_context_key") or "")
@@ -1337,8 +1446,11 @@ def register_current_endpoint_observation(*, observation_id: str, subnet_id: str
             raise ValueError("subnet_scope_changed")
         if _prefix_inactive(prefix): raise ValueError("subnet_not_active")
         _verify_active_space_share(conn, space_id, p_tenant, "subnet_address_space_not_active")
-        displayed, current = _current_endpoint_is_current(conn, observation_id)
-        if not any(i.get("id") == observation_id for i in _supersede_older_endpoint_context_observations(_current_arp_ndp_projection(conn))): raise ValueError("observation_not_current")
+        target_dev_id = str(pre.get("source_device_id") or "")
+        target_ip = str(pre.get("ip") or "") or None
+        obs_src = str(pre.get("observation_source") or pre.get("source_type") or "arp")
+        displayed, current = _current_endpoint_is_current(conn, observation_id, device_id=target_dev_id, observation_source=obs_src, target_ip=target_ip)
+        if not any(i.get("id") == observation_id for i in _supersede_older_endpoint_context_observations(_current_endpoint_projection(conn, observation_source=obs_src, target_ip=target_ip))): raise ValueError("observation_not_current")
         if displayed.get("scope_status") == "resolved" and str(displayed.get("address_space_id") or "") != space_id: raise ValueError("observation_address_space_mismatch")
         if str(displayed.get("tenant_id") or DEFAULT_TENANT_ID) != p_tenant: raise ValueError("subnet_tenant_does_not_match_source")
         _verify_observed_time(displayed.get("observed_at"), expected_observed_at)
@@ -1397,11 +1509,14 @@ def calibrate_current_endpoint_mac(*, observation_id: str, ipam_address_id: str,
         if str(address.get("address_space_id") or prefix.get("address_space_id") or "") != space_id or (address.get("address_space_id") and str(address.get("address_space_id")) != str(prefix.get("address_space_id") or "")) or (address.get("tenant_id") and str(address.get("tenant_id")) != tenant_id):
             raise ValueError("ipam_scope_changed")
         if str(address.get("status") or "active") in {"released", "available"}: raise ValueError("ipam_address_not_active")
-        displayed, current = _current_endpoint_is_current(conn, observation_id)
+        target_dev_id = str(pre.get("source_device_id") or "")
+        target_ip = str(pre.get("ip") or "") or None
+        obs_src = str(pre.get("observation_source") or pre.get("source_type") or "arp")
+        displayed, current = _current_endpoint_is_current(conn, observation_id, device_id=target_dev_id, observation_source=obs_src, target_ip=target_ip)
         if displayed.get("scope_status") != "resolved" or str(displayed.get("address_space_id") or "") != space_id or str(displayed.get("tenant_id") or "") != tenant_id:
             raise ValueError("observation_scope_does_not_match_ipam")
         _verify_observed_time(displayed.get("observed_at"), expected_observed_at)
-        same_scope_ip = [i for i in _current_arp_ndp_projection(conn) if str(i.get("tenant_id") or "") == tenant_id and str(i.get("address_space_id") or "") == space_id and str(i.get("ip") or "") == str(displayed.get("ip") or "") and i.get("scope_status") == "resolved"]
+        same_scope_ip = [i for i in _current_arp_ndp_projection(conn, target_ip=str(displayed.get("ip") or "") or None) if str(i.get("tenant_id") or "") == tenant_id and str(i.get("address_space_id") or "") == space_id and str(i.get("ip") or "") == str(displayed.get("ip") or "") and i.get("scope_status") == "resolved"]
         if len(same_scope_ip) != 1 or same_scope_ip[0].get("id") != observation_id: raise ValueError("observation_not_unique_in_address_space")
         if _normalized_ip(address.get("address_inet") or address.get("address")) != str(displayed.get("ip") or ""): raise ValueError("observation_scope_does_not_match_ipam")
         cur_mac, obs_mac = _apply_mac_calibration(conn, address, ipam_address_id=ipam_address_id, expected_mac_address=expected_mac_address, observed_mac=displayed.get("observed_mac"))
@@ -1544,7 +1659,7 @@ def build_ipam_reconciliation(conn, *, active_tab: str = "", q: str = "", page: 
             "interface_name": str(ep.get("switch_port") or ""), "vlan": str(ep.get("vlan") or ""), "vrf": str(ep.get("vrf") or ""),
             "site_id": sid, "site_name": str(sites.get(sid, {}).get("site_name") or ""), "tenant_id": tid, "vrf_id": str(res.get("vrf_id") or ""),
             "address_space_id": str(res.get("address_space_id") or ""), "scope_status": str(res.get("scope_status") or "scope_pending"),
-            "observed_at": str(ep.get("last_seen") or ""), "evidence_status": "recent" if recent else "outside_current_window",
+            "observed_at": str(ep.get("last_seen") or ""), "timestamp_status": t_state, "evidence_status": "recent" if recent else "outside_current_window",
             "context_source": "arp", "context_type": ctx_type or "unknown", "local_context_key": str(ep.get("vrf") or ""), "source_kind": "network_endpoint",
         }
         if not scope_visible(tid, sid): continue
@@ -1581,7 +1696,7 @@ def build_ipam_reconciliation(conn, *, active_tab: str = "", q: str = "", page: 
             "hostname": str(obs.get("source_device_name") or dev.get("hostname") or ""), "device_id": dev_id, "source_device_id": dev_id,
             "source_device_name": dev_name, "device_name": dev_name, "interface_name": str(obs.get("interface_name") or ""),
             "vlan": str(obs.get("vlan_id") or ""), "vrf": str(obs.get("local_context_key") or ""), "site_id": sid,
-            "site_name": str(sites.get(sid, {}).get("site_name") or ""), "tenant_id": tid, "observed_at": str(obs_at or ""),
+            "site_name": str(sites.get(sid, {}).get("site_name") or ""), "tenant_id": tid, "observed_at": str(obs_at or ""), "timestamp_status": t_st,
             "evidence_status": activity["evidence_status"], "context_source": str(obs.get("context_source") or ""),
             "local_context_key": str(obs.get("local_context_key") or ""), "generation": int(obs.get("generation") or 0),
             "neighbor_state": activity["neighbor_state"], "if_index": activity["if_index"], "zone_index": activity["zone_index"], "source_kind": source_kind,
@@ -1621,7 +1736,7 @@ def build_ipam_reconciliation(conn, *, active_tab: str = "", q: str = "", page: 
         interface_snapshot_ip_count += 1
         sp_id, dname = str(iface.get("address_space_id") or ""), str(iface.get("device_hostname") or dev_id)
         sp = address_spaces.get(sp_id) if sp_id else None
-        common_if = {"id": f"interface:{dev_id}:{iface.get('normalized_interface_name') or ''}:{ip}", "ip": ip, "address": ip, "device_id": dev_id, "source_device_id": dev_id, "source_device_name": dname, "device_name": dname, "interface_name": str(iface.get("interface_name") or ""), "tenant_id": tid, "site_id": sid, "site_name": str(sites.get(sid, {}).get("site_name") or ""), "observed_at": str(iface.get("observed_at") or ""), "context_source": str(iface.get("context_source") or ""), "context_type": str(iface.get("context_type") or "unknown"), "local_context_key": str(iface.get("local_context_key") or "")}
+        common_if = {"id": f"interface:{dev_id}:{iface.get('normalized_interface_name') or ''}:{ip}", "ip": ip, "address": ip, "device_id": dev_id, "source_device_id": dev_id, "source_device_name": dname, "device_name": dname, "interface_name": str(iface.get("interface_name") or ""), "tenant_id": tid, "site_id": sid, "site_name": str(sites.get(sid, {}).get("site_name") or ""), "observed_at": str(iface.get("observed_at") or ""), "timestamp_status": _parse_time(iface.get("observed_at"))[1], "context_source": str(iface.get("context_source") or ""), "context_type": str(iface.get("context_type") or "unknown"), "local_context_key": str(iface.get("local_context_key") or "")}
         if base_scope.get("scope_status") == "conflict" or not tid or not sid or not sp or str(sp.get("status") or "") != "active" or str(sp.get("security_tenant_id") or "") != tid:
             add_unscoped({**common_if, "address_space_id": "", "scope_status": "scope_pending"}, reason="interface_routing_context_unmapped", source_kind="interface_snapshot")
         else:
@@ -1649,7 +1764,9 @@ def build_ipam_reconciliation(conn, *, active_tab: str = "", q: str = "", page: 
                 rec.setdefault("source_devices", []).append(ev_dev)
             else:
                 suggested = match_inventory_prefix(ip, (tid, f"space:{sp_id}", ip), sid, prefix_catalog)
-                undocumented[identity] = {**source, "ipam_address_id": "", "subnet_id": (suggested or {}).get("id") or "", "subnet_prefix": (suggested or {}).get("prefix") or "", "subnet_name": (suggested or {}).get("name") or "", "reason": "not_registered_in_current_ipam", "source_evidence_count": 1, "source_devices": [ev_dev]}
+                src_obs_id = str(source.get("id") or "")
+                src_ts_status = str(source.get("timestamp_status") or _parse_time(source.get("observed_at"))[1])
+                undocumented[identity] = {**source, "observation_id": src_obs_id, "timestamp_status": src_ts_status, "calibration_safe": False, "ipam_address_id": "", "subnet_id": (suggested or {}).get("id") or "", "subnet_prefix": (suggested or {}).get("prefix") or "", "subnet_name": (suggested or {}).get("name") or "", "reason": "not_registered_in_current_ipam", "source_evidence_count": 1, "source_devices": [ev_dev]}
             continue
         ipam = candidates[0]
         ipam_status, ipam_mac, obs_mac = _reconciliation_ipam_status(ipam), _normalized_mac(ipam.get("mac_address")), _normalized_mac(source.get("mac"))
@@ -1661,10 +1778,25 @@ def build_ipam_reconciliation(conn, *, active_tab: str = "", q: str = "", page: 
             mm.update({"mac_mismatch": bool(mm.get("mac_mismatch") or mac_mis), "status_mismatch": bool(mm.get("status_mismatch") or status_mis), "source_evidence_count": int(mm.get("source_evidence_count") or 0) + 1})
             mm.setdefault("source_devices", []).append(ev_dev)
         else:
-            mismatched[ipam_id] = {**source, "id": ipam_id, "ipam_address_id": ipam_id, "ipam_mac": str(ipam.get("mac_address") or ""), "observed_mac": str(source.get("mac") or ""), "mac_mismatch": mac_mis, "status_mismatch": status_mis, "ipam_status": ipam_status, "subnet_id": str(ipam.get("subnet_id") or ""), "subnet_prefix": str(ipam.get("prefix") or ""), "reason": "mac_mismatch" if mac_mis else "status_mismatch", "source_evidence_count": 1, "source_devices": [ev_dev]}
+            src_obs_id = str(source.get("id") or "")
+            src_ts_status = str(source.get("timestamp_status") or _parse_time(source.get("observed_at"))[1])
+            mismatched[ipam_id] = {**source, "id": ipam_id, "observation_id": src_obs_id, "timestamp_status": src_ts_status, "calibration_safe": False, "ipam_address_id": ipam_id, "ipam_mac": str(ipam.get("mac_address") or ""), "observed_mac": str(source.get("mac") or ""), "mac_mismatch": mac_mis, "status_mismatch": status_mis, "ipam_status": ipam_status, "subnet_id": str(ipam.get("subnet_id") or ""), "subnet_prefix": str(ipam.get("prefix") or ""), "reason": "mac_mismatch" if mac_mis else "status_mismatch", "source_evidence_count": 1, "source_devices": [ev_dev]}
     for rec in (*undocumented.values(), *mismatched.values()):
         srcs = list(rec.get("source_devices") or [])
         rec["source_ambiguity"] = len(srcs) >= 2 and (len({(str(i.get("id") or ""), normalize_interface_name(str(i.get("interface_name") or "")).strip().lower(), str(i.get("local_context_key") or "")) for i in srcs}) > 1 or len({str(i.get("mac") or "") for i in srcs if i.get("mac")}) > 1 or len({str(i.get("vlan") or "") for i in srcs if i.get("vlan")}) > 1)
+    for rec in mismatched.values():
+        rec["calibration_safe"] = bool(
+            rec.get("mac_mismatch")
+            and not rec.get("source_ambiguity")
+            and str(rec.get("ipam_status") or "") not in {"available", "released"}
+            and str(rec.get("scope_status") or "") == "resolved"
+            and str(rec.get("evidence_status") or "") == "recent"
+            and str(rec.get("timestamp_status") or "") == "valid"
+            and bool(rec.get("coverage_complete"))
+            and bool(rec.get("ipam_mac"))
+            and bool(rec.get("observed_mac"))
+            and str(rec.get("source_kind") or "") in {"current_arp", "current_ndp"}
+        )
     stale, unavailable, unavailable_address_count, addresses_without_expected_source, expected_source_ids, proven_source_ids = [], [], 0, 0, set(), set()
     def add_unavail_addr(base: dict[str, Any], reason: str, stale_reason: str) -> None:
         nonlocal unavailable_address_count

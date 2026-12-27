@@ -235,19 +235,40 @@ def api_delete_rack_type(rack_type_id: str, user=require_role("Administrator")):
     return _mut(lambda conn: rack_service.delete_rack_type(conn, rack_type_id), "Rack type deleted")
 @router.get("/racks/validate-u")
 def api_validate_u_position(
-    rack: str = Query(..., description="Rack name or rack_code"), start_u: int = Query(..., description="Start U position"),
+    rack: str = Query('', description="Rack name or rack_code"), start_u: int = Query(..., description="Start U position"),
     u_height: int = Query(..., description="U height"), exclude_asset_id: str = Query('', description="Asset ID to exclude"),
     position: str = Query('front', description="front, rear, or full_depth"), mount_kind: str = Query('u_mount', description="Placement mount kind"),
+    site_id: str = Query('', description="Optional site ID to disambiguate rack name"),
+    rack_id: str = Query('', description="Optional rack ID"),
     _user=require_role("Viewer"),
 ):
     def _op(conn):
-        rack_row = rack_service.resolve_rack_reference(conn, rack)
+        norm_rack_id = rack_id.strip()
+        norm_site_id = site_id.strip()
+        rack_ref = norm_rack_id or rack.strip()
+        if not rack_ref:
+            return {"success": False, "reason": "请指定机柜名称或机柜 ID", "warnings": []}
+        rack_row = rack_service.resolve_rack_reference(conn, rack_ref, site_id=norm_site_id)
         if not rack_row:
-            return {"success": False, "reason": f"机柜 '{rack}' 不存在"}
+            return {"success": False, "reason": f"机柜 '{rack_ref}' 不存在"}
         rid = rack_row['id']
         _enforce_rack(conn, _user, rid, "view")
-        ex_row = conn.execute("SELECT id FROM rack_devices WHERE asset_id = ?", (exclude_asset_id,)).fetchone() if exclude_asset_id else None
-        res = rack_placement_service.validate(conn, rack_id=rid, device_type_id='', start_u=start_u, position=position, mount_kind=mount_kind, height_u=u_height, exclude_device_id=ex_row['id'] if ex_row else '', check_asset=False)
+        norm_exclude_asset_id = exclude_asset_id.strip()
+        ex_rows = (
+            conn.execute(
+                "SELECT id FROM rack_devices WHERE asset_id = ? AND rack_id = ? "
+                "AND (stack_member_id IS NULL OR TRIM(stack_member_id) = '')",
+                (norm_exclude_asset_id, rid),
+            ).fetchall()
+            if norm_exclude_asset_id
+            else []
+        )
+        ex_device_id = ex_rows[0]['id'] if len(ex_rows) == 1 else ''
+        res = rack_placement_service.validate(
+            conn, rack_id=rid, device_type_id='', start_u=start_u,
+            position=position, mount_kind=mount_kind, height_u=u_height,
+            exclude_device_id=ex_device_id, check_asset=False,
+        )
         return {"success": bool(res.get("valid")), "reason": '; '.join(res.get("errors") or []), "warnings": res.get("warnings") or []}
     return _db_run(_op)
 @router.get("/racks/device-index")

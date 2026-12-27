@@ -38,12 +38,21 @@ vi.mock('../../components/PageHero', () => ({ default: ({ title }: { title: stri
 vi.mock('./components/AssetModal', () => ({
   AssetModal: (props: any) => props.isOpen ? (
     <section role="dialog" aria-label="Asset editor">
-      {(['Asset Tag', 'Management IP', 'Hostname'] as const).map((label) => {
-        const key = label === 'Asset Tag' ? 'asset_tag' : label === 'Management IP' ? 'management_ip' : 'hostname';
+      {(['Asset Tag', 'Management IP', 'Hostname', 'Rack', 'Rack ID', 'Planned Start U', 'Site ID'] as const).map((label) => {
+        const keyMap = {
+          'Asset Tag': 'asset_tag',
+          'Management IP': 'management_ip',
+          Hostname: 'hostname',
+          Rack: 'rack',
+          'Rack ID': 'rack_id',
+          'Planned Start U': 'planned_start_u',
+          'Site ID': 'site_id',
+        } as const;
+        const key = keyMap[label];
         return (
           <label key={key}>
             {label}
-            <input aria-label={label} value={props.form[key]} onChange={event => props.setForm((current: any) => ({ ...current, [key]: event.target.value }))} />
+            <input aria-label={label} value={String(props.form[key] ?? '')} onChange={event => props.setForm((current: any) => ({ ...current, [key]: event.target.value }))} />
           </label>
         );
       })}
@@ -53,6 +62,11 @@ vi.mock('./components/AssetModal', () => ({
         ...(props.form.web_profiles || []).flatMap((profile: any) => [profile.normal_password, profile.admin_password]),
       ])}</output>
       <output data-testid="ssh-profile">{props.form.ssh_algorithm_profile}</output>
+      <output data-testid="web-profiles">{JSON.stringify(props.form.web_profiles || [])}</output>
+      <button type="button" onClick={() => props.setForm((current: any) => ({
+        ...current,
+        web_profiles: (current.web_profiles || []).map((p: any, i: number) => i === 0 ? { ...p, target_host: 'bmc-2.example.com' } : p),
+      }))}>Update web target host</button>
       {props.modalError && <p role="alert">{props.modalError}</p>}
       <button type="button" onClick={() => { void props.doSave(); void props.doSave(); }}>Double save</button>
       <button type="button" onClick={() => props.setForm((current: any) => ({ ...current, normal_password: 'synthetic-test-password' }))}>Set synthetic secret</button>
@@ -65,7 +79,7 @@ vi.mock('./components/AssetModal', () => ({
   ) : null,
 }));
 vi.mock('./components/DeleteConfirmModal', () => ({ DeleteConfirmModal: () => null }));
-vi.mock('./components/AssetImportValidationModal', () => ({ AssetImportValidationModal: () => null }));
+vi.mock('./components/AssetImportValidationModal', () => ({ AssetImportValidationModal: ({ isOpen }: any) => isOpen ? <div data-testid="import-validation-modal" /> : null }));
 vi.mock('./components/TerminalAccessModal', () => ({ TerminalAccessModal: () => null }));
 vi.mock('./components/AssetDetailDrawer', () => ({ AssetDetailDrawer: () => null }));
 vi.mock('xlsx', () => ({
@@ -830,6 +844,676 @@ describe('AssetManagementTab request states', () => {
       expect(Object.prototype.hasOwnProperty.call(rows[0], 'connection_method')).toBe(false);
       expectNoDisallowedFields(rows[0]);
       expect(screen.getByRole('alert').textContent).not.toMatch(/SNMP Community\/Profile/i);
+    });
+  });
+
+  describe('rack placement sync and rack_unit display (Bugs 5 & 9)', () => {
+    it('formats rack_unit values without double-prefixing U', async () => {
+      window.localStorage.removeItem('netops:assets:columns:v1');
+      const assets = [
+        makeAsset({ id: 'u-prefixed', asset_tag: 'TAG-1', hostname: 'host-u37', rack: 'R1', rack_unit: 'U37' }),
+        makeAsset({ id: 'u-range', asset_tag: 'TAG-2', hostname: 'host-range', rack: 'R1', rack_unit: 'U37-U38' }),
+        makeAsset({ id: 'u-multi', asset_tag: 'TAG-3', hostname: 'host-multi', rack: '2处', rack_unit: '2处: WXTJY-08F-42U/U37, WXTJY-08F-42U/U34' }),
+        makeAsset({ id: 'u-legacy', asset_tag: 'TAG-4', hostname: 'host-legacy', rack: 'R1', rack_unit: '12' }),
+        makeAsset({ id: 'u-legacy-range', asset_tag: 'TAG-5', hostname: 'host-legacy-range', rack: 'R1', rack_unit: '12-13' }),
+        makeAsset({ id: 'u-side', asset_tag: 'TAG-6', hostname: 'host-front', rack: 'R1', rack_unit: 'front' }),
+        makeAsset({ id: 'u-empty', asset_tag: 'TAG-7', hostname: 'host-empty', rack: 'R1', rack_unit: '' }),
+      ];
+      stubAssetFetch(undefined, { items: assets, summary: [0, assets.length] });
+      renderAssetPage();
+      await screen.findByText('host-u37');
+      fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Rack U' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+      expect(await screen.findByText('U37')).toBeTruthy();
+      expect(screen.queryByText('UU37')).toBeNull();
+      expect(screen.getByText('U37-U38')).toBeTruthy();
+      expect(screen.queryByText('UU37-U38')).toBeNull();
+      expect(screen.getByText('2处: WXTJY-08F-42U/U37, WXTJY-08F-42U/U34')).toBeTruthy();
+      expect(screen.getByText('U12')).toBeTruthy();
+      expect(screen.getByText('U12-13')).toBeTruthy();
+      expect(screen.getByText('front')).toBeTruthy();
+    });
+
+    it('sends planned_start_u: null when cleared and updated rack/rack_id when changed', async () => {
+      const asset = makeAsset({
+        id: 'asset-placement-1', asset_tag: 'SRV-PLC-1', hostname: 'plc-host-1',
+        site_id: 'site-1', rack: 'A-01', rack_id: 'rack-1', rack_unit: 'U10', planned_start_u: 10,
+      });
+      const puts: Array<Record<string, unknown>> = [];
+      stubAssetFetch((url, init) => {
+        if (url === `/api/assets/${asset.id}` && init?.method === 'PUT') {
+          puts.push(parseJsonBody(init));
+          return response({ ok: true });
+        }
+        return undefined;
+      }, { items: [asset], summary: [0, 1] });
+      renderAssetPage();
+      await screen.findByText('plc-host-1');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Planned Start U' }), { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(puts).toHaveLength(1));
+      expect(puts[0]).toMatchObject({ planned_start_u: null });
+      expect(Object.prototype.hasOwnProperty.call(puts[0], 'rack')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(puts[0], 'rack_id')).toBe(false);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack' }), { target: { value: 'B-02' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack ID' }), { target: { value: 'rack-2' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(puts).toHaveLength(2));
+      expect(puts[1]).toMatchObject({ rack: 'B-02', rack_id: 'rack-2' });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack' }), { target: { value: 'C-03' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack ID' }), { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(puts).toHaveLength(3));
+      expect(puts[2]).toMatchObject({ rack: 'C-03', rack_id: null });
+    });
+
+    it('saves non-placement edits on multi-placed assets without touching rack fields', async () => {
+      const multiAsset = makeAsset({
+        id: 'asset-multi-1', asset_tag: 'SW-MULTI-1', hostname: 'stack-sw-01',
+        site_id: 'site-1', rack: 'WXTJY-08F-42U', rack_id: null,
+        rack_unit: '2处: WXTJY-08F-42U/U37, WXTJY-08F-42U/U34',
+        rack_location_status: 'multi_placed', planned_start_u: null,
+      });
+      const puts: Array<Record<string, unknown>> = [];
+      stubAssetFetch((url, init) => {
+        if (url === `/api/assets/${multiAsset.id}` && init?.method === 'PUT') {
+          puts.push(parseJsonBody(init));
+          return response({ ok: true });
+        }
+        return undefined;
+      }, { items: [multiAsset], summary: [0, 1] });
+      renderAssetPage();
+      await screen.findByText('stack-sw-01');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Hostname' }), { target: { value: 'stack-sw-01-renamed' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(puts).toHaveLength(1));
+      expect(puts[0]).toEqual({ hostname: 'stack-sw-01-renamed' });
+    });
+
+    it('strips rack_id and all DCIM placement fields when dcim module is disabled', async () => {
+      activeMockModules = ['cmdb'];
+      const dcimKeys = [
+        'rack', 'rack_unit', 'rack_id', 'rack_position', 'rack_mount_kind',
+        'rack_height_u', 'rack_placement_status', 'rack_placement_source',
+        'rack_dimension_status', 'rack_location_note', 'rack_model_key', 'planned_start_u',
+      ];
+      const existing = makeAsset({
+        id: 'asset-ledger-edit', asset_tag: 'SRV-L-1', hostname: 'ledger-edit-1',
+        management_ip: '', rack: 'A-01', rack_id: 'rack-1', rack_unit: 'U12', planned_start_u: 12,
+      });
+      stubAssetFetch((url, init) => {
+        if (url === '/api/assets' && init?.method === 'POST') return response({ ok: true });
+        if (url === `/api/assets/${existing.id}` && init?.method === 'PUT') return response({ ok: true });
+        return undefined;
+      }, { items: [existing], summary: [0, 1] });
+      renderAssetPage();
+      await screen.findByText('ledger-edit-1');
+
+      fireEvent.click(screen.getAllByRole('button', { name: 'New' })[0]);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Asset Tag' }), { target: { value: 'SRV-L-NEW' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack' }), { target: { value: 'A-01' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack ID' }), { target: { value: 'rack-1' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Planned Start U' }), { target: { value: '5' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        const postCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === '/api/assets' && init?.method === 'POST');
+        expect(postCall).toBeDefined();
+        const body = parseJsonBody(postCall?.[1]);
+        for (const key of dcimKeys) {
+          expect(Object.prototype.hasOwnProperty.call(body, key), `unexpected DCIM field "${key}"`).toBe(false);
+        }
+        expect(Object.prototype.hasOwnProperty.call(body, 'snmp_collection_enabled')).toBe(false);
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack' }), { target: { value: 'B-02' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Rack ID' }), { target: { value: 'rack-2' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Hostname' }), { target: { value: 'ledger-edit-1b' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        const putCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === `/api/assets/${existing.id}` && init?.method === 'PUT');
+        expect(putCall).toBeDefined();
+        const body = parseJsonBody(putCall?.[1]);
+        expect(body.hostname).toBe('ledger-edit-1b');
+        for (const key of dcimKeys) {
+          expect(Object.prototype.hasOwnProperty.call(body, key), `unexpected DCIM field "${key}"`).toBe(false);
+        }
+      });
+    });
+
+    it('disambiguates same-named racks by site_id and rack_id in real AssetModal validate-u calls', async () => {
+      const { AssetModal: RealAssetModal } = await vi.importActual<typeof import('./components/AssetModal')>('./components/AssetModal');
+      const validateUrls: string[] = [];
+      stubFetchRoutes(async (url) => {
+        if (url === '/api/racks') {
+          return response({
+            success: true,
+            data: [
+              { id: 'rack-site-1', name: 'A-01', site_id: 'site-1' },
+              { id: 'rack-site-2', name: 'A-01', site_id: 'site-2' },
+            ],
+          });
+        }
+        if (url === '/api/cmdb/sites') {
+          return response({
+            success: true,
+            data: [
+              { id: 'site-1', site_name: 'Site One', site_code: 'S1' },
+              { id: 'site-2', site_name: 'Site Two', site_code: 'S2' },
+            ],
+          });
+        }
+        if (url === '/api/credentials') return response({ success: true, data: [] });
+        if (url.startsWith('/api/racks/validate-u?')) {
+          validateUrls.push(url);
+          return response({ success: true });
+        }
+        return response({});
+      });
+
+      const Harness: React.FC = () => {
+        const [form, setForm] = React.useState<any>({
+          asset_type: 'server', asset_tag: 'SRV-SITE-2', serial_number: '', vendor: 'Dell', model: 'R760',
+          hostname: 's2-host', site_id: '', rack: '', rack_id: '', rack_unit: '', u_height: '2', planned_start_u: '',
+          management_ip: '192.0.2.50', business_ip: '', mac_address: '', physical_location: '', device_role: '',
+          vlan: '', uplink_switch: '', uplink_port: '', status: 'active', lifecycle_status: 'staging',
+          asset_origin: 'new', takeover_exempt_reason: '', purchase_date: '', warranty_expiry: '', department: '',
+          notes: '', platform: 'linux', connection_method: 'ssh', ssh_algorithm_profile: 'auto',
+          username: '', password: '', normal_username: '', normal_password: '', admin_username: '', admin_password: '',
+          enable_password: '', auth_model: 'dual', snmp_community: '', snmp_community_set: false, snmp_port: '161',
+          snmp_collection_enabled: false, snmp_optical_power_mode: 'auto', management_port: '22',
+          winrm_enabled: false, winrm_port: '5986', winrm_auth_mode: 'ntlm', winrm_tls_mode: 'pin_fingerprint',
+          winrm_cert_fingerprint: '', device_category: '', function: '', zone: 'Unknown', power_watts: '',
+          credential_id: '', admin_credential_id: '', snmp_credential_id: '', tag_ids: [], web_profiles: [],
+        });
+        return (
+          <RealAssetModal
+            isOpen
+            onClose={() => {}}
+            isEditMode={false}
+            editingAsset={null}
+            form={form}
+            setForm={setForm}
+            saving={false}
+            modalError={null}
+            setModalError={() => {}}
+            showEnableSecret={false}
+            setShowEnableSecret={() => {}}
+            showProductionConfirm={false}
+            setShowProductionConfirm={() => {}}
+            handleSave={() => {}}
+            doSave={() => {}}
+            language="zh"
+            setFeedbackMsg={() => {}}
+            allTags={[]}
+          />
+        );
+      };
+
+      render(<Harness />);
+      fireEvent.click(screen.getByRole('button', { name: /更多信息（选填）/ }));
+      await screen.findByRole('option', { name: 'Site Two' });
+      fireEvent.change(screen.getByTitle('站点'), { target: { value: 'site-2' } });
+      fireEvent.change(screen.getByLabelText('机柜'), { target: { value: 'A-01' } });
+      fireEvent.change(screen.getByLabelText('计划起始U(选填)'), { target: { value: '10' } });
+
+      await waitFor(() => {
+        expect(validateUrls.length).toBeGreaterThan(0);
+        const latest = new URL(validateUrls[validateUrls.length - 1], 'http://localhost');
+        expect(latest.searchParams.get('rack')).toBe('A-01');
+        expect(latest.searchParams.get('site_id')).toBe('site-2');
+        expect(latest.searchParams.get('rack_id')).toBe('rack-site-2');
+        expect(latest.searchParams.get('start_u')).toBe('10');
+        expect(latest.searchParams.get('u_height')).toBe('2');
+      });
+
+      fireEvent.change(screen.getByTitle('站点'), { target: { value: 'site-1' } });
+      expect((screen.getByLabelText('机柜') as HTMLInputElement).value).toBe('');
+    });
+
+    it('maps HTTP 409 RACK_NOT_UNIQUE from validate-u to a clear site-selection prompt in real AssetModal', async () => {
+      const { AssetModal: RealAssetModal } = await vi.importActual<typeof import('./components/AssetModal')>('./components/AssetModal');
+      const validateUrls: string[] = [];
+      stubFetchRoutes(async (url) => {
+        if (url === '/api/racks') {
+          return response({
+            success: true,
+            data: [
+              { id: 'rack-site-1', name: 'A-01', site_id: 'site-1' },
+              { id: 'rack-site-2', name: 'A-01', site_id: 'site-2' },
+            ],
+          });
+        }
+        if (url === '/api/cmdb/sites') {
+          return response({
+            success: true,
+            data: [
+              { id: 'site-1', site_name: 'Site One', site_code: 'S1' },
+              { id: 'site-2', site_name: 'Site Two', site_code: 'S2' },
+            ],
+          });
+        }
+        if (url === '/api/credentials') return response({ success: true, data: [] });
+        if (url.startsWith('/api/racks/validate-u?')) {
+          validateUrls.push(url);
+          return response({ error: { code: 'RACK_NOT_UNIQUE', message: 'Multiple racks share name A-01' } }, 409);
+        }
+        return response({});
+      });
+
+      const Harness: React.FC = () => {
+        const [form, setForm] = React.useState<any>({
+          asset_type: 'server', asset_tag: 'SRV-AMB', serial_number: '', vendor: 'Dell', model: 'R760',
+          hostname: 'amb-host', site_id: '', rack: '', rack_id: '', rack_unit: '', u_height: '1', planned_start_u: '',
+          management_ip: '192.0.2.55', business_ip: '', mac_address: '', physical_location: '', device_role: '',
+          vlan: '', uplink_switch: '', uplink_port: '', status: 'active', lifecycle_status: 'staging',
+          asset_origin: 'new', takeover_exempt_reason: '', purchase_date: '', warranty_expiry: '', department: '',
+          notes: '', platform: 'linux', connection_method: 'ssh', ssh_algorithm_profile: 'auto',
+          username: '', password: '', normal_username: '', normal_password: '', admin_username: '', admin_password: '',
+          enable_password: '', auth_model: 'dual', snmp_community: '', snmp_community_set: false, snmp_port: '161',
+          snmp_collection_enabled: false, snmp_optical_power_mode: 'auto', management_port: '22',
+          winrm_enabled: false, winrm_port: '5986', winrm_auth_mode: 'ntlm', winrm_tls_mode: 'pin_fingerprint',
+          winrm_cert_fingerprint: '', device_category: '', function: '', zone: 'Unknown', power_watts: '',
+          credential_id: '', admin_credential_id: '', snmp_credential_id: '', tag_ids: [], web_profiles: [],
+        });
+        return (
+          <RealAssetModal
+            isOpen
+            onClose={() => {}}
+            isEditMode={false}
+            editingAsset={null}
+            form={form}
+            setForm={setForm}
+            saving={false}
+            modalError={null}
+            setModalError={() => {}}
+            showEnableSecret={false}
+            setShowEnableSecret={() => {}}
+            showProductionConfirm={false}
+            setShowProductionConfirm={() => {}}
+            handleSave={() => {}}
+            doSave={() => {}}
+            language="zh"
+            setFeedbackMsg={() => {}}
+            allTags={[]}
+          />
+        );
+      };
+
+      render(<Harness />);
+      fireEvent.click(screen.getByRole('button', { name: /更多信息（选填）/ }));
+      await screen.findByRole('option', { name: 'Site Two' });
+      fireEvent.change(screen.getByLabelText('机柜'), { target: { value: 'A-01' } });
+      fireEvent.change(screen.getByLabelText('计划起始U(选填)'), { target: { value: '10' } });
+
+      await screen.findByText('存在多个同名机柜，请先选择站点后再校验机柜位置。');
+      const latest = new URL(validateUrls[validateUrls.length - 1], 'http://localhost');
+      expect(latest.searchParams.get('rack')).toBe('A-01');
+      expect(latest.searchParams.get('site_id')).toBeNull();
+      expect(latest.searchParams.get('rack_id')).toBeNull();
+    });
+
+    it('disables single-rack and start-U inputs and skips validate-u for multi-placed assets in real AssetModal', async () => {
+      const { AssetModal: RealAssetModal } = await vi.importActual<typeof import('./components/AssetModal')>('./components/AssetModal');
+      const validateUrls: string[] = [];
+      stubFetchRoutes(async (url) => {
+        if (url === '/api/racks') return response({ success: true, data: [{ id: 'rack-1', name: 'WXTJY-08F-42U', site_id: 'site-1' }] });
+        if (url === '/api/cmdb/sites') return response({ success: true, data: [{ id: 'site-1', site_name: 'Site One', site_code: 'S1' }] });
+        if (url === '/api/credentials') return response({ success: true, data: [] });
+        if (url.startsWith('/api/racks/validate-u?')) {
+          validateUrls.push(url);
+          return response({ success: false, reason: 'should not be called' });
+        }
+        return response({});
+      });
+
+      const editingAsset = makeAsset({
+        id: 'asset-multi-modal', asset_tag: 'SW-M-1', hostname: 'sw-multi',
+        site_id: 'site-1', rack: 'WXTJY-08F-42U', rack_id: null,
+        rack_unit: '2处: WXTJY-08F-42U/U37, WXTJY-08F-42U/U34',
+        rack_location_status: 'multi_placed', u_height: 1, planned_start_u: 37,
+      }) as any;
+
+      const Harness: React.FC = () => {
+        const [form, setForm] = React.useState<any>({
+          asset_type: 'network_device', asset_tag: 'SW-M-1', serial_number: '', vendor: 'H3C', model: 'S6850',
+          hostname: 'sw-multi', site_id: 'site-2', rack: 'WXTJY-08F-42U', rack_id: '',
+          rack_unit: editingAsset.rack_unit, u_height: '1', planned_start_u: '38',
+          management_ip: '192.0.2.60', business_ip: '', mac_address: '', physical_location: '', device_role: '',
+          vlan: '', uplink_switch: '', uplink_port: '', status: 'active', lifecycle_status: 'production',
+          asset_origin: 'legacy', takeover_exempt_reason: '', purchase_date: '', warranty_expiry: '', department: '',
+          notes: '', platform: 'h3c_comware', connection_method: 'ssh', ssh_algorithm_profile: 'auto',
+          username: '', password: '', normal_username: '', normal_password: '', admin_username: '', admin_password: '',
+          enable_password: '', auth_model: 'dual', snmp_community: '', snmp_community_set: false, snmp_port: '161',
+          snmp_collection_enabled: false, snmp_optical_power_mode: 'auto', management_port: '22',
+          winrm_enabled: false, winrm_port: '5986', winrm_auth_mode: 'ntlm', winrm_tls_mode: 'pin_fingerprint',
+          winrm_cert_fingerprint: '', device_category: '', function: '', zone: 'Unknown', power_watts: '',
+          credential_id: '', admin_credential_id: '', snmp_credential_id: '', tag_ids: [], web_profiles: [],
+        });
+        return (
+          <RealAssetModal
+            isOpen
+            onClose={() => {}}
+            isEditMode
+            editingAsset={editingAsset}
+            form={form}
+            setForm={setForm}
+            saving={false}
+            modalError={null}
+            setModalError={() => {}}
+            showEnableSecret={false}
+            setShowEnableSecret={() => {}}
+            showProductionConfirm={false}
+            setShowProductionConfirm={() => {}}
+            handleSave={() => {}}
+            doSave={() => {}}
+            language="zh"
+            setFeedbackMsg={() => {}}
+            allTags={[]}
+          />
+        );
+      };
+
+      render(<Harness />);
+      await screen.findByText('多机位/堆叠资产请在 DCIM 机柜视图或堆叠成员中调整机位');
+      expect((screen.getByLabelText('机柜') as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByLabelText('计划起始U(选填)') as HTMLInputElement).disabled).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(validateUrls).toHaveLength(0);
+    });
+  });
+
+  describe('core UI bug fixes and frontend performance', () => {
+    it('preserves web_profiles target_host in edit/copy modes and sends updates on save', async () => {
+      const asset = makeAsset({
+        id: 'asset-web-target', asset_tag: 'SRV-WEB-1', hostname: 'web-target-srv',
+        web_profiles: [{
+          id: 'wp-1', profile_name: 'BMC', target_host: 'bmc-1.example.com',
+          scheme: 'https', port: 443, path: '/login', enabled: true, credential_mode: 'inherit_asset',
+        }],
+      });
+      const puts: Array<Record<string, unknown>> = [];
+      stubAssetFetch((url, init) => {
+        if (url === `/api/assets/${asset.id}` && init?.method === 'PUT') {
+          puts.push(parseJsonBody(init));
+          return response({ ok: true });
+        }
+        return undefined;
+      }, { items: [asset], summary: [0, 1] });
+      renderAssetPage();
+      await screen.findByText('web-target-srv');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+      const copyProfiles = JSON.parse(screen.getByTestId('web-profiles').textContent || '[]');
+      expect(copyProfiles[0].target_host).toBe('bmc-1.example.com');
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      const editProfiles = JSON.parse(screen.getByTestId('web-profiles').textContent || '[]');
+      expect(editProfiles[0].target_host).toBe('bmc-1.example.com');
+      fireEvent.click(screen.getByRole('button', { name: 'Update web target host' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(puts).toHaveLength(1));
+      expect((puts[0].web_profiles as Array<Record<string, unknown>>)[0].target_host).toBe('bmc-2.example.com');
+    });
+
+    it('clears selectedIds on page/filter change and evaluates select-all against displayed rows', async () => {
+      const page1 = [makeAsset({ id: 'p1-a', hostname: 'p1-host-a' }), makeAsset({ id: 'p1-b', hostname: 'p1-host-b' })];
+      const page2 = [makeAsset({ id: 'p2-a', hostname: 'p2-host-a' })];
+      stubAssetFetch((url, _init, parsed) => {
+        if (url.startsWith('/api/assets?')) {
+          return response({ items: parsed.searchParams.get('page') === '2' ? page2 : page1, total: 11 });
+        }
+        return undefined;
+      }, { summary: [0, 11] });
+      renderAssetPage();
+      await screen.findByText('p1-host-a');
+
+      const checkboxes = () => screen.getAllByRole('checkbox') as HTMLInputElement[];
+      fireEvent.click(checkboxes()[1]);
+      expect(screen.getByText('1 selected')).toBeTruthy();
+      expect(checkboxes()[0].checked).toBe(false);
+      fireEvent.click(checkboxes()[0]);
+      expect(checkboxes()[0].checked).toBe(true);
+      expect(screen.getByText('2 selected')).toBeTruthy();
+
+      fireEvent.click(screen.getByTitle('Next page'));
+      await screen.findByText('p2-host-a');
+      expect(screen.queryByText(/selected/)).toBeNull();
+      expect(checkboxes()[0].checked).toBe(false);
+
+      fireEvent.click(checkboxes()[1]);
+      expect(screen.getByText('1 selected')).toBeTruthy();
+      fireEvent.change(screen.getByTitle('Type'), { target: { value: 'server' } });
+      await waitFor(() => expect(screen.queryByText(/selected/)).toBeNull());
+    });
+
+    it('includes dumb_device in All Assets totalCount when summary.total is omitted', async () => {
+      stubAssetFetch((url) => {
+        if (url === '/api/assets/summary') {
+          return response({
+            by_type: { network_device: 2, server: 3, dumb_device: 4 },
+            by_status: {},
+            by_severity: { critical: 0, major: 0, warning: 0, healthy: 5 },
+            by_vendor: {}, by_site: {}, by_department: {}, warranty_expiring_soon: 0,
+          });
+        }
+        return undefined;
+      }, { items: [] });
+      renderAssetPage();
+      const allCard = await screen.findByRole('button', { name: /All Assets/ });
+      await waitFor(() => expect(allCard.textContent).toContain('9'));
+    });
+
+    it('steps back from an empty last page when total > 0', async () => {
+      const page1Item = makeAsset({ id: 'only-item', hostname: 'back-to-page-1' });
+      const requestedPages: string[] = [];
+      let page2Empty = false;
+      stubAssetFetch((url, _init, parsed) => {
+        if (url.startsWith('/api/assets?')) {
+          const reqPage = parsed.searchParams.get('page') || '1';
+          requestedPages.push(reqPage);
+          if (reqPage === '2') {
+            return page2Empty
+              ? response({ items: [], total: 1 })
+              : response({ items: [makeAsset({ id: 'p2-last', hostname: 'last-page-item' })], total: 11 });
+          }
+          return response({ items: [page1Item], total: page2Empty ? 1 : 11 });
+        }
+        return undefined;
+      }, { summary: [0, 11] });
+      renderAssetPage();
+      await screen.findByText('back-to-page-1');
+      fireEvent.click(screen.getByTitle('Next page'));
+      await screen.findByText('last-page-item');
+
+      page2Empty = true;
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh assets' }));
+      await screen.findByText('back-to-page-1');
+      expect(requestedPages[requestedPages.length - 1]).toBe('1');
+    });
+
+    it('gates action buttons by Viewer and Operator roles and hides monitoring status options when disabled', async () => {
+      const netAsset = makeAsset({ id: 'role-net-1', asset_type: 'network_device', hostname: 'role-sw-01' });
+      stubAssetFetch(undefined, { items: [netAsset], summary: [1, 0] });
+
+      const viewer = renderAssetPage({ role: 'Viewer' });
+      await screen.findByText('role-sw-01');
+      expect(screen.queryByRole('button', { name: 'New' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Download template' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Import assets' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Import stack members' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Stack members' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+      fireEvent.click(screen.getAllByRole('checkbox')[1]);
+      expect(screen.queryByRole('button', { name: 'Delete selected' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Takeover' })).toBeNull();
+      viewer.unmount();
+
+      activeMockModules = ['cmdb', 'dcim', 'pam'];
+      renderAssetPage({ role: 'Operator' });
+      await screen.findByText('role-sw-01');
+      expect(screen.getByRole('button', { name: 'New' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+      fireEvent.click(screen.getAllByRole('checkbox')[1]);
+      expect(screen.queryByRole('button', { name: 'Delete selected' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Takeover' })).toBeNull();
+      const statusOptions = Array.from((screen.getByTitle('Status') as HTMLSelectElement).options).map(o => o.value);
+      expect(statusOptions).not.toContain('online');
+      expect(statusOptions).not.toContain('offline');
+      expect(statusOptions).not.toContain('pending');
+    });
+
+    it('strips DCIM fields and skips missing-rack validation modal on import when dcim is disabled', async () => {
+      activeMockModules = ['cmdb'];
+      vi.mocked(XLSX.utils.sheet_to_json).mockReturnValue([
+        {
+          'Asset Tag': 'SRV-NODCIM-1', Hostname: 'no-dcim-srv', 'Asset Type': 'server',
+          Rack: 'MISSING-RACK-99', 'Rack Unit': '12', 'Planned Start U': '12',
+        },
+      ]);
+      stubAssetFetch((url, init) => (url === '/api/assets/import?detailed=true' && init?.method === 'POST'
+        ? response({ created: 1, skipped: 0, failed: 0, results: [{ row: 1, status: 'created' }] })
+        : undefined));
+      renderAssetPage();
+      await screen.findByText('No asset records');
+      await chooseWorkbook(new File(['workbook'], 'nodcim.xlsx'));
+      await screen.findByText(/Import done: 1 created/);
+      expect(screen.queryByTestId('import-validation-modal')).toBeNull();
+      const importCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === '/api/assets/import?detailed=true' && init?.method === 'POST');
+      const rows = parseJsonBody(importCall?.[1]) as unknown as Array<Record<string, unknown>>;
+      expect(rows[0].rack).toBeUndefined();
+      expect(rows[0].rack_unit).toBeUndefined();
+      expect(rows[0].rack_id).toBeUndefined();
+      expect(rows[0].planned_start_u).toBeUndefined();
+    });
+
+    it('parses dumb_device aliases in Excel import and skips network vendor/platform/role/category checks', async () => {
+      vi.mocked(XLSX.utils.sheet_to_json).mockReturnValue([
+        { 'Asset Tag': 'DMB-1', Hostname: 'printer-1', 'Asset Type': 'dumb_device', 'Mgmt IP': '192.0.2.101', Vendor: 'HP', Platform: 'custom_printer', 'Device Role': 'peripheral', 'Device Category': 'printer' },
+        { 'Asset Tag': 'DMB-2', Hostname: 'camera-1', 'Asset Type': 'dumb', 'Mgmt IP': '192.0.2.102', Vendor: 'Hikvision', 'Device Category': 'camera' },
+        { 'Asset Tag': 'DMB-3', Hostname: 'nvr-1', 'Asset Type': '哑终端', 'Mgmt IP': '192.0.2.103', Vendor: 'Dahua', 'Device Category': 'nvr' },
+        { 'Asset Tag': 'DMB-4', Hostname: 'hub-1', 'Asset Type': '非网管', 'Mgmt IP': '192.0.2.104', Vendor: 'TP-Link', 'Device Category': 'unmanaged_switch' },
+      ]);
+      stubAssetFetch((url, init) => (url === '/api/assets/import?detailed=true' && init?.method === 'POST'
+        ? response({ created: 4, skipped: 0, failed: 0, results: [1, 2, 3, 4].map(row => ({ row, status: 'created' })) })
+        : undefined));
+      renderAssetPage();
+      await screen.findByText('No asset records');
+      await chooseWorkbook(new File(['workbook'], 'dumb.xlsx'));
+      await screen.findByText(/Import done: 4 created/);
+      const importCall = vi.mocked(fetch).mock.calls.find(([input, init]) => String(input) === '/api/assets/import?detailed=true' && init?.method === 'POST');
+      const rows = parseJsonBody(importCall?.[1]) as unknown as Array<Record<string, unknown>>;
+      expect(rows.map(r => r.asset_type)).toEqual(['dumb_device', 'dumb_device', 'dumb_device', 'dumb_device']);
+    });
+
+    it('shows the English empty-filter subtitle when filters match no assets', async () => {
+      stubAssetFetch();
+      renderAssetPage();
+      await screen.findByText('No asset records');
+      fireEvent.change(screen.getByTitle('Type'), { target: { value: 'server' } });
+      await screen.findByText('No assets match the filters');
+      expect(screen.getByText('Try resetting the filters or switching the severity category')).toBeTruthy();
+    });
+
+    it('debounces search by 250ms, clears immediately, and fires one fetch when filtering from page 2', async () => {
+      const listUrls: string[] = [];
+      stubAssetFetch((url) => {
+        if (url.startsWith('/api/assets?')) {
+          listUrls.push(url);
+          return response({ items: [makeAsset({ id: 'a1', hostname: 'host-a1' })], total: 11 });
+        }
+        return undefined;
+      }, { summary: [0, 11] });
+      renderAssetPage();
+      await screen.findByText('host-a1');
+      fireEvent.click(screen.getByTitle('Next page'));
+      await waitFor(() => expect(listUrls.some(u => u.includes('page=2'))).toBe(true));
+
+      const beforeFilter = listUrls.length;
+      fireEvent.change(screen.getByTitle('Type'), { target: { value: 'server' } });
+      await waitFor(() => expect(listUrls.length).toBe(beforeFilter + 1));
+      expect(listUrls[listUrls.length - 1]).toContain('page=1');
+      expect(listUrls[listUrls.length - 1]).toContain('asset_type=server');
+
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const beforeSearch = listUrls.length;
+        const input = screen.getByLabelText('Search IP, hostname, asset tag, or serial');
+        fireEvent.change(input, { target: { value: 'co' } });
+        fireEvent.change(input, { target: { value: 'core' } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+        expect(listUrls.length).toBe(beforeSearch);
+        await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+        await waitFor(() => expect(listUrls.length).toBe(beforeSearch + 1));
+        expect(listUrls[listUrls.length - 1]).toContain('q=core');
+        expect(listUrls[listUrls.length - 1]).toContain('page=1');
+
+        const beforeClear = listUrls.length;
+        fireEvent.change(input, { target: { value: '' } });
+        await waitFor(() => expect(listUrls.length).toBe(beforeClear + 1));
+        expect(listUrls[listUrls.length - 1]).not.toContain('q=');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reuses non-empty initialSites and initialRacks in real AssetModal until Retry is clicked', async () => {
+      const { AssetModal: RealAssetModal } = await vi.importActual<typeof import('./components/AssetModal')>('./components/AssetModal');
+      const requested: string[] = [];
+      stubFetchRoutes(async (url) => {
+        requested.push(url);
+        if (url === '/api/racks') return response({ success: true, data: [{ id: 'rack-fresh', name: 'B-02', site_id: 'site-1' }] });
+        if (url === '/api/cmdb/sites') return response({ success: true, data: [{ id: 'site-1', site_name: 'Site One', site_code: 'S1' }] });
+        if (url === '/api/credentials') return response({ success: false }, 500);
+        return response({});
+      });
+      const initialSites = [{ id: 'site-1', site_name: 'Cached Site', site_code: 'CS1' }];
+      const initialRacks = [{ id: 'rack-cached', name: 'C-01', site_id: 'site-1' }];
+      const Harness: React.FC = () => {
+        const [form, setForm] = React.useState<any>({
+          asset_type: 'server', asset_tag: 'SRV-CACHE', hostname: 'cache-host', management_ip: '192.0.2.70',
+          site_id: 'site-1', rack: '', rack_id: '', rack_unit: '', u_height: '1', planned_start_u: '',
+          platform: 'linux', connection_method: 'ssh', ssh_algorithm_profile: 'auto', status: 'active',
+          lifecycle_status: 'staging', asset_origin: 'new', tag_ids: [], web_profiles: [],
+        });
+        return (
+          <RealAssetModal
+            isOpen onClose={() => {}} isEditMode={false} editingAsset={null}
+            form={form} setForm={setForm} saving={false} modalError={null} setModalError={() => {}}
+            showEnableSecret={false} setShowEnableSecret={() => {}} showProductionConfirm={false}
+            setShowProductionConfirm={() => {}} handleSave={() => {}} doSave={() => {}}
+            language="en" setFeedbackMsg={() => {}} allTags={[]}
+            initialSites={initialSites} initialRacks={initialRacks}
+          />
+        );
+      };
+      render(<Harness />);
+      await screen.findByRole('button', { name: 'Retry options' });
+      expect(requested.filter(u => u === '/api/cmdb/sites')).toHaveLength(0);
+      expect(requested.filter(u => u === '/api/racks')).toHaveLength(0);
+      expect(requested.filter(u => u === '/api/credentials')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: /More details/ }));
+      expect(screen.getByRole('option', { name: 'Cached Site' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry options' }));
+      await waitFor(() => {
+        expect(requested.filter(u => u === '/api/cmdb/sites')).toHaveLength(1);
+        expect(requested.filter(u => u === '/api/racks')).toHaveLength(1);
+        expect(requested.filter(u => u === '/api/credentials')).toHaveLength(2);
+      });
     });
   });
 });

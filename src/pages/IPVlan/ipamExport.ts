@@ -71,12 +71,19 @@ export async function fetchAllIpamReconciliationItems<T>(
     params.set('page', String(page));
     params.set('page_size', String(pageSize));
     const response = await request(`${endpoint}?${params.toString()}`, { headers: authHeaders() });
-    const payload = await response.json().catch(() => ({})) as IpamReconciliationResponse<T> & { detail?: string };
-    if (!response.ok) throw new Error(payload.detail || `Failed to fetch IPAM reconciliation page ${page}`);
+    const payload = await response.json().catch(() => ({})) as IpamReconciliationResponse<T> & { detail?: unknown };
+    if (!response.ok) {
+      const detail = typeof payload.detail === 'string' && payload.detail.trim() ? payload.detail : '';
+      throw new Error(detail || `Failed to fetch IPAM reconciliation page ${page}`);
+    }
     const batch = payload[key];
     if (!Array.isArray(batch)) throw new Error('IPAM reconciliation returned an unsupported paginated response');
-    const reportedTotal = Number(payload.result_total);
-    if (!Number.isFinite(reportedTotal) || reportedTotal < 0) {
+    const rawTotal = payload.result_total as unknown;
+    const reportedTotal =
+      rawTotal === null || rawTotal === undefined || rawTotal === '' || typeof rawTotal === 'boolean'
+        ? Number.NaN
+        : Number(rawTotal);
+    if (!Number.isInteger(reportedTotal) || reportedTotal < 0) {
       throw new Error('IPAM reconciliation did not report a valid total; refusing to export partial results');
     }
     if (expectedTotal === undefined) expectedTotal = reportedTotal;

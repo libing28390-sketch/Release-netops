@@ -19,8 +19,37 @@ def _dict_rows(rows: Iterable[Any]) -> Iterator[dict[str, Any]]:
     for row in rows:
         yield ( dict(zip(columns, row))  if columns and type(row) is _PsycopgDictRow and row._index is index and len(row) == len(columns)  else dict(row))
 
-def get_network_endpoints() -> dict[str, Any]:
+def _device_scope_sql(
+    dev_col: str,
+    authorized_device_ids: Iterable[str] | None,
+    tenant_id: str | None,
+    *,
+    tenant_col: str = "d.tenant_id",
+) -> tuple[bool, list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if tenant_id:
+        clauses.append(f"COALESCE(NULLIF(BTRIM({tenant_col}), ''), 'tenant-default') = ?")
+        params.append(str(tenant_id).strip())
+    if authorized_device_ids is not None:
+        allowed = sorted({str(d).strip() for d in authorized_device_ids if str(d).strip()})
+        if not allowed:
+            return False, [], []
+        marks = ",".join("?" for _ in allowed)
+        clauses.append(f"{dev_col} IN ({marks})")
+        params.extend(allowed)
+    return True, clauses, params
+
+def _empty_scoped_result(table_name: str, columns: list[str], **extra: Any) -> dict[str, Any]:
+    return {"total": 0, "entries": [], "table_name": table_name, "columns": columns, "timestamp": _beijing_now_iso(), **extra}
+
+def get_network_endpoints(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 network_endpoints 表所有活跃终端，供前端展示。"""
+    cols = ['ip', 'mac', 'hostname', 'vendor', 'os_type', 'asset_type', 'switch_id', 'switch_port', 'vlan', 'vrf', 'site', 'source_type', 'confidence', 'first_seen', 'last_seen']
+    ok, scope_clauses, scope_params = _device_scope_sql("ne.switch_id", authorized_device_ids, tenant_id)
+    if not ok:
+        return _empty_scoped_result('network_endpoints', cols, type_stats={}, site_stats={})
+    where_sql = " AND ".join(["ne.is_active = 1", *scope_clauses])
     try:
         conn = get_db_connection()
         try:
@@ -35,7 +64,8 @@ def get_network_endpoints() -> dict[str, Any]:
                 "LEFT JOIN devices d ON d.id = ne.switch_id "
                 "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
                 "LEFT JOIN sites s_ep ON s_ep.id = ne.site OR s_ep.site_code = ne.site OR s_ep.site_name = ne.site "
-                "WHERE ne.is_active = 1 ORDER BY ne.last_seen DESC"
+                f"WHERE {where_sql} ORDER BY ne.last_seen DESC",
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -66,15 +96,20 @@ def get_network_endpoints() -> dict[str, Any]:
         'site_stats': site_stats,
         'entries': entries,
         'table_name': 'network_endpoints',
-        'columns': ['ip', 'mac', 'hostname', 'vendor', 'os_type', 'asset_type', 'switch_id', 'switch_port', 'vlan', 'vrf', 'site', 'source_type', 'confidence', 'first_seen', 'last_seen'],
+        'columns': cols,
         'timestamp': _beijing_now_iso(),
     }
 
-async def get_network_endpoints_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_network_endpoints)
+async def get_network_endpoints_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_network_endpoints, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
-def get_ip_inventory() -> dict[str, Any]:
+def get_ip_inventory(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 ip_inventory 表所有 IP 资产，供前端展示。"""
+    cols = ['ip', 'mask', 'device_id', 'device_name', 'interface', 'type', 'last_seen']
+    ok, scope_clauses, scope_params = _device_scope_sql("inv.device_id", authorized_device_ids, tenant_id)
+    if not ok:
+        return _empty_scoped_result('ip_inventory', cols, type_stats={}, site_stats={})
+    where_sql = f" WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
     try:
         conn = get_db_connection()
         try:
@@ -83,8 +118,9 @@ def get_ip_inventory() -> dict[str, Any]:
                 "d.hostname AS device_name, "
                 "COALESCE(s.site_name, s.site_code, NULLIF(d.site, ''), '未分配站点') AS site_name "
                 "FROM ip_inventory inv LEFT JOIN devices d ON inv.device_id = d.id "
-                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
-                'ORDER BY inv.last_seen DESC'
+                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''))"
+                f"{where_sql} ORDER BY inv.last_seen DESC",
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -104,12 +140,12 @@ def get_ip_inventory() -> dict[str, Any]:
         'site_stats': site_stats,
         'entries': entries,
         'table_name': 'ip_inventory',
-        'columns': ['ip', 'mask', 'device_id', 'device_name', 'interface', 'type', 'last_seen'],
+        'columns': cols,
         'timestamp': _beijing_now_iso(),
     }
 
-async def get_ip_inventory_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_ip_inventory)
+async def get_ip_inventory_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_ip_inventory, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
 def _routing_table_result( entries: list[dict], table_name: str, columns: list[str], *, include_protocol: bool = True,) -> dict[str, Any]:
     result: dict[str, Any] = {'total': len(entries)}
@@ -120,8 +156,13 @@ def _routing_table_result( entries: list[dict], table_name: str, columns: list[s
     result.update(entries=entries, table_name=table_name, columns=columns, timestamp=_beijing_now_iso())
     return result
 
-def get_route_cache() -> dict[str, Any]:
+def get_route_cache(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 route_table 表所有路由条目，供前端展示。"""
+    cols = ['id', 'device_id', 'device_name', 'vrf_name', 'prefix', 'mask', 'next_hop', 'protocol', 'interface', 'metric', 'last_update']
+    ok, scope_clauses, scope_params = _device_scope_sql("rc.device_id", authorized_device_ids, tenant_id)
+    if not ok:
+        return _routing_table_result([], 'route_table', cols)
+    where_sql = f" WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
     try:
         conn = get_db_connection()
         try:
@@ -130,8 +171,9 @@ def get_route_cache() -> dict[str, Any]:
                 "rc.outgoing_interface, rc.metric, rc.last_updated, d.hostname AS device_name, "
                 "COALESCE(s.site_name, s.site_code, NULLIF(d.site, ''), '未分配站点') AS site_name "
                 "FROM route_table rc LEFT JOIN devices d ON rc.device_id = d.id "
-                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
-                'ORDER BY rc.device_id, rc.destination'
+                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''))"
+                f"{where_sql} ORDER BY rc.device_id, rc.destination",
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -163,16 +205,18 @@ def get_route_cache() -> dict[str, Any]:
             'metric': row_dict.get('metric'),
             'last_update': row_dict.get('last_updated')
         })
-    return _routing_table_result(
-        entries, 'route_table',
-        ['id', 'device_id', 'device_name', 'vrf_name', 'prefix', 'mask', 'next_hop', 'protocol', 'interface', 'metric', 'last_update'],
-    )
+    return _routing_table_result(entries, 'route_table', cols)
 
-async def get_route_cache_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_route_cache)
+async def get_route_cache_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_route_cache, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
-def get_routing_neighbors() -> dict[str, Any]:
+def get_routing_neighbors(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 routing_neighbors 表所有路由协议邻居条目，供前端展示。"""
+    cols = ['id', 'device_id', 'device_name', 'protocol', 'neighbor_id', 'neighbor_ip', 'local_interface', 'state', 'uptime', 'remote_as', 'area_id', 'last_update']
+    ok, scope_clauses, scope_params = _device_scope_sql("rn.device_id", authorized_device_ids, tenant_id)
+    if not ok:
+        return _routing_table_result([], 'routing_neighbors', cols)
+    where_sql = " AND ".join(["LOWER(COALESCE(rn.protocol, '')) != 'bfd'", *scope_clauses])
     try:
         conn = get_db_connection()
         try:
@@ -184,8 +228,9 @@ def get_routing_neighbors() -> dict[str, Any]:
                 "COALESCE(s.site_name, s.site_code, NULLIF(d.site, ''), '未分配站点') AS site_name "
                 "FROM routing_neighbors rn LEFT JOIN devices d ON rn.device_id = d.id "
                 "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
-                "WHERE LOWER(COALESCE(rn.protocol, '')) != 'bfd' "
-                'ORDER BY rn.device_id, rn.protocol, rn.vrf_name, rn.neighbor_ip'
+                f"WHERE {where_sql} "
+                'ORDER BY rn.device_id, rn.protocol, rn.vrf_name, rn.neighbor_ip',
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -210,13 +255,15 @@ def get_routing_neighbors() -> dict[str, Any]:
             'area_id': row_dict.get('area_id'),
             'last_update': row_dict.get('last_updated')
         })
-    return _routing_table_result(
-        entries, 'routing_neighbors',
-        ['id', 'device_id', 'device_name', 'protocol', 'neighbor_id', 'neighbor_ip', 'local_interface', 'state', 'uptime', 'remote_as', 'area_id', 'last_update'],
-    )
+    return _routing_table_result(entries, 'routing_neighbors', cols)
 
-def get_bgp_routes() -> dict[str, Any]:
+def get_bgp_routes(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 bgp_route_table 表所有路由条目，供前端展示。"""
+    cols = ['id', 'device_id', 'device_name', 'vrf_name', 'prefix', 'next_hop', 'metric', 'loc_pref', 'weight', 'as_path', 'local_as', 'is_best', 'is_active', 'last_update']
+    ok, scope_clauses, scope_params = _device_scope_sql("br.device_id", authorized_device_ids, tenant_id)
+    if not ok:
+        return _routing_table_result([], 'bgp_route_table', cols, include_protocol=False)
+    where_sql = f" WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
     try:
         conn = get_db_connection()
         try:
@@ -226,8 +273,9 @@ def get_bgp_routes() -> dict[str, Any]:
                 "br.last_updated, d.hostname AS device_name, "
                 "COALESCE(s.site_name, s.site_code, NULLIF(d.site, ''), '未分配站点') AS site_name "
                 "FROM bgp_route_table br LEFT JOIN devices d ON br.device_id = d.id "
-                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
-                'ORDER BY br.device_id, br.vrf_name, br.prefix, br.next_hop'
+                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''))"
+                f"{where_sql} ORDER BY br.device_id, br.vrf_name, br.prefix, br.next_hop",
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -252,14 +300,18 @@ def get_bgp_routes() -> dict[str, Any]:
             'is_active': row_dict.get('is_active'),
             'last_update': row_dict.get('last_updated')
         })
-    return _routing_table_result(
-        entries, 'bgp_route_table',
-        ['id', 'device_id', 'device_name', 'vrf_name', 'prefix', 'next_hop', 'metric', 'loc_pref', 'weight', 'as_path', 'local_as', 'is_best', 'is_active', 'last_update'],
-        include_protocol=False,
-    )
+    return _routing_table_result(entries, 'bgp_route_table', cols, include_protocol=False)
 
-def get_bfd_sessions() -> dict[str, Any]:
+def get_bfd_sessions(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 routing_neighbors 表中 protocol='bfd' 的 BFD 会话状态，供网络事实库展示。"""
+    cols = ['id', 'device_id', 'device_name', 'site_name', 'session_id', 'peer_ip', 'local_interface', 'state', 'last_update']
+    ok, scope_clauses, scope_params = _device_scope_sql("rn.device_id", authorized_device_ids, tenant_id)
+    if not ok:
+        empty = _routing_table_result([], 'bfd_sessions', cols, include_protocol=False)
+        empty['up_count'] = 0
+        empty['down_count'] = 0
+        return empty
+    where_sql = " AND ".join(["LOWER(COALESCE(rn.protocol, '')) = 'bfd'", *scope_clauses])
     try:
         conn = get_db_connection()
         try:
@@ -270,8 +322,9 @@ def get_bfd_sessions() -> dict[str, Any]:
                 "COALESCE(s.site_name, s.site_code, NULLIF(d.site, ''), '未分配站点') AS site_name "
                 "FROM routing_neighbors rn LEFT JOIN devices d ON rn.device_id = d.id "
                 "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
-                "WHERE LOWER(COALESCE(rn.protocol, '')) = 'bfd' "
-                "ORDER BY CASE WHEN LOWER(rn.state) = 'up' THEN 1 ELSE 0 END, d.hostname, rn.neighbor_ip"
+                f"WHERE {where_sql} "
+                "ORDER BY CASE WHEN LOWER(rn.state) = 'up' THEN 1 ELSE 0 END, d.hostname, rn.neighbor_ip",
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -299,39 +352,44 @@ def get_bfd_sessions() -> dict[str, Any]:
             'state': st,
             'last_update': row_dict.get('last_updated'),
         })
-    result = _routing_table_result(
-        entries, 'bfd_sessions',
-        ['id', 'device_id', 'device_name', 'site_name', 'session_id', 'peer_ip', 'local_interface', 'state', 'last_update'],
-        include_protocol=False,
-    )
+    result = _routing_table_result(entries, 'bfd_sessions', cols, include_protocol=False)
     result['up_count'] = up_count
     result['down_count'] = down_count
     return result
 
-async def get_routing_neighbors_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_routing_neighbors)
+async def get_routing_neighbors_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_routing_neighbors, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
-async def get_bfd_sessions_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_bfd_sessions)
+async def get_bfd_sessions_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_bfd_sessions, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
-async def get_bgp_routes_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_bgp_routes)
+async def get_bgp_routes_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_bgp_routes, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
-def get_bgp_route_stats() -> dict[str, Any]:
+def get_bgp_route_stats(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     """查询 bgp_route_stats 表各设备/地址族/VRF 的 BGP 路由统计及昨日对比。"""
     from services.bgp_route_stats_service import _ensure_bgp_route_stats_table
+    cols = ['id', 'device_id', 'device_name', 'site_name', 'address_family', 'vrf_name', 'route_count', 'prev_day_count', 'delta_count', 'last_update']
+    ok, scope_clauses, scope_params = _device_scope_sql("bs.device_id", authorized_device_ids, tenant_id)
+    if not ok:
+        empty = _routing_table_result([], 'bgp_route_stats', cols, include_protocol=False)
+        empty.update(global_total=0, vpnv4_total=0, total_routes=0, changed_count=0)
+        return empty
+    where_sql = " AND ".join(["LOWER(COALESCE(bs.address_family, 'vpnv4')) = 'vpnv4'", *scope_clauses])
     try:
         conn = get_db_connection()
         try:
             _ensure_bgp_route_stats_table(conn)
             rows = conn.execute(
                 "SELECT bs.id, bs.device_id, bs.address_family, bs.vrf_name, bs.route_count, "
+                "bs.prev_day_count, bs.delta_count, "
                 "bs.snapshot_date, bs.last_updated, d.hostname AS device_name, "
                 "COALESCE(s.site_name, s.site_code, NULLIF(d.site, ''), '未分配站点') AS site_name "
                 "FROM bgp_route_stats bs LEFT JOIN devices d ON bs.device_id = d.id "
                 "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
-                "WHERE LOWER(COALESCE(bs.address_family, 'vpnv4')) = 'vpnv4' "
-                "ORDER BY bs.route_count DESC, d.hostname, bs.vrf_name"
+                f"WHERE {where_sql} "
+                "ORDER BY bs.route_count DESC, d.hostname, bs.vrf_name",
+                tuple(scope_params),
             ).fetchall()
         finally:
             conn.close()
@@ -365,19 +423,15 @@ def get_bgp_route_stats() -> dict[str, Any]:
             'snapshot_date': row_dict.get('snapshot_date') or '',
             'last_update': row_dict.get('last_updated'),
         })
-    result = _routing_table_result(
-        entries, 'bgp_route_stats',
-        ['id', 'device_id', 'device_name', 'site_name', 'address_family', 'vrf_name', 'route_count', 'prev_day_count', 'delta_count', 'last_update'],
-        include_protocol=False,
-    )
+    result = _routing_table_result(entries, 'bgp_route_stats', cols, include_protocol=False)
     result['global_total'] = global_total
     result['vpnv4_total'] = vpnv4_total
     result['total_routes'] = global_total + vpnv4_total
     result['changed_count'] = changed_count
     return result
 
-async def get_bgp_route_stats_async() -> dict[str, Any]:
-    return await asyncio.to_thread(get_bgp_route_stats)
+async def get_bgp_route_stats_async(*, authorized_device_ids: Iterable[str] | None = None, tenant_id: str | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(get_bgp_route_stats, authorized_device_ids=authorized_device_ids, tenant_id=tenant_id)
 
 def _canonical_mac_for_locate(raw_mac: str) -> str:
     """Normalize colon, hyphen, dotted, or bare hex MAC strings to aa:bb:cc:dd:ee:ff."""
@@ -393,13 +447,35 @@ def locate_mac_path( mac: str,  *,  site_id: str = '',  authorized_device_ids: l
     allowed_ids = {str(dev_id).strip() for dev_id in (authorized_device_ids or []) if str(dev_id).strip()}
     enforce_device_filter = authorized_device_ids is not None
     requested_site = str(site_id or '').strip()
+    if enforce_device_filter and not allowed_ids:
+        return {
+            'query_type': 'mac',
+            'target_ip': normalized_mac.upper(),
+            'found': False,
+            'ip': '',
+            'related_ips': [],
+            'mac': normalized_mac,
+            'mac_display': normalized_mac.upper(),
+            'arp_source': None,
+            'locations': [],
+            'searched_devices': {'arp': [], 'mac': [], 'lldp': []},
+            'trace_steps': [],
+            'elapsed_ms': int((time.time() - t0) * 1000),
+            'message': f'在当前授权范围的 MAC 表与 ARP/ND 快照中未找到 {normalized_mac.upper()}',
+        }
     from services.ipam_current_fdb_observation_service import list_current_fdb_observations
     from services.ipam_current_endpoint_observation_service import list_current_endpoint_observations
     conn = get_db_connection()
     try:
         fdb_rows: list[dict[str, Any]] = []
         try:
-            for row in list_current_fdb_observations(conn):
+            try:
+                raw_fdb_rows = list_current_fdb_observations(conn, target_mac=normalized_mac)
+            except TypeError as exc:
+                if 'target_mac' not in str(exc):
+                    raise
+                raw_fdb_rows = list_current_fdb_observations(conn)
+            for row in raw_fdb_rows:
                 dev_id = str(row.get('source_device_id') or '').strip()
                 if enforce_device_filter and dev_id not in allowed_ids:
                     continue
@@ -419,7 +495,13 @@ def locate_mac_path( mac: str,  *,  site_id: str = '',  authorized_device_ids: l
         arp_rows: list[dict[str, Any]] = []
         for source in ('arp', 'ndp'):
             try:
-                for row in list_current_endpoint_observations(conn, observation_source=source):
+                try:
+                    raw_ep_rows = list_current_endpoint_observations(conn, observation_source=source, target_mac=normalized_mac)
+                except TypeError as exc:
+                    if 'target_mac' not in str(exc):
+                        raise
+                    raw_ep_rows = list_current_endpoint_observations(conn, observation_source=source)
+                for row in raw_ep_rows:
                     dev_id = str(row.get('source_device_id') or '').strip()
                     if enforce_device_filter and dev_id not in allowed_ids:
                         continue
@@ -436,38 +518,47 @@ def locate_mac_path( mac: str,  *,  site_id: str = '',  authorized_device_ids: l
                     conn.rollback()
                 except Exception:
                     pass
-        # Load topology links for uplink/next-hop detection
+        # Load topology links for uplink/next-hop detection only when FDB hits exist
         uplink_by_dev_port: dict[tuple[str, str], list[dict[str, str]]] = {}
-        try:
-            link_rows = conn.execute(
-                """SELECT tl.source_device_id, tl.source_port, tl.target_device_id, tl.target_port,
-                          ds.hostname AS source_hostname, dt.hostname AS target_hostname
-                     FROM topology_links tl
-                     LEFT JOIN devices ds ON ds.id = tl.source_device_id
-                     LEFT JOIN devices dt ON dt.id = tl.target_device_id"""
-            ).fetchall()
-            for link in link_rows:
-                src_dev = str(link['source_device_id'] or '').strip()
-                tgt_dev = str(link['target_device_id'] or '').strip()
-                src_port = normalize_interface_name(str(link['source_port'] or ''))
-                tgt_port = normalize_interface_name(str(link['target_port'] or ''))
-                if src_dev and src_port and tgt_dev:
-                    uplink_by_dev_port.setdefault((src_dev, src_port), []).append({
-                        'neighbor_device_id': tgt_dev,
-                        'neighbor_device_name': str(link['target_hostname'] or tgt_dev),
-                        'neighbor_port': str(link['target_port'] or ''),
-                    })
-                if tgt_dev and tgt_port and src_dev:
-                    uplink_by_dev_port.setdefault((tgt_dev, tgt_port), []).append({
-                        'neighbor_device_id': src_dev,
-                        'neighbor_device_name': str(link['source_hostname'] or src_dev),
-                        'neighbor_port': str(link['source_port'] or ''),
-                    })
-        except Exception:
+        if fdb_rows:
             try:
-                conn.rollback()
+                fdb_dev_ids = sorted({str(r.get('source_device_id') or '').strip() for r in fdb_rows if str(r.get('source_device_id') or '').strip()})
+                if fdb_dev_ids:
+                    fdb_marks = ','.join('?' for _ in fdb_dev_ids)
+                    link_rows = conn.execute(
+                        f"""SELECT tl.source_device_id, tl.source_port, tl.target_device_id, tl.target_port,
+                                   ds.hostname AS source_hostname, dt.hostname AS target_hostname
+                              FROM topology_links tl
+                              LEFT JOIN devices ds ON ds.id = tl.source_device_id
+                              LEFT JOIN devices dt ON dt.id = tl.target_device_id
+                             WHERE (tl.source_device_id IN ({fdb_marks}) OR tl.target_device_id IN ({fdb_marks}))
+                               AND COALESCE(tl.status, 'up') NOT IN ('down', 'stale', 'inactive', 'deleted')""",
+                        tuple([*fdb_dev_ids, *fdb_dev_ids]),
+                    ).fetchall()
+                else:
+                    link_rows = []
+                for link in link_rows:
+                    src_dev = str(link['source_device_id'] or '').strip()
+                    tgt_dev = str(link['target_device_id'] or '').strip()
+                    src_port = normalize_interface_name(str(link['source_port'] or ''))
+                    tgt_port = normalize_interface_name(str(link['target_port'] or ''))
+                    if src_dev and src_port and tgt_dev:
+                        uplink_by_dev_port.setdefault((src_dev, src_port), []).append({
+                            'neighbor_device_id': tgt_dev,
+                            'neighbor_device_name': str(link['target_hostname'] or tgt_dev),
+                            'neighbor_port': str(link['target_port'] or ''),
+                        })
+                    if tgt_dev and tgt_port and src_dev:
+                        uplink_by_dev_port.setdefault((tgt_dev, tgt_port), []).append({
+                            'neighbor_device_id': src_dev,
+                            'neighbor_device_name': str(link['source_hostname'] or src_dev),
+                            'neighbor_port': str(link['source_port'] or ''),
+                        })
             except Exception:
-                pass
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
         device_ip_map: dict[str, str] = {}
         hit_device_ids = sorted({  str(r.get('source_device_id') or '').strip()  for r in [*fdb_rows, *arp_rows]  if r.get('source_device_id') })
         if hit_device_ids:

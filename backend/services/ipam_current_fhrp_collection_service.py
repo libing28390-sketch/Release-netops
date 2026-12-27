@@ -75,6 +75,8 @@ def _finish(
             run_id=run_id, error_code=error_code,
         )
         conn.commit()
+        from services.ipam_read_cache import bump_ipam_read_cache
+        bump_ipam_read_cache()
         return cnt
     except Exception:
         conn.rollback()
@@ -202,8 +204,17 @@ def _collect_device(device: dict[str, Any], *, run_id: str) -> dict[str, Any]:
                     break
                 obs.extend(parsed["observations"])
         if p_status == "complete":
-            cnt = _finish(device_id=dev_id, protocol=p, generation=gens[p], status="complete", attempted_at=attempted_at, completed_at=_utc_now(), run_id=run_id, observations=obs)
-            protocol_results.append({"protocol": p, "status": "complete", "count": cnt})
+            try:
+                cnt = _finish(device_id=dev_id, protocol=p, generation=gens[p], status="complete", attempted_at=attempted_at, completed_at=_utc_now(), run_id=run_id, observations=obs)
+                protocol_results.append({"protocol": p, "status": "complete", "count": cnt})
+            except ValueError as exc:
+                if str(exc) == "collection_generation_superseded":
+                    protocol_results.append({"protocol": p, "status": "superseded", "count": 0, "error_code": "generation_superseded"})
+                else:
+                    err_code = str(exc) or "invalid_fhrp_observations"
+                    logger.warning("Invalid FHRP observations for device %s protocol %s: %s", dev_id, p, err_code)
+                    cnt = _finish(device_id=dev_id, protocol=p, generation=gens[p], status="failed", attempted_at=attempted_at, completed_at=_utc_now(), run_id=run_id, error_code=err_code)
+                    protocol_results.append({"protocol": p, "status": "failed", "count": cnt, "error_code": err_code})
         else:
             st = "partial" if p_status == "partial" else "unsupported"
             cnt = _finish(device_id=dev_id, protocol=p, generation=gens[p], status=st, attempted_at=attempted_at, completed_at=_utc_now(), run_id=run_id, error_code=p_err)
@@ -221,12 +232,17 @@ def run_current_fhrp_collection( *, device_ids: set[str] | list[str] | tuple[str
     norm_ids = None if device_ids is None else {str(d).strip() for d in device_ids if str(d).strip()}
     devices = _load_devices(norm_ids)
     run_id = str(collection_run_id or uuid.uuid4())
-    results = [
-        {"device_id": str(d.get("id") or ""), "status": "skipped", "error_code": "device_offline"}
-        if str(d.get("status") or "").strip().casefold() != "online"
-        else _collect_device(d, run_id=run_id)
-        for d in devices
-    ]
+    results: list[dict[str, Any]] = []
+    for d in devices:
+        dev_id = str(d.get("id") or "")
+        if str(d.get("status") or "").strip().casefold() != "online":
+            results.append({"device_id": dev_id, "status": "skipped", "error_code": "device_offline"})
+            continue
+        try:
+            results.append(_collect_device(d, run_id=run_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Current FHRP collection aborted for device %s (%s)", dev_id, type(exc).__name__)
+            results.append({"device_id": dev_id, "status": "failed", "error_code": type(exc).__name__})
     if not devices or all(i.get("status") in {"unsupported", "skipped"} for i in results):
         status, coverage = "skipped", "not_collected"
     elif any(i.get("status") != "complete" for i in results):

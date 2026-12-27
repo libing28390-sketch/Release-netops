@@ -68,12 +68,21 @@ def _db():
         yield conn
     finally:
         conn.close()
+_CACHE_EXEMPT_POST_SUFFIXES = (
+    '/ipam/prefixes/interface-import-preview',
+    '/ipam/subnets/address-space-batch-preview',
+    '/ipam/subnets/batch-delete-preview',
+)
 def _invalidate_ipam_read_cache_on_write(request: Request):
-    is_write = request.method.upper() in {'POST', 'PUT', 'PATCH', 'DELETE'}
+    method = request.method.upper()
+    path = request.url.path.rstrip('/')
+    is_write = method in {'POST', 'PUT', 'PATCH', 'DELETE'} and not (
+        method == 'POST' and any(path.endswith(suffix) for suffix in _CACHE_EXEMPT_POST_SUFFIXES)
+    )
     try:
         yield
     finally:
-        if is_write:
+        if is_write and not getattr(request.state, 'skip_ipam_cache_invalidation', False):
             bump_ipam_read_cache()
 router = APIRouter(dependencies=[Depends(_invalidate_ipam_read_cache_on_write)])
 _SCOPE_SPECS = {
@@ -213,7 +222,11 @@ def _visible_pending_resource_tenants(user: dict, table_name: str) -> list[str]:
         with _db() as conn:
             candidates = [str(r['tenant_id']) for r in conn.execute(sql).fetchall()]
     return sorted({tid for tid in candidates if authorize_resource(user, 'prefix', 'view', tenant_id=tid)})
-def _authorized_ipam_prefix_ids(user: dict, permission: str) -> list[str]:
+def _is_unrestricted_system_admin(user: dict) -> bool:
+    return user.get('role') == 'Administrator' and (not user.get('tenant_id') or user.get('role_profile') == 'System Administrator')
+def _authorized_ipam_prefix_ids(user: dict, permission: str) -> list[str] | None:
+    if _is_unrestricted_system_admin(user):
+        return None
     tenant_scope = tenant_scope_for_user(user)
     with _db() as conn:
         rows = conn.execute('SELECT id, tenant_id, site_id FROM prefixes ORDER BY id').fetchall()
@@ -235,15 +248,19 @@ def _authorized_ipam_prefix_ids(user: dict, permission: str) -> list[str]:
         else:
             allowed_scopes = {s for s in candidate_scopes if authorize_resource(user, 'prefix', permission, tenant_id=s[0], site_id=s[1] or None, conn=conn)}
         return [str(r['id']) for r in scoped_rows if (str(r['tenant_id'] or DEFAULT_TENANT_ID), str(r['site_id'] or '')) in allowed_scopes]
-def _authorized_ipam_pool_ids(user: dict, permission: str) -> list[str]:
+def _authorized_ipam_pool_ids(user: dict, permission: str) -> list[str] | None:
+    if _is_unrestricted_system_admin(user):
+        return None
     prefix_ids = _authorized_ipam_prefix_ids(user, permission)
+    if prefix_ids is None:
+        return None
     if not prefix_ids:
         return []
     with _db() as conn:
         rows = conn.execute(f"SELECT id FROM ipam_pools WHERE prefix_id IN ({','.join('?' for _ in prefix_ids)}) ORDER BY id", tuple(prefix_ids)).fetchall()
         return [str(r['id']) for r in rows]
 def _ipam_current_visible_scopes(user: dict, *, resource_type: str = 'ip_address', action: str = 'view') -> set[tuple[str, str]] | None:
-    if user.get('role') == 'Administrator' and (not user.get('tenant_id') or user.get('role_profile') == 'System Administrator'):
+    if _is_unrestricted_system_admin(user):
         return None
     with _db() as conn:
         candidates: set[tuple[str, str]] = {(str(r['tenant_id'] or DEFAULT_TENANT_ID), str(r['id'] or '')) for r in conn.execute('SELECT id, tenant_id FROM sites').fetchall()}
@@ -254,7 +271,7 @@ def _ipam_current_visible_scopes(user: dict, *, resource_type: str = 'ip_address
             candidates.update((str(r['tenant_id'] or ''), str(r['site_id'] or '')) for r in conn.execute(sql, (DEFAULT_TENANT_ID,)).fetchall())
         if not candidates:
             candidates.add((DEFAULT_TENANT_ID, ''))
-        return {s for s in candidates if authorize_resource(user, resource_type, action, tenant_id=s[0] or None, site_id=s[1] or None)}
+        return {s for s in candidates if authorize_resource(user, resource_type, action, tenant_id=s[0] or None, site_id=s[1] or None, conn=conn)}
 def _delete_scoped(resource_id: str, expected_revision: object, user: dict, scope_fn, resource_type: str, delete_fn, not_found: str) -> dict:
     rev = _normalize_expected_revision(expected_revision)
     enforce_resource_scope(user, resource_type, 'delete', **scope_fn(resource_id))
@@ -287,22 +304,25 @@ def _reconcile_action(body, user: dict, *, id_key: str, scope_fn, action: str, t
         fn, **values, **extra, audit_context=_ipam_audit_context(user),
         lookup_404=True, value_status_fn=lambda exc: 422 if str(exc) == confirm_err else 409,
     )
-def _address_space_has_site_permission(user: dict, address_space_id: str, tenant_id: str, action: str) -> bool:
-    with _db() as conn:
-        rows = conn.execute(
-            "SELECT DISTINCT site_id FROM prefixes WHERE address_space_id = ? AND COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') = ? AND COALESCE(site_id, '') <> ''",
+def _address_space_has_site_permission(user: dict, address_space_id: str, tenant_id: str, action: str, *, conn=None) -> bool:
+    sql = "SELECT DISTINCT site_id FROM prefixes WHERE address_space_id = ? AND COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') = ? AND COALESCE(site_id, '') <> ''"
+    if conn is not None:
+        rows = conn.execute(sql, (address_space_id, tenant_id)).fetchall()
+        return any(authorize_resource(user, 'prefix', action, tenant_id=tenant_id, site_id=r['site_id'], conn=conn) for r in rows)
+    with _db() as db_conn:
+        rows = db_conn.execute(sql, (address_space_id, tenant_id)).fetchall()
+        return any(authorize_resource(user, 'prefix', action, tenant_id=tenant_id, site_id=r['site_id'], conn=db_conn) for r in rows)
+def _address_space_has_site_view(user: dict, address_space_id: str, tenant_id: str, *, conn=None) -> bool:
+    return _address_space_has_site_permission(user, address_space_id, tenant_id, 'view', conn=conn)
+def _address_space_fully_visible_to_user(user: dict, address_space_id: str, tenant_id: str, action: str, *, conn=None) -> bool:
+    from services.ipam_snapshot_write_service import ROUTING_CONTEXT_RESOLVED_CTE, ROUTING_CONTEXT_RESOLVED_JOIN
+    def _eval(c) -> bool:
+        rows = c.execute(
+            "SELECT DISTINCT COALESCE(site_id, '') AS site_id FROM prefixes WHERE address_space_id = ? AND COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') = ?",
             (address_space_id, tenant_id),
         ).fetchall()
-    return any(authorize_resource(user, 'prefix', action, tenant_id=tenant_id, site_id=r['site_id']) for r in rows)
-def _address_space_has_site_view(user: dict, address_space_id: str, tenant_id: str) -> bool:
-    return _address_space_has_site_permission(user, address_space_id, tenant_id, 'view')
-def _address_space_fully_visible_to_user(user: dict, address_space_id: str, tenant_id: str, action: str) -> bool:
-    from services.ipam_current_endpoint_observation_service import list_current_endpoint_observations
-    from services.ipam_service import _current_cmdb_interface_ip_observations
-    with _db() as conn:
-        rows = conn.execute("SELECT DISTINCT COALESCE(site_id, '') AS site_id FROM prefixes WHERE address_space_id = ? AND COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') = ?", (address_space_id, tenant_id)).fetchall()
         scope_candidates = {(str(tenant_id), str(r['site_id'] or '')) for r in rows}
-        ctx_rows = conn.execute(
+        ctx_rows = c.execute(
             """SELECT DISTINCT COALESCE(NULLIF(btrim(device.tenant_id), ''), 'tenant-default') AS tenant_id,
                       COALESCE(asset.site_id, device.site_id, '') AS site_id
                  FROM ipam_device_routing_contexts context
@@ -312,27 +332,101 @@ def _address_space_fully_visible_to_user(user: dict, address_space_id: str, tena
             (address_space_id,),
         ).fetchall()
         scope_candidates.update((str(r['tenant_id'] or ''), str(r['site_id'] or '')) for r in ctx_rows)
-        for row in (
-            *list_current_endpoint_observations(conn, observation_source='arp'),
-            *list_current_endpoint_observations(conn, observation_source='ndp'),
-            *_current_cmdb_interface_ip_observations(conn),
-            *list_current_fhrp_observation_projection(conn),
-        ):
-            if str(row.get('address_space_id') or '') == address_space_id:
-                scope_candidates.add((str(row.get('tenant_id') or tenant_id), str(row.get('site_id') or row.get('asset_site_id') or row.get('device_site_id') or '')))
-    return bool(scope_candidates) and all(authorize_resource(user, 'prefix', action, tenant_id=st, site_id=ss or None) for st, ss in scope_candidates)
-def _address_space_scope_allowed(user: dict, address_space_id: str, tenant_id: str, action: str) -> bool:
-    return authorize_resource(user, 'prefix', action, tenant_id=tenant_id) or _address_space_fully_visible_to_user(user, address_space_id, tenant_id, action)
-def _enforce_address_space_scope(user: dict, address_space_id: str, tenant_id: str, action: str) -> None:
-    if not _address_space_scope_allowed(user, address_space_id, tenant_id, action):
-        enforce_resource_scope(user, 'prefix', action, tenant_id=tenant_id)
+        ep_rows = c.execute(
+            f"""{ROUTING_CONTEXT_RESOLVED_CTE}
+                SELECT DISTINCT COALESCE(NULLIF(btrim(device.tenant_id), ''), 'tenant-default') AS tenant_id,
+                       COALESCE(asset.site_id, device.site_id, '') AS site_id
+                  FROM ipam_current_endpoint_observations AS observation
+                  JOIN ipam_endpoint_collection_states AS state
+                    ON state.device_id = observation.source_device_id
+                   AND state.observation_source = observation.observation_source
+                   AND state.context_source = observation.context_source
+                   AND state.context_type = observation.context_type
+                   AND state.local_context_key = observation.local_context_key
+                   AND state.last_success_generation = observation.generation
+                  JOIN devices AS device ON device.id = observation.source_device_id
+                  LEFT JOIN physical_assets AS asset ON asset.id = device.asset_id{ROUTING_CONTEXT_RESOLVED_JOIN}
+                 WHERE observation.observation_source IN ('arp', 'ndp')
+                   AND resolved_mapping.address_space_id = ?""",
+            (address_space_id,),
+        ).fetchall()
+        scope_candidates.update((str(r['tenant_id'] or tenant_id), str(r['site_id'] or '')) for r in ep_rows)
+        iface_rows = c.execute(
+            """WITH current_addresses AS (
+                   SELECT a.device_id, a.context_source, a.context_type, a.local_context_key
+                     FROM cmdb_device_interface_address_observations a
+                     JOIN cmdb_collection_snapshots s ON s.device_id = a.device_id AND s.domain = 'interface_inventory' AND s.successful_generation = a.generation
+                   UNION ALL
+                   SELECT i.device_id, 'cli'::text, 'unknown'::text, ''::text
+                     FROM cmdb_device_interface_observations i
+                     JOIN cmdb_collection_snapshots s ON s.device_id = i.device_id AND s.domain = 'interface_inventory' AND s.successful_generation = i.generation
+                    WHERE COALESCE(i.ip_address, '') <> ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM cmdb_device_interface_address_observations a
+                           WHERE a.device_id = i.device_id AND a.normalized_interface_name = i.normalized_interface_name AND a.generation = i.generation
+                      )
+               )
+               SELECT DISTINCT COALESCE(NULLIF(btrim(d.tenant_id), ''), 'tenant-default') AS tenant_id,
+                      COALESCE(pa.site_id, d.site_id, '') AS site_id
+                 FROM current_addresses observation
+                 JOIN devices d ON d.id = observation.device_id
+                 LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                 LEFT JOIN LATERAL (
+                     SELECT COUNT(*) AS mapping_count, CASE WHEN COUNT(*) = 1 THEN MIN(c.address_space_id) END AS address_space_id
+                       FROM ipam_device_routing_contexts c
+                       JOIN ipam_address_spaces sp ON sp.id = c.address_space_id
+                      WHERE c.device_id = observation.device_id AND c.context_source = observation.context_source
+                        AND (c.local_context_key = observation.local_context_key OR (observation.context_type = 'unknown' AND btrim(observation.local_context_key) = '' AND c.context_type = 'global' AND c.local_context_key = '--'))
+                        AND c.status = 'active' AND sp.status = 'active' AND sp.security_tenant_id = COALESCE(d.tenant_id, 'tenant-default')
+                        AND ((c.context_type = observation.context_type AND ((c.context_type = 'vrf' AND sp.kind = 'vrf') OR (c.context_type = 'global' AND sp.kind = 'global')))
+                          OR (observation.context_type = 'unknown' AND ((btrim(observation.local_context_key) <> '' AND c.context_type IN ('vrf', 'global')) OR (btrim(observation.local_context_key) = '' AND c.context_type = 'global' AND c.local_context_key = '--'))
+                              AND ((c.context_type = 'vrf' AND sp.kind = 'vrf') OR (c.context_type = 'global' AND sp.kind = 'global'))))
+                 ) rm ON TRUE
+                WHERE rm.mapping_count = 1 AND rm.address_space_id = ?""",
+            (address_space_id,),
+        ).fetchall()
+        scope_candidates.update((str(r['tenant_id'] or tenant_id), str(r['site_id'] or '')) for r in iface_rows)
+        fhrp_dev_ids = [
+            str(r['device_id'])
+            for r in c.execute(
+                """SELECT DISTINCT f.device_id
+                     FROM ipam_current_fhrp_observations f
+                     JOIN ipam_device_routing_contexts ctx ON ctx.device_id = f.device_id
+                    WHERE ctx.address_space_id = ? AND ctx.status = 'active'""",
+                (address_space_id,),
+            ).fetchall()
+            if r['device_id']
+        ]
+        if fhrp_dev_ids:
+            for row in list_current_fhrp_observation_projection(c, device_ids=fhrp_dev_ids):
+                if str(row.get('address_space_id') or '') == address_space_id:
+                    scope_candidates.add((str(row.get('tenant_id') or tenant_id), str(row.get('site_id') or '')))
+        return bool(scope_candidates) and all(authorize_resource(user, 'prefix', action, tenant_id=st, site_id=ss or None, conn=c) for st, ss in scope_candidates)
+    if conn is not None:
+        return _eval(conn)
+    with _db() as db_conn:
+        return _eval(db_conn)
+def _address_space_scope_allowed(user: dict, address_space_id: str, tenant_id: str, action: str, *, conn=None) -> bool:
+    return authorize_resource(user, 'prefix', action, tenant_id=tenant_id, conn=conn) or _address_space_fully_visible_to_user(user, address_space_id, tenant_id, action, conn=conn)
+def _enforce_address_space_scope(user: dict, address_space_id: str, tenant_id: str, action: str, *, conn=None) -> None:
+    if not _address_space_scope_allowed(user, address_space_id, tenant_id, action, conn=conn):
+        enforce_resource_scope(user, 'prefix', action, tenant_id=tenant_id, conn=conn)
 def _routing_context_response(item: dict) -> dict:
     return {f: item[f] for f in _ROUTING_CONTEXT_FIELDS}
 
 @router.get('/ipam/address-spaces')
 def api_list_address_spaces(user=require_permission('prefix', 'view')):
     spaces = list_address_spaces(security_tenant_id=tenant_scope_for_user(user))
-    return {'items': [item for item in spaces if authorize_resource(user, 'prefix', 'view', tenant_id=item['security_tenant_id']) or _address_space_has_site_view(user, item['id'], item['security_tenant_id'])]}
+    tenant_cache: dict[str, bool] = {}
+    with _db() as conn:
+        visible = []
+        for item in spaces:
+            tid = item['security_tenant_id']
+            if tid not in tenant_cache:
+                tenant_cache[tid] = authorize_resource(user, 'prefix', 'view', tenant_id=tid, conn=conn)
+            if tenant_cache[tid] or _address_space_has_site_view(user, item['id'], tid, conn=conn):
+                visible.append(item)
+        return {'items': visible}
 
 @router.get('/ipam/routing-contexts/candidates')
 def api_list_routing_context_candidates(device_id: str = Query(..., min_length=1), user=require_permission('prefix', 'view')):
@@ -346,15 +440,26 @@ def api_list_routing_context_candidates(device_id: str = Query(..., min_length=1
 @router.get('/ipam/routing-contexts')
 def api_list_routing_contexts(device_id: str | None = Query(None), user=require_permission('prefix', 'view')):
     items = list_device_routing_contexts(device_id=(device_id.strip() if isinstance(device_id, str) else None) or None, security_tenant_id=tenant_scope_for_user(user))
+    tenant_cache: dict[str, bool] = {}
+    space_cache: dict[tuple[str, str], bool] = {}
     visible = []
-    for item in items:
-        tenant_id = str(item['_security_tenant_id'] or DEFAULT_TENANT_ID)
-        if (
-            tenant_id == str(item['_address_space_tenant_id'] or '')
-            and authorize_resource(user, 'prefix', 'view', tenant_id=tenant_id, site_id=item.get('_site_id'))
-            and (authorize_resource(user, 'prefix', 'view', tenant_id=tenant_id) or _address_space_has_site_view(user, str(item['address_space_id'] or ''), tenant_id))
-        ):
-            visible.append(_routing_context_response(item))
+    with _db() as conn:
+        for item in items:
+            tenant_id = str(item['_security_tenant_id'] or DEFAULT_TENANT_ID)
+            if tenant_id != str(item['_address_space_tenant_id'] or ''):
+                continue
+            if not authorize_resource(user, 'prefix', 'view', tenant_id=tenant_id, site_id=item.get('_site_id'), conn=conn):
+                continue
+            if tenant_id not in tenant_cache:
+                tenant_cache[tenant_id] = authorize_resource(user, 'prefix', 'view', tenant_id=tenant_id, conn=conn)
+            if tenant_cache[tenant_id]:
+                visible.append(_routing_context_response(item))
+                continue
+            sp_key = (str(item['address_space_id'] or ''), tenant_id)
+            if sp_key not in space_cache:
+                space_cache[sp_key] = _address_space_has_site_view(user, sp_key[0], tenant_id, conn=conn)
+            if space_cache[sp_key]:
+                visible.append(_routing_context_response(item))
     return {'items': visible}
 
 @router.post('/ipam/routing-contexts', status_code=201)
@@ -465,11 +570,15 @@ def api_generate_interface_prefixes(
             raise HTTPException(status_code=404, detail='候选不存在或无权访问，请刷新预览')
         if (set(body.address_space_overrides) | set(body.vrf_overrides)) - selected:
             raise HTTPException(status_code=422, detail='归属覆盖只能用于本次选择的候选')
+    checked_spaces: set[tuple[str, str]] = set()
     for cid in selected:
         cand = by_id.get(cid)
         target_space = str(body.address_space_overrides.get(cid) or (cand or {}).get('address_space_id') or '').strip()
         if target_space and cand:
-            _enforce_address_space_scope(user, target_space, str(cand.get('tenant_id') or ''), 'create')
+            space_key = (target_space, str(cand.get('tenant_id') or ''))
+            if space_key not in checked_spaces:
+                checked_spaces.add(space_key)
+                _enforce_address_space_scope(user, space_key[0], space_key[1], 'create')
     return _call_idempotent_write(
         generate_interface_prefixes, **body.model_dump(),
         allowed_scopes=allowed_scopes, user=user, idempotency_key=idempotency_key or '',
@@ -492,28 +601,58 @@ def _prefix_space_preview(subnet_id: str, address_space_id: str, user: dict, pre
     if not result:
         raise HTTPException(status_code=404, detail='Prefix not found')
     return result
+def _hierarchy_scope_key(row: dict) -> tuple:
+    if (sid := str(row.get('address_space_id') or '').strip()):
+        return ('space', sid)
+    return ('legacy', str(row.get('tenant_id') or 'tenant-default'), str(row.get('vrf_id') or ''), str(row.get('site_id') or ''))
 def _prefix_space_mutate(subnet_id: str, body, user: dict, mutate_fn):
-    scope = _prefix_scope(subnet_id)
-    enforce_resource_scope(user, 'prefix', 'update', **scope)
-    tenant_id = str(scope.get('tenant_id') or '')
-    _enforce_address_space_scope(user, body.address_space_id, tenant_id, 'update')
+    with _db() as conn:
+        old_row = conn.execute('SELECT tenant_id, site_id, vrf_id, address_space_id FROM prefixes WHERE id = ?', (subnet_id,)).fetchone()
+        if not old_row:
+            raise HTTPException(status_code=404, detail='Prefix not found')
+        old_dict = dict(old_row)
+        scope = {'tenant_id': old_dict['tenant_id'], 'site_id': old_dict['site_id']}
+        enforce_resource_scope(user, 'prefix', 'update', conn=conn, **scope)
+        tenant_id = str(scope.get('tenant_id') or '')
+        _enforce_address_space_scope(user, body.address_space_id, tenant_id, 'update', conn=conn)
     result = _call_idempotent_write(mutate_fn, subnet_id, **body.model_dump(), security_tenant_id=tenant_id, user=user)
-    rebuild_prefixes_hierarchy()
+    scope_keys = {_hierarchy_scope_key(old_dict), ('space', str(body.address_space_id or '').strip())}
+    rebuild_prefixes_hierarchy(scope_keys={sk for sk in scope_keys if sk != ('space', '')})
     return result
-def _validate_batch_prefix_scopes(user: dict, prefix_ids: list[str], address_space_id: str, action: str) -> str:
+def _batch_prefix_scopes(prefix_ids: list[str], *, conn=None) -> list[dict]:
+    if not prefix_ids:
+        return []
+    sql = 'SELECT id, tenant_id, site_id, vrf_id, address_space_id FROM prefixes WHERE id = ANY(?)'
+    if conn is not None:
+        rows = {str(r['id']): dict(r) for r in conn.execute(sql, (list(prefix_ids),)).fetchall()}
+    else:
+        with _db() as db_conn:
+            rows = {str(r['id']): dict(r) for r in db_conn.execute(sql, (list(prefix_ids),)).fetchall()}
+    ordered = []
+    for prefix_id in prefix_ids:
+        row = rows.get(str(prefix_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail='Prefix not found')
+        ordered.append(row)
+    return ordered
+def _validate_batch_prefix_scopes(user: dict, prefix_ids: list[str], address_space_id: str, action: str) -> tuple[str, set[tuple]]:
     batch_tenants: set[str] = set()
     first_tenant = ''
-    for idx, prefix_id in enumerate(prefix_ids):
-        scope = _prefix_scope(prefix_id)
-        enforce_resource_scope(user, 'prefix', action, **scope)
-        tid = str(scope.get('tenant_id') or '')
-        if idx == 0:
-            first_tenant = tid
-        batch_tenants.add(tid or 'tenant-default')
-    if len(batch_tenants) > 1:
-        raise HTTPException(status_code=409, detail='All Prefixes in a batch must belong to the same security tenant')
-    _enforce_address_space_scope(user, address_space_id, first_tenant, action)
-    return first_tenant
+    old_scope_keys: set[tuple] = set()
+    with _db() as conn:
+        for idx, row in enumerate(_batch_prefix_scopes(prefix_ids, conn=conn)):
+            enforce_resource_scope(user, 'prefix', action, conn=conn, tenant_id=row['tenant_id'], site_id=row['site_id'])
+            tid = str(row.get('tenant_id') or '')
+            if idx == 0:
+                first_tenant = tid
+            batch_tenants.add(tid or 'tenant-default')
+            old_scope_keys.add(_hierarchy_scope_key(row))
+        if len(batch_tenants) > 1:
+            raise HTTPException(status_code=409, detail='All Prefixes in a batch must belong to the same security tenant')
+        _enforce_address_space_scope(user, address_space_id, first_tenant, action, conn=conn)
+    if (norm_space := str(address_space_id or '').strip()):
+        old_scope_keys.add(('space', norm_space))
+    return first_tenant, old_scope_keys
 
 @router.get('/ipam/subnets/{subnet_id}/address-space-preview')
 def api_preview_prefix_address_space(subnet_id: str, address_space_id: str = Query(..., min_length=1), user=require_permission('prefix', 'view')):
@@ -533,28 +672,28 @@ def api_move_prefix_address_space(subnet_id: str, body: MovePrefixAddressSpaceRe
 
 @router.post('/ipam/subnets/address-space-batch-preview')
 def api_preview_prefix_address_space_batch(body: PrefixAddressSpaceBatchPreviewRequest, user=require_permission('prefix', 'view')):
-    tenant_id = _validate_batch_prefix_scopes(user, body.ids, body.address_space_id, 'view')
+    tenant_id, _ = _validate_batch_prefix_scopes(user, body.ids, body.address_space_id, 'view')
     return _call_409(preview_prefix_address_space_batch, body.ids, address_space_id=body.address_space_id, security_tenant_id=tenant_id)
 
 @router.post('/ipam/subnets/address-space-batch-resolve')
 def api_resolve_prefix_address_space_batch(body: ResolvePrefixAddressSpaceBatchRequest, user=require_permission('prefix', 'update')):
-    tenant_id = _validate_batch_prefix_scopes(user, [i.prefix_id for i in body.items], body.address_space_id, 'update')
+    tenant_id, scope_keys = _validate_batch_prefix_scopes(user, [i.prefix_id for i in body.items], body.address_space_id, 'update')
     result = _call_idempotent_write(
         resolve_prefix_address_space_batch, [i.model_dump() for i in body.items],
         address_space_id=body.address_space_id, expected_target_revision=body.expected_target_revision,
         confirmed=body.confirmed, security_tenant_id=tenant_id, user=user,
     )
-    rebuild_prefixes_hierarchy()
+    rebuild_prefixes_hierarchy(scope_keys=scope_keys)
     return result
 
 @router.put('/ipam/subnets/{subnet_id}')
 def api_update_subnet(subnet_id: str, body: PrefixUpdate, user=require_permission('prefix', 'update')):
     scope = _prefix_scope(subnet_id)
     enforce_resource_scope(user, 'prefix', 'update', **scope)
-    fields = body.model_dump(exclude_none=True)
+    fields = body.model_dump(exclude_unset=True)
     fields.pop('tenant_id', None)
     if 'site_id' in fields and str(fields['site_id'] or '') != str(scope.get('site_id') or ''):
-        enforce_resource_scope(user, 'prefix', 'update', tenant_id=scope.get('tenant_id'), site_id=fields['site_id'])
+        enforce_resource_scope(user, 'prefix', 'update', tenant_id=scope.get('tenant_id'), site_id=fields['site_id'] or None)
     _call_idempotent_write(update_subnet, subnet_id, user=user, not_found='Prefix not found', **fields)
     return {'ok': True}
 
@@ -572,8 +711,9 @@ def api_audit_ipam_scope_integrity(user=require_permission('prefix', 'view')):
 
 @router.post('/ipam/subnets/batch-delete-preview')
 def api_preview_batch_delete_subnets(body: BatchPrefixDeletePreviewRequest, user=require_permission('prefix', 'view')):
-    for subnet_id in body.ids:
-        enforce_resource_scope(user, 'prefix', 'view', **_prefix_scope(subnet_id))
+    with _db() as conn:
+        for row in _batch_prefix_scopes(body.ids, conn=conn):
+            enforce_resource_scope(user, 'prefix', 'view', conn=conn, tenant_id=row['tenant_id'], site_id=row['site_id'])
     return _call_409(preview_delete_subnets, body.ids, lookup_404=True)
 
 @router.delete('/ipam/subnets/{subnet_id}')
@@ -585,8 +725,9 @@ def api_delete_subnet(subnet_id: str, expected_revision: int = Query(..., ge=1),
 
 @router.post('/ipam/subnets/batch-delete')
 def api_batch_delete_subnets(body: BatchPrefixDeleteRequest, user=require_permission('prefix', 'delete')):
-    for subnet_id in body.ids:
-        enforce_resource_scope(user, 'prefix', 'delete', **_prefix_scope(subnet_id))
+    with _db() as conn:
+        for row in _batch_prefix_scopes(body.ids, conn=conn):
+            enforce_resource_scope(user, 'prefix', 'delete', conn=conn, tenant_id=row['tenant_id'], site_id=row['site_id'])
     result = _call_409(delete_subnets, body.ids, expected_revisions=body.expected_revisions, force_delete_active_ips=body.force_delete_active_ips, audit_context=_ipam_audit_context(user), lookup_404=True)
     return {'ok': True, 'deleted': result['deleted'], 'failed': 0}
 
@@ -612,6 +753,8 @@ def api_prefix_gateway_candidates(
     tenant_id = tenant_id_for_write(user=user)
     if site_id:
         enforce_resource_scope(user, 'prefix', 'view', tenant_id=tenant_id, site_id=site_id)
+    if address_space_id:
+        _enforce_address_space_scope(user, address_space_id, tenant_id, 'view')
     return _call_409(get_prefix_gateway_candidates, prefix=prefix, site_id=site_id, tenant_id=tenant_id, gateway_ip=gateway_ip, address_space_id=address_space_id, value_status=422)
 
 @router.get('/ipam/addresses')
@@ -729,10 +872,12 @@ def api_reserve_address(subnet_id: str, body: ReservationRequest, idempotency_ke
 
 @router.put('/ipam/addresses/{address_id}')
 def api_update_address(address_id: str, body: IPAddressUpdate, user=require_permission('ip_address', 'update')):
-    return _update_scoped(address_id, body.model_dump(exclude_unset=True), user, _address_scope, 'ip_address', update_address, 'Address not found')
+    return _update_scoped(address_id, body.model_dump(exclude_unset=True), user, _address_scope, 'ip_address', update_address, 'Address not found', target_scope_key='pool_id', target_scope_fn=_pool_prefix_scope)
 
 @router.post('/ipam/addresses/batch-import')
-def api_batch_import_addresses(body: IPAddressBatchImportRequest, user=require_permission('ip_address', 'update')):
+def api_batch_import_addresses(request: Request, body: IPAddressBatchImportRequest, user=require_permission('ip_address', 'update')):
+    if body.dry_run:
+        request.state.skip_ipam_cache_invalidation = True
     from services.ipam_address_import_service import batch_import_addresses
     target_prefix_id = str(body.prefix_id or '').strip()
     if target_prefix_id:
@@ -763,6 +908,7 @@ def api_list_pools(
     q: str = Query('', description='Search pool name, prefix or description'),
     status: str = Query('', description='Filter pool status'),
     prefix_id: str = Query('', description='Filter pools within a prefix'),
+    management_mode: str = Query('', description='Filter pool management mode'),
     page: int | None = Query(None, ge=1), page_size: int = Query(20, ge=1, le=100),
     user=require_permission('prefix', 'view'),
 ):
@@ -774,7 +920,8 @@ def api_list_pools(
         allowed_prefix_ids = _authorized_ipam_prefix_ids(user, 'view')
     return list_pools(
         q=q if isinstance(q, str) else '', status=status if isinstance(status, str) else '',
-        prefix_id=prefix_val, page=page if isinstance(page, int) else None,
+        prefix_id=prefix_val, management_mode=management_mode if isinstance(management_mode, str) else '',
+        page=page if isinstance(page, int) else None,
         page_size=page_size if isinstance(page_size, int) else 20, allowed_prefix_ids=allowed_prefix_ids,
     )
 
@@ -834,7 +981,7 @@ def api_create_lease(body: DHCPLeaseCreate, idempotency_key: str | None = Header
 
 @router.put('/ipam/leases/{lease_id}')
 def api_update_lease(lease_id: str, body: DHCPLeaseUpdate, user=require_role("Operator")):
-    return _update_scoped(lease_id, body.model_dump(exclude_none=True), user, _lease_scope, 'prefix', update_lease, 'DHCP Lease not found', target_scope_key='pool_id', target_scope_fn=_pool_prefix_scope)
+    return _update_scoped(lease_id, body.model_dump(exclude_unset=True), user, _lease_scope, 'prefix', update_lease, 'DHCP Lease not found', target_scope_key='pool_id', target_scope_fn=_pool_prefix_scope)
 
 @router.delete('/ipam/leases/{lease_id}')
 def api_delete_lease(lease_id: str, expected_revision: int = Query(..., ge=1), user=require_role("Administrator")):
@@ -999,10 +1146,18 @@ def _check_fhrp_vip_scope(group_id: str, vip_id: str, user: dict, action: str, m
 def api_list_fhrp_groups(q: str = Query('', max_length=200), address_space_id: str | None = Query(None), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), user=require_permission('prefix', 'view')):
     norm_space = address_space_id.strip() if isinstance(address_space_id, str) and address_space_id.strip() else None
     tenant_scope = tenant_scope_for_user(user)
-    allowed_spaces = [
-        str(s.get('id') or '') for s in list_address_spaces(security_tenant_id=tenant_scope, include_inactive=True)
-        if not (norm_space and norm_space != str(s.get('id') or '')) and _address_space_scope_allowed(user, str(s.get('id') or ''), str(s.get('security_tenant_id') or DEFAULT_TENANT_ID), 'view')
-    ]
+    checked_spaces: dict[tuple[str, str], bool] = {}
+    with _db() as conn:
+        allowed_spaces = []
+        for s in list_address_spaces(security_tenant_id=tenant_scope, include_inactive=True):
+            sid = str(s.get('id') or '')
+            if norm_space and norm_space != sid:
+                continue
+            sp_key = (sid, str(s.get('security_tenant_id') or DEFAULT_TENANT_ID))
+            if sp_key not in checked_spaces:
+                checked_spaces[sp_key] = _address_space_scope_allowed(user, sp_key[0], sp_key[1], 'view', conn=conn)
+            if checked_spaces[sp_key]:
+                allowed_spaces.append(sid)
     res = list_fhrp_groups(
         security_tenant_id=tenant_scope, address_space_id=norm_space, allowed_address_space_ids=allowed_spaces,
         q=q.strip() if isinstance(q, str) else '',
@@ -1080,20 +1235,25 @@ def api_list_current_fhrp_group_observations(group_id: str, user=require_permiss
     with _db() as conn:
         projected = list_current_fhrp_observation_projection(conn, device_ids=device_ids, protocol=protocol)
         raw_states = get_current_fhrp_collection_states(conn, device_ids=device_ids, protocol=protocol)
-    items, group_space = [], str(group.get('address_space_id') or '')
-    for obs in projected:
-        identity = (str(obs.get('source_device_id') or ''), str(obs.get('normalized_interface_name') or '').strip().casefold())
-        if identity not in member_ids or str(obs.get('protocol') or '').lower() != protocol or str(obs.get('group_id') or '') != str(group.get('group_id') or '') or int(obs.get('address_family') or 0) != int(group.get('address_family') or 0):
-            continue
-        tenant_id = str(obs.get('tenant_id') or DEFAULT_TENANT_ID)
-        if not authorize_resource(user, 'prefix', 'view', tenant_id=tenant_id, site_id=str(obs.get('site_id') or '') or None):
-            continue
-        current_space = str(obs.get('address_space_id') or '')
-        status = 'scope_pending' if str(obs.get('scope_status') or 'scope_pending') != 'resolved' else ('resolved' if current_space == group_space else 'scope_mismatch')
-        item = {**obs, 'group_scope_status': status}
-        if status == 'scope_mismatch' and not _address_space_scope_allowed(user, current_space, tenant_id, 'view'):
-            item.update({'address_space_id': '', 'address_space_name': '', 'vrf_id': '', 'vrf_name': ''})
-        items.append(item)
+        items, group_space = [], str(group.get('address_space_id') or '')
+        checked_spaces: dict[tuple[str, str], bool] = {}
+        for obs in projected:
+            identity = (str(obs.get('source_device_id') or ''), str(obs.get('normalized_interface_name') or '').strip().casefold())
+            if identity not in member_ids or str(obs.get('protocol') or '').lower() != protocol or str(obs.get('group_id') or '') != str(group.get('group_id') or '') or int(obs.get('address_family') or 0) != int(group.get('address_family') or 0):
+                continue
+            tenant_id = str(obs.get('tenant_id') or DEFAULT_TENANT_ID)
+            if not authorize_resource(user, 'prefix', 'view', tenant_id=tenant_id, site_id=str(obs.get('site_id') or '') or None, conn=conn):
+                continue
+            current_space = str(obs.get('address_space_id') or '')
+            status = 'scope_pending' if str(obs.get('scope_status') or 'scope_pending') != 'resolved' else ('resolved' if current_space == group_space else 'scope_mismatch')
+            item = {**obs, 'group_scope_status': status}
+            if status == 'scope_mismatch':
+                sp_key = (current_space, tenant_id)
+                if sp_key not in checked_spaces:
+                    checked_spaces[sp_key] = _address_space_scope_allowed(user, current_space, tenant_id, 'view', conn=conn)
+                if not checked_spaces[sp_key]:
+                    item.update({'address_space_id': '', 'address_space_name': '', 'vrf_id': '', 'vrf_name': ''})
+            items.append(item)
     int_keys = ('latest_attempt_generation', 'last_success_generation', 'current_row_count')
     str_keys = ('latest_status', 'last_attempt_at', 'last_completed_at', 'last_success_at', 'last_error_code')
     states = [
@@ -1223,6 +1383,27 @@ class IPAMEventIngestRequest(BaseModel):
 
 @router.post('/ipam/events/ingest')
 def api_ingest_ipam_network_event(body: IPAMEventIngestRequest, user=require_role('Operator')):
-    del user
     from services.ipam_event_refresh_service import ingest_network_change_event
+    dev_id = str(body.device_id or '').strip()
+    dev_ip = str(body.device_ip or '').strip()
+    hostname = str(body.hostname or '').strip()
+    if dev_id or dev_ip or hostname:
+        user_tenant = tenant_scope_for_user(user)
+        with _db() as conn:
+            dev_row = None
+            base_sql = """SELECT d.id, COALESCE(NULLIF(btrim(d.tenant_id), ''), ?) AS tenant_id,
+                                 COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS site_id
+                            FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id"""
+            if dev_id:
+                dev_row = conn.execute(f'{base_sql} WHERE d.id = ? LIMIT 1', (DEFAULT_TENANT_ID, dev_id)).fetchone()
+            elif dev_ip:
+                dev_row = conn.execute(f'{base_sql} WHERE TRIM(d.ip_address) = ? LIMIT 1', (DEFAULT_TENANT_ID, dev_ip)).fetchone()
+            elif hostname:
+                dev_row = conn.execute(f'{base_sql} WHERE LOWER(TRIM(d.hostname)) = LOWER(?) LIMIT 1', (DEFAULT_TENANT_ID, hostname)).fetchone()
+            if dev_row is not None:
+                dev_tenant = str(dev_row['tenant_id'] or DEFAULT_TENANT_ID)
+                dev_site = str(dev_row['site_id'] or '') or None
+                if user_tenant is not None and dev_tenant != user_tenant:
+                    raise HTTPException(status_code=403, detail='Device belongs to a different security tenant')
+                enforce_resource_scope(user, 'prefix', 'update', tenant_id=dev_tenant, site_id=dev_site, conn=conn)
     return ingest_network_change_event(**body.model_dump())

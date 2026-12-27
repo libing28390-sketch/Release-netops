@@ -249,6 +249,7 @@ export function buildImportPayloadRows(
   dataRows: ParsedSheetDataRow[],
   mapping: ImportColumnMapping,
   maxRows = MAX_IMPORT_ROWS,
+  zh = true,
 ): { rows: BatchImportRowPayload[]; error?: string } {
   if (mapping.address === null) {
     return { rows: [] };
@@ -273,7 +274,9 @@ export function buildImportPayloadRows(
     if (rows.length > maxRows) {
       return {
         rows: [],
-        error: `单次最多导入 ${maxRows} 行，请拆分文件后再试。`,
+        error: zh
+          ? `单次最多导入 ${maxRows} 行，请拆分文件后再试。`
+          : `At most ${maxRows} rows can be imported at once. Split the file and retry.`,
       };
     }
   }
@@ -290,7 +293,10 @@ export async function readSpreadsheetFile(
   }
   const XLSX = await import('xlsx');
   const buf = await file.arrayBuffer();
-  const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+  const isCsv = file.name.toLowerCase().endsWith('.csv');
+  const wb = isCsv
+    ? XLSX.read(new TextDecoder('utf-8').decode(new Uint8Array(buf)), { type: 'string' })
+    : XLSX.read(new Uint8Array(buf), { type: 'array' });
   const sheetNames = wb.SheetNames || [];
   if (sheetNames.length === 0) {
     throw new Error(zh ? '未在文件中找到工作表。' : 'No worksheet found in the uploaded file.');

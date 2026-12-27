@@ -61,6 +61,26 @@ describe('IPAM export', () => {
     )).rejects.toThrow('ended at 1 of 2 rows');
     expect(request).toHaveBeenCalledTimes(2);
   });
+  it('rejects null, empty, boolean, or fractional result_total values instead of returning empty rows', async () => {
+    for (const invalidTotal of [null, '', false, 1.5, -1, undefined]) {
+      const request = vi.fn<typeof fetch>().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ undocumented_endpoints: [{ ip: '10.0.0.1' }], result_total: invalidTotal }),
+      } as Response);
+      await expect(fetchAllIpamReconciliationItems<{ ip: string }>(
+        '/api/ipam/reconciliation', new URLSearchParams({ active_tab: 'undocumented' }), 'undocumented', request,
+      )).rejects.toThrow('did not report a valid total');
+    }
+  });
+  it('falls back cleanly when an error response has a non-string detail payload', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ detail: [{ msg: 'bad query' }] }),
+    } as Response);
+    await expect(fetchAllIpamReconciliationItems<{ ip: string }>(
+      '/api/ipam/reconciliation', new URLSearchParams({ active_tab: 'undocumented' }), 'undocumented', request,
+    )).rejects.toThrow('Failed to fetch IPAM reconciliation page 1');
+  });
   it('exports only the visible table headers and maps rows in that exact order', () => {
     const table = document.createElement('table');
     table.innerHTML = '<thead><tr><th>IP Address</th><th>Internal ID</th><th style="display:none">Hidden</th><th class="nx-action-column-header">Actions</th></tr></thead>';

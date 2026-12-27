@@ -93,6 +93,7 @@ export interface VirtualDataTableProps<T> {
   showDensityToggle?: boolean;
   columnPreferencesStorageKey?: string;
   // Export & Pagination
+  tableRef?: React.RefObject<HTMLTableElement | null>;
   exportFilename?: string;
   pagination?: VirtualTablePagination;
   onRowClick?: (row: T, index: number) => void;
@@ -150,6 +151,7 @@ export function VirtualDataTable<T>({
   density: initialDensity = 'comfortable',
   showDensityToggle = false,
   columnPreferencesStorageKey,
+  tableRef: externalTableRef,
   exportFilename,
   pagination,
   onRowClick,
@@ -158,7 +160,8 @@ export function VirtualDataTable<T>({
 }: VirtualDataTableProps<T>) {
   const zh = language === 'zh';
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const tableRef = useRef<HTMLTableElement | null>(null);
+  const internalTableRef = useRef<HTMLTableElement | null>(null);
+  const tableRef = externalTableRef ?? internalTableRef;
   // Search state (debounced if external handler provided, or internal client-side search)
   const [internalSearch, setInternalSearch] = useState(searchValue ?? '');
   const [debouncedSearch, setDebouncedSearch] = useState(searchValue ?? '');

@@ -153,6 +153,8 @@ def _finish_context(
             run_id=run_id, error_code=error_code,
         )
         conn.commit()
+        from services.ipam_read_cache import bump_ipam_read_cache
+        bump_ipam_read_cache()
         return cnt
     except Exception:
         conn.rollback()
@@ -215,6 +217,14 @@ def _collect_context(
         return {**result, "error_code": err}
     allowed, _rev, reason = _ipam_entitlement_allowed()
     if not allowed:
+        try:
+            _finish_context(
+                device_id=device_id, spec=spec, generation=generation, status="failed",
+                attempted_at=attempted_at, completed_at=_utc_now(), observations=None,
+                run_id=run_id, error_code="entitlement_revoked",
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to mark revoked NDP context failed for device %s", device_id, exc_info=True)
         return {**result, "status": "skipped", "error_code": "entitlement_revoked", "skip_reason": reason}
     comm = {**profile, "context_name": str(spec.get("request_context_name") or "")} if version == "3" else str(profile.get("community") or "")
     try:
@@ -307,7 +317,7 @@ def run_current_ndp_collection( *, device_ids: set[str] | list[str] | tuple[str,
             results.append({"device_id": dev_id, "status": "failed", "context_count": 0, "uncovered_contexts": len(mappings), "entry_count": 0, "error_code": "generation_reservation_failed"})
             continue
         ctx_results = []
-        for spec in specs:
+        for idx, spec in enumerate(specs):
             ident = (str(spec["context_source"]), str(spec["context_type"]), str(spec["local_context_key"]))
             cr = _collect_context(
                 device=device, spec=spec, generation=generations[ident], profile=profile,
@@ -315,6 +325,16 @@ def run_current_ndp_collection( *, device_ids: set[str] | list[str] | tuple[str,
             )
             if cr.get("error_code") == "entitlement_revoked":
                 revoked_reason = str(cr.get("skip_reason") or "entitlement_revoked")
+                for rem_spec in specs[idx + 1:]:
+                    rem_ident = (str(rem_spec["context_source"]), str(rem_spec["context_type"]), str(rem_spec["local_context_key"]))
+                    try:
+                        _finish_context(
+                            device_id=dev_id, spec=rem_spec, generation=generations[rem_ident], status="failed",
+                            attempted_at=attempted_at, completed_at=_utc_now(), observations=None,
+                            run_id=run_id, error_code="entitlement_revoked",
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.warning("Failed to mark unfinished NDP context failed for device %s", dev_id, exc_info=True)
                 break
             ctx_results.append(cr)
             total_contexts += 1

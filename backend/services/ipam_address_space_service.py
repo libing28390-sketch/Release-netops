@@ -158,19 +158,26 @@ def create_address_space(*, name: str, kind: str, vrf_id: str | None, security_t
     finally:
         conn.close()
 
-def _addresses_in_network(conn, table: str, column: str, tenant_id: str, network) -> int:
-    if table not in {'ipam_vips', 'ipam_dhcp_leases'} or column != 'address' or network is None:
-        return 0
-    rows = conn.execute( f"SELECT {column} FROM {table} WHERE COALESCE(tenant_id, 'tenant-default') = ?", (tenant_id,),).fetchall()
-    count = 0
+def _load_tenant_addresses(conn, table: str, column: str, tenant_id: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    if table not in {'ipam_vips', 'ipam_dhcp_leases'} or column != 'address':
+        return []
+    rows = conn.execute(f"SELECT {column} FROM {table} WHERE COALESCE(tenant_id, 'tenant-default') = ?", (tenant_id,),).fetchall()
+    parsed: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for row in rows:
         try:
-            addr = ipaddress.ip_address(str(row[column] or '').strip())
+            parsed.append(ipaddress.ip_address(str(row[column] or '').strip()))
         except ValueError:
             continue
-        if addr.version == network.version and addr in network:
-            count += 1
-    return count
+    return parsed
+
+def _addresses_in_network(
+    conn, table: str, column: str, tenant_id: str, network,
+    *, preloaded_addrs: list[ipaddress.IPv4Address | ipaddress.IPv6Address] | None = None,
+) -> int:
+    if table not in {'ipam_vips', 'ipam_dhcp_leases'} or column != 'address' or network is None:
+        return 0
+    addrs = _load_tenant_addresses(conn, table, column, tenant_id) if preloaded_addrs is None else preloaded_addrs
+    return sum(1 for addr in addrs if addr.version == network.version and addr in network)
 
 def _pool_range_details(pool: dict, owner_prefix: str) -> tuple[int, int, int] | None:
     try:
@@ -185,7 +192,10 @@ def _pool_range_details(pool: dict, owner_prefix: str) -> tuple[int, int, int] |
         return None
     return start.version, int(start), int(end)
 
-def _pool_mapping_impact(conn, prefix, address_space_id: str) -> tuple[dict, list[dict[str, str]]]:
+def _pool_mapping_impact(
+    conn, prefix, address_space_id: str,
+    *, prefetched_rows: list[dict] | None = None, prefetched_target_rows: list[dict] | None = None,
+) -> tuple[dict, list[dict[str, str]]]:
     prefix_id, prefix_tenant = str(prefix['id']), str(prefix['tenant_id'] or '').strip()
     rows = [dict(r) for r in conn.execute(
         """SELECT pool.id, pool.prefix_id, pool.tenant_id, pool.address_space_id,
@@ -195,7 +205,7 @@ def _pool_mapping_impact(conn, prefix, address_space_id: str) -> tuple[dict, lis
              FROM ipam_pools pool JOIN prefixes owner ON owner.id = pool.prefix_id
             WHERE pool.prefix_id = ? ORDER BY pool.id""",
         (prefix_id,),
-    ).fetchall()]
+    ).fetchall()] if prefetched_rows is None else prefetched_rows
     blockers: list[dict[str, str]] = []
     valid_current: list[tuple[dict, tuple[int, int, int]]] = []
     examples = [
@@ -227,7 +237,7 @@ def _pool_mapping_impact(conn, prefix, address_space_id: str) -> tuple[dict, lis
              FROM ipam_pools pool JOIN prefixes owner ON owner.id = pool.prefix_id
             WHERE pool.prefix_id <> ? AND (pool.address_space_id = ? OR owner.address_space_id = ?)""",
         (prefix_id, address_space_id, address_space_id),
-    ).fetchall()]
+    ).fetchall()] if prefetched_target_rows is None else [r for r in prefetched_target_rows if str(r.get('prefix_id') or '') != prefix_id]
     conflict_samples: list[dict[str, str]] = []
     for cur_pool, (fam, start, end) in valid_current:
         for ex in target_rows:
@@ -260,14 +270,26 @@ def _pool_mapping_impact(conn, prefix, address_space_id: str) -> tuple[dict, lis
     }
     return impact, _dedupe_blockers(blockers)
 
-def _prefix_resolution_preview(conn, prefix, address_space_id: str) -> dict:
+def _prefix_resolution_preview(
+    conn, prefix, address_space_id: str,
+    *,
+    target_space: dict | None = None,
+    has_prefetched_target: bool = False,
+    prefetched_address_count: int | None = None,
+    prefetched_pools: list[dict] | None = None,
+    prefetched_target_pools: list[dict] | None = None,
+    preloaded_vips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] | None = None,
+    preloaded_leases: list[ipaddress.IPv4Address | ipaddress.IPv6Address] | None = None,
+    prefetched_conflict_count: int | None = None,
+    prefetched_duplicate_cidrs: dict[str, set[str]] | None = None,
+) -> dict:
     prefix_tenant = str(prefix['tenant_id'] or '').strip()
     if not prefix_tenant:
         return {
             'can_confirm': False, 'target_space': None, 'impact': {},
             'blockers': [{'code': 'prefix_tenant_unknown', 'message': 'Prefix tenant is unknown; confirm its security tenant before mapping'}],
         }
-    target = _get_address_space(conn, address_space_id, prefix_tenant)
+    target = target_space if has_prefetched_target else _get_address_space(conn, address_space_id, prefix_tenant)
     if not target:
         return {
             'can_confirm': False, 'target_space': None, 'impact': {},
@@ -287,32 +309,46 @@ def _prefix_resolution_preview(conn, prefix, address_space_id: str) -> dict:
         network = None
         blockers.append({'code': 'invalid_prefix', 'message': 'Prefix CIDR is invalid'})
     prefix_id = str(prefix['id'])
-    if network is not None and conn.execute(
-        "SELECT id FROM prefixes WHERE address_space_id = ? AND prefix_cidr = ? AND id <> ? LIMIT 1",
-        (address_space_id, str(network), prefix_id),
-    ).fetchone():
-        blockers.append({'code': 'duplicate_prefix_cidr', 'message': 'Target address space already has this CIDR'})
-    address_count = int((conn.execute('SELECT COUNT(*) AS cnt FROM ip_addresses WHERE subnet_id = ?', (prefix_id,)).fetchone() or {'cnt': 0})['cnt'])
-    pool_impact, pool_blockers = _pool_mapping_impact(conn, prefix, address_space_id)
+    if network is not None:
+        if prefetched_duplicate_cidrs is not None:
+            has_dup_cidr = bool(prefetched_duplicate_cidrs.get(str(network), set()) - {prefix_id})
+        else:
+            has_dup_cidr = conn.execute(
+                "SELECT id FROM prefixes WHERE address_space_id = ? AND prefix_cidr = ? AND id <> ? LIMIT 1",
+                (address_space_id, str(network), prefix_id),
+            ).fetchone() is not None
+        if has_dup_cidr:
+            blockers.append({'code': 'duplicate_prefix_cidr', 'message': 'Target address space already has this CIDR'})
+    address_count = (
+        int((conn.execute('SELECT COUNT(*) AS cnt FROM ip_addresses WHERE subnet_id = ?', (prefix_id,)).fetchone() or {'cnt': 0})['cnt'])
+        if prefetched_address_count is None else prefetched_address_count
+    )
+    pool_impact, pool_blockers = _pool_mapping_impact(
+        conn, prefix, address_space_id,
+        prefetched_rows=prefetched_pools, prefetched_target_rows=prefetched_target_pools,
+    )
     blockers.extend(pool_blockers)
     tenant_for_net = str(prefix['tenant_id'] or 'tenant-default')
-    vip_count = _addresses_in_network(conn, 'ipam_vips', 'address', tenant_for_net, network)
-    lease_count = _addresses_in_network(conn, 'ipam_dhcp_leases', 'address', tenant_for_net, network)
+    vip_count = _addresses_in_network(conn, 'ipam_vips', 'address', tenant_for_net, network, preloaded_addrs=preloaded_vips)
+    lease_count = _addresses_in_network(conn, 'ipam_dhcp_leases', 'address', tenant_for_net, network, preloaded_addrs=preloaded_leases)
     address_conflict_count = 0
     if network is not None and address_count:
-        cnt_row = conn.execute(
-            """SELECT COUNT(*) AS cnt
-                 FROM ip_addresses src
-                WHERE src.subnet_id = ? AND src.address_inet IS NOT NULL
-                  AND COALESCE(src.status, 'active') NOT IN ('released', 'available')
-                  AND EXISTS (
-                      SELECT 1 FROM ip_addresses dst
-                       WHERE dst.address_space_id = ? AND dst.address_inet = src.address_inet
-                         AND dst.subnet_id <> ? AND COALESCE(dst.status, 'active') NOT IN ('released', 'available')
-                  )""",
-            (prefix_id, address_space_id, prefix_id),
-        ).fetchone()
-        address_conflict_count = int(cnt_row['cnt'] if cnt_row else 0)
+        if prefetched_conflict_count is None:
+            cnt_row = conn.execute(
+                """SELECT COUNT(*) AS cnt
+                     FROM ip_addresses src
+                    WHERE src.subnet_id = ? AND src.address_inet IS NOT NULL
+                      AND COALESCE(src.status, 'active') NOT IN ('released', 'available')
+                      AND EXISTS (
+                          SELECT 1 FROM ip_addresses dst
+                           WHERE dst.address_space_id = ? AND dst.address_inet = src.address_inet
+                             AND dst.subnet_id <> ? AND COALESCE(dst.status, 'active') NOT IN ('released', 'available')
+                      )""",
+                (prefix_id, address_space_id, prefix_id),
+            ).fetchone()
+            address_conflict_count = int(cnt_row['cnt'] if cnt_row else 0)
+        else:
+            address_conflict_count = prefetched_conflict_count
         if address_conflict_count:
             blockers.append({  'code': 'duplicate_active_ip',  'message': 'Target address space already contains one or more active IP addresses in this Prefix', })
     return {
@@ -459,11 +495,16 @@ def _prefix_address_space_move_preview(conn, prefix: dict, address_space_id: str
         network = None
         blockers.append({'code': 'invalid_prefix', 'message': 'Prefix CIDR is invalid'})
     prefix_id = str(prefix['id'])
-    if network is not None and conn.execute(
-        "SELECT id FROM prefixes WHERE address_space_id = ? AND prefix_cidr = ? AND id <> ? LIMIT 1",
-        (address_space_id, str(network), prefix_id),
-    ).fetchone():
-        blockers.append({'code': 'duplicate_prefix_cidr', 'message': 'Target address space already has this CIDR'})
+    if network is not None:
+        if prefetched_duplicate_cidrs is not None:
+            has_dup_cidr = bool(prefetched_duplicate_cidrs.get(str(network), set()) - {prefix_id})
+        else:
+            has_dup_cidr = conn.execute(
+                "SELECT id FROM prefixes WHERE address_space_id = ? AND prefix_cidr = ? AND id <> ? LIMIT 1",
+                (address_space_id, str(network), prefix_id),
+            ).fetchone() is not None
+        if has_dup_cidr:
+            blockers.append({'code': 'duplicate_prefix_cidr', 'message': 'Target address space already has this CIDR'})
     address_rows = conn.execute( "SELECT id, address_inet, address_space_id, tenant_id, status FROM ip_addresses WHERE subnet_id = ? ORDER BY id",  (prefix_id,),).fetchall()
     consistent_ids: list[str] = []
     for row in address_rows:
@@ -612,13 +653,100 @@ def _prefix_address_space_batch_preview( conn, prefix_ids: list[str], address_sp
     missing = [pid for pid in norm_ids if pid not in prefixes_by_id]
     if missing:
         raise ValueError(f'Selected Prefix not found: {missing[0]}')
-    items_by_id: dict[str, dict] = {}
-    prefixes_by_net: dict[str, list[str]] = {}
     for pid in norm_ids:
         prefix = prefixes_by_id[pid]
         if security_tenant_id is not None and str(prefix.get('tenant_id') or '').strip() != str(security_tenant_id):
             raise ValueError(f'Prefix {pid} is not available in this security tenant')
-        preview = _prefix_resolution_preview(conn, prefix, norm_space)
+    known_tenants = {str(prefixes_by_id[pid].get('tenant_id') or '').strip() for pid in norm_ids} - {''}
+    target_by_tenant = {t: _get_address_space(conn, norm_space, t) for t in known_tenants}
+    all_batch_pools = [dict(raw) for raw in conn.execute(
+        """SELECT pool.id, pool.prefix_id, pool.tenant_id, pool.address_space_id,
+                  pool.start_ip, pool.end_ip, pool.management_mode, pool.allocation_allowed,
+                  owner.address_space_id AS owner_address_space_id,
+                  owner.prefix AS owner_prefix, owner.tenant_id AS owner_tenant_id
+             FROM ipam_pools pool JOIN prefixes owner ON owner.id = pool.prefix_id
+            WHERE pool.prefix_id = ANY(?) ORDER BY pool.id""",
+        (norm_ids,),
+    ).fetchall()]
+    pools_by_prefix: dict[str, list[dict]] = {pid: [] for pid in norm_ids}
+    for pool in all_batch_pools:
+        pool_pid = str(pool.get('prefix_id') or '')
+        if pool_pid in pools_by_prefix:
+            pools_by_prefix[pool_pid].append(pool)
+    target_pools: list[dict] = []
+    ip_counts_by_prefix: dict[str, int] = {}
+    conflict_counts_by_prefix: dict[str, int] = {}
+    existing_cidrs_by_net: dict[str, set[str]] | None = None
+    vips_by_tenant: dict[str, list[ipaddress.IPv4Address | ipaddress.IPv6Address]] = {}
+    leases_by_tenant: dict[str, list[ipaddress.IPv4Address | ipaddress.IPv6Address]] = {}
+    if any(target_by_tenant.values()):
+        batch_cidrs: set[str] = set()
+        for pid in norm_ids:
+            try:
+                batch_cidrs.add(str(ipaddress.ip_network(str(prefixes_by_id[pid].get('prefix') or ''), strict=False)))
+            except ValueError:
+                continue
+        existing_cidrs_by_net = {}
+        if batch_cidrs:
+            for r in conn.execute(
+                "SELECT id, prefix_cidr::text AS cidr FROM prefixes WHERE address_space_id = ? AND prefix_cidr = ANY(?::cidr[])",
+                (norm_space, sorted(batch_cidrs)),
+            ).fetchall():
+                existing_cidrs_by_net.setdefault(str(r['cidr'] or ''), set()).add(str(r['id']))
+        target_pools = [dict(r) for r in conn.execute(
+            """SELECT pool.id, pool.prefix_id, pool.tenant_id, pool.address_space_id,
+                      pool.start_ip, pool.end_ip, owner.address_space_id AS owner_address_space_id,
+                      owner.tenant_id AS owner_tenant_id, owner.prefix AS owner_prefix
+                 FROM ipam_pools pool JOIN prefixes owner ON owner.id = pool.prefix_id
+                WHERE pool.address_space_id = ? OR owner.address_space_id = ?""",
+            (norm_space, norm_space),
+        ).fetchall()]
+        ip_counts_by_prefix = {
+            str(r['subnet_id']): int(r['cnt'] or 0)
+            for r in conn.execute(
+                'SELECT subnet_id, COUNT(*) AS cnt FROM ip_addresses WHERE subnet_id = ANY(?) GROUP BY subnet_id',
+                (norm_ids,),
+            ).fetchall()
+        }
+        if any(ip_counts_by_prefix.values()):
+            conflict_counts_by_prefix = {
+                str(r['subnet_id']): int(r['cnt'] or 0)
+                for r in conn.execute(
+                    """SELECT src.subnet_id, COUNT(*) AS cnt
+                         FROM ip_addresses src
+                        WHERE src.subnet_id = ANY(?) AND src.address_inet IS NOT NULL
+                          AND COALESCE(src.status, 'active') NOT IN ('released', 'available')
+                          AND EXISTS (
+                              SELECT 1 FROM ip_addresses dst
+                               WHERE dst.address_space_id = ? AND dst.address_inet = src.address_inet
+                                 AND dst.subnet_id <> src.subnet_id
+                                 AND COALESCE(dst.status, 'active') NOT IN ('released', 'available')
+                          )
+                        GROUP BY src.subnet_id""",
+                    (norm_ids, norm_space),
+                ).fetchall()
+            }
+        for t in known_tenants:
+            if target_by_tenant.get(t):
+                vips_by_tenant[t] = _load_tenant_addresses(conn, 'ipam_vips', 'address', t)
+                leases_by_tenant[t] = _load_tenant_addresses(conn, 'ipam_dhcp_leases', 'address', t)
+    items_by_id: dict[str, dict] = {}
+    prefixes_by_net: dict[str, list[str]] = {}
+    for pid in norm_ids:
+        prefix = prefixes_by_id[pid]
+        prefix_tenant = str(prefix.get('tenant_id') or '').strip()
+        preview = _prefix_resolution_preview(
+            conn, prefix, norm_space,
+            target_space=target_by_tenant.get(prefix_tenant),
+            has_prefetched_target=True,
+            prefetched_address_count=ip_counts_by_prefix.get(pid, 0),
+            prefetched_pools=pools_by_prefix[pid],
+            prefetched_target_pools=target_pools,
+            preloaded_vips=vips_by_tenant.get(prefix_tenant),
+            preloaded_leases=leases_by_tenant.get(prefix_tenant),
+            prefetched_conflict_count=conflict_counts_by_prefix.get(pid, 0),
+            prefetched_duplicate_cidrs=existing_cidrs_by_net,
+        )
         items_by_id[pid] = {
             'prefix_id': pid, 'prefix': str(prefix.get('prefix') or ''), 'site_name': str(prefix.get('site_name') or ''),
             'current_address_space_id': prefix.get('address_space_id'), 'current_vrf_id': prefix.get('vrf_id'),
@@ -654,14 +782,7 @@ def _prefix_address_space_batch_preview( conn, prefix_ids: list[str], address_sp
                 if pid in items_by_id:
                     items_by_id[pid]['blockers'].append({'code': 'duplicate_active_ip_in_batch', 'message': f'Active IP {addr} appears in more than one selected Prefix'})
     valid_ranges: list[tuple[str, str, tuple[int, int, int]]] = []
-    for raw in conn.execute(
-        """SELECT pool.id, pool.prefix_id, pool.tenant_id, pool.address_space_id, pool.start_ip, pool.end_ip,
-                  owner.prefix AS owner_prefix, owner.tenant_id AS owner_tenant_id
-             FROM ipam_pools pool JOIN prefixes owner ON owner.id = pool.prefix_id
-            WHERE pool.prefix_id = ANY(?) ORDER BY pool.id""",
-        (norm_ids,),
-    ).fetchall():
-        pool = dict(raw)
+    for pool in all_batch_pools:
         pid = str(pool.get('prefix_id') or '')
         if pid not in items_by_id:
             continue

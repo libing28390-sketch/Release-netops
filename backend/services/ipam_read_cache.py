@@ -16,6 +16,7 @@ _DEFAULT_MAX_ENTRIES = 256
 _LOCK = threading.Lock()
 _EPOCH = 0
 _CACHE: OrderedDict[tuple[Any, ...], tuple[float, Any]] = OrderedDict()
+_INFLIGHT: dict[tuple[Any, ...], threading.Event] = {}
 
 
 def _ttl_seconds() -> float:
@@ -168,21 +169,45 @@ def get_or_load(
         return loader()
 
     db_url = _current_db_url()
-    now = time.monotonic()
-    with _LOCK:
-        captured_epoch = _EPOCH
-        key = (db_url, captured_epoch, namespace, scope_key, params_key)
-        entry = _CACHE.get(key)
-        if entry is not None:
-            expires_at, cached_value = entry
-            if now < expires_at:
-                _CACHE.move_to_end(key)
-                return deepcopy(cached_value) if copy_result else cached_value
-            _CACHE.pop(key, None)
+    waited = False
+    while True:
+        now = time.monotonic()
+        with _LOCK:
+            captured_epoch = _EPOCH
+            key = (db_url, captured_epoch, namespace, scope_key, params_key)
+            entry = _CACHE.get(key)
+            if entry is not None:
+                expires_at, cached_value = entry
+                if now < expires_at:
+                    _CACHE.move_to_end(key)
+                    return deepcopy(cached_value) if copy_result else cached_value
+                _CACHE.pop(key, None)
+            inflight_event = _INFLIGHT.get(key)
+            if inflight_event is not None and not waited:
+                wait_event = inflight_event
+                leader_event = None
+            else:
+                wait_event = None
+                leader_event = threading.Event() if inflight_event is None else None
+                if leader_event is not None:
+                    _INFLIGHT[key] = leader_event
+        if wait_event is not None:
+            wait_event.wait()
+            waited = True
+            continue
+        break
 
-    result = loader()
+    try:
+        result = loader()
+    finally:
+        if leader_event is not None:
+            with _LOCK:
+                if _INFLIGHT.get(key) is leader_event:
+                    _INFLIGHT.pop(key, None)
+            leader_event.set()
 
-    # Capture a snapshot only if no write invalidated the epoch mid-flight.
+    # Waiters that fell through after an uncached/failed leader run must still
+    # wait to store safely under the captured epoch.
     snapshot = deepcopy(result) if copy_result else result
     expires_at = time.monotonic() + ttl
     max_entries = _max_entries()

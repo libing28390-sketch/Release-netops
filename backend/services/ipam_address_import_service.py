@@ -42,6 +42,8 @@ _FIELD_LABELS = {
     'description': '备注',
 }
 _ACTIVE_STATUS_SQL = "COALESCE(ip.status, 'active') NOT IN ('released', 'available')"
+_ACTIVE_PREFIX_SQL = "COALESCE(is_active, 1) = 1 AND COALESCE(status, 'active') = 'active'"
+_ACTIVE_PREFIX_P_SQL = "COALESCE(p.is_active, 1) = 1 AND COALESCE(p.status, 'active') = 'active'"
 _MAC_STRIP_RE = re.compile(r'[\s:\-\.]')
 
 
@@ -218,8 +220,14 @@ def batch_import_addresses(
         addr_cols = _table_columns(conn, 'ip_addresses')
         explicit_prefix: dict | None = None
         if target_prefix_id:
-            pfx_row = conn.execute(f'SELECT * FROM prefixes WHERE id = {_PH}', (target_prefix_id,)).fetchone()
+            pfx_row = conn.execute(
+                f'SELECT * FROM prefixes WHERE id = {_PH} AND {_ACTIVE_PREFIX_SQL}',
+                (target_prefix_id,),
+            ).fetchone()
             if not pfx_row:
+                exists_row = conn.execute(f'SELECT id FROM prefixes WHERE id = {_PH}', (target_prefix_id,)).fetchone()
+                if exists_row:
+                    raise ValueError('目标网段未处于启用状态，无法执行批量导入')
                 raise LookupError('Prefix not found')
             explicit_prefix = dict(pfx_row)
 
@@ -227,6 +235,7 @@ def batch_import_addresses(
         where_parts = [
             f"ip.address_inet = ANY({_PH}::inet[])" if use_inet else f"ip.address = ANY({_PH})",
             _ACTIVE_STATUS_SQL,
+            _ACTIVE_PREFIX_P_SQL,
         ]
         params: list = [unique_ips]
         if target_prefix_id:
@@ -281,11 +290,12 @@ def batch_import_addresses(
                     scope_keys = [f'{t}\x1f{s}' for t, s in visible_scopes]
                     pfx_candidates = conn.execute(
                         f"""SELECT * FROM prefixes
-                             WHERE (COALESCE(NULLIF(tenant_id, ''), 'tenant-default') || E'\\x1f' || COALESCE(NULLIF(site_id, ''), '')) = ANY({_PH})""",
+                             WHERE {_ACTIVE_PREFIX_SQL}
+                               AND (COALESCE(NULLIF(tenant_id, ''), 'tenant-default') || E'\\x1f' || COALESCE(NULLIF(site_id, ''), '')) = ANY({_PH})""",
                         (scope_keys,),
                     ).fetchall()
                 else:
-                    pfx_candidates = conn.execute('SELECT * FROM prefixes').fetchall()
+                    pfx_candidates = conn.execute(f'SELECT * FROM prefixes WHERE {_ACTIVE_PREFIX_SQL}').fetchall()
                 for pr in pfx_candidates:
                     prd = dict(pr)
                     try:
@@ -398,6 +408,17 @@ def batch_import_addresses(
                     changes = entry['changes']
                     try:
                         conn.execute('SAVEPOINT ipam_imp_row')
+                        rev_col = ', revision' if 'revision' in addr_cols else ''
+                        locked_ip = conn.execute(
+                            f"SELECT id, status{rev_col} FROM ip_addresses WHERE id = {_PH} FOR UPDATE",
+                            (addr_id,),
+                        ).fetchone()
+                        if not locked_ip:
+                            raise ValueError('IP 记录已被删除，请重新预览后再导入')
+                        if str(locked_ip['status'] or 'active').strip().lower() in ('released', 'available'):
+                            raise ValueError('IP 记录状态已变更，请重新预览后再导入')
+                        if 'revision' in addr_cols and existing.get('revision') is not None and int(locked_ip['revision'] or 0) != int(existing.get('revision') or 0):
+                            raise ValueError('IP 记录已被并发修改，请重新预览后再导入')
                         _apply_dynamic_update(
                             conn, 'ip_addresses', addr_id, changes,
                             tuple(changes.keys()),

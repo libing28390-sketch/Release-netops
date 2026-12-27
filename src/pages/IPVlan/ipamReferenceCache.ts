@@ -158,13 +158,14 @@ export async function cachedIpamFetchJson<T = unknown>(
 
   if (!options.forceRefresh && ttlMs > 0) {
     inFlightRequests.set(key, request);
+    void request.finally(() => {
+      if (inFlightRequests.get(key) === request) {
+        inFlightRequests.delete(key);
+      }
+    }).catch(() => {});
+  } else {
+    void request.catch(() => {});
   }
-  try {
-    const result = await awaitWithSignal(request, options.signal);
-    return { ...result, data: cloneJson(result.data as T | null) };
-  } finally {
-    if (inFlightRequests.get(key) === request) {
-      inFlightRequests.delete(key);
-    }
-  }
+  const result = await awaitWithSignal(request, options.signal);
+  return { ...result, data: cloneJson(result.data as T | null) };
 }

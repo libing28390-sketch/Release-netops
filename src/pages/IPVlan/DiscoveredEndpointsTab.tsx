@@ -45,7 +45,7 @@ interface DiscoveryDetail extends DiscoveredEndpointRow { observations?: Discove
 
 interface DeviceOption extends DiscoveryFilterOption { label: string;}
 
-interface DiscoveredEndpointsTabProps { language: string; t: (key: string) => string;}
+interface DiscoveredEndpointsTabProps { language: string; t: (key: string) => string; currentUserRole?: string;}
 
 const initialFilters: DiscoveredEndpointFilters = {
   siteId: '',
@@ -134,6 +134,27 @@ function normalizeEndpoint(value: unknown): DiscoveredEndpointRow | null {
   };
 }
 
+const DATE_FMT_WITH_SECONDS = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+const DATE_FMT_COMPACT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
 const formatObserved = (value: string | null | undefined, includeSeconds = true): string => {
   if (!value) return '—';
   const text = value.trim();
@@ -146,16 +167,7 @@ const formatObserved = (value: string | null | undefined, includeSeconds = true)
   const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
   const date = new Date(hasTimezone ? normalized : `${normalized}+08:00`);
   if (Number.isNaN(date.getTime())) return value;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    ...(includeSeconds ? { second: '2-digit' } : {}),
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  const parts = (includeSeconds ? DATE_FMT_WITH_SECONDS : DATE_FMT_COMPACT).formatToParts(date);
   const part = (type: string) => parts.find((item) => item.type === type)?.value || '';
   const dateText = `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
   return includeSeconds ? `${dateText}:${part('second')}` : dateText;
@@ -163,8 +175,10 @@ const formatObserved = (value: string | null | undefined, includeSeconds = true)
 
 const formatObservedCompact = (value: string | null | undefined): string => formatObserved(value, false);
 
-const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ language }) => {
+const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ language, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
   const listRequestRef = useRef<AbortController | null>(null);
   const detailRequestRef = useRef<AbortController | null>(null);
   const requestSequence = useRef(0);
@@ -209,23 +223,50 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
       if (!response.ok) {
         const message = authorizationError(response.status, zh);
         setLoadError(message || (zh ? '加载发现终端失败，请稍后重试。' : 'Failed to load discovered endpoints. Retry shortly.'));
-        setItems([]);
-        setTotal(0);
+        if (!silent) {
+          setItems([]);
+          setTotal(0);
+        }
         return;
       }
       const payload = asRecord(await response.json()) || {};
+      if (controller.signal.aborted || currentRequest !== requestSequence.current) return;
+      const newTotal = typeof payload.total === 'number' && payload.total >= 0 ? payload.total : 0;
+      const maxPage = Math.max(1, Math.ceil(newTotal / Math.max(1, filters.pageSize)));
+      if (filters.page > maxPage) {
+        setFilters((current) => (current.page === maxPage ? current : { ...current, page: maxPage }));
+        return;
+      }
       const rawItems = Array.isArray(payload.items) ? payload.items : [];
+      const nextSites = normalizeDiscoveryOptions(payload.sites, ['id', 'site_id'], ['name', 'site_name', 'label']);
+      const nextVrfs = normalizeDiscoveryOptions(payload.vrfs, ['id', 'vrf_id'], ['name', 'vrf_name', 'label']);
+      const nextDevices = normalizeDiscoveryOptions(payload.devices, ['id', 'device_id', 'source_device_id'], ['name', 'device_name', 'source_device_name', 'hostname'])
+        .map((device) => ({ ...device, label: device.name }));
       setItems(rawItems.map(normalizeEndpoint).filter((row): row is DiscoveredEndpointRow => row !== null));
-      setTotal(typeof payload.total === 'number' && payload.total >= 0 ? payload.total : 0);
-      setSites(normalizeDiscoveryOptions(payload.sites, ['id', 'site_id'], ['name', 'site_name', 'label']));
-      setVrfs(normalizeDiscoveryOptions(payload.vrfs, ['id', 'vrf_id'], ['name', 'vrf_name', 'label']));
-      setDevices(normalizeDiscoveryOptions(payload.devices, ['id', 'device_id', 'source_device_id'], ['name', 'device_name', 'source_device_name', 'hostname'])
-        .map((device) => ({ ...device, label: device.name })));
+      setTotal(newTotal);
+      setSites(nextSites);
+      setVrfs(nextVrfs);
+      setDevices(nextDevices);
+      setFilters((current) => {
+        const siteStale = Boolean(current.siteId) && nextSites.length > 0 && !nextSites.some((s) => s.id === current.siteId);
+        const vrfStale = Boolean(current.vrfId) && nextVrfs.length > 0 && !nextVrfs.some((v) => v.id === current.vrfId);
+        const devStale = Boolean(current.deviceId) && nextDevices.length > 0 && !nextDevices.some((d) => d.id === current.deviceId);
+        if (!siteStale && !vrfStale && !devStale) return current;
+        return {
+          ...current,
+          siteId: siteStale ? '' : current.siteId,
+          vrfId: vrfStale ? '' : current.vrfId,
+          deviceId: devStale ? '' : current.deviceId,
+          page: 1,
+        };
+      });
     } catch (error) {
       if (controller.signal.aborted || currentRequest !== requestSequence.current) return;
       setLoadError(zh ? '网络错误，无法加载发现终端。' : 'Network error while loading discovered endpoints.');
-      setItems([]);
-      setTotal(0);
+      if (!silent) {
+        setItems([]);
+        setTotal(0);
+      }
     } finally {
       if (currentRequest === requestSequence.current) listInFlight.current = false;
       if (!silent && !controller.signal.aborted && currentRequest === requestSequence.current) setLoading(false);
@@ -237,57 +278,26 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
     return () => { window.clearInterval(timer); listRequestRef.current?.abort(); };
   }, [loadList]);
   useEffect(() => {
+    detailRequestRef.current?.abort();
     if (!selected) {
-      detailRequestRef.current?.abort();
       setDetail(null);
       setDetailError('');
       setDetailLoading(false);
       return;
     }
-    detailRequestRef.current?.abort();
-    const controller = new AbortController();
-    detailRequestRef.current = controller;
-    setDetail(null);
+    // Render the selected row directly — all detail modal fields are already present
+    // in the paginated list response, avoiding an uncached full-DB backend projection scan.
+    setDetail(selected);
     setDetailError('');
-    setDetailLoading(true);
-    fetch(`/api/ipam/endpoints/${encodeURIComponent(selected.id)}`, { headers: authHeaders(), signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw Object.assign(new Error('detail'), { status: response.status });
-        return response.json();
-      })
-      .then((payload) => {
-        if (controller.signal.aborted) return;
-        const root = asRecord(payload);
-        const normalized = normalizeEndpoint(root);
-        if (root && normalized) {
-          const observations = Array.isArray(root.observations) ? root.observations as DiscoveryObservation[] : [];
-          setDetail({
-            ...normalized,
-            vrf_name: selected.vrf_context_inferred ? selected.vrf_name : normalized.vrf_name,
-            vrf_context_inferred: selected.vrf_context_inferred,
-            source_device_ids: selected.source_device_ids?.length ? selected.source_device_ids : normalized.source_device_ids,
-            source_device_names: selected.source_device_names?.length ? selected.source_device_names : normalized.source_device_names,
-            observations,
-            evidence: root.evidence,
-          });
-        } else {
-          setDetailError(zh ? '详情数据格式不正确。' : 'The detail response has an invalid format.');
-        }
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        const status = asRecord(error)?.status;
-        setDetailError(typeof status === 'number'
-          ? authorizationError(status, zh) || (zh ? '加载来源证据失败。' : 'Failed to load source evidence.')
-          : (zh ? '网络错误，无法加载来源证据。' : 'Network error while loading source evidence.'));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setDetailLoading(false);
-      });
-    return () => controller.abort();
-  }, [authHeaders, selected, zh]);
+    setDetailLoading(false);
+  }, [selected]);
   const updateFilter = <K extends keyof DiscoveredEndpointFilters>(key: K, value: DiscoveredEndpointFilters[K]) => {
-    setFilters((current) => ({ ...current, [key]: value, page: 1 }));
+    setFilters((current) => {
+      if (key === 'networkScope') {
+        return { ...current, networkScope: value as DiscoveredEndpointFilters['networkScope'], siteId: '', vrfId: '', deviceId: '', page: 1 };
+      }
+      return { ...current, [key]: value, page: 1 };
+    });
   };
   const updateScopeStatusFilter = (key: 'evidenceStatus' | 'registrationStatus', value: string) => {
     setFilters((current) => ({ ...current, [key]: value, networkScope: value === 'scope_pending' && current.kind !== 'mac' ? 'all' : current.networkScope, page: 1, }));
@@ -424,7 +434,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
         <div className="min-h-0 flex-1 overflow-auto">
           {loading ? (
             <div className="flex h-full min-h-40 items-center justify-center gap-2 text-[var(--ui-text-body)] text-[var(--muted-text)]"><RefreshCw size={14} className="animate-spin" />{zh ? '正在加载采集记录…' : 'Loading existing discovery records…'}</div>
-          ) : loadError ? (
+          ) : loadError && visibleRows.length === 0 ? (
             <div className="flex h-full min-h-40 items-center justify-center text-[var(--ui-text-body)] text-[var(--muted-text)]">{zh ? '无法显示列表，请修复错误后重试。' : 'The list is unavailable. Retry after resolving the error.'}</div>
           ) : (
             <DataTable className="min-w-[1080px] text-[var(--ui-text-body)] text-left [&_td]:align-top [&_td]:leading-relaxed" exportConfig={{ filename: 'ipam-discovered-endpoints', exportData: exportAll, language: zh ? 'zh' : 'en', disabled: loading || visibleRows.length === 0 }}>
@@ -488,7 +498,7 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
                           label={zh ? (item.scope_status === 'scope_pending' || item.scope_status === 'conflict' ? '查看归属说明' : '查看详情') : (item.scope_status === 'scope_pending' || item.scope_status === 'conflict' ? 'View assignment explanation' : 'View details')}
                           onClick={() => setSelected(item)}
                         />
-                        {canRegisterEndpoint(item) && <ActionIconButton icon={Plus} label={zh ? '登记到 IPAM' : 'Register in IPAM'} onClick={() => setRegisterItem(item)} />}
+                        {canWrite && canRegisterEndpoint(item) && <ActionIconButton icon={Plus} label={zh ? '登记到 IPAM' : 'Register in IPAM'} onClick={() => setRegisterItem(item)} />}
                       </div>
                     </TableActionCell>
                   </tr>

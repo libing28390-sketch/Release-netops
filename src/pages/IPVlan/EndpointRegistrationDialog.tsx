@@ -50,6 +50,7 @@ export default function EndpointRegistrationDialog({ item, zh, onClose, onRegist
     const controller = new AbortController();
     setLoading(true);
     setError('');
+    setPrefixes([]);
     setPrefixId('');
     setConfirmed(false);
     fetch('/api/ipam/subnets?include_metrics=false', { headers: headers(), signal: controller.signal })
@@ -81,8 +82,10 @@ export default function EndpointRegistrationDialog({ item, zh, onClose, onRegist
       .catch(error => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [item.tenant_id, item.site_id, item.scope_status, item.address_space_id, item.suggested_subnet_id, retry, zh]);
-  const autoMatchedPrefix = prefixes.find(prefix => prefix.id === item.suggested_subnet_id) || null;
+  }, [item.tenant_id, item.site_id, item.scope_status, item.address_space_id, item.vrf_context_status, item.vrf_id, item.suggested_subnet_id, retry, zh]);
+  const autoMatchedPrefix = item.suggested_subnet_id
+    ? prefixes.find(prefix => prefix.id === item.suggested_subnet_id) || null
+    : null;
   const autoScopeConfirmed = Boolean(autoMatchedPrefix && item.scope_status === 'resolved' && item.address_space_id);
   const resolvedScopeWithoutPrefix = Boolean(item.scope_status === 'resolved' && item.address_space_id && !autoMatchedPrefix);
   const globalSpaceChoiceRequired = Boolean(item.vrf_context_status === 'explicit_global' && !item.address_space_id && item.scope_status !== 'resolved');

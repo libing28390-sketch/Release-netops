@@ -265,7 +265,7 @@ def find_current_endpoint_evidence(
             f"JOIN ipam_endpoint_collection_states AS s ON s.device_id = o.source_device_id AND s.observation_source = o.observation_source "
             f"AND s.context_source = o.context_source AND s.context_type = o.context_type AND s.local_context_key = o.local_context_key "
             f"AND s.last_success_generation = o.generation JOIN devices AS d ON d.id = o.source_device_id "
-            f"WHERE o.observation_source = 'arp' AND host(o.ip_address) = ? AND o.source_device_id IN ({marks}) "
+            f"WHERE o.observation_source = 'arp' AND o.ip_address = CAST(? AS inet) AND o.source_device_id IN ({marks}) "
             f"AND COALESCE(NULLIF(btrim(d.tenant_id), ''), 'tenant-default') = ? AND (? = '' OR COALESCE(d.site_id, '') = ?) "
             f"ORDER BY o.source_device_id",
             (norm_ip, *allowed_ids, tenant, site, site),

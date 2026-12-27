@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 from core.interface_utils import normalize_interface_name
+import database
 from database import get_db_connection
 from services.ipam_address_space_service import lock_ipam_scope
 from services.ipam_service import ( _idempotency_replay,  _store_idempotency_response,  _write_ipam_audit,)
@@ -181,38 +182,48 @@ def list_fhrp_groups(
     *, security_tenant_id: str | None = None, address_space_id: str | None = None,
     allowed_address_space_ids: list[str] | set[str] | None = None, q: str = '', page: int = 1, page_size: int = 20,
 ) -> dict[str, Any]:
+    sp, sps = max(int(page or 1), 1), min(max(int(page_size or 20), 1), 100)
+    clauses, params = ['1 = 1'], []
+    if security_tenant_id is not None:
+        clauses.append('group_row.security_tenant_id = ?')
+        params.append(_tenant(security_tenant_id))
+    if address_space_id:
+        clauses.append('group_row.address_space_id = ?')
+        params.append(str(address_space_id).strip())
+    if allowed_address_space_ids is not None:
+        allowed = sorted({str(v).strip() for v in allowed_address_space_ids if str(v).strip()})
+        if not allowed:
+            return {'items': [], 'total': 0, 'page': sp, 'page_size': sps, 'total_pages': 1}
+        clauses.append('group_row.address_space_id = ANY(?)')
+        params.append(allowed)
+    if norm_q := str(q or '').strip():
+        pat = f'%{norm_q}%'
+        if getattr(database, '_USE_PG', False):
+            clauses.append("(COALESCE(group_row.group_id, '') ILIKE ? OR COALESCE(group_row.display_name, '') ILIKE ? OR COALESCE(space.name, '') ILIKE ?)")
+        else:
+            clauses.append("(LOWER(COALESCE(group_row.group_id, '')) LIKE LOWER(?) OR LOWER(COALESCE(group_row.display_name, '')) LIKE LOWER(?) OR LOWER(COALESCE(space.name, '')) LIKE LOWER(?))")
+        params.extend((pat, pat, pat))
+    where_sql = f" WHERE {' AND '.join(clauses)}"
     conn = get_db_connection()
     try:
-        clauses, params = ['1 = 1'], []
-        if security_tenant_id is not None:
-            clauses.append('group_row.security_tenant_id = ?')
-            params.append(_tenant(security_tenant_id))
-        if address_space_id:
-            clauses.append('group_row.address_space_id = ?')
-            params.append(str(address_space_id).strip())
-        if allowed_address_space_ids is not None:
-            allowed = sorted({str(v).strip() for v in allowed_address_space_ids if str(v).strip()})
-            if allowed:
-                clauses.append('group_row.address_space_id = ANY(?)')
-                params.append(allowed)
-            else:
-                clauses.append('1 = 0')
-        if norm_q := str(q or '').strip().lower():
-            pat = f'%{norm_q}%'
-            clauses.append( "(LOWER(COALESCE(group_row.group_id, '')) LIKE ? OR LOWER(COALESCE(group_row.display_name, '')) LIKE ? OR LOWER(COALESCE(space.name, '')) LIKE ?)")
-            params.extend((pat, pat, pat))
-        where_sql = f" WHERE {' AND '.join(clauses)}"
         cnt = conn.execute(
             f"SELECT COUNT(*) AS total FROM ipam_fhrp_groups group_row JOIN ipam_address_spaces space ON space.id = group_row.address_space_id{where_sql}",
             tuple(params),
         ).fetchone()
         total = int(cnt['total'] or 0) if cnt else 0
-        sp, sps = max(int(page or 1), 1), min(max(int(page_size or 20), 1), 100)
+        if total == 0:
+            return {'items': [], 'total': 0, 'page': sp, 'page_size': sps, 'total_pages': 1}
         rows = conn.execute(
             _GROUP_SELECT + where_sql + ' ORDER BY group_row.address_space_id, group_row.protocol, group_row.group_id, group_row.id LIMIT ? OFFSET ?',
             tuple([*params, sps, (sp - 1) * sps]),
         ).fetchall()
-        return {'items': [dict(r) for r in rows], 'total': total, 'page': sp, 'page_size': sps, 'total_pages': max(1, (total + sps - 1) // sps)}
+        return {
+            'items': [_stringify_timestamps(dict(r), 'created_at', 'updated_at') for r in rows],
+            'total': total,
+            'page': sp,
+            'page_size': sps,
+            'total_pages': max(1, (total + sps - 1) // sps),
+        }
     finally:
         conn.close()
 
@@ -354,9 +365,7 @@ def delete_fhrp_group(
     nid = str(group_id or '').strip()
     def _do(conn, group: dict, cur_rev: int):
         before = _load_group_detail(conn, nid) or dict(group)
-        mc = conn.execute('SELECT COUNT(*) AS c FROM ipam_fhrp_group_members WHERE group_id = ?', (nid,)).fetchone()['c']
-        vc = conn.execute('SELECT COUNT(*) AS c FROM ipam_fhrp_group_vips WHERE group_id = ?', (nid,)).fetchone()['c']
-        if int(mc or 0) or int(vc or 0):
+        if before.get('members') or before.get('vips'):
             raise ValueError('Cannot delete an FHRP group while members or VIP links remain')
         conn.execute('DELETE FROM ipam_fhrp_groups WHERE id = ? AND revision = ?', (nid, cur_rev))
         return {'ok': True, 'id': nid, 'revision': cur_rev}, dict(

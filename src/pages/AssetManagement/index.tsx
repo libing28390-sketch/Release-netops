@@ -230,6 +230,7 @@ const formatExcelDate = (val: any): string => {
 const normalizeWebProfile = (profile: any, defaultName = '', keepId = true) => ({
   ...(keepId && profile.id ? { id: profile.id } : {}),
   profile_name: String(profile.profile_name || '').trim() || defaultName,
+  target_host: String(profile.target_host || '').trim(),
   scheme: profile.scheme === 'http' ? 'http' : 'https',
   port: parseInt(String(profile.port), 10) || (profile.scheme === 'http' ? 80 : 443),
   path: String(profile.path || '/').trim() || '/',
@@ -274,6 +275,28 @@ const stripDisallowedAccessFields = (payload: Record<string, unknown>): Record<s
   return cleaned;
 };
 
+const DISALLOWED_DCIM_FIELDS = new Set([
+  'rack', 'rack_unit', 'rack_id', 'rack_position', 'rack_mount_kind',
+  'rack_height_u', 'rack_placement_status', 'rack_placement_source',
+  'rack_dimension_status', 'rack_location_note', 'rack_model_key', 'planned_start_u',
+]);
+
+const stripDisallowedDcimFields = (payload: Record<string, unknown>): Record<string, unknown> => {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (DISALLOWED_DCIM_FIELDS.has(key.trim().toLowerCase())) continue;
+    cleaned[key] = value;
+  }
+  return cleaned;
+};
+
+const formatAssetRackUnit = (raw?: string | null): string => {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '—';
+  if (/^\d+(?:-\d+)?$/.test(trimmed)) return `U${trimmed}`;
+  return trimmed;
+};
+
 const buildFormFromAsset = (
   a: Asset,
   mode: 'edit' | 'copy',
@@ -288,7 +311,7 @@ const buildFormFromAsset = (
     asset_tag: isCopy ? (a.asset_tag ? `${a.asset_tag}-${Date.now().toString(36).slice(-4)}` : '') : a.asset_tag,
     serial_number: isCopy ? '' : a.serial_number,
     vendor: a.vendor, model: a.model, hostname: isCopy ? '' : a.hostname,
-    site_id: a.site_id || '', rack: a.rack, rack_unit: isCopy ? '' : a.rack_unit,
+    site_id: a.site_id || '', rack: a.rack, rack_id: isCopy ? '' : (a.rack_id || ''), rack_unit: isCopy ? '' : a.rack_unit,
     u_height: String(a.u_height ?? 1),
     planned_start_u: a.planned_start_u != null ? String(a.planned_start_u) : '',
     management_ip: isCopy ? '' : a.management_ip, business_ip: isCopy ? '' : a.business_ip,
@@ -323,7 +346,7 @@ const buildFormFromAsset = (
     web_profiles: deviceAccessAllowed
       ? (a.web_profiles || []).map(p => ({
         ...(isCopy ? {} : p),
-        profile_name: p.profile_name, scheme: p.scheme, port: String(p.port), path: p.path, enabled: p.enabled,
+        profile_name: p.profile_name, target_host: p.target_host || '', scheme: p.scheme, port: String(p.port), path: p.path, enabled: p.enabled,
         credential_mode: p.credential_mode || 'inherit_asset',
         normal_username: p.normal_username || '', normal_password: '',
         admin_username: p.admin_username || '', admin_password: '',
@@ -350,6 +373,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const requireManagementIp = monitoringAllowed || pamAllowed;
   const terminalAllowed = hasModule('terminal_basic') || pamAllowed;
   const readOnlyAssets = isExpiredReadonly && isReadOnlyModule('cmdb') && !hasModule('cmdb');
+  const userRole = currentUser?.role;
+  const isViewerRole = userRole === 'Viewer';
+  const canWriteAssets = !readOnlyAssets && !isViewerRole;
+  const canDeleteAssets = !readOnlyAssets && (!userRole || userRole === 'Administrator');
   const refreshSharedAssetTotal = useInventoryStore(state => state.fetchAssetsTotal);
   const zh = language === 'zh';
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -364,6 +391,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const [assetError, setAssetError] = useState<AssetLoadIssue | null>(null);
   const [assetsLastLoadedAt, setAssetsLastLoadedAt] = useState<Date | null>(null);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [vendorFilter, setVendorFilter] = useState('all');
@@ -390,6 +418,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const [batchSnmpSyncing, setBatchSnmpSyncing] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [drawerAsset, setDrawerAsset] = useState<Asset | null>(null);
+  const [detailRefreshKey, setDetailRefreshKey] = useState(0);
   const [stackModal, setStackModal] = useState<{ mode: 'import' | 'members'; asset?: Asset | null } | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
@@ -415,6 +444,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const [allTags, setAllTags] = useState<TagDefinition[]>([]);
   const assetScrollContainerRef = React.useRef<HTMLDivElement>(null);
   const assetFetchSequenceRef = React.useRef(0);
+  const assetFetchAbortRef = React.useRef<AbortController | null>(null);
   const summaryFetchSequenceRef = React.useRef(0);
   const localTerminalLaunching = React.useRef(false);
   const terminalWsRef = React.useRef<WebSocket | null>(null);
@@ -493,7 +523,9 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   }, [language, zh]);
   useEffect(() => { try { window.localStorage.setItem(ASSET_COLUMN_STORAGE_KEY, JSON.stringify(assetColumns)); } catch { /* ignore */ } }, [assetColumns]);
   useEffect(() => () => {
-    importLifetimeRef.current += 1; summaryFetchSequenceRef.current += 1; importInProgressRef.current = false;
+    importLifetimeRef.current += 1; summaryFetchSequenceRef.current += 1; assetFetchSequenceRef.current += 1;
+    assetFetchAbortRef.current?.abort(); assetFetchAbortRef.current = null;
+    importInProgressRef.current = false;
     if (importPollRef.current) clearTimeout(importPollRef.current);
     if (snmpEnrichmentRefreshRef.current) clearTimeout(snmpEnrichmentRefreshRef.current);
     snmpEnrichmentRefreshActiveRef.current = false; importJobPollTokenRef.current += 1;
@@ -521,7 +553,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   }, [language, zh]);
   const buildAssetParams = useCallback((requestedPage: number, requestedPageSize: number) => {
     const params = new URLSearchParams({ page: String(requestedPage), page_size: String(requestedPageSize) });
-    if (search.trim()) params.set('q', search.trim());
+    if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim());
     if (typeFilter !== 'all') params.set('asset_type', typeFilter);
     if (statusFilter !== 'all') params.set('status', statusFilter);
     if (vendorFilter !== 'all') params.set('vendor', vendorFilter);
@@ -532,20 +564,42 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     if (severityFilter !== 'all') params.set('severity', severityFilter);
     if (tagFilter.length > 0) params.set('tag_ids', tagFilter.join(','));
     return params;
-  }, [search, typeFilter, statusFilter, vendorFilter, dcFilter, deptFilter, deviceCategoryFilter, lifecycleFilter, severityFilter, tagFilter]);
+  }, [debouncedSearch, typeFilter, statusFilter, vendorFilter, dcFilter, deptFilter, deviceCategoryFilter, lifecycleFilter, severityFilter, tagFilter]);
   const fetchAssets = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     const seq = ++assetFetchSequenceRef.current;
+    assetFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    assetFetchAbortRef.current = controller;
     if (!silent) setLoading(true);
     setAssetError(null);
     try {
-      const payload = await apiRequest<{ items?: unknown; total?: unknown }>(`/api/assets?${buildAssetParams(page, pageSize)}`);
+      const payload = await apiRequest<{ items?: unknown; total?: unknown }>(
+        `/api/assets?${buildAssetParams(page, pageSize)}`,
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted || seq !== assetFetchSequenceRef.current) return;
       if (!Array.isArray(payload.items)) throw new Error('Invalid asset list response');
-      if (seq !== assetFetchSequenceRef.current) return;
-      setAssets(payload.items as Asset[]); setTotal(Number(payload.total) || 0); setAssetsLastLoadedAt(new Date());
+      const nextItems = payload.items as Asset[];
+      const nextTotal = Number(payload.total) || 0;
+      if (page > 1 && nextItems.length === 0 && nextTotal > 0) {
+        setTotal(nextTotal);
+        setPage(Math.max(1, Math.ceil(nextTotal / pageSize)));
+        return;
+      }
+      setAssets(nextItems);
+      setTotal(nextTotal);
+      setAssetsLastLoadedAt(new Date());
+      setDrawerAsset(prev => {
+        if (!prev) return prev;
+        const refreshed = nextItems.find(item => item.id === prev.id);
+        return refreshed ?? prev;
+      });
     } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
       if (seq === assetFetchSequenceRef.current) setAssetError(getAssetLoadIssue(error, language, zh ? '资产列表' : 'asset list'));
     } finally {
-      if (!silent && seq === assetFetchSequenceRef.current) setLoading(false);
+      if (assetFetchAbortRef.current === controller) assetFetchAbortRef.current = null;
+      if (seq === assetFetchSequenceRef.current) setLoading(false);
     }
   }, [buildAssetParams, language, page, pageSize, zh]);
   useEffect(() => { importJobRefreshRef.current = () => Promise.all([fetchAssets({ silent: true }), fetchSummary()]); }, [fetchAssets, fetchSummary]);
@@ -618,7 +672,22 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   useEffect(() => { void fetchSummary(); }, [fetchSummary]);
   useEffect(() => { void fetchSites(); }, [fetchSites]);
   useEffect(() => { void fetchAssets(); }, [fetchAssets]);
-  useEffect(() => { setPage(1); }, [search, typeFilter, statusFilter, vendorFilter, dcFilter, deptFilter, deviceCategoryFilter, lifecycleFilter, tagFilter, pageSize, severityFilter]);
+  useEffect(() => {
+    if (search === '') {
+      setDebouncedSearch(prev => (prev === '' ? prev : ''));
+      setPage(prev => (prev === 1 ? prev : 1));
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearch(prev => (prev === search ? prev : search));
+      setPage(prev => (prev === 1 ? prev : 1));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  useEffect(() => {
+    setSelectedIds(prev => (prev.size === 0 ? prev : new Set()));
+  }, [page, pageSize, debouncedSearch, typeFilter, statusFilter, vendorFilter, dcFilter, deptFilter, deviceCategoryFilter, lifecycleFilter, severityFilter, tagFilter]);
+  const withPageReset = <T,>(setter: React.Dispatch<React.SetStateAction<T>>) => (next: T) => { setter(next); setPage(1); };
   useEffect(() => {
     if (!feedbackMsg || rotatingAssetId || (importInProgress && feedbackMsg.type === 'info') || (batchSnmpSyncing && feedbackMsg.type === 'info')) return;
     if ((feedbackMsg.type === 'warning' || feedbackMsg.type === 'error') && feedbackMsg.details?.length) return;
@@ -632,7 +701,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const majorCount = summary?.by_severity?.major ?? 0;
   const warningCount = summary?.by_severity?.warning ?? 0;
   const healthyCount = summary?.by_severity?.healthy ?? 0;
-  const totalCount = summary ? (summary.by_type?.network_device ?? 0) + (summary.by_type?.server ?? 0) : 0;
+  const totalCount = summary ? (summary.total ?? ((summary.by_type?.network_device ?? 0) + (summary.by_type?.server ?? 0) + (summary.by_type?.dumb_device ?? 0))) : 0;
   const displayAssets = assets;
   const shouldVirtualizeAssets = displayAssets.length > 60;
   const assetRowVirtualizer = useVirtualizer({
@@ -642,7 +711,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   });
   const hasFilters = Boolean(search.trim() || typeFilter !== 'all' || statusFilter !== 'all' || tagFilter.length > 0 || vendorFilter !== 'all' || dcFilter !== 'all' || deptFilter !== 'all' || lifecycleFilter !== 'all' || deviceCategoryFilter || severityFilter !== 'all');
   const advancedFilterCount = [vendorFilter !== 'all', dcFilter !== 'all', deptFilter !== 'all', lifecycleFilter !== 'all', Boolean(deviceCategoryFilter)].filter(Boolean).length;
-  const clearAllFilters = () => { setSearch(''); setTypeFilter('all'); setStatusFilter('all'); setTagFilter([]); setVendorFilter('all'); setDcFilter('all'); setDeptFilter('all'); setLifecycleFilter('all'); setDeviceCategoryFilter(''); setSeverityFilter('all'); };
+  const clearAllFilters = () => { setSearch(''); setDebouncedSearch(''); setTypeFilter('all'); setStatusFilter('all'); setTagFilter([]); setVendorFilter('all'); setDcFilter('all'); setDeptFilter('all'); setLifecycleFilter('all'); setDeviceCategoryFilter(''); setSeverityFilter('all'); setPage(1); };
   const openAdd = () => {
     setEditingAsset(null); editFormBaselineRef.current = null;
     setForm({
@@ -706,8 +775,12 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       const reqSsh = String(overrides.ssh_algorithm_profile ?? form.ssh_algorithm_profile ?? 'auto');
       const normalizedSshProfile = SSH_ALGORITHM_PROFILE_VALUES.includes(reqSsh as typeof SSH_ALGORITHM_PROFILE_VALUES[number]) ? reqSsh : 'auto';
       const defaultProfileName = form.asset_type === 'server' ? 'BMC' : 'Web管理';
+      const effectiveRack = String(overrides.rack ?? form.rack ?? '').trim();
+      const effectiveRackIdRaw = 'rack_id' in overrides ? overrides.rack_id : form.rack_id;
+      const normalizedRackId = effectiveRack ? (String(effectiveRackIdRaw ?? '').trim() || null) : null;
       const payload = {
         ...form, ...overrides, platform: normalizedPlatform, ssh_algorithm_profile: normalizedSshProfile,
+        rack_id: normalizedRackId,
         u_height: Math.max(1, Math.min(60, parseInt(String(form.u_height), 10) || 1)),
         planned_start_u, power_watts: parseInt(String(form.power_watts), 10) || 0,
         winrm_port: parseInt(String(form.winrm_port), 10) || 5986,
@@ -729,9 +802,11 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           }
         }
       }
-      const finalPayload = deviceAccessAllowed ? requestPayload : stripDisallowedAccessFields(requestPayload);
+      let finalPayload = deviceAccessAllowed ? requestPayload : stripDisallowedAccessFields(requestPayload);
+      if (!dcimAllowed) finalPayload = stripDisallowedDcimFields(finalPayload);
       const data = await apiRequest<any>(url, { method: editingAsset ? 'PUT' : 'POST', body: JSON.stringify(finalPayload) });
       setShowModal(false); setShowProductionConfirm(false);
+      setDetailRefreshKey(k => k + 1);
       void fetchAssets({ silent: true });
       const summaryFields = ['asset_type', 'status', 'lifecycle_status', 'vendor', 'platform', 'site_id', 'department'] as const;
       if (!editingAsset || summaryFields.some(f => String((payload as Record<string, unknown>)[f] ?? '') !== String((editingAsset as unknown as Record<string, unknown>)[f] ?? ''))) void fetchSummary();
@@ -780,7 +855,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     } catch (error) { setDeleteError(error instanceof Error ? error.message : (zh ? '删除资产失败' : 'Failed to delete asset')); }
   };
   const toggle = (id: string) => setSelectedIds(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const toggleAll = () => setSelectedIds(p => (p.size === displayAssets.length ? new Set() : new Set(displayAssets.map(a => a.id))));
+  const toggleAll = () => setSelectedIds(p => (displayAssets.length > 0 && displayAssets.every(a => p.has(a.id)) ? new Set() : new Set(displayAssets.map(a => a.id))));
   const clearSel = () => setSelectedIds(new Set());
   const handleBatchSnmpSync = async () => {
     if (!monitoringAllowed || readOnlyAssets || selectedIds.size === 0 || batchSnmpSyncing || batchDeleting) return;
@@ -810,6 +885,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
         text: zh ? `同步完成：成功 ${synced} 台，部分完成 ${partial} 台，失败 ${failed} 台，跳过 ${skipped} 台。` : `Sync complete: ${synced} synced, ${partial} partial, ${failed} failed, ${skipped} skipped.`,
         description: hasIncomplete ? (zh ? '未完成的设备仍保持勾选，可检查原因后再次重试。' : 'Incomplete devices remain selected so you can review and retry them.') : undefined,
       });
+      setDetailRefreshKey(k => k + 1);
       await Promise.all([fetchAssets({ silent: true }), fetchSummary()]);
     } catch (error) {
       setFeedbackMsg({ type: 'error', text: error instanceof Error ? error.message : (zh ? '手动同步失败，请检查网络后重试。' : 'Manual sync failed. Check the connection and retry.') });
@@ -970,9 +1046,12 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     try {
       const { formatAssetImportError, getMissingSnmpCredentialRows, limitImportErrorDetails } = await import('./importUtils');
       if (!isCurrent()) return;
-      const requestPayload = deviceAccessAllowed
+      let requestPayload = deviceAccessAllowed
         ? payload
         : payload.map(row => stripDisallowedAccessFields(row as Record<string, unknown>));
+      if (!dcimAllowed) {
+        requestPayload = requestPayload.map(row => stripDisallowedDcimFields(row as Record<string, unknown>));
+      }
       const r = await fetch('/api/assets/import?detailed=true', { method: 'POST', headers: authHeaders(true), body: JSON.stringify(requestPayload) });
       if (!isCurrent()) return;
       if (!r.ok) {
@@ -1176,7 +1255,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               if (key === 'platform') v = normalizeImportedPlatform(v);
               if (key === 'asset_type') {
                 const lv = v.toLowerCase();
-                if (lv.includes('server') || lv.includes('服务器')) v = 'server';
+                if (lv.includes('dumb') || lv.includes('哑终端') || lv.includes('非网管')) v = 'dumb_device';
+                else if (lv.includes('server') || lv.includes('服务器')) v = 'server';
                 else if (lv.includes('network') || lv.includes('网络') || lv.includes('switch') || lv.includes('router')) v = 'network_device';
               } else if (key === 'purchase_date' || key === 'warranty_expiry') v = formatExcelDate(val);
               obj[key] = v;
@@ -1217,27 +1297,30 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
             }
             const effectiveAssetType = obj.asset_type || sheetAssetType || 'server';
             const rowIsNet = effectiveAssetType === 'network_device';
+            const rowIsDumb = effectiveAssetType === 'dumb_device';
             if (sheetAssetType && obj.asset_type && obj.asset_type !== sheetAssetType) {
               templateMismatchRows.push(`${rowPrefix}${colRef('asset_type')} ${zh ? `该工作表只允许导入${sheetAssetType === 'network_device' ? '网络设备' : '服务器'}，当前资产类型不匹配` : `sheet only allows ${sheetAssetType}`}`);
               rowHasMismatch = true;
             }
-            if (rowIsNet && obj.vendor && !isNetworkVendor(obj.vendor)) {
-              templateMismatchRows.push(`${rowPrefix}${colRef('vendor')} ${zh ? `网络设备厂商“${obj.vendor}”不在网络/安全设备厂商列表中` : `network vendor "${obj.vendor}" is not supported`}`);
-              rowHasMismatch = true;
-            } else if (rowIsNet && obj.vendor) {
-              obj.vendor = normalizeImportedVendor(obj.vendor);
-            }
-            if (obj.platform && !isValidVendorPlatform(effectiveAssetType, obj.vendor || '', obj.platform)) {
-              templateMismatchRows.push(`${rowPrefix}${colRef('platform')} ${zh ? `平台“${obj.platform}”不属于厂商“${obj.vendor || '当前选择'}”，请按厂商下拉选项填写` : `platform "${obj.platform}" does not match vendor "${obj.vendor || 'selected'}"`}`);
-              rowHasMismatch = true;
-            }
-            if (obj.device_role && !(rowIsNet ? NETWORK_TEMPLATE_ROLES : SERVER_TEMPLATE_ROLES).has(obj.device_role)) {
-              templateMismatchRows.push(`${rowPrefix}${colRef('device_role')} ${zh ? `设备角色“${obj.device_role}”不属于${rowIsNet ? '网络设备' : '服务器'}` : `device role "${obj.device_role}" is invalid for ${effectiveAssetType}`}`);
-              rowHasMismatch = true;
-            }
-            if (obj.device_category && !(rowIsNet ? NETWORK_TEMPLATE_CATEGORIES : SERVER_TEMPLATE_CATEGORIES).has(obj.device_category)) {
-              templateMismatchRows.push(`${rowPrefix}${colRef('device_category')} ${zh ? `设备类别“${obj.device_category}”不属于${rowIsNet ? '网络设备' : '服务器'}` : `device category "${obj.device_category}" is invalid for ${effectiveAssetType}`}`);
-              rowHasMismatch = true;
+            if (!rowIsDumb) {
+              if (rowIsNet && obj.vendor && !isNetworkVendor(obj.vendor)) {
+                templateMismatchRows.push(`${rowPrefix}${colRef('vendor')} ${zh ? `网络设备厂商“${obj.vendor}”不在网络/安全设备厂商列表中` : `network vendor "${obj.vendor}" is not supported`}`);
+                rowHasMismatch = true;
+              } else if (rowIsNet && obj.vendor) {
+                obj.vendor = normalizeImportedVendor(obj.vendor);
+              }
+              if (obj.platform && !isValidVendorPlatform(effectiveAssetType, obj.vendor || '', obj.platform)) {
+                templateMismatchRows.push(`${rowPrefix}${colRef('platform')} ${zh ? `平台“${obj.platform}”不属于厂商“${obj.vendor || '当前选择'}”，请按厂商下拉选项填写` : `platform "${obj.platform}" does not match vendor "${obj.vendor || 'selected'}"`}`);
+                rowHasMismatch = true;
+              }
+              if (obj.device_role && !(rowIsNet ? NETWORK_TEMPLATE_ROLES : SERVER_TEMPLATE_ROLES).has(obj.device_role)) {
+                templateMismatchRows.push(`${rowPrefix}${colRef('device_role')} ${zh ? `设备角色“${obj.device_role}”不属于${rowIsNet ? '网络设备' : '服务器'}` : `device role "${obj.device_role}" is invalid for ${effectiveAssetType}`}`);
+                rowHasMismatch = true;
+              }
+              if (obj.device_category && !(rowIsNet ? NETWORK_TEMPLATE_CATEGORIES : SERVER_TEMPLATE_CATEGORIES).has(obj.device_category)) {
+                templateMismatchRows.push(`${rowPrefix}${colRef('device_category')} ${zh ? `设备类别“${obj.device_category}”不属于${rowIsNet ? '网络设备' : '服务器'}` : `device category "${obj.device_category}" is invalid for ${effectiveAssetType}`}`);
+                rowHasMismatch = true;
+              }
             }
             if (obj.snmp_credential_name && obj.snmp_credential_id) {
               snmpPreflightErrors.push(`${rowPrefix}${colRef('snmp_credential_name')} / ${colRef('snmp_credential_id')} ${zh ? 'SNMP凭据名称与SNMP凭据ID不能同时填写，请只保留一个' : 'cannot specify both SNMP credential name and ID'}`);
@@ -1279,6 +1362,11 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           preparedAssets = mapped.map(row => stripDisallowedAccessFields(row));
         }
         if (!mapped.length) { setFeedbackMsg({ type: 'error', text: zh ? '未找到有效 data 行' : 'No valid rows found' }); return; }
+        if (!dcimAllowed) {
+          preparedAssets = preparedAssets.map(row => stripDisallowedDcimFields(row));
+          await doImport(preparedAssets, rowOrigins);
+          return;
+        }
         const existingRackKeys = new Set<string>();
         allRacks.forEach(rack => {
           [rack.site_id, rack.site_code, rack.site_name, rack.datacenter].filter(Boolean).forEach(siteAlias => {
@@ -1416,7 +1504,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       case 'device_role': return <span className="text-xs text-gray-600 dark:text-zinc-400">{deviceRoleLabel(a.device_role, langKey)}</span>;
       case 'site': return <span className="text-xs font-medium text-gray-800 dark:text-zinc-200 truncate block">{a.site_name || a.site_code || '—'}</span>;
       case 'rack': return <span className="font-mono text-xs text-gray-600 dark:text-zinc-400">{a.rack || '—'}</span>;
-      case 'rack_unit': return <span className="font-mono text-xs text-gray-600 dark:text-zinc-400">{a.rack_unit ? `U${a.rack_unit}` : '—'}</span>;
+      case 'rack_unit': return <span className="font-mono text-xs text-gray-600 dark:text-zinc-400">{formatAssetRackUnit(a.rack_unit)}</span>;
       case 'status': return <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${onlineMeta.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${onlineMeta.dot}`} />{onlineMeta.label}</span>;
       case 'tags': return a.tags?.length ? (
         <div className="flex flex-wrap items-center gap-1 max-w-[200px]">
@@ -1468,7 +1556,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   ];
   const toolbarIconActions = [
     { key: 'refresh', icon: RefreshCw, title: zh ? '刷新' : 'Refresh', aria: zh ? '刷新资产' : 'Refresh assets', onClick: () => { void fetchAssets(); void fetchSummary(); } },
-    ...(!readOnlyAssets ? [
+    ...(canWriteAssets ? [
       { key: 'template', icon: FileText, title: zh ? '下载模板' : 'Template', aria: zh ? '下载模板' : 'Download template', onClick: handleDownloadTemplate },
       { key: 'import', icon: Upload, title: zh ? '导入' : 'Import', aria: zh ? '导入资产' : 'Import assets', onClick: () => fileInputRef.current?.click() },
       ...(monitoringAllowed ? [{ key: 'stack', icon: Layers, title: zh ? '堆叠成员导入' : 'Import stack members', aria: zh ? '堆叠成员导入' : 'Import stack members', onClick: () => setStackModal({ mode: 'import', asset: null }) }] : []),
@@ -1611,7 +1699,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
             const num = typeof c.value === 'number' ? c.value : 0;
             const pct = summary && totalCount > 0 ? Math.round((num / totalCount) * 100) : 0;
             return (
-              <button key={c.key} type="button" onClick={() => setSeverityFilter(c.filterVal === 'all' ? 'all' : isActive ? 'all' : c.filterVal)} className={`group relative rounded-2xl border p-4 text-left transition-all duration-200 bg-white dark:bg-zinc-900/90 shadow-2xs cursor-pointer ${isActive ? `${c.activeBorder} shadow-sm` : 'border-gray-200/70 dark:border-zinc-800/80 hover:border-gray-300 dark:hover:border-zinc-700 hover:shadow-xs'}`}>
+              <button key={c.key} type="button" onClick={() => { setSeverityFilter(c.filterVal === 'all' ? 'all' : isActive ? 'all' : c.filterVal); setPage(1); }} className={`group relative rounded-2xl border p-4 text-left transition-all duration-200 bg-white dark:bg-zinc-900/90 shadow-2xs cursor-pointer ${isActive ? `${c.activeBorder} shadow-sm` : 'border-gray-200/70 dark:border-zinc-800/80 hover:border-gray-300 dark:hover:border-zinc-700 hover:shadow-xs'}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5">
@@ -1647,14 +1735,14 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           <div className="border-b border-gray-100 dark:border-zinc-800 px-4 py-2.5">
             <ListToolbar
               className="2xl:flex-nowrap"
-              leadingAction={!readOnlyAssets ? <button type="button" onClick={openAdd} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-2xs transition-all cursor-pointer whitespace-nowrap" title={zh ? '新建' : 'New'}><Plus size={13} /><span>{zh ? '新建' : 'New'}</span></button> : undefined}
+              leadingAction={canWriteAssets ? <button type="button" onClick={openAdd} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-2xs transition-all cursor-pointer whitespace-nowrap" title={zh ? '新建' : 'New'}><Plus size={13} /><span>{zh ? '新建' : 'New'}</span></button> : undefined}
             >
-              <ListSearchInput language={language} className="min-w-[220px] max-w-[320px]" aria-label={zh ? '搜索 IP、主机名、资产编号或序列号' : 'Search IP, hostname, asset tag, or serial'} value={search} onChange={e => setSearch(e.target.value)} placeholder={zh ? '搜索 IP / 主机名 / 资产编号 / 序列号...' : 'Search IP / hostname / tag / serial...'} onClear={() => setSearch('')} />
+              <ListSearchInput language={language} className="min-w-[220px] max-w-[320px]" aria-label={zh ? '搜索 IP、主机名、资产编号或序列号' : 'Search IP, hostname, asset tag, or serial'} value={search} onChange={e => setSearch(e.target.value)} placeholder={zh ? '搜索 IP / 主机名 / 资产编号 / 序列号...' : 'Search IP / hostname / tag / serial...'} onClear={() => { setSearch(''); setDebouncedSearch(''); setPage(1); }} />
               {[
-                { val: typeFilter, set: setTypeFilter, label: zh ? '类型' : 'Type', opts: TYPES.map(t => ({ v: t.value, l: t.label[zh ? 'zh' : 'en'] })) },
-                { val: statusFilter, set: setStatusFilter, label: zh ? '状态' : 'Status', opts: [...STATUSES.map(s => ({ v: s.value, l: s.label[zh ? 'zh' : 'en'] })), { v: 'online', l: zh ? '在线' : 'Online' }, { v: 'offline', l: zh ? '离线' : 'Offline' }, { v: 'pending', l: zh ? '待确认' : 'Pending' }] },
+                { val: typeFilter, set: withPageReset(setTypeFilter), label: zh ? '类型' : 'Type', opts: TYPES.map(t => ({ v: t.value, l: t.label[zh ? 'zh' : 'en'] })) },
+                { val: statusFilter, set: withPageReset(setStatusFilter), label: zh ? '状态' : 'Status', opts: [...STATUSES.map(s => ({ v: s.value, l: s.label[zh ? 'zh' : 'en'] })), ...(monitoringAllowed ? [{ v: 'online', l: zh ? '在线' : 'Online' }, { v: 'offline', l: zh ? '离线' : 'Offline' }, { v: 'pending', l: zh ? '待确认' : 'Pending' }] : [])] },
               ].map(f => renderFilterSelect(f, true))}
-              <TagFilterDropdown allTags={allTags} selectedTagIds={tagFilter} onChange={setTagFilter} language={language} />
+              <TagFilterDropdown allTags={allTags} selectedTagIds={tagFilter} onChange={withPageReset(setTagFilter)} language={language} />
               <button type="button" onClick={() => setShowAdvancedFilter(p => !p)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${showAdvancedFilter || advancedFilterCount > 0 ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300' : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 hover:bg-gray-100'}`} title={zh ? '高级筛选' : 'Advanced Filters'}>
                 <SlidersHorizontal size={12} /><span>{zh ? '高级筛选' : 'Filters'}</span>
                 {advancedFilterCount > 0 && <span className="h-4 min-w-[16px] inline-flex items-center justify-center rounded-full bg-blue-600 text-white text-[9px] font-bold font-mono">{advancedFilterCount}</span>}
@@ -1667,23 +1755,25 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                 onApply={(keys) => setAssetColumns(Object.fromEntries(ASSET_COLUMN_DEFS.map(({ key }) => [key, keys.includes(key)])) as AssetColumnVisibility)}
                 language={language} label={zh ? '列设置' : 'Columns'}
               />
-              {selectedIds.size > 0 && !readOnlyAssets && (
+              {selectedIds.size > 0 && (canWriteAssets || canDeleteAssets) && (
                 <div className="flex shrink-0 items-center gap-1.5 pl-2 border-l border-gray-200 dark:border-zinc-700">
                   <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40">{selectedIds.size} {zh ? '已选' : 'selected'}</span>
-                  {monitoringAllowed && (
+                  {canWriteAssets && monitoringAllowed && (
                     <button type="button" onClick={() => { void handleBatchSnmpSync(); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/60" title={zh ? '重新读取所选设备的 SNMP 主机名和型号' : 'Read SNMP hostnames and models again for selected devices'}>
                       {batchSnmpSyncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
                       {batchSnmpSyncing ? (zh ? '同步中…' : 'Syncing…') : (zh ? '手动同步名称/型号' : 'Retry name/model sync')}
                     </button>
                   )}
-                  {pamAllowed && (
+                  {canDeleteAssets && pamAllowed && (
                     <button type="button" onClick={() => { if (selectedIds.size > 0) setShowBatchTakeoverConfirm(true); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55">
                       <Shield size={12} />{zh ? '批量上收' : 'Takeover'}
                     </button>
                   )}
-                  <ActionButton icon={Trash2} variant="danger" size="sm" onClick={handleBatchDelete} disabled={batchDeleting || batchSnmpSyncing}>
-                    {batchDeleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '批量删除' : 'Delete selected')}
-                  </ActionButton>
+                  {canDeleteAssets && (
+                    <ActionButton icon={Trash2} variant="danger" size="sm" onClick={handleBatchDelete} disabled={batchDeleting || batchSnmpSyncing}>
+                      {batchDeleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '批量删除' : 'Delete selected')}
+                    </ActionButton>
+                  )}
                   <button type="button" onClick={clearSel} className="p-1 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 cursor-pointer" title={zh ? '清除选择' : 'Clear selection'} aria-label={zh ? '清除选择' : 'Clear selection'} disabled={batchSnmpSyncing}><X size={12} /></button>
                 </div>
               )}
@@ -1701,10 +1791,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                 <div className="flex flex-wrap items-center gap-2 pt-2.5 mt-2.5 border-t border-gray-100 dark:border-zinc-800">
                   <span className="text-xs font-medium text-gray-400 mr-1">{zh ? '高级筛选:' : 'Filters:'}</span>
                   {[
-                    { val: vendorFilter, set: setVendorFilter, label: zh ? '厂商' : 'Vendor', opts: vendorList.map(v => ({ v, l: v })), hide: !vendorList.length },
-                    { val: dcFilter, set: setDcFilter, label: zh ? '站点' : 'Site', opts: dcList.map(d => ({ v: d.value, l: d.label })), hide: !dcList.length },
-                    { val: deptFilter, set: setDeptFilter, label: zh ? '业务部门' : 'Department', opts: deptList.map(d => ({ v: d, l: d })), hide: !deptList.length },
-                    { val: lifecycleFilter, set: setLifecycleFilter, label: zh ? '生命周期' : 'Lifecycle', opts: LIFECYCLE_STATUSES.map(s => ({ v: s.value, l: s.label[zh ? 'zh' : 'en'] })), hide: false },
+                    { val: vendorFilter, set: withPageReset(setVendorFilter), label: zh ? '厂商' : 'Vendor', opts: vendorList.map(v => ({ v, l: v })), hide: !vendorList.length },
+                    { val: dcFilter, set: withPageReset(setDcFilter), label: zh ? '站点' : 'Site', opts: dcList.map(d => ({ v: d.value, l: d.label })), hide: !dcList.length },
+                    { val: deptFilter, set: withPageReset(setDeptFilter), label: zh ? '业务部门' : 'Department', opts: deptList.map(d => ({ v: d, l: d })), hide: !deptList.length },
+                    { val: lifecycleFilter, set: withPageReset(setLifecycleFilter), label: zh ? '生命周期' : 'Lifecycle', opts: LIFECYCLE_STATUSES.map(s => ({ v: s.value, l: s.label[zh ? 'zh' : 'en'] })), hide: false },
                   ].filter(f => !f.hide).map(f => renderFilterSelect(f))}
                 </div>
               </div>
@@ -1714,7 +1804,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
             <DataTable className="text-xs" exportConfig={{ filename: 'assets', language: zh ? 'zh' : 'en', disabled: loading || displayAssets.length === 0, exportData: exportAssetData }}>
               <thead>
                 <tr className="border-b border-gray-100 dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/40">
-                  <th className="w-8 px-3 py-3 text-center"><input type="checkbox" checked={selectedIds.size === displayAssets.length && displayAssets.length > 0} onChange={toggleAll} disabled={batchSnmpSyncing} className="h-3.5 w-3.5 rounded border-gray-300 accent-blue-600 cursor-pointer disabled:cursor-not-allowed" /></th>
+                  <th className="w-8 px-3 py-3 text-center"><input type="checkbox" checked={displayAssets.length > 0 && displayAssets.every(a => selectedIds.has(a.id))} onChange={toggleAll} disabled={batchSnmpSyncing} className="h-3.5 w-3.5 rounded border-gray-300 accent-blue-600 cursor-pointer disabled:cursor-not-allowed" /></th>
                   {visibleAssetColumns.map(c => <th key={c.key} className={`text-left px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 ${c.width}`}>{zh ? c.zh : c.en}</th>)}
                   <TableActionHeader className="w-24 px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 pr-4">{zh ? '操作' : 'Actions'}</TableActionHeader>
                 </tr>
@@ -1729,16 +1819,16 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                     <div className="text-center max-w-lg mx-auto">
                       <div className="relative h-20 w-20 mx-auto mb-4"><div className="absolute inset-0 rounded-2xl bg-blue-50 dark:bg-blue-950/40 flex items-center justify-center"><Package size={32} className="text-blue-500" /></div></div>
                       <p className="text-base font-bold text-gray-800 dark:text-zinc-200 mb-1">{hasFilters || severityFilter !== 'all' ? (zh ? '暂无匹配当前筛选条件的资产' : 'No assets match the filters') : (zh ? '暂无资产数据' : 'No asset records')}</p>
-                      <p className="text-xs text-gray-400 mb-5 leading-relaxed max-w-sm mx-auto">{hasFilters || severityFilter !== 'all' ? (zh ? '请尝试重置筛选或切换严重级别分类' : '添加网络设备和服务器，自动发现拓扑，连接监控系统') : (zh ? '添加网络设备和服务器，自动发现拓扑，连接监控系统' : 'Add devices, discover topology, connect monitoring')}</p>
+                      <p className="text-xs text-gray-400 mb-5 leading-relaxed max-w-sm mx-auto">{hasFilters || severityFilter !== 'all' ? (zh ? '请尝试重置筛选或切换严重级别分类' : 'Try resetting the filters or switching the severity category') : (zh ? '添加网络设备和服务器，自动发现拓扑，连接监控系统' : 'Add devices, discover topology, connect monitoring')}</p>
                       <div className="flex items-center justify-center gap-2 flex-wrap">
                         {hasFilters || severityFilter !== 'all' ? (
                           <button type="button" onClick={clearAllFilters} className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-2xs cursor-pointer"><RefreshCw size={13} />{zh ? '重置所有筛选' : 'Reset All Filters'}</button>
-                        ) : (
+                        ) : canWriteAssets ? (
                           <>
                             <button onClick={openAdd} className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-2xs cursor-pointer"><Plus size={13} />{zh ? '新建' : 'New'}</button>
                             <button onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-gray-200 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 text-xs font-semibold hover:bg-gray-50 cursor-pointer"><Upload size={12} />{zh ? '导入 Excel' : 'Import Excel'}</button>
                           </>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </td></tr>
@@ -1755,10 +1845,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                             {terminalAllowed && !readOnlyAssets && a.management_ip && a.connection_method?.toLowerCase() === 'ssh' && (currentUser?.role === 'Operator' || currentUser?.role === 'Administrator') && (
                               <ActionIconButton icon={Terminal} label={zh ? '特权本地 SSH' : 'Privileged local SSH'} onClick={() => void launchAssetTerminal({ accessLevel: 'admin', device: { hostname: a.hostname, ip_address: a.management_ip, management_port: Number(a.management_port || 22) || 22 } })} />
                             )}
-                            {a.asset_type === 'network_device' && !readOnlyAssets && <ActionIconButton icon={Layers} label={zh ? '堆叠成员' : 'Stack members'} onClick={() => setStackModal({ mode: 'members', asset: a })} />}
-                            {!readOnlyAssets && <ActionIconButton icon={Copy} label={zh ? '复制' : 'Copy'} variant="accent" onClick={() => openCopy(a)} />}
-                            {!readOnlyAssets && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(a)} />}
-                            {!readOnlyAssets && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(null); setDeleteTarget(a); }} />}
+                            {a.asset_type === 'network_device' && canWriteAssets && <ActionIconButton icon={Layers} label={zh ? '堆叠成员' : 'Stack members'} onClick={() => setStackModal({ mode: 'members', asset: a })} />}
+                            {canWriteAssets && <ActionIconButton icon={Copy} label={zh ? '复制' : 'Copy'} variant="accent" onClick={() => openCopy(a)} />}
+                            {canWriteAssets && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(a)} />}
+                            {canDeleteAssets && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(null); setDeleteTarget(a); }} />}
                           </ActionIconGroup>
                         </TableActionCell>
                       </tr>
@@ -1779,7 +1869,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               </tbody>
             </DataTable>
           </DataTableFrame>
-          <Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={setPageSize} language={language} alwaysVisible />
+          <Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={withPageReset(setPageSize)} language={language} alwaysVisible />
         </div>
         {terminalSession && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm" onClick={() => setTerminalSession(null)}>
@@ -1803,7 +1893,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           </div>
         )}
       </div>
-      <AssetDetailDrawer isOpen={!!drawerAsset} onClose={() => setDrawerAsset(null)} drawerAsset={drawerAsset} language={language} />
+      <AssetDetailDrawer isOpen={!!drawerAsset} onClose={() => setDrawerAsset(null)} drawerAsset={drawerAsset} language={language} refreshKey={detailRefreshKey} />
       {showBatchTakeoverConfirm && (
         <div className="fixed inset-0 z-[230] flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={() => setShowBatchTakeoverConfirm(false)} />
@@ -1836,9 +1926,9 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
           onVerify={() => void launchAssetTerminal(localTerminalMfa.target, localTerminalMfa)}
         />
       )}
-      <AssetModal isOpen={showModal} onClose={() => setShowModal(false)} isEditMode={!!editingAsset} editingAsset={editingAsset} form={form} setForm={setForm} saving={saving} modalError={modalError} setModalError={setModalError} showEnableSecret={showEnableSecret} setShowEnableSecret={setShowEnableSecret} showProductionConfirm={showProductionConfirm} setShowProductionConfirm={setShowProductionConfirm} handleSave={handleSave} doSave={doSave} language={language} setFeedbackMsg={setFeedbackMsg} allTags={allTags} />
+      <AssetModal isOpen={showModal} onClose={() => setShowModal(false)} isEditMode={!!editingAsset} editingAsset={editingAsset} form={form} setForm={setForm} saving={saving} modalError={modalError} setModalError={setModalError} showEnableSecret={showEnableSecret} setShowEnableSecret={setShowEnableSecret} showProductionConfirm={showProductionConfirm} setShowProductionConfirm={setShowProductionConfirm} handleSave={handleSave} doSave={doSave} language={language} setFeedbackMsg={setFeedbackMsg} allTags={allTags} initialSites={sites} initialRacks={allRacks} />
       <AssetImportValidationModal isOpen={showValidationModal} onClose={() => setShowValidationModal(false)} language={language} missingRacks={missingRacks} existingRacks={allRacks} onConfirm={handleValidationConfirm} saving={validationModalSaving} />
-      {stackModal && <StackMembersModal mode={stackModal.mode} asset={stackModal.asset} language={language} onClose={() => setStackModal(null)} onChanged={() => { void fetchAssets(); }} />}
+      {stackModal && <StackMembersModal mode={stackModal.mode} asset={stackModal.asset} language={language} monitoringAllowed={monitoringAllowed} onClose={() => setStackModal(null)} onChanged={() => { setDetailRefreshKey(k => k + 1); void fetchAssets(); }} />}
     </div>
   );
 };

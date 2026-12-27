@@ -64,6 +64,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const reqRef = useRef<AbortController | null>(null);
+  const parseReqIdRef = useRef(0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [activeSheet, setActiveSheet] = useState('');
@@ -81,6 +82,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
 
   useEffect(() => {
     if (!open) {
+      parseReqIdRef.current += 1;
       reqRef.current?.abort();
       setSelectedFile(null);
       setSheetNames([]);
@@ -100,29 +102,40 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
     setTargetPrefixId(defaultPrefixId || '');
   }, [open, defaultPrefixId]);
 
-  useEffect(() => () => reqRef.current?.abort(), []);
+  useEffect(() => () => {
+    parseReqIdRef.current += 1;
+    reqRef.current?.abort();
+  }, []);
 
   const payloadState = useMemo(() => {
     if (!parsed) return { rows: [], error: '' };
-    return buildImportPayloadRows(parsed.dataRows, mapping, MAX_IMPORT_ROWS);
-  }, [parsed, mapping]);
+    return buildImportPayloadRows(parsed.dataRows, mapping, MAX_IMPORT_ROWS, zh);
+  }, [parsed, mapping, zh]);
 
   const loadWorkbook = async (file: File, preferredSheet?: string) => {
+    const reqId = ++parseReqIdRef.current;
     setLoadingFile(true);
     setError('');
     setPreview(null);
     setCommitResult(null);
     try {
       const result = await readSpreadsheetFile(file, zh, preferredSheet);
+      if (reqId !== parseReqIdRef.current) return;
       setSelectedFile(file);
       setSheetNames(result.sheetNames);
       setActiveSheet(result.activeSheet);
       setParsed(result.parsed);
       setMapping(result.parsed.mapping);
     } catch (exc) {
+      if (reqId !== parseReqIdRef.current) return;
+      setSelectedFile(null);
+      setSheetNames([]);
+      setActiveSheet('');
+      setParsed(null);
+      setMapping(createEmptyMapping());
       setError(exc instanceof Error ? exc.message : (zh ? '解析文件失败' : 'Failed to parse file'));
     } finally {
-      setLoadingFile(false);
+      if (reqId === parseReqIdRef.current) setLoadingFile(false);
     }
   };
 
@@ -138,6 +151,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
     setMapping(prev => ({ ...prev, [field]: Number.isInteger(colIdx) ? colIdx : null }));
     setPreview(null);
     setCommitResult(null);
+    setError('');
   };
 
   const runBatchImport = async (dryRun: boolean) => {
@@ -308,7 +322,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
             <span className="font-bold text-slate-600">{zh ? '限定归属网段（可选）' : 'Restrict to prefix (optional)'}</span>
             <select
               value={targetPrefixId}
-              onChange={e => { setTargetPrefixId(e.target.value); setPreview(null); setCommitResult(null); }}
+              onChange={e => { setTargetPrefixId(e.target.value); setPreview(null); setCommitResult(null); setError(''); }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
             >
               <option value="">{zh ? '自动跨可见网段匹配' : 'Auto-match across visible prefixes'}</option>
@@ -323,7 +337,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
             <input
               type="checkbox"
               checked={createMissing}
-              onChange={e => { setCreateMissing(e.target.checked); setPreview(null); setCommitResult(null); }}
+              onChange={e => { setCreateMissing(e.target.checked); setPreview(null); setCommitResult(null); setError(''); }}
               className="rounded border-slate-300 text-cyan-600"
             />
             <span>{zh ? '未登记 IP 自动新建（需建 IP 权限且命中唯一网段）' : 'Auto-create missing IPs (requires create permission)'}</span>

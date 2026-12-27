@@ -1067,7 +1067,7 @@ const AppMainContent: React.FC = () => {
       case 'business-ownership':
         return currentUser?.role === 'Administrator' ? <BusinessOwnershipPage language={language} showToast={showToast} /> : null;
       case 'capacity': return <CapacityPlanningTab language={language} t={t} />;
-      case 'ipam': return <IPAMManagementTab language={language} t={t} ipamPage={ipamPage} />;
+      case 'ipam': return <IPAMManagementTab language={language} t={t} ipamPage={ipamPage} currentUser={currentUser} />;
       case 'path-diagnose': return <IPLocatorPage language={language} t={t} mode="diagnose-only" />;
       case 'nsot': return <IPLocatorPage language={language} t={t} mode="nsot-only" />;
       case 'ip-locator': return <IPLocatorPage language={language} t={t} mode="toolbox" />;

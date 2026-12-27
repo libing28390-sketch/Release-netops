@@ -12,6 +12,8 @@ export function IpamRecordEditor({ zh, title, message, errorMsg, children, onClo
       {children && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <motion.div
+            role="dialog"
+            aria-modal="true"
             initial={fadeOnly ? { opacity: 0 } : { scale: 0.95, opacity: 0 }}
             animate={fadeOnly ? { opacity: 1 } : { scale: 1, opacity: 1 }}
             exit={fadeOnly ? { opacity: 0 } : { scale: 0.95, opacity: 0 }}
@@ -22,7 +24,7 @@ export function IpamRecordEditor({ zh, title, message, errorMsg, children, onClo
                 <div className="w-10 h-10 rounded-2xl bg-cyan-50 flex items-center justify-center text-cyan-600"> <PlusCircle size={20} /> </div>
                 <div> <h3 className="font-bold text-gray-900">{title}</h3> <p className="text-xs text-gray-500 mt-0.5">{message}</p> </div>
               </div>
-              <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-50 transition-colors text-gray-400"> <X size={16} /> </button>
+              <button type="button" aria-label={zh ? '关闭' : 'Close'} onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-50 transition-colors text-gray-400"> <X size={16} /> </button>
             </div>
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
               {errorMsg && (
@@ -31,8 +33,8 @@ export function IpamRecordEditor({ zh, title, message, errorMsg, children, onClo
               {children}
             </div>
             <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-end gap-3 flex-shrink-0">
-              <button onClick={onClose} className="px-4 py-2 text-xs font-bold text-gray-500 hover:bg-gray-100 rounded-xl"> {zh ? '取消' : 'Cancel'} </button>
-              <button onClick={onConfirm} className="px-6 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white text-xs font-extrabold rounded-xl shadow-md transition-all active:scale-95">
+              <button type="button" onClick={onClose} className="px-4 py-2 text-xs font-bold text-gray-500 hover:bg-gray-100 rounded-xl"> {zh ? '取消' : 'Cancel'} </button>
+              <button type="button" onClick={onConfirm} className="px-6 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white text-xs font-extrabold rounded-xl shadow-md transition-all active:scale-95">
                 {zh ? '确认保存' : 'Save'}
               </button>
             </div>
@@ -51,6 +53,8 @@ export function IpamDeleteConfirmation({ zh, title, message, onClose, onConfirm,
       {recordId && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <motion.div
+            role="dialog"
+            aria-modal="true"
             initial={{ scale: 0.95, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.95, opacity: 0 }}
@@ -58,8 +62,8 @@ export function IpamDeleteConfirmation({ zh, title, message, onClose, onConfirm,
           >
             <div className="p-6"> <h3 className="text-base font-bold text-gray-900 mb-2">{title}</h3> <p className="text-xs text-gray-500 leading-relaxed"> {message} </p> </div>
             <div className="px-6 py-4 bg-gray-50 flex items-center justify-end gap-3 border-t border-gray-100">
-              <button onClick={onClose} className="px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100 rounded-lg"> {zh ? '取消' : 'Cancel'} </button>
-              <button onClick={() => onConfirm(recordId)} className="px-4 py-1.5 text-xs bg-rose-500 hover:bg-rose-600 text-white rounded-lg font-bold">
+              <button type="button" onClick={onClose} className="px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100 rounded-lg"> {zh ? '取消' : 'Cancel'} </button>
+              <button type="button" onClick={() => onConfirm(recordId)} className="px-4 py-1.5 text-xs bg-rose-500 hover:bg-rose-600 text-white rounded-lg font-bold">
                 {zh ? '确定删除' : 'Delete'}
               </button>
             </div>
@@ -81,7 +85,7 @@ export function createIpamFieldRenderer<T extends Record<TextKey<T>, string>>(fo
     const binding = {
       value: form[key],
       onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-        setForm({ ...form, [key]: event.target.value }),
+        setForm((prev) => ({ ...prev, [key]: event.target.value })),
       placeholder,
     };
     return (

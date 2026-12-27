@@ -89,7 +89,9 @@ export interface Asset {
   site_name?: string;
   site_code?: string;
   rack: string;
+  rack_id?: string | null;
   rack_unit: string;
+  rack_location_status?: string;
   u_height?: number;
   planned_start_u?: number | null;
   management_ip: string;

@@ -252,6 +252,8 @@ const reconcileDiagnosticProbeResult = (raw: any) => {
   };
 };
 
+const isAbortError = (e: unknown) => e instanceof Error && e.name === 'AbortError';
+
 const apiJson = async (url: string, init?: RequestInit) => {
   const res = await fetch(url, { headers: authHeaders(Boolean(init?.body)), ...init });
   const payload = await res.json().catch(() => ({}));
@@ -286,6 +288,20 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const [probePorts, setProbePorts] = useState('22, 80, 443');
   const [probeTests, setProbeTests] = useState<Set<string>>(new Set(['ping']));
   const probeRevRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const locateReqIdRef = useRef(0);
+  const locateAbortRef = useRef<AbortController | null>(null);
+  const arpReqIdRef = useRef(0);
+  const arpAbortRef = useRef<AbortController | null>(null);
+  const macReqIdRef = useRef(0);
+  const macAbortRef = useRef<AbortController | null>(null);
+  const nsotReqIdRef = useRef(0);
+  const nsotAbortRef = useRef<AbortController | null>(null);
+  const diagReqIdRef = useRef(0);
+  const diagAbortRef = useRef<AbortController | null>(null);
+  const diagIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const [devices, setDevices] = useState<DeviceLite[]>([]);
   const [allDevices, setAllDevices] = useState<DeviceLite[]>([]);
   const [sourceDeviceId, setSourceDeviceId] = useState<number | null>(null);
@@ -341,14 +357,27 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const dropdownWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
     fetch('/api/devices?mode=light&page_size=500', { headers: authHeaders(), signal: controller.signal })
       .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then((d) => { const list: DeviceLite[] = Array.isArray(d) ? d : d?.items || d?.data || []; setAllDevices(list); setDevices(list.filter((x) => x.status === 'online' && x.username)); })
+      .then((d) => { const list: DeviceLite[] = Array.isArray(d) ? d : d?.items || d?.data || []; if (mountedRef.current) { setAllDevices(list); setDevices(list.filter((x) => x.status === 'online' && x.username)); } })
       .catch(() => {});
     const onDown = (e: MouseEvent) => { if (dropdownWrapRef.current && !dropdownWrapRef.current.contains(e.target as Node)) setOpenDropdown(null); };
     document.addEventListener('mousedown', onDown);
-    return () => { controller.abort(); document.removeEventListener('mousedown', onDown); };
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      locateAbortRef.current?.abort();
+      probeAbortRef.current?.abort();
+      arpAbortRef.current?.abort();
+      macAbortRef.current?.abort();
+      nsotAbortRef.current?.abort();
+      diagAbortRef.current?.abort();
+      if (diagIntervalRef.current) { clearInterval(diagIntervalRef.current); diagIntervalRef.current = null; }
+      if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null; }
+      document.removeEventListener('mousedown', onDown);
+    };
   }, []);
 
   const filteredArpEntries = useMemo(() => {
@@ -360,45 +389,87 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const filteredMacChanges = useMemo(() => (macChanges ? filterMacChangeEntries(macChanges.entries, macFilter) : []), [macChanges, macFilter]);
   const loadAllMacChangesForExport = useCallback(() => loadAllMacChangeEntries((offset, limit) => apiJson(`/api/ip-locator/mac-changes?limit=${limit}&offset=${offset}`), 1000), []);
 
-  const fetchArpTable = useCallback(async () => {
-    setArpLoading(true); setArpError('');
-    try { setArpTable(await apiJson('/api/ip-locator/arp-table')); } catch (e: any) { setArpError(e.message || 'Failed to load ARP table'); }
-    finally { setArpLoading(false); }
+  const fetchArpTable = useCallback(async (options?: { preserveError?: boolean }) => {
+    arpAbortRef.current?.abort();
+    const controller = new AbortController();
+    arpAbortRef.current = controller;
+    const reqId = ++arpReqIdRef.current;
+    setArpLoading(true);
+    if (!options?.preserveError) setArpError('');
+    try {
+      const data = await apiJson('/api/ip-locator/arp-table', { signal: controller.signal });
+      if (mountedRef.current && reqId === arpReqIdRef.current) setArpTable(data);
+    } catch (e: unknown) {
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (mountedRef.current && reqId === arpReqIdRef.current && !options?.preserveError) setArpError(e instanceof Error ? e.message : 'Failed to load ARP table');
+    } finally {
+      if (mountedRef.current && reqId === arpReqIdRef.current) setArpLoading(false);
+    }
   }, []);
   const triggerArpSweep = useCallback(async () => {
     setArpSweeping(true); setArpError(''); setArpSweepStatus(null);
     try {
       const data = await apiJson('/api/ip-locator/arp-sweep', { method: 'POST' });
+      if (!mountedRef.current) return;
       if (data.data) setArpTable(data.data);
       setArpSweepStatus({ kind: Number(data?.sweep?.collected_entries || 0) > 0 ? 'success' : 'warning', message: data.message || (zh ? 'ARP 采集已完成。' : 'ARP collection completed.') });
-    } catch (e: any) { setArpError(e.message || (zh ? 'ARP 采集失败' : 'ARP collection failed')); await fetchArpTable(); }
-    finally { setArpSweeping(false); }
+    } catch (e: unknown) {
+      if (!mountedRef.current) return;
+      setArpError(e instanceof Error ? e.message : (zh ? 'ARP 采集失败' : 'ARP collection failed'));
+      await fetchArpTable({ preserveError: true });
+    } finally {
+      if (mountedRef.current) setArpSweeping(false);
+    }
   }, [fetchArpTable, zh]);
   const fetchMacChanges = useCallback(async () => {
+    macAbortRef.current?.abort();
+    const controller = new AbortController();
+    macAbortRef.current = controller;
+    const reqId = ++macReqIdRef.current;
     setMacChangesLoading(true); setMacChangesError('');
-    try { setMacChanges(await apiJson('/api/ip-locator/mac-changes?limit=1000')); setMacPage(1); } catch (e: any) { setMacChangesError(e.message || 'Failed to load MAC changes'); }
-    finally { setMacChangesLoading(false); }
+    try {
+      const data = await apiJson('/api/ip-locator/mac-changes?limit=1000', { signal: controller.signal });
+      if (mountedRef.current && reqId === macReqIdRef.current) { setMacChanges(data); setMacPage(1); }
+    } catch (e: unknown) {
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (mountedRef.current && reqId === macReqIdRef.current) setMacChangesError(e instanceof Error ? e.message : 'Failed to load MAC changes');
+    } finally {
+      if (mountedRef.current && reqId === macReqIdRef.current) setMacChangesLoading(false);
+    }
   }, []);
   const fetchNsotData = useCallback(async () => {
+    nsotAbortRef.current?.abort();
+    const controller = new AbortController();
+    nsotAbortRef.current = controller;
+    const reqId = ++nsotReqIdRef.current;
     setNsotLoading(true); setNsotError('');
     try {
       const [endpoints, neighbors, bgp_stats, bfd_sessions] = await Promise.all([
-        apiJson('/api/ip-locator/network-endpoints'),
-        apiJson('/api/ip-locator/routing-neighbors'),
-        apiJson('/api/ip-locator/bgp-route-stats').catch(() => ({ total: 0, total_routes: 0, global_total: 0, vpnv4_total: 0, entries: [], timestamp: '' })),
-        apiJson('/api/ip-locator/bfd-sessions').catch(() => ({ total: 0, up_count: 0, down_count: 0, entries: [], timestamp: '' })),
+        apiJson('/api/ip-locator/network-endpoints', { signal: controller.signal }),
+        apiJson('/api/ip-locator/routing-neighbors', { signal: controller.signal }),
+        apiJson('/api/ip-locator/bgp-route-stats', { signal: controller.signal }).catch((e) => { if (isAbortError(e) || controller.signal.aborted) throw e; return { total: 0, total_routes: 0, global_total: 0, vpnv4_total: 0, entries: [], timestamp: '' }; }),
+        apiJson('/api/ip-locator/bfd-sessions', { signal: controller.signal }).catch((e) => { if (isAbortError(e) || controller.signal.aborted) throw e; return { total: 0, up_count: 0, down_count: 0, entries: [], timestamp: '' }; }),
       ]);
-      setNsotData({ endpoints, neighbors, bgp_stats, bfd_sessions });
-    } catch (e: any) { setNsotError(e.message || 'Failed to load NSOT data'); }
-    finally { setNsotLoading(false); }
+      if (mountedRef.current && reqId === nsotReqIdRef.current && !controller.signal.aborted) {
+        setNsotData({ endpoints, neighbors, bgp_stats, bfd_sessions });
+      }
+    } catch (e: unknown) {
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (mountedRef.current && reqId === nsotReqIdRef.current) setNsotError(e instanceof Error ? e.message : 'Failed to load NSOT data');
+    } finally {
+      if (mountedRef.current && reqId === nsotReqIdRef.current) setNsotLoading(false);
+    }
   }, []);
   const handleNsotSweep = useCallback(async () => {
     setNsotSweeping(true); setNsotError(''); setNsotSweepSuccessMsg('');
     try {
       await apiJson('/api/ip-locator/nsot-sweep', { method: 'POST' });
-      setNsotSweepSuccessMsg(zh ? '数据采集任务已在后台启动，同步过程可能需要 1~2 分钟，请稍后刷新查看。' : 'Data collection task started in the background. It may take 1-2 minutes, please refresh later.');
-    } catch (e: any) { setNsotError(e.message || 'Failed to trigger NSOT sweep'); }
-    finally { setNsotSweeping(false); }
+      if (mountedRef.current) setNsotSweepSuccessMsg(zh ? '数据采集任务已在后台启动，同步过程可能需要 1~2 分钟，请稍后刷新查看。' : 'Data collection task started in the background. It may take 1-2 minutes, please refresh later.');
+    } catch (e: unknown) {
+      if (mountedRef.current) setNsotError(e instanceof Error ? e.message : 'Failed to trigger NSOT sweep');
+    } finally {
+      if (mountedRef.current) setNsotSweeping(false);
+    }
   }, [zh]);
 
   useEffect(() => {
@@ -410,22 +481,34 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const doLocate = useCallback(async (targetIp?: string, forceRefresh = false) => {
     const trimmed = (targetIp ?? ip).trim();
     if (!trimmed) return;
+    locateAbortRef.current?.abort();
+    const controller = new AbortController();
+    locateAbortRef.current = controller;
+    const reqId = ++locateReqIdRef.current;
+    const onStage = (stage: LocatorRunStage) => {
+      if (mountedRef.current && reqId === locateReqIdRef.current) setLocateStage(stage);
+    };
     setIp(trimmed); setLoading(true); setLocateStage('queued'); setError(''); setResult(null);
     try {
       let data: LocateResult;
       if (isMacQuery(trimmed)) {
-        data = await apiJson('/api/ip-locator/locate-mac', { method: 'POST', body: JSON.stringify({ mac: trimmed }) });
-        if (data.found && data.ip && !(data.locations || []).some((l) => !l.is_uplink)) {
-          try { data = { ...(await locateIpWithRun<LocateResult>({ ip: data.ip, token, forceRefresh, onStage: setLocateStage })), query_type: 'mac', related_ips: data.related_ips, queried_mac_display: data.mac_display } as LocateResult; } catch { /* retain MAC snapshot */ }
+        data = await apiJson('/api/ip-locator/locate-mac', { method: 'POST', body: JSON.stringify({ mac: trimmed }), signal: controller.signal });
+        if (mountedRef.current && reqId === locateReqIdRef.current && data.found && data.ip && !(data.locations || []).some((l) => !l.is_uplink)) {
+          try { data = { ...(await locateIpWithRun<LocateResult>({ ip: data.ip, token, forceRefresh, onStage })), query_type: 'mac', related_ips: data.related_ips, queried_mac_display: data.mac_display } as LocateResult; } catch { /* retain MAC snapshot */ }
         }
       } else {
-        data = await locateIpWithRun<LocateResult>({ ip: trimmed, token, forceRefresh, onStage: setLocateStage });
+        data = await locateIpWithRun<LocateResult>({ ip: trimmed, token, forceRefresh, onStage });
       }
+      if (!mountedRef.current || reqId !== locateReqIdRef.current) return;
       setResult(data);
       const primary = data.locations?.find((l) => !l.is_uplink) || data.locations?.[0];
       setHistory((prev) => [{ ip: data.ip || trimmed, found: data.found, mac: formatMacAddress(data.mac_display || '-'), switch_name: primary?.switch_name || '-', port: primary?.port || '-', time: new Date().toLocaleTimeString() }, ...prev.filter((h) => h.ip !== (data.ip || trimmed))].slice(0, 20));
-    } catch (e: unknown) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); setLocateStage('idle'); }
+    } catch (e: unknown) {
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (mountedRef.current && reqId === locateReqIdRef.current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mountedRef.current && reqId === locateReqIdRef.current) { setLoading(false); setLocateStage('idle'); }
+    }
   }, [ip, token]);
 
   useEffect(() => {
@@ -433,18 +516,32 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
     autoLocateIpRef.current = requestedIp; setActiveTab('locate'); void doLocate(requestedIp);
   }, [doLocate, mode, requestedIp]);
 
-  const clearProbeResult = () => { probeRevRef.current += 1; setProbeResult(null); setProbeError(''); };
+  const clearProbeResult = () => {
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    probeRevRef.current += 1;
+    setProbeLoading(false);
+    setProbeResult(null);
+    setProbeError('');
+  };
   const doProbe = useCallback(async () => {
     const trimmed = probeIp.trim();
     if (!trimmed) return;
-    const rev = probeRevRef.current;
+    probeAbortRef.current?.abort();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+    const rev = ++probeRevRef.current;
     setProbeLoading(true); setProbeError(''); setProbeResult(null);
     const ports = probePorts.split(/[,\s]+/).map((s) => parseInt(s, 10)).filter((n) => n >= 1 && n <= 65535);
     try {
-      const data = await apiJson('/api/ip-locator/probe', { method: 'POST', body: JSON.stringify({ target: trimmed, tests: Array.from(probeTests), tcp_ports: ports.length ? ports : [22, 80, 443], source_device_id: sourceDeviceId, ping_count: 4 }) });
-      if (rev === probeRevRef.current) setProbeResult(data);
-    } catch (e: unknown) { if (rev === probeRevRef.current) setProbeError(e instanceof Error ? e.message : String(e)); }
-    finally { setProbeLoading(false); }
+      const data = await apiJson('/api/ip-locator/probe', { method: 'POST', signal: controller.signal, body: JSON.stringify({ target: trimmed, tests: Array.from(probeTests), tcp_ports: ports.length ? ports : [22, 80, 443], source_device_id: sourceDeviceId, ping_count: 4 }) });
+      if (mountedRef.current && rev === probeRevRef.current) setProbeResult(data);
+    } catch (e: unknown) {
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (mountedRef.current && rev === probeRevRef.current) setProbeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mountedRef.current && rev === probeRevRef.current) setProbeLoading(false);
+    }
   }, [probeIp, probeTests, probePorts, sourceDeviceId]);
   const toggleTest = (name: string) => { clearProbeResult(); setProbeTests((prev) => { const n = new Set(prev); if (n.has(name)) n.delete(name); else n.add(name); return n; }); };
 
@@ -471,21 +568,38 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const doDiagnose = useCallback(async () => {
     const srcIp = diagSourceIp.trim(), tgtIp = diagTargetIp.trim();
     if (!srcIp || !tgtIp) return;
-    setDiagLoading(true); setDiagError(''); setDiagResult(null); setDiagCurrentStep(0); setSelectedStepIdx(null);
+    diagAbortRef.current?.abort();
+    const controller = new AbortController();
+    diagAbortRef.current = controller;
+    const reqId = ++diagReqIdRef.current;
+    if (diagIntervalRef.current) { clearInterval(diagIntervalRef.current); diagIntervalRef.current = null; }
+    setDiagLoading(true); setDiagError(''); setDiagResult(null); setDiagCurrentStep(0); setSelectedStepIdx(null); setActiveHopIdx(null); setActiveSubHopIdx(0);
     let idx = 0;
-    const interval = setInterval(() => { if (idx < 5) setDiagCurrentStep(++idx); else clearInterval(interval); }, 500);
+    const interval = setInterval(() => {
+      if (!mountedRef.current || reqId !== diagReqIdRef.current) { clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null; return; }
+      if (idx < 5) setDiagCurrentStep(++idx);
+      else { clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null; }
+    }, 500);
+    diagIntervalRef.current = interval;
     try {
-      const raw = await apiJson('/api/ip-locator/diagnose', { method: 'POST', body: JSON.stringify({ source_ip: srcIp, target_ip: tgtIp, port: parseInt(diagPort, 10) || 443, protocol: diagProtocol, vrf: diagVrf.trim() || undefined }) });
+      const raw = await apiJson('/api/ip-locator/diagnose', { method: 'POST', signal: controller.signal, body: JSON.stringify({ source_ip: srcIp, target_ip: tgtIp, port: parseInt(diagPort, 10) || 443, protocol: diagProtocol, vrf: diagVrf.trim() || undefined }) });
+      if (!mountedRef.current || reqId !== diagReqIdRef.current) return;
       const data = reconcileDiagnosticProbeResult(raw);
-      clearInterval(interval); setDiagCurrentStep(templateSteps.length - 1); setDiagResult(data);
+      clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null;
+      setDiagCurrentStep(templateSteps.length - 1); setDiagResult(data);
       setDiagHistory((prev) => {
         const entry = { source_ip: srcIp, target_ip: tgtIp, protocol: diagProtocol, port: diagProtocol === 'ICMP' ? 'N/A' : diagPort, vrf: diagVrf.trim(), conclusion: data.report?.conclusion || 'unknown', timestamp: new Date().toISOString() };
         const updated = [entry, ...prev.filter((h) => !(h.source_ip === srcIp && h.target_ip === tgtIp && h.protocol === diagProtocol && h.port === entry.port && h.vrf === entry.vrf))].slice(0, 10);
         try { localStorage.setItem('nexora_npa_history', JSON.stringify(updated)); } catch { /* noop */ }
         return updated;
       });
-    } catch (e: unknown) { clearInterval(interval); setDiagError(e instanceof Error ? e.message : String(e)); }
-    finally { setDiagLoading(false); }
+    } catch (e: unknown) {
+      clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null;
+      if (isAbortError(e) || controller.signal.aborted) return;
+      if (mountedRef.current && reqId === diagReqIdRef.current) setDiagError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mountedRef.current && reqId === diagReqIdRef.current) setDiagLoading(false);
+    }
   }, [diagSourceIp, diagTargetIp, diagPort, diagProtocol, diagVrf, templateSteps.length]);
 
   const exportToMarkdown = (res: any) => {
@@ -1101,7 +1215,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                   <IconInputField id="arp-table-filter" label={zh ? '搜索 ARP 表' : 'Search ARP table'} labelClassName="sr-only" icon={Filter} type="search" value={arpFilter} onChange={(e) => { setArpFilter(e.target.value); setArpPage(1); }} placeholder={zh ? '搜索 IP / MAC / 厂商 / 设备 / 接口...' : 'Filter by IP / MAC / vendor / device / interface...'} />
                 </div>
                 <TableExportMenu filename="ip-locator-arp-table" language={zh ? 'zh' : 'en'} disabled={arpLoading || filteredArpEntries.length === 0} exportData={() => ({ headers: ['IP', 'MAC', 'VLAN', zh ? '厂商' : 'Vendor', zh ? '接口' : 'Interface', zh ? '来源设备' : 'Device', zh ? '采集时间' : 'Collected'], rows: filteredArpEntries.map((e) => [e.ip, formatMacAddress(e.mac), e.vlan || '-', e.vendor || '-', e.interface || '-', e.device || '-', formatRelTime(e.cached_at, zh)]) })} />
-                <ActionButton icon={RotateCcw} size="md" onClick={fetchArpTable} disabled={arpLoading} iconClassName={arpLoading ? 'animate-spin' : undefined}>{zh ? '刷新' : 'Refresh'}</ActionButton>
+                <ActionButton icon={RotateCcw} size="md" onClick={() => void fetchArpTable()} disabled={arpLoading} iconClassName={arpLoading ? 'animate-spin' : undefined}>{zh ? '刷新' : 'Refresh'}</ActionButton>
                 <ActionButton icon={arpSweeping ? Loader2 : RefreshCw} variant="primary" size="md" onClick={triggerArpSweep} disabled={arpSweeping || arpLoading} iconClassName={arpSweeping ? 'animate-spin' : undefined}>{zh ? '立即采集' : 'Sweep Now'}</ActionButton>
               </div>
               {arpTable && (
@@ -1116,7 +1230,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               {arpSweepStatus && <div className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${arpSweepStatus.kind === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>{arpSweepStatus.kind === 'success' ? <CheckCircle2 size={14} className="mt-0.5" /> : <AlertCircle size={14} className="mt-0.5" />}<span>{arpSweepStatus.message}</span></div>}
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <VirtualDataTable className="min-h-0 flex-1" rows={filteredArpEntries.slice((arpPage - 1) * arpPageSize, arpPage * arpPageSize)} columns={arpColumns} getRowKey={(e) => `${e.ip}-${e.mac}-${e.device}`} loading={arpLoading} error={arpError || null} onRetry={fetchArpTable} language={language} emptyTitle={arpFilter ? (zh ? `未找到匹配 "${arpFilter}" 的记录` : `No entries matching "${arpFilter}"`) : (zh ? '暂无 ARP 数据。点击「立即采集」从在线设备获取 ARP 表。' : 'No ARP data. Click "Sweep Now" to collect from online devices.')} onRowClick={(e) => { setIp(e.ip); setActiveTab('locate'); }} pagination={{ currentPage: arpPage, totalItems: filteredArpEntries.length, itemsPerPage: arpPageSize, onPageChange: setArpPage, onItemsPerPageChange: (v) => { setArpPage(1); setArpPageSize(v); }, alwaysVisible: true }} />
+              <VirtualDataTable className="min-h-0 flex-1" rows={filteredArpEntries.slice((arpPage - 1) * arpPageSize, arpPage * arpPageSize)} columns={arpColumns} getRowKey={(e) => `${e.ip}-${e.mac}-${e.device}`} loading={arpLoading} error={arpError || null} onRetry={() => void fetchArpTable()} language={language} emptyTitle={arpFilter ? (zh ? `未找到匹配 "${arpFilter}" 的记录` : `No entries matching "${arpFilter}"`) : (zh ? '暂无 ARP 数据。点击「立即采集」从在线设备获取 ARP 表。' : 'No ARP data. Click "Sweep Now" to collect from online devices.')} onRowClick={(e) => { setIp(e.ip); setActiveTab('locate'); }} pagination={{ currentPage: arpPage, totalItems: filteredArpEntries.length, itemsPerPage: arpPageSize, onPageChange: setArpPage, onItemsPerPageChange: (v) => { setArpPage(1); setArpPageSize(v); }, alwaysVisible: true }} />
             </div>
           </div>
         )}
@@ -1372,7 +1486,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                     <div className="bg-neutral-900 rounded-xl p-5 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] text-neutral-400 font-mono">{zh ? `建议配置修复指令 (${diagResult.report.interrupted_at})` : `Recommended CLI Fixes (${diagResult.report.interrupted_at})`}</span>
-                        <ActionButton icon={copiedCmd ? Check : Copy} variant={copiedCmd ? 'success' : 'accent'} onClick={() => { navigator.clipboard.writeText(diagResult.report.repair_commands); setCopiedCmd(true); setTimeout(() => setCopiedCmd(false), 2000); }}>{copiedCmd ? (zh ? '已复制' : 'Copied!') : (zh ? '复制代码' : 'Copy Code')}</ActionButton>
+                        <ActionButton icon={copiedCmd ? Check : Copy} variant={copiedCmd ? 'success' : 'accent'} onClick={() => { if (!navigator.clipboard?.writeText) return; void navigator.clipboard.writeText(diagResult.report.repair_commands).then(() => { if (!mountedRef.current) return; setCopiedCmd(true); if (copyTimerRef.current) clearTimeout(copyTimerRef.current); copyTimerRef.current = setTimeout(() => { copyTimerRef.current = null; if (mountedRef.current) setCopiedCmd(false); }, 2000); }).catch(() => {}); }}>{copiedCmd ? (zh ? '已复制' : 'Copied!') : (zh ? '复制代码' : 'Copy Code')}</ActionButton>
                       </div>
                       <pre className="text-xs text-neutral-300 font-mono overflow-x-auto whitespace-pre max-h-60">{diagResult.report.repair_commands}</pre>
                     </div>
@@ -1404,8 +1518,8 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               </div>
             ) : <div className="text-center py-4 text-xs text-black/40">{zh ? '该 IP 设备未在 CMDB 资产中注册' : 'Device not found in CMDB'}</div>}
             <div className="flex gap-3 pt-2">
-              <a href={modalIsSrv ? `/monitor/servers?q=${encodeURIComponent(activeHop.ip)}` : `/assets/network-devices?q=${encodeURIComponent(activeHop.ip)}`} className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#06b6d4]/10 text-[#0891b2] text-xs font-semibold"><Activity size={13} />{zh ? '监控中心' : 'Monitor'}<ExternalLink size={10} /></a>
-              <a href={`/access/workspace?q=${encodeURIComponent(activeHop.ip)}`} className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-50 text-violet-600 text-xs font-semibold"><Cable size={13} />{zh ? '登录排障' : 'SSH'}<ExternalLink size={10} /></a>
+              <a href={modalIsSrv ? `/monitor/servers?q=${encodeURIComponent(currentModalHop.ip || activeHop?.ip || '')}` : `/assets/network-devices?q=${encodeURIComponent(currentModalHop.ip || activeHop?.ip || '')}`} className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#06b6d4]/10 text-[#0891b2] text-xs font-semibold"><Activity size={13} />{zh ? '监控中心' : 'Monitor'}<ExternalLink size={10} /></a>
+              <a href={`/access/workspace?q=${encodeURIComponent(currentModalHop.ip || activeHop?.ip || '')}`} className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-violet-50 text-violet-600 text-xs font-semibold"><Cable size={13} />{zh ? '登录排障' : 'SSH'}<ExternalLink size={10} /></a>
             </div>
           </div>
         )}

@@ -247,17 +247,52 @@ class IPAMRadixIndexSnapshot:
 def _row_dict(row: Any) -> dict[str, Any]:
     return row if isinstance(row, dict) else (dict(row) if isinstance(row, Mapping) or hasattr(row, "keys") else {})
 
-def _savepoint_query(db: Any, name: str, primary_sql: str, fallback_sql: str) -> list:
+def _current_db_url() -> str:
+    try:
+        from database import core as database_core
+        return str(getattr(database_core, "_DATABASE_URL", "") or "")
+    except Exception:
+        return ""
+
+def _savepoint_query(db: Any, name: str, primary_sql: str, fallback_sql: str | None = None) -> list:
+    sp_active = False
     try:
         db.execute(f"SAVEPOINT {name}")
+        sp_active = True
+    except Exception:
+        sp_active = False
+    try:
         rows = db.execute(primary_sql).fetchall()
-        db.execute(f"RELEASE SAVEPOINT {name}")
+        if sp_active:
+            db.execute(f"RELEASE SAVEPOINT {name}")
+            sp_active = False
         return rows
     except Exception:
+        if sp_active:
+            try:
+                db.execute(f"ROLLBACK TO SAVEPOINT {name}")
+            except Exception:
+                pass
+        if fallback_sql is None:
+            if sp_active:
+                try:
+                    db.execute(f"RELEASE SAVEPOINT {name}")
+                except Exception:
+                    pass
+            return []
         try:
-            db.execute(f"ROLLBACK TO SAVEPOINT {name}")
-            return db.execute(fallback_sql).fetchall()
+            rows = db.execute(fallback_sql).fetchall()
+            if sp_active:
+                db.execute(f"RELEASE SAVEPOINT {name}")
+                sp_active = False
+            return rows
         except Exception:
+            if sp_active:
+                try:
+                    db.execute(f"ROLLBACK TO SAVEPOINT {name}")
+                    db.execute(f"RELEASE SAVEPOINT {name}")
+                except Exception:
+                    pass
             return []
 
 def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
@@ -297,20 +332,23 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
                         site_id=str(d.get("site_id") or ""), tenant_id=str(d.get("tenant_id") or "tenant-default"),
                         interface_name="Management", interface_type="management", ip_role="MGMT",
                         admin_status=up_st, oper_status=up_st, is_down=False,
-                        device_status=str(d.get("status") or "unknown"), source="device_mgmt",
+                        device_status=str(d.get("status") or "unknown"),
+                        ha_role=str(d.get("ha_role") or "STANDALONE"),
+                        vsys_id=str(d.get("vsys_id") or "default"), source="device_mgmt",
                     ))
         fhrp_by_dev_if: dict[tuple[str, str], str] = {}
-        try:
-            for raw in db.execute("SELECT device_id, interface_name, state FROM ipam_current_fhrp_observations").fetchall():
-                f = _row_dict(raw)
-                did, ifk, st = str(f.get("device_id") or "").strip(), normalize_interface_name(str(f.get("interface_name") or "")).lower(), str(f.get("state") or "").strip().lower()
-                if did and ifk:
-                    if st in _MASTER_FHRP_STATES:
-                        fhrp_by_dev_if[(did, ifk)] = "MASTER"
-                    elif st in _BACKUP_FHRP_STATES and fhrp_by_dev_if.get((did, ifk)) != "MASTER":
-                        fhrp_by_dev_if[(did, ifk)] = "BACKUP"
-        except Exception:
-            pass
+        for raw in _savepoint_query(
+            db, "sp_radix_fhrp",
+            "SELECT device_id, interface_name, state FROM ipam_current_fhrp_observations",
+        ):
+            f = _row_dict(raw)
+            did, ifk, st = str(f.get("device_id") or "").strip(), normalize_interface_name(str(f.get("interface_name") or "")).lower(), str(f.get("state") or "").strip().lower()
+            if did and ifk:
+                if st in _MASTER_FHRP_STATES:
+                    fhrp_by_dev_if[(did, ifk)] = "MASTER"
+                elif st in _BACKUP_FHRP_STATES and fhrp_by_dev_if.get((did, ifk)) != "MASTER":
+                    fhrp_by_dev_if[(did, ifk)] = "BACKUP"
+        observed_down_ips: set[tuple[str, str, str]] = set()
         def _index_ip(*, device_id: str, interface_name: str, raw_ip: str, raw_prefix: Any,
                       vrf_name: str, interface_type: str, admin_status: str, oper_status: str, source: str) -> None:
             dev = devices_by_id.get(device_id)
@@ -327,12 +365,17 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
             except ValueError:
                 return
             norm_ip = str(parsed_ip)
+            norm_if = normalize_interface_name(interface_name).lower()
+            if source == "ip_inventory" and (device_id, norm_if, norm_ip) in observed_down_ips:
+                return
             plen = _parse_prefix_length(raw_prefix, parsed_ip.version)
             if plen is None:
                 plen = emb
             subnet_cidr = str(ipaddress.ip_network(f"{norm_ip}/{plen}", strict=False)) if plen is not None else ""
             norm_vrf = _normalize_vrf(vrf_name)
             is_down = _is_explicitly_down(admin_status, oper_status)
+            if source != "ip_inventory" and is_down:
+                observed_down_ips.add((device_id, norm_if, norm_ip))
             mgmt_ip = str(dev.get("ip_address") or "").strip()
             is_mgmt = bool(mgmt_ip == norm_ip and str(interface_name).lower().startswith(("mgmt", "meth", "m-gig", "mge", "fxp0", "management")))
             ip_role = _infer_ip_role(interface_name, interface_type, plen, is_mgmt)
@@ -341,7 +384,7 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
                 device_id=device_id, hostname=str(dev.get("hostname") or device_id), canonical_mgmt_ip=mgmt_ip,
                 site_id=str(dev.get("site_id") or ""), tenant_id=str(dev.get("tenant_id") or "tenant-default"),
                 interface_name=interface_name, interface_type=str(interface_type or ""), ip_role=ip_role,
-                vip_role=fhrp_by_dev_if.get((device_id, normalize_interface_name(interface_name).lower())),
+                vip_role=fhrp_by_dev_if.get((device_id, norm_if)),
                 admin_status=str(admin_status or "unknown"), oper_status=str(oper_status or "unknown"),
                 is_down=is_down, device_status=str(dev.get("status") or "unknown"),
                 ha_role=str(dev.get("ha_role") or "STANDALONE"), vsys_id=str(dev.get("vsys_id") or "default"), source=source,
@@ -352,8 +395,9 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
             max_len = 32 if parsed_ip.version == 4 else 128
             if not is_down and subnet_cidr and plen is not None and 0 < plen < max_len and ip_role != "LOOPBACK":
                 snapshot.per_vrf_trees.setdefault(norm_vrf, DualFamilyRadixTree()).add_record(subnet_cidr, rec)
-        for sql, src, map_fn in (
+        for sp_name, sql, src, map_fn in (
             (
+                "sp_radix_cmdb_addr",
                 """SELECT a.device_id, a.interface_name, host(a.ip_address) AS ip_address, a.ip_prefix_length,
                           a.local_context_key, a.context_type, o.interface_type, o.admin_status, o.oper_status
                      FROM cmdb_device_interface_address_observations a
@@ -365,6 +409,7 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
                            str(r.get("interface_type") or ""), str(r.get("admin_status") or "unknown"), str(r.get("oper_status") or "unknown")),
             ),
             (
+                "sp_radix_cmdb_if",
                 """SELECT o.device_id, o.interface_name, o.ip_address, o.ip_prefix_length, o.interface_type, o.admin_status, o.oper_status
                      FROM cmdb_device_interface_observations o
                      JOIN cmdb_collection_snapshots s ON s.device_id = o.device_id AND s.domain = 'interface_inventory' AND s.successful_generation = o.generation
@@ -375,6 +420,7 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
                            "default", str(r.get("interface_type") or ""), str(r.get("admin_status") or "unknown"), str(r.get("oper_status") or "unknown")),
             ),
             (
+                "sp_radix_interfaces",
                 """SELECT i.device_id, i.interface_name, COALESCE(NULLIF(BTRIM(i.primary_ip), ''), NULLIF(BTRIM(i.ip_address), '')) AS ip_address,
                           i.ip_prefix_length, i.interface_type, COALESCE(i.certified_admin_status, i.admin_status, 'unknown') AS admin_status,
                           COALESCE(i.certified_oper_status, i.oper_status, 'unknown') AS oper_status, COALESCE(v.vrf_name, 'default') AS vrf_name
@@ -385,12 +431,9 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
                            str(r.get("vrf_name") or "default"), str(r.get("interface_type") or ""), str(r.get("admin_status") or "unknown"), str(r.get("oper_status") or "unknown")),
             ),
         ):
-            try:
-                for raw in db.execute(sql).fetchall():
-                    did, ifn, rip, rpl, vrf, ift, adm, op = map_fn(_row_dict(raw))
-                    _index_ip(device_id=did, interface_name=ifn, raw_ip=rip, raw_prefix=rpl, vrf_name=vrf, interface_type=ift, admin_status=adm, oper_status=op, source=src)
-            except Exception:
-                pass
+            for raw in _savepoint_query(db, sp_name, sql):
+                did, ifn, rip, rpl, vrf, ift, adm, op = map_fn(_row_dict(raw))
+                _index_ip(device_id=did, interface_name=ifn, raw_ip=rip, raw_prefix=rpl, vrf_name=vrf, interface_type=ift, admin_status=adm, oper_status=op, source=src)
         for raw in _savepoint_query(
             db, "sp_radix_inv",
             "SELECT device_id, interface, ip, mask, COALESCE(vrf_name, 'default') AS vrf_name, type FROM ip_inventory WHERE ip IS NOT NULL AND ip <> ''",
@@ -410,19 +453,62 @@ def build_ipam_radix_index(conn: Any = None) -> IPAMRadixIndexSnapshot:
             db.close()
 _INDEX_LOCK = threading.RLock()
 _CACHED_INDEX: IPAMRadixIndexSnapshot | None = None
+_CACHED_DB_URL: str | None = None
+_CACHED_STAMP: tuple[Any, ...] | None = None
+
+
+def _radix_source_stamp(conn: Any) -> tuple[Any, ...] | None:
+    owns = conn is None
+    db = conn if conn is not None else get_db_connection()
+    try:
+        rows = _savepoint_query(
+            db,
+            "sp_radix_stamp",
+            """SELECT
+                   (SELECT COUNT(*) FROM devices) AS dev_cnt,
+                   (SELECT COALESCE(MAX(updated_at)::text, '') FROM devices) AS dev_max,
+                   (SELECT COUNT(*) FROM interfaces) AS if_cnt,
+                   (SELECT COALESCE(MAX(last_seen)::text, '') FROM interfaces) AS if_max,
+                   (SELECT COUNT(*) FROM ipam_current_fhrp_observations) AS fhrp_cnt,
+                   (SELECT COALESCE(MAX(successful_generation), 0) FROM cmdb_collection_snapshots) AS snap_gen,
+                   (SELECT COUNT(*) FROM ip_inventory) AS inv_cnt""",
+            """SELECT
+                   (SELECT COUNT(*) FROM devices) AS dev_cnt,
+                   (SELECT COUNT(*) FROM interfaces) AS if_cnt""",
+        )
+        if not rows:
+            return None
+        r = _row_dict(rows[0])
+        return tuple(r.get(k) for k in sorted(r.keys()))
+    finally:
+        if owns:
+            db.close()
+
 
 def get_ipam_radix_index(conn: Any = None, *, ttl_seconds: float = 60.0, force_rebuild: bool = False) -> IPAMRadixIndexSnapshot:
-    global _CACHED_INDEX
-    if conn is not None:
-        return build_ipam_radix_index(conn)
+    global _CACHED_INDEX, _CACHED_DB_URL, _CACHED_STAMP
+    db_url = _current_db_url()
+    stamp = None if force_rebuild else _radix_source_stamp(conn)
     with _INDEX_LOCK:
         now = time.monotonic()
-        if not force_rebuild and _CACHED_INDEX is not None and (now - _CACHED_INDEX.built_at) < max(1.0, float(ttl_seconds)):
+        if (
+            not force_rebuild
+            and _CACHED_INDEX is not None
+            and _CACHED_DB_URL == db_url
+            and stamp is not None
+            and _CACHED_STAMP == stamp
+            and (now - _CACHED_INDEX.built_at) < max(1.0, float(ttl_seconds))
+        ):
             return _CACHED_INDEX
-        _CACHED_INDEX = build_ipam_radix_index()
-        return _CACHED_INDEX
+        built = build_ipam_radix_index(conn)
+        _CACHED_INDEX = built
+        _CACHED_DB_URL = db_url
+        _CACHED_STAMP = stamp if stamp is not None else _radix_source_stamp(conn)
+        return built
 
 def invalidate_ipam_radix_index() -> None:
-    global _CACHED_INDEX
+    global _CACHED_INDEX, _CACHED_DB_URL, _CACHED_STAMP
     with _INDEX_LOCK:
         _CACHED_INDEX = None
+        _CACHED_DB_URL = None
+        _CACHED_STAMP = None

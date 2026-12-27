@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Globe, Layers, Network, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 
@@ -50,9 +50,15 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   // Route Targets state
   const [routeTargets, setRouteTargets] = useState<RouteTargetItem[]>([]);
   const [rtForm, setRtForm] = useState({ name: '', description: '' });
+  const loadAllRequestRef = useRef<AbortController | null>(null);
+  const loadAllSeqRef = useRef(0);
+  const vrfRtRequestRef = useRef<AbortController | null>(null);
+  const vrfRtSeqRef = useRef(0);
   const [selectedVrfId, setSelectedVrfId] = useState('');
   const [vrfImportIds, setVrfImportIds] = useState<string[]>([]);
   const [vrfExportIds, setVrfExportIds] = useState<string[]>([]);
+  const [loadingVrfRts, setLoadingVrfRts] = useState(false);
+  const [vrfRtError, setVrfRtError] = useState('');
   const [savingVrfRts, setSavingVrfRts] = useState(false);
   // RIR / Aggregate / ASN state
   const [rirs, setRirs] = useState<RIRItem[]>([]);
@@ -64,55 +70,102 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   const [aggForm, setAggForm] = useState({ prefix: '', rir_id: '', date_added: '', description: '' });
   const [asnForm, setAsnForm] = useState({ asn: '', rir_id: '', site_id: '', description: '' });
   const loadAll = useCallback(async () => {
+    loadAllRequestRef.current?.abort();
+    const controller = new AbortController();
+    loadAllRequestRef.current = controller;
+    const seq = ++loadAllSeqRef.current;
     setLoading(true);
     setError('');
     try {
       const hdrs = authHeaders();
       const [sitesRes, vrfsRes, vgRes, rtRes, rirRes, aggRes, asnRes] = await Promise.all([
-        fetch('/api/cmdb/sites', { headers: hdrs }),
-        fetch('/api/cmdb/vrfs', { headers: hdrs }),
-        fetch('/api/ipam/vlan-groups', { headers: hdrs }),
-        fetch('/api/ipam/route-targets', { headers: hdrs }),
-        fetch('/api/ipam/rirs', { headers: hdrs }),
-        fetch('/api/ipam/aggregates', { headers: hdrs }),
-        fetch('/api/ipam/asns', { headers: hdrs }),
+        fetch('/api/cmdb/sites', { headers: hdrs, signal: controller.signal }),
+        fetch('/api/cmdb/vrfs', { headers: hdrs, signal: controller.signal }),
+        fetch('/api/ipam/vlan-groups', { headers: hdrs, signal: controller.signal }),
+        fetch('/api/ipam/route-targets', { headers: hdrs, signal: controller.signal }),
+        fetch('/api/ipam/rirs', { headers: hdrs, signal: controller.signal }),
+        fetch('/api/ipam/aggregates', { headers: hdrs, signal: controller.signal }),
+        fetch('/api/ipam/asns', { headers: hdrs, signal: controller.signal }),
       ]);
-      if (sitesRes.ok) setSites(unwrapList<SiteOption>(await sitesRes.json()));
-      if (vrfsRes.ok) setVrfs(unwrapList<VRFOption>(await vrfsRes.json()));
-      if (vgRes.ok) setVlanGroups(unwrapList<VLANGroupItem>(await vgRes.json()));
-      if (rtRes.ok) setRouteTargets(unwrapList<RouteTargetItem>(await rtRes.json()));
-      if (rirRes.ok) setRirs(unwrapList<RIRItem>(await rirRes.json()));
-      if (aggRes.ok) setAggregates(unwrapList<AggregateItem>(await aggRes.json()));
-      if (asnRes.ok) setAsns(unwrapList<ASNItem>(await asnRes.json()));
+      if (controller.signal.aborted || seq !== loadAllSeqRef.current) return;
+      const [sitesPayload, vrfsPayload, vgPayload, rtPayload, rirPayload, aggPayload, asnPayload] = await Promise.all([
+        sitesRes.ok ? sitesRes.json() : null,
+        vrfsRes.ok ? vrfsRes.json() : null,
+        vgRes.ok ? vgRes.json() : null,
+        rtRes.ok ? rtRes.json() : null,
+        rirRes.ok ? rirRes.json() : null,
+        aggRes.ok ? aggRes.json() : null,
+        asnRes.ok ? asnRes.json() : null,
+      ]);
+      if (controller.signal.aborted || seq !== loadAllSeqRef.current) return;
+      const failed: string[] = [];
+      if (sitesRes.ok) setSites(unwrapList<SiteOption>(sitesPayload)); else failed.push(`sites (${sitesRes.status})`);
+      if (vrfsRes.ok) setVrfs(unwrapList<VRFOption>(vrfsPayload)); else failed.push(`vrfs (${vrfsRes.status})`);
+      if (vgRes.ok) setVlanGroups(unwrapList<VLANGroupItem>(vgPayload)); else failed.push(`vlan-groups (${vgRes.status})`);
+      if (rtRes.ok) setRouteTargets(unwrapList<RouteTargetItem>(rtPayload)); else failed.push(`route-targets (${rtRes.status})`);
+      if (rirRes.ok) setRirs(unwrapList<RIRItem>(rirPayload)); else failed.push(`rirs (${rirRes.status})`);
+      if (aggRes.ok) setAggregates(unwrapList<AggregateItem>(aggPayload)); else failed.push(`aggregates (${aggRes.status})`);
+      if (asnRes.ok) setAsns(unwrapList<ASNItem>(asnPayload)); else failed.push(`asns (${asnRes.status})`);
+      if (failed.length) {
+        setError(zh ? `部分扩展台账数据加载失败：${failed.join('、')}` : `Failed to load some IPAM models: ${failed.join(', ')}`);
+      }
     } catch (err: any) {
+      if (controller.signal.aborted || seq !== loadAllSeqRef.current) return;
       setError(err?.message || (zh ? '加载扩展台账数据失败' : 'Failed to load IPAM resource models'));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && seq === loadAllSeqRef.current) setLoading(false);
     }
   }, [zh]);
-  useEffect(() => { void loadAll(); }, [loadAll]);
+  useEffect(() => {
+    void loadAll();
+    return () => { loadAllRequestRef.current?.abort(); };
+  }, [loadAll]);
   const loadVrfRouteTargets = useCallback(async (vrfId: string) => {
+    vrfRtRequestRef.current?.abort();
+    const seq = ++vrfRtSeqRef.current;
+    setVrfImportIds([]);
+    setVrfExportIds([]);
+    setVrfRtError('');
     if (!vrfId) {
-      setVrfImportIds([]);
-      setVrfExportIds([]);
+      setLoadingVrfRts(false);
       return;
     }
+    const controller = new AbortController();
+    vrfRtRequestRef.current = controller;
+    setLoadingVrfRts(true);
     try {
-      const res = await fetch(`/api/ipam/vrfs/${encodeURIComponent(vrfId)}/route-targets`, { headers: authHeaders() });
-      if (!res.ok) return;
+      const res = await fetch(`/api/ipam/vrfs/${encodeURIComponent(vrfId)}/route-targets`, { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted || seq !== vrfRtSeqRef.current) return;
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (controller.signal.aborted || seq !== vrfRtSeqRef.current) return;
+        setVrfRtError(data.detail || (zh ? `加载 VRF Route Target 策略失败 (HTTP ${res.status})` : `Failed to load VRF Route Targets (HTTP ${res.status})`));
+        return;
+      }
       const data: VRFRouteTargetsResponse = await res.json();
+      if (controller.signal.aborted || seq !== vrfRtSeqRef.current) return;
       setVrfImportIds((data.import_targets || []).map((t) => t.id));
       setVrfExportIds((data.export_targets || []).map((t) => t.id));
-    } catch {
-      // ignore transient error
+    } catch (err: any) {
+      if (controller.signal.aborted || seq !== vrfRtSeqRef.current) return;
+      setVrfRtError(err?.message || (zh ? '加载 VRF Route Target 策略失败' : 'Failed to load VRF Route Targets'));
+    } finally {
+      if (!controller.signal.aborted && seq === vrfRtSeqRef.current) setLoadingVrfRts(false);
     }
-  }, []);
-  useEffect(() => { void loadVrfRouteTargets(selectedVrfId); }, [selectedVrfId, loadVrfRouteTargets]);
-  const siteLabel = (siteId: string | null | undefined) => {
+  }, [zh]);
+  useEffect(() => {
+    void loadVrfRouteTargets(selectedVrfId);
+    return () => { vrfRtRequestRef.current?.abort(); };
+  }, [selectedVrfId, loadVrfRouteTargets]);
+  const siteNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sites) map.set(s.id, s.site_name || s.name || s.id);
+    return map;
+  }, [sites]);
+  const siteLabel = useCallback((siteId: string | null | undefined) => {
     if (!siteId) return zh ? '全局' : 'Global';
-    const match = sites.find((s) => s.id === siteId);
-    return match?.site_name || match?.name || siteId;
-  };
+    return siteNameById.get(siteId) || siteId;
+  }, [siteNameById, zh]);
   const handleCreateVlanGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -142,13 +195,17 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   const handleDeleteVlanGroup = async (id: string) => {
     setError('');
     setNotice('');
-    const res = await fetch(`/api/ipam/vlan-groups/${encodeURIComponent(id)}`, {method: 'DELETE', headers: authHeaders(),});
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.detail || (zh ? '删除 VLAN 分组失败' : 'Failed to delete VLAN group'));
-      return;
+    try {
+      const res = await fetch(`/api/ipam/vlan-groups/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.detail || (zh ? '删除 VLAN 分组失败' : 'Failed to delete VLAN group'));
+        return;
+      }
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || (zh ? '删除 VLAN 分组失败' : 'Failed to delete VLAN group'));
     }
-    await loadAll();
   };
   const handleCreateRouteTarget = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,14 +228,19 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   };
   const handleDeleteRouteTarget = async (id: string) => {
     setError('');
-    const res = await fetch(`/api/ipam/route-targets/${encodeURIComponent(id)}`, {method: 'DELETE', headers: authHeaders(),});
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.detail || (zh ? '删除 Route Target 失败' : 'Failed to delete Route Target'));
-      return;
+    setNotice('');
+    try {
+      const res = await fetch(`/api/ipam/route-targets/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.detail || (zh ? '删除 Route Target 失败' : 'Failed to delete Route Target'));
+        return;
+      }
+      await loadAll();
+      if (selectedVrfId) await loadVrfRouteTargets(selectedVrfId);
+    } catch (err: any) {
+      setError(err?.message || (zh ? '删除 Route Target 失败' : 'Failed to delete Route Target'));
     }
-    await loadAll();
-    if (selectedVrfId) await loadVrfRouteTargets(selectedVrfId);
   };
   const handleSaveVrfRouteTargets = async () => {
     if (!selectedVrfId) return;
@@ -229,11 +291,24 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
         { name: 'APNIC', is_private: false, description: zh ? '亚太地区公网 IP 与 ASN 注册机构' : 'Asia-Pacific public IP & ASN registry' },
       ];
       let created = 0;
+      let lastError = '';
       for (const item of defaults) {
-        const res = await fetch('/api/ipam/rirs', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(item), });
-        if (res.ok) created += 1;
+        const res = await fetch('/api/ipam/rirs', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(item) });
+        if (res.ok) {
+          created += 1;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          lastError = data.detail || `HTTP ${res.status}`;
+        }
+      }
+      if (created === 0 && lastError) {
+        setError(zh ? `预置 RIR 失败：${lastError}` : `Failed to seed RIRs: ${lastError}`);
+        return;
       }
       setNotice(zh ? `已预置 ${created} 个常用注册机构（RFC1918 / APNIC）` : `Seeded ${created} default RIRs (RFC1918 / APNIC)`);
+      if (lastError) {
+        setError(zh ? `部分 RIR 预置失败：${lastError}` : `Some default RIRs failed to seed: ${lastError}`);
+      }
       await loadAll();
     } catch (err: any) {
       setError(err?.message || (zh ? '预置 RIR 失败' : 'Failed to seed RIRs'));
@@ -243,13 +318,18 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   };
   const handleDeleteRir = async (id: string) => {
     setError('');
-    const res = await fetch(`/api/ipam/rirs/${encodeURIComponent(id)}`, {method: 'DELETE', headers: authHeaders(),});
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.detail || (zh ? '删除 RIR 失败' : 'Failed to delete RIR'));
-      return;
+    setNotice('');
+    try {
+      const res = await fetch(`/api/ipam/rirs/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.detail || (zh ? '删除 RIR 失败' : 'Failed to delete RIR'));
+        return;
+      }
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || (zh ? '删除 RIR 失败' : 'Failed to delete RIR'));
     }
-    await loadAll();
   };
   const handleCreateAggregate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -272,13 +352,18 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   };
   const handleDeleteAggregate = async (id: string) => {
     setError('');
-    const res = await fetch(`/api/ipam/aggregates/${encodeURIComponent(id)}`, {method: 'DELETE', headers: authHeaders(),});
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.detail || (zh ? '删除 Aggregate 失败' : 'Failed to delete Aggregate'));
-      return;
+    setNotice('');
+    try {
+      const res = await fetch(`/api/ipam/aggregates/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.detail || (zh ? '删除 Aggregate 失败' : 'Failed to delete Aggregate'));
+        return;
+      }
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || (zh ? '删除 Aggregate 失败' : 'Failed to delete Aggregate'));
     }
-    await loadAll();
   };
   const handleCreateAsn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -301,13 +386,18 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
   };
   const handleDeleteAsn = async (id: string) => {
     setError('');
-    const res = await fetch(`/api/ipam/asns/${encodeURIComponent(id)}`, {method: 'DELETE', headers: authHeaders(),});
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.detail || (zh ? '删除 ASN 失败' : 'Failed to delete ASN'));
-      return;
+    setNotice('');
+    try {
+      const res = await fetch(`/api/ipam/asns/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.detail || (zh ? '删除 ASN 失败' : 'Failed to delete ASN'));
+        return;
+      }
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || (zh ? '删除 ASN 失败' : 'Failed to delete ASN'));
     }
-    await loadAll();
   };
   const toggleId = (list: string[], id: string, setter: (v: string[]) => void) => { setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]); };
   const inputCls =
@@ -319,7 +409,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
     normalizedQuery
       ? vlanGroups.filter((g) => `${g.name} ${g.description} ${g.min_vid}-${g.max_vid} ${siteLabel(g.scope_id)}`.toLowerCase().includes(normalizedQuery))
       : vlanGroups
-  ), [vlanGroups, normalizedQuery, sites]);
+  ), [vlanGroups, normalizedQuery, siteLabel]);
   const filteredRouteTargets = useMemo(() => (
     normalizedQuery
       ? routeTargets.filter((rt) => `${rt.name} ${rt.description}`.toLowerCase().includes(normalizedQuery))
@@ -680,6 +770,11 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
             </select>
             {selectedVrfId ? (
               <div className="space-y-3">
+                {vrfRtError && (
+                  <div role="alert" className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs font-medium text-rose-800 dark:text-rose-300">
+                    {vrfRtError}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-800/40 p-3.5">
                     <div className="mb-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">Import Targets</div>
@@ -688,6 +783,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                         <label key={`imp-${rt.id}`} className="flex items-center gap-2 text-xs font-mono text-slate-700 dark:text-zinc-200 cursor-pointer">
                           <input
                             type="checkbox"
+                            disabled={loadingVrfRts || Boolean(vrfRtError)}
                             checked={vrfImportIds.includes(rt.id)}
                             onChange={() => toggleId(vrfImportIds, rt.id, setVrfImportIds)}
                             className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
@@ -704,6 +800,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                         <label key={`exp-${rt.id}`} className="flex items-center gap-2 text-xs font-mono text-slate-700 dark:text-zinc-200 cursor-pointer">
                           <input
                             type="checkbox"
+                            disabled={loadingVrfRts || Boolean(vrfRtError)}
                             checked={vrfExportIds.includes(rt.id)}
                             onChange={() => toggleId(vrfExportIds, rt.id, setVrfExportIds)}
                             className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
@@ -714,8 +811,8 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                     </div>
                   </div>
                 </div>
-                <button type="button" disabled={savingVrfRts} onClick={() => void handleSaveVrfRouteTargets()} className={primaryBtnCls} >
-                  {savingVrfRts ? (zh ? '保存中...' : 'Saving...') : (zh ? '保存 VRF 策略' : 'Save VRF Policy')}
+                <button type="button" disabled={savingVrfRts || loadingVrfRts || Boolean(vrfRtError)} onClick={() => void handleSaveVrfRouteTargets()} className={primaryBtnCls} >
+                  {savingVrfRts ? (zh ? '保存中...' : 'Saving...') : loadingVrfRts ? (zh ? '加载中...' : 'Loading...') : (zh ? '保存 VRF 策略' : 'Save VRF Policy')}
                 </button>
               </div>
             ) : (

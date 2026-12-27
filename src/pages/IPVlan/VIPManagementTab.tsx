@@ -7,6 +7,7 @@ import { TableExportMenu } from '../../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../../components/ui/VirtualDataTable';
 import { authHeaders } from '../../api/http';
 import { buildVisibleIpamExportData, fetchAllIpamExportItems } from './ipamExport';
+import { cachedIpamFetchJson } from './ipamReferenceCache';
 
 interface VIP {
   id: string; revision: number; address: string; vip_type: string;
@@ -37,10 +38,23 @@ const SearchablePicker: React.FC<{
   useEffect(() => { setQuery(''); setOpen(false); setActiveIndex(-1); }, [value]);
   const select = (opt: SearchableOption) => { onChange(opt.value); setQuery(''); setOpen(false); setActiveIndex(-1); };
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowDown' && query.trim()) { e.preventDefault(); setOpen(true); setActiveIndex((c) => (!filtered.length ? -1 : c < 0 ? 0 : Math.min(c + 1, filtered.length - 1))); }
-    else if (e.key === 'ArrowUp' && query.trim()) { e.preventDefault(); setOpen(true); setActiveIndex((c) => (!filtered.length ? -1 : c <= 0 ? filtered.length - 1 : c - 1)); }
-    else if (e.key === 'Enter' && open) { e.preventDefault(); const opt = filtered[activeIndex] || (filtered.length === 1 ? filtered[0] : null); if (opt) select(opt); }
-    else if (e.key === 'Escape' && open) { e.preventDefault(); setOpen(false); setActiveIndex(-1); }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) { setOpen(true); setActiveIndex(filtered.length ? 0 : -1); }
+      else setActiveIndex((c) => (!filtered.length ? -1 : c < 0 ? 0 : Math.min(c + 1, filtered.length - 1)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) { setOpen(true); setActiveIndex(filtered.length ? filtered.length - 1 : -1); }
+      else setActiveIndex((c) => (!filtered.length ? -1 : c <= 0 ? filtered.length - 1 : c - 1));
+    } else if (e.key === 'Enter' && open) {
+      e.preventDefault();
+      const opt = filtered[activeIndex] || (filtered.length === 1 ? filtered[0] : null);
+      if (opt) select(opt);
+    } else if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      setOpen(false);
+      setActiveIndex(-1);
+    }
   };
   return (
     <div className="relative" onBlur={(e) => { const next = e.relatedTarget; if (!(next instanceof Node) || !e.currentTarget.contains(next)) { setOpen(false); setActiveIndex(-1); if (!value) setQuery(''); } }}>
@@ -49,8 +63,9 @@ const SearchablePicker: React.FC<{
         id={id} type="text" role="combobox" aria-label={ariaLabel} aria-autocomplete="list" aria-expanded={open && !disabled}
         aria-controls={open ? `${id}-options` : undefined} aria-activedescendant={open && activeIndex >= 0 ? `${id}-option-${activeIndex}` : undefined}
         autoComplete="off" value={open ? query : selected?.label || query} placeholder={placeholder} disabled={disabled}
-        onFocus={(e) => { setActiveIndex(-1); if (value) { setQuery(''); e.currentTarget.select(); } else setOpen(Boolean(query.trim())); }}
-        onChange={(e) => { setQuery(e.target.value); setOpen(Boolean(e.target.value.trim())); setActiveIndex(-1); }}
+        onFocus={(e) => { setActiveIndex(-1); setOpen(true); if (value) { setQuery(''); e.currentTarget.select(); } }}
+        onClick={() => { if (!disabled) setOpen(true); }}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); setActiveIndex(-1); }}
         onKeyDown={handleKeyDown}
         className="w-full rounded-xl border border-gray-200 bg-gray-50/50 py-2.5 pl-9 pr-9 text-xs font-medium outline-none focus:border-cyan-400 focus:bg-white disabled:opacity-60"
       />
@@ -72,10 +87,24 @@ interface VIPManagementTabProps {
   t: (key: string) => string;
   prefixId?: string;
   prefixScope?: { id: string; prefix: string; name?: string; tenant_id?: string | null } | null;
+  currentUserRole?: string;
 }
 
-const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId = '', prefixScope = null }) => {
+const unwrapList = <T,>(payload: unknown): T[] => {
+  if (Array.isArray(payload)) return payload as T[];
+  if (!payload || typeof payload !== 'object') return [];
+  const root = payload as { data?: unknown; items?: unknown };
+  if (Array.isArray(root.items)) return root.items as T[];
+  if (Array.isArray(root.data)) return root.data as T[];
+  if (root.data && typeof root.data === 'object') return unwrapList<T>(root.data);
+  return [];
+};
+
+const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId = '', prefixScope = null, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const isAdmin = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin';
+  const canWrite = isAdmin || normalizedRole === 'operator';
   const [vips, setVips] = useState<VIP[]>([]);
   const [devices, setDevices] = useState<any[]>([]);
   const [prefixes, setPrefixes] = useState<PrefixOption[]>([]);
@@ -84,16 +113,28 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
   const [prefixLoadError, setPrefixLoadError] = useState('');
   const [prefixesLoading, setPrefixesLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState({ page: 1, prefixId, q: '', vipType: 'all' });
+  const page = pageState.prefixId === prefixId && pageState.q === debouncedSearch && pageState.vipType === typeFilter ? pageState.page : 1;
+  const setPage = useCallback((nextPage: number) => {
+    setPageState({ page: nextPage, prefixId, q: debouncedSearch, vipType: typeFilter });
+  }, [prefixId, debouncedSearch, typeFilter]);
   const [pageSize, setPageSize] = useState(10);
   const [totalVips, setTotalVips] = useState(0);
   const [showAddEdit, setShowAddEdit] = useState(false);
   const [editingVip, setEditingVip] = useState<VIP | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [form, setForm] = useState({ prefix_id: prefixId, address: '', vip_type: 'F5', device_id: '', backup_device_id: '', interface_name: '', real_servers: '', description: '', status: 'active' });
   const [errorMsg, setErrorMsg] = useState('');
   const pendingCreateRequest = useRef<{ fingerprint: string; key: string } | null>(null);
+  const vipRequestRef = useRef<AbortController | null>(null);
+  const vipRequestSeq = useRef(0);
+  const prefixRequestRef = useRef<AbortController | null>(null);
+  const deviceRequestRef = useRef<AbortController | null>(null);
   const prefixPickerOptions = useMemo(() => prefixes.map((p) => {
     const name = p.name?.trim() || '';
     const cidr = p.prefix?.trim() || '';
@@ -125,19 +166,56 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
     }
     return pendingCreateRequest.current.key;
   };
-  const loadData = useCallback(async () => {
-    setLoading(true); setLoadError('');
-    const hdrs = authHeaders();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  const loadDevices = useCallback(async () => {
+    deviceRequestRef.current?.abort();
+    const controller = new AbortController();
+    deviceRequestRef.current = controller;
     try {
-      const q = new URLSearchParams({ q: search.trim(), vip_type: typeFilter, page: String(page), page_size: String(pageSize) });
+      const result = await cachedIpamFetchJson('/api/devices?mode=light', { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted || deviceRequestRef.current !== controller) return;
+      if (result.ok) {
+        setDevices(unwrapList<any>(result.data));
+      } else {
+        setDevices([]);
+        setLoadError((c) => c || (result.status === 401 ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
+          : result.status === 403 ? (zh ? '当前账号没有读取设备选项的权限。' : 'You do not have permission to load device options.')
+          : (zh ? '加载设备选项失败。' : 'Failed to load device options.')));
+      }
+    } catch (e) {
+      if (controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+      setDevices([]);
+    } finally {
+      if (deviceRequestRef.current === controller) deviceRequestRef.current = null;
+    }
+  }, [zh]);
+  const loadData = useCallback(async () => {
+    vipRequestRef.current?.abort();
+    const controller = new AbortController();
+    vipRequestRef.current = controller;
+    const seq = ++vipRequestSeq.current;
+    setLoading(true); setLoadError('');
+    try {
+      const q = new URLSearchParams({ q: debouncedSearch, vip_type: typeFilter, page: String(page), page_size: String(pageSize) });
       if (prefixId) q.set('prefix_id', prefixId);
-      const [vipRes, devRes] = await Promise.all([fetch(`/api/ipam/vips?${q.toString()}`, { headers: hdrs }), fetch('/api/devices?mode=light', { headers: hdrs })]);
-      const unwrap = (j: any) => (Array.isArray(j) ? j : (j?.data ?? j?.items ?? []));
+      const vipRes = await fetch(`/api/ipam/vips?${q.toString()}`, { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted || seq !== vipRequestSeq.current) return;
       if (vipRes.ok) {
-        const payload = await vipRes.json();
+        const payload = await vipRes.json().catch(() => null);
+        if (controller.signal.aborted || seq !== vipRequestSeq.current) return;
         const data = payload?.data && !Array.isArray(payload.data) ? payload.data : payload;
-        setVips(Array.isArray(data) ? data : (data?.items || []));
-        setTotalVips(Array.isArray(data) ? data.length : Number(data?.total || 0));
+        const nextItems = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+        const nextTotal = Array.isArray(data) ? data.length : Number(data?.total || 0);
+        const maxPage = Math.max(1, Math.ceil(nextTotal / Math.max(1, pageSize)));
+        if (page > maxPage) {
+          setPage(maxPage);
+          return;
+        }
+        setVips(nextItems);
+        setTotalVips(nextTotal);
       } else {
         setVips([]); setTotalVips(0);
         const err = await vipRes.json().catch(() => null);
@@ -146,39 +224,70 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
           : vipRes.status === 403 ? (zh ? '当前账号没有查看 VIP 的权限。' : 'You do not have permission to view VIPs.')
           : (detail || (zh ? '加载 VIP 列表失败，请重试。' : 'Failed to load VIPs. Please retry.')));
       }
-      if (devRes.ok) setDevices(unwrap(await devRes.json()));
-      else {
-        setDevices([]);
-        setLoadError((c) => c || (devRes.status === 401 ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
-          : devRes.status === 403 ? (zh ? '当前账号没有读取设备选项的权限。' : 'You do not have permission to load device options.')
-          : (zh ? '加载设备选项失败。' : 'Failed to load device options.')));
-      }
-    } catch {
+    } catch (e) {
+      if (controller.signal.aborted || seq !== vipRequestSeq.current || (e instanceof DOMException && e.name === 'AbortError')) return;
+      setVips([]); setTotalVips(0);
       setLoadError(zh ? '加载 VIP 配置失败，请检查网络后重试。' : 'Failed to load VIP data. Check the connection and retry.');
-    } finally { setLoading(false); }
-  }, [page, pageSize, prefixId, search, typeFilter, zh]);
-  const loadPrefixes = useCallback(async () => {
+    } finally {
+      if (!controller.signal.aborted && seq === vipRequestSeq.current) setLoading(false);
+    }
+  }, [debouncedSearch, page, pageSize, prefixId, setPage, typeFilter, zh]);
+  const loadPrefixes = useCallback(async (forceRefresh = false) => {
     if (prefixId) {
       setPrefixes(prefixScope ? [{ id: prefixId, prefix: prefixScope.prefix, name: prefixScope.name }] : []);
       setPrefixLoadError('');
       return;
     }
+    prefixRequestRef.current?.abort();
+    const controller = new AbortController();
+    prefixRequestRef.current = controller;
     setPrefixesLoading(true); setPrefixLoadError('');
     try {
-      const items = await fetchAllIpamExportItems<PrefixOption>('/api/ipam/subnets', new URLSearchParams({ status: 'all' }));
+      const result = await cachedIpamFetchJson('/api/ipam/subnets?include_metrics=false', {
+        headers: authHeaders(),
+        signal: controller.signal,
+        forceRefresh,
+      });
+      if (controller.signal.aborted || prefixRequestRef.current !== controller) return;
+      if (!result.ok) {
+        setPrefixes([]);
+        setPrefixLoadError(result.status === 403 ? (zh ? '当前账号没有查看可用网段的权限。' : 'You do not have permission to view available prefixes.')
+          : result.status === 401 ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
+          : (zh ? '加载网段列表失败，请重试。' : 'Failed to load prefixes. Please retry.'));
+        return;
+      }
+      const items = unwrapList<PrefixOption>(result.data);
       setPrefixes(items.map((i) => ({ ...i, prefix: String(i.prefix || (i as PrefixOption & { prefix_cidr?: string }).prefix_cidr || '') })));
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
       setPrefixes([]);
-      const msg = err instanceof Error ? err.message : '';
-      setPrefixLoadError(msg.includes('403') ? (zh ? '当前账号没有查看可用网段的权限。' : 'You do not have permission to view available prefixes.')
-        : msg.includes('401') ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
-        : (zh ? '加载网段列表失败，请重试。' : 'Failed to load prefixes. Please retry.'));
-    } finally { setPrefixesLoading(false); }
+      setPrefixLoadError(zh ? '加载网段列表失败，请重试。' : 'Failed to load prefixes. Please retry.');
+    } finally {
+      if (prefixRequestRef.current === controller) {
+        prefixRequestRef.current = null;
+        setPrefixesLoading(false);
+      }
+    }
   }, [prefixId, prefixScope, zh]);
-  useEffect(() => { loadData(); }, [loadData]);
-  useEffect(() => { void loadPrefixes(); }, [loadPrefixes]);
-  useEffect(() => { setPage(1); }, [prefixId]);
-  const openForm = (vip: VIP | null = null) => {
+  useEffect(() => {
+    void loadData();
+    return () => { vipRequestRef.current?.abort(); };
+  }, [loadData]);
+  useEffect(() => {
+    void loadDevices();
+    return () => { deviceRequestRef.current?.abort(); };
+  }, [loadDevices]);
+  useEffect(() => {
+    if (prefixId) {
+      setPrefixes(prefixScope ? [{ id: prefixId, prefix: prefixScope.prefix, name: prefixScope.name }] : []);
+      setPrefixLoadError('');
+    } else if (showAddEdit) {
+      void loadPrefixes();
+    }
+    return () => { prefixRequestRef.current?.abort(); };
+  }, [loadPrefixes, prefixId, prefixScope, showAddEdit]);
+  const openForm = useCallback((vip: VIP | null = null) => {
+    if (!canWrite) return;
     setErrorMsg(''); pendingCreateRequest.current = null; setEditingVip(vip);
     setForm(vip ? {
       prefix_id: vip.prefix_id || prefixId || '', address: vip.address, vip_type: vip.vip_type,
@@ -186,8 +295,9 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
       interface_name: vip.interface_name || '', real_servers: vip.real_servers || '', description: vip.description || '', status: vip.status || 'active',
     } : { prefix_id: prefixId || '', address: '', vip_type: 'F5', device_id: '', backup_device_id: '', interface_name: '', real_servers: '', description: '', status: 'active' });
     setShowAddEdit(true);
-  };
+  }, [canWrite, prefixId]);
   const handleSave = async () => {
+    if (!canWrite || saving) return;
     setErrorMsg('');
     if (form.device_id && form.backup_device_id && form.device_id.trim() === form.backup_device_id.trim()) {
       setErrorMsg(zh ? '绑定控制主设备和备用设备不能选择同一台设备。' : 'The primary and standby devices must be different.');
@@ -198,26 +308,53 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
     if (!selectedPrefixId) { setErrorMsg(zh ? '请选择明确的归属前缀' : 'Select an explicit Prefix for this VIP'); return; }
     if (!form.address || !form.vip_type) { setErrorMsg(zh ? '请填写所有必填字段' : 'Please fill all required fields'); return; }
     const payload = { ...form, prefix_id: selectedPrefixId, device_id: form.device_id || '', backup_device_id: form.backup_device_id || '', ...(editingVip ? { expected_revision: editingVip.revision } : {}) };
+    setSaving(true);
     try {
       const res = await fetch(editingVip ? `/api/ipam/vips/${editingVip.id}` : '/api/ipam/vips', {
         method: editingVip ? 'PUT' : 'POST',
         headers: { ...authHeaders(true), ...(!editingVip ? { 'Idempotency-Key': getCreateIdempotencyKey(payload) } : {}) },
         body: JSON.stringify(payload),
       });
-      if (res.ok) { if (!editingVip) pendingCreateRequest.current = null; setShowAddEdit(false); loadData(); }
-      else { const err = await res.json().catch(() => ({})); setErrorMsg(err.detail || (zh ? '操作失败' : 'Operation failed')); }
+      if (res.ok) { if (!editingVip) pendingCreateRequest.current = null; setShowAddEdit(false); setEditingVip(null); void loadData(); }
+      else { const err = await res.json().catch(() => ({})); setErrorMsg(typeof err?.detail === 'string' && err.detail.trim() ? err.detail : (zh ? '操作失败' : 'Operation failed')); }
     } catch { setErrorMsg(zh ? '网络请求错误' : 'Network request error'); }
+    finally { setSaving(false); }
   };
   const handleDelete = async (id: string) => {
+    if (!canWrite || deleting) return;
     const vip = vips.find((i) => i.id === id);
     if (!vip) return;
+    setDeleting(true);
+    setDeleteError('');
     try {
       const res = await fetch(`/api/ipam/vips/${encodeURIComponent(id)}?expected_revision=${encodeURIComponent(String(vip.revision))}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) { setShowDeleteConfirm(null); loadData(); }
-    } catch (e) { console.error(e); }
+      if (res.ok) {
+        setShowDeleteConfirm(null);
+        if (vips.length === 1 && page > 1) setPage(page - 1);
+        else void loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setDeleteError(typeof err?.detail === 'string' && err.detail.trim() ? err.detail : (zh ? '删除失败，请重试。' : 'Failed to delete VIP. Please retry.'));
+      }
+    } catch (e) {
+      console.error(e);
+      setDeleteError(zh ? '网络请求错误，删除未完成。' : 'Network error. Deletion was not completed.');
+    } finally {
+      setDeleting(false);
+    }
   };
   const tableContainerRef = useRef<HTMLDivElement>(null);
-  const getDeviceName = useCallback((id: string | null, supplied?: string | null) => supplied || (id ? devices.find((d) => d.id === id)?.hostname || '-' : '-'), [devices]);
+  const deviceNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of devices) {
+      const id = d?.id != null ? String(d.id) : '';
+      if (!id) continue;
+      const name = String(d.hostname || d.name || d.id || '');
+      if (name) map.set(id, name);
+    }
+    return map;
+  }, [devices]);
+  const getDeviceName = useCallback((id: string | null, supplied?: string | null) => supplied || (id ? deviceNameMap.get(id) || '-' : '-'), [deviceNameMap]);
   const exportData = useCallback(async () => {
     const params = new URLSearchParams({ q: search.trim(), vip_type: typeFilter, status: 'all' });
     if (prefixId) params.set('prefix_id', prefixId);
@@ -228,8 +365,8 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
       { header: zh ? '地址空间' : 'Address Space', value: (v) => (v.scope_pending || !v.address_space_id ? (zh ? '范围待确认' : 'Scope pending') : (v.address_space_name || v.address_space_id)) },
       { header: zh ? '所属网段' : 'Network Prefix', value: (v) => v.prefix_cidr || v.prefix_id || '-' },
       { header: zh ? '高可用模式类型' : 'VIP Protocol Type', value: (v) => v.vip_type },
-      { header: zh ? '绑定控制设备' : 'Bound Controller', value: (v) => (v.device_id ? getDeviceName(v.device_id) : '-') },
-      { header: zh ? '备用/Standby 设备' : 'Standby Device', value: (v) => (v.backup_device_id ? getDeviceName(v.backup_device_id) : '-') },
+      { header: zh ? '绑定控制设备' : 'Bound Controller', value: (v) => getDeviceName(v.device_id, v.device_name) },
+      { header: zh ? '备用/Standby 设备' : 'Standby Device', value: (v) => getDeviceName(v.backup_device_id, v.backup_device_name) },
       { header: zh ? '控制接口' : 'Interface', value: (v) => v.interface_name || '-' },
       { header: zh ? '物理服务器组 (Real Servers)' : 'Underlying Real Servers', value: (v) => v.real_servers || '-' },
       { header: zh ? '状态' : 'Status', value: (v) => v.status.toUpperCase() },
@@ -246,8 +383,8 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
     },
     { key: 'prefix', header: zh ? '所属网段' : 'Network Prefix', renderCell: (n) => <span className="font-mono text-[10px] text-gray-600">{n.prefix_cidr || n.prefix_id || '-'}</span> },
     { key: 'vip_type', header: zh ? '高可用模式类型' : 'VIP Protocol Type', renderCell: (n) => <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-50 text-cyan-600 border border-cyan-500/10">{n.vip_type}</span> },
-    { key: 'device', header: zh ? '绑定控制设备' : 'Bound Controller', renderCell: (n) => <span className="text-xs font-semibold text-gray-500">{n.device_id ? getDeviceName(n.device_id) : '-'}</span> },
-    { key: 'backup', header: zh ? '备用/Standby 设备' : 'Standby Device', renderCell: (n) => <span className="text-xs font-semibold text-gray-500">{n.backup_device_id ? getDeviceName(n.backup_device_id) : '-'}</span> },
+    { key: 'device', header: zh ? '绑定控制设备' : 'Bound Controller', renderCell: (n) => <span className="text-xs font-semibold text-gray-500">{getDeviceName(n.device_id, n.device_name)}</span> },
+    { key: 'backup', header: zh ? '备用/Standby 设备' : 'Standby Device', renderCell: (n) => <span className="text-xs font-semibold text-gray-500">{getDeviceName(n.backup_device_id, n.backup_device_name)}</span> },
     { key: 'interface_name', header: zh ? '控制接口' : 'Interface', renderCell: (n) => <span className="text-xs text-gray-600 font-semibold">{n.interface_name || '-'}</span> },
     {
       key: 'real_servers', header: zh ? '物理服务器组 (Real Servers)' : 'Underlying Real Servers',
@@ -266,14 +403,14 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
     { key: 'description', header: zh ? '备注说明' : 'Description', renderCell: (n) => <span className="text-xs text-gray-400 max-w-[150px] truncate block">{n.description || '-'}</span> },
     {
       key: 'actions', header: zh ? '操作' : 'Actions', align: 'right',
-      renderCell: (n) => (
+      renderCell: (n) => canWrite ? (
         <ActionIconGroup label={zh ? 'VIP 操作' : 'VIP actions'}>
           <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />
-          <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => setShowDeleteConfirm(n.id)} />
+          <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(''); setShowDeleteConfirm(n.id); }} />
         </ActionIconGroup>
-      ),
+      ) : null,
     },
-  ], [getDeviceName, zh]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [canWrite, getDeviceName, openForm, zh]);
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden px-6 py-5 space-y-4">
       <PageHero
@@ -283,20 +420,22 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
         actions={
           <div className="flex items-center gap-2">
             <TableExportMenu exportData={exportData} filename="ipam-vips" language={zh ? 'zh' : 'en'} disabled={loading || vips.length === 0} />
-            <button type="button" onClick={() => openForm(null)} disabled={Boolean(prefixId && !prefixScope)} className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-500/20">
-              <Plus size={14} />{zh ? '新增虚拟 IP' : 'Create VIP'}
-            </button>
+            {canWrite && (
+              <button type="button" onClick={() => openForm(null)} disabled={Boolean(prefixId && !prefixScope)} className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-500/20">
+                <Plus size={14} />{zh ? '新增虚拟 IP' : 'Create VIP'}
+              </button>
+            )}
           </div>
         }
         extras={
           <div className="flex items-center gap-3 w-full md:w-auto">
-            <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }} className="px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
+            <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); }} className="px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
               <option value="all">{zh ? '所有高可用类型' : 'All VIP Types'}</option>
               {vipModeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
             <div className="relative w-full md:w-64">
               <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder={zh ? '搜索VIP地址、真实服务器...' : 'Search VIPs...'} className="w-full pl-10 pr-4 py-1.5 text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
+              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); }} placeholder={zh ? '搜索VIP地址、真实服务器...' : 'Search VIPs...'} className="w-full pl-10 pr-4 py-1.5 text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
             </div>
           </div>
         }
@@ -321,6 +460,7 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
         description={zh ? '声明一个新的VIP并绑定网络设备控制器' : 'Create a new VIP bound to a network device controller.'}
         size="md"
         language={language}
+        submitting={saving}
         error={errorMsg || null}
         submitLabel={zh ? '确认保存' : 'Save'}
         onSubmit={handleSave}
@@ -337,7 +477,7 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
                 {prefixLoadError && (
                   <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[10px] font-semibold text-rose-700">
                     <span>{prefixLoadError}</span>
-                    <button type="button" onClick={() => void loadPrefixes()} disabled={prefixesLoading} className="rounded-lg bg-white px-2.5 py-1 text-rose-700 shadow-sm">{zh ? '重试' : 'Retry'}</button>
+                    <button type="button" onClick={() => void loadPrefixes(true)} disabled={prefixesLoading} className="rounded-lg bg-white px-2.5 py-1 text-rose-700 shadow-sm">{zh ? '重试' : 'Retry'}</button>
                   </div>
                 )}
               </>
@@ -372,6 +512,17 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
             <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '虚拟/物理控制接口' : 'Interface'}</label>
             <input type="text" value={form.interface_name} onChange={(e) => setForm({ ...form, interface_name: e.target.value })} placeholder="e.g. VIP100" className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
           </div>
+          {editingVip && (
+            <div className="space-y-1.5">
+              <label htmlFor="vip-status" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '状态' : 'Status'}</label>
+              <select id="vip-status" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium">
+                <option value="active">{zh ? '启用 (Active)' : 'Active'}</option>
+                <option value="reserved">{zh ? '保留 (Reserved)' : 'Reserved'}</option>
+                <option value="standby">{zh ? '备援 (Standby)' : 'Standby'}</option>
+                <option value="deprecated">{zh ? '已弃用 (Deprecated)' : 'Deprecated'}</option>
+              </select>
+            </div>
+          )}
           <div className="space-y-1.5 col-span-2">
             <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '底层物理服务器 (Real Servers) IP' : 'Underlying Real Servers'}</label>
             <textarea value={form.real_servers} onChange={(e) => setForm({ ...form, real_servers: e.target.value })} placeholder={zh ? '例如：10.1.1.11, 10.1.1.12' : 'e.g. 10.1.1.11, 10.1.1.12'} rows={2} className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 resize-none" />
@@ -384,10 +535,12 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
       </CrudModal>
       <CrudModal
         open={Boolean(showDeleteConfirm)}
-        onClose={() => setShowDeleteConfirm(null)}
+        onClose={() => { setShowDeleteConfirm(null); setDeleteError(''); }}
         title={zh ? '删除虚拟 IP 记录？' : 'Delete VIP?'}
         size="sm"
         language={language}
+        submitting={deleting}
+        error={deleteError || null}
         submitLabel={zh ? '确定删除' : 'Delete'}
         onSubmit={() => { if (showDeleteConfirm) void handleDelete(showDeleteConfirm); }}
       >

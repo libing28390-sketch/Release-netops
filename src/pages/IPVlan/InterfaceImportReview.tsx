@@ -116,7 +116,7 @@ export default function InterfaceImportReview({ request, spaceLabels, zh, submit
   const visibleGroups = filteredGroups.slice((visibleGroupPage - 1) * groupPageSize, visibleGroupPage * groupPageSize);
   const nothingToImport = Boolean(preview && preview.new_prefix_count === 0 && preview.new_address_count === 0 && preview.pending_candidate_count === 0);
   const canConfirm = Boolean(preview?.can_generate && !nothingToImport && !loading && !submitting && !error);
-  return <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-3 sm:p-5">
+  return <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-3 sm:p-5">
     <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="interface-import-review-title" className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
       <header className="flex items-start justify-between gap-3 border-b border-[var(--ui-border)] px-5 py-4">
         <div><h2 id="interface-import-review-title" className="font-bold">{zh ? '核对导入结果' : 'Review interface import'}</h2><p className="mt-1 text-xs text-[var(--ui-fg-muted)]">{zh ? '同一网络归属、同一 CIDR 合为一个网段，保留各设备接口 IP。已有记录会复用。' : 'The same address space and CIDR form one prefix with its device interface IPs. Existing records are reused.'}</p></div>

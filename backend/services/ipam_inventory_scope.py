@@ -1,7 +1,7 @@
 """Resolve IPAM observation identities without treating an IP as a global key."""
 import ipaddress
 
-def load_inventory_catalog(conn) -> tuple[list[dict], dict[str, dict], dict[tuple[str, str], set[str]]]:
+def load_inventory_catalog(conn, *, visible_scopes: set[tuple[str, str]] | None = None) -> tuple[list[dict], dict[str, dict], dict[tuple[str, str], set[str]]]:
     sites = {
         str(row['id']): { 'id': row['id'], 'name': row['site_name'] or row['site_code'] or '未命名站点',  'code': row['site_code'] or '', 'count': 0, 'ip_count': 0,}
         for row in conn.execute('SELECT id, site_name, site_code FROM sites ORDER BY site_name').fetchall()
@@ -13,12 +13,14 @@ def load_inventory_catalog(conn) -> tuple[list[dict], dict[str, dict], dict[tupl
             vrfs.setdefault((tenant, str(alias or '').strip()), set()).add(str(row['id']))
     prefixes = []
     for row in conn.execute(
-        '''SELECT p.id, p.prefix, p.name, p.tenant_id, p.vrf_id, p.site_id,
+        '''SELECT p.id, p.prefix, p.name, p.tenant_id, p.vrf_id, p.vlan_id, p.site_id,
                   p.address_space_id,
                   p.network_type, p.gateway, p.gateway_device_id,
-                  p.gateway_interface_id, d.hostname AS gateway_device_name
+                  p.gateway_interface_id, d.hostname AS gateway_device_name,
+                  v.vrf_name AS vrf_name
            FROM prefixes p
-           LEFT JOIN devices d ON d.id = p.gateway_device_id'''
+           LEFT JOIN devices d ON d.id = p.gateway_device_id
+           LEFT JOIN vrfs v ON v.id = p.vrf_id'''
     ).fetchall():
         item = dict(row)
         try:
@@ -27,6 +29,7 @@ def load_inventory_catalog(conn) -> tuple[list[dict], dict[str, dict], dict[tupl
             continue
         item['tenant_id'] = str(item.get('tenant_id') or 'tenant-default')
         item['vrf_id'] = str(item.get('vrf_id') or '')
+        item['vrf_name'] = str(item.get('vrf_name') or '')
         item['address_space_id'] = str(item.get('address_space_id') or '')
         site = sites.get(str(item.get('site_id') or ''))
         item['invalid_site_assignment'] = bool(item.get('site_id') and not site)
@@ -34,7 +37,7 @@ def load_inventory_catalog(conn) -> tuple[list[dict], dict[str, dict], dict[tupl
         item['site_name'] = site['name'] if site else '未分配站点'
         item['site_code'] = site['code'] if site else ''
         prefixes.append(item)
-        if site:
+        if site and (visible_scopes is None or (item['tenant_id'], item['site_id']) in visible_scopes):
             site['count'] += 1
     prefixes.sort(key=lambda item: item['network'].prefixlen, reverse=True)
     return prefixes, sites, vrfs

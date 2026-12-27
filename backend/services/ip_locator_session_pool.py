@@ -301,17 +301,33 @@ class IPLocatorSessionPool:
             raise LocatorSessionError("timed out waiting for local device session initialization")
         try:
             while time.monotonic() < deadline:
+                candidate: _SessionEntry | None = None
+                candidate_client: Any = None
+                ex: _SessionEntry | None = None
+                replaceable = False
                 with self._lock:
                     ex = self._entries.get(dev_id)
                     if ex and ex.connection_key == key and not ex.closing and not ex.lease_lost and not self._is_idle_expired(ex, time.monotonic()):
-                        if _connection_alive(ex.client):
-                            ex.waiters += 1
-                            ex.last_used = time.monotonic()
-                            return ex
-                        ex.close_after_use = True
+                        ex.waiters += 1
+                        candidate = ex
+                        candidate_client = ex.client
                     elif ex:
                         ex.close_after_use = True
-                    replaceable = bool(ex and not ex.in_use and ex.waiters == 0)
+                        replaceable = bool(not ex.in_use and ex.waiters == 0)
+                if candidate is not None:
+                    alive = _connection_alive(candidate_client)
+                    with self._lock:
+                        if alive and not candidate.closing and not candidate.lease_lost and not candidate.disposed:
+                            candidate.last_used = time.monotonic()
+                            return candidate
+                        candidate.waiters -= 1
+                        candidate.close_after_use = True
+                        replaceable = bool(not candidate.in_use and candidate.waiters == 0)
+                    if replaceable:
+                        self._dispose_entry(candidate)
+                        continue
+                    time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
+                    continue
                 if ex and replaceable:
                     self._dispose_entry(ex)
                     continue

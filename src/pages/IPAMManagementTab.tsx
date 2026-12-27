@@ -1,6 +1,8 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { lazyWithRetry as lazy } from '../utils/lazyWithRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { authHeaders } from '../api/http';
+import { cachedIpamFetchJson } from './IPVlan/ipamReferenceCache';
 
 // Lazy load children to optimize initial package size
 const PrefixManagementTab = lazy(() => import('./IPVlan/PrefixManagementTab'));
@@ -18,33 +20,40 @@ const IPLocatorPage = lazy(() => import('./IPLocatorPage'));
 
 interface IPAMPrefixContext { id: string; prefix: string; name?: string; tenant_id?: string | null;}
 
-interface IPAMManagementTabProps { language: string; t: (key: string) => string; ipamPage: string;}
+interface IPAMManagementTabProps { language: string; t: (key: string) => string; ipamPage: string; currentUser?: { role?: string } | null;}
 
 const lazyPanelFallback = (
   <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-black/5 bg-white/70 text-sm text-black/40"> Loading IPAM panel... </div>
 );
 
-const IPAMManagementTab: React.FC<IPAMManagementTabProps> = ({ language, t, ipamPage }) => {
+const IPAMManagementTab: React.FC<IPAMManagementTabProps> = ({ language, t, ipamPage, currentUser }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const zh = language === 'zh';
+  const currentUserRole = currentUser?.role;
   const [prefixes, setPrefixes] = useState<IPAMPrefixContext[]>([]);
   const prefixId = useMemo( () => new URLSearchParams(location.search).get('prefix_id') || '', [location.search], );
-  const selectedPrefix = prefixes.find((prefix) => prefix.id === prefixId) || null;
   const showsPrefixContextBar = ipamPage === 'pools';
   useEffect(() => {
     // Only the Pools page renders the prefix context selector; loading the full
     // prefix list (with per-prefix capacity metrics) on Prefixes / IP Addresses
     // duplicated the request those pages already make.
     if (!showsPrefixContextBar) return;
-    const token = localStorage.getItem('netops_token');
-    fetch('/api/ipam/subnets', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-      .then((response) => (response.ok ? response.json() : []))
-      .then((payload) => {
+    const controller = new AbortController();
+    cachedIpamFetchJson<unknown>('/api/ipam/subnets?include_metrics=false', {
+      headers: authHeaders(false),
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (controller.signal.aborted || !response.ok) return;
+        const payload = response.data as { items?: unknown; data?: unknown } | unknown[] | null;
         const data = Array.isArray(payload) ? payload : (payload?.items || payload?.data || []);
-        setPrefixes(Array.isArray(data) ? data : []);
+        setPrefixes(Array.isArray(data) ? (data as IPAMPrefixContext[]) : []);
       })
-      .catch((error) => console.error('Failed to load IPAM prefix context', error));
+      .catch((error) => {
+        if (!controller.signal.aborted) console.error('Failed to load IPAM prefix context', error);
+      });
+    return () => controller.abort();
   }, [showsPrefixContextBar]);
   const changePrefixContext = (nextPrefixId: string) => {
     const params = new URLSearchParams(location.search);
@@ -77,16 +86,16 @@ const IPAMManagementTab: React.FC<IPAMManagementTabProps> = ({ language, t, ipam
       )}
       <div className="min-h-0 w-full min-w-0 flex-1 overflow-hidden">
         <Suspense fallback={lazyPanelFallback}>
-          {ipamPage === 'prefixes' && <PrefixManagementTab language={language} t={t} />}
-          {ipamPage === 'ips' && <IPAddressTab language={language} t={t} />}
-          {ipamPage === 'pools' && <IPPoolTab language={language} t={t} prefixId={prefixId} />}
-          {ipamPage === 'vips' && <VIPManagementTab language={language} t={t} />}
-          {ipamPage === 'dhcp' && <DHCPLeaseTab language={language} t={t} />}
+          {ipamPage === 'prefixes' && <PrefixManagementTab language={language} t={t} currentUserRole={currentUserRole} />}
+          {ipamPage === 'ips' && <IPAddressTab language={language} t={t} currentUserRole={currentUserRole} />}
+          {ipamPage === 'pools' && <IPPoolTab language={language} t={t} prefixId={prefixId} currentUserRole={currentUserRole} />}
+          {ipamPage === 'vips' && <VIPManagementTab language={language} t={t} currentUserRole={currentUserRole} />}
+          {ipamPage === 'dhcp' && <DHCPLeaseTab language={language} t={t} currentUserRole={currentUserRole} />}
           {ipamPage === 'utilization' && <IPUtilizationTab language={language} t={t} />}
-          {ipamPage === 'reconciliation' && <IPReconciliationTab language={language} t={t} />}
-          {ipamPage === 'endpoints' && <DiscoveredEndpointsTab language={language} t={t} />}
-          {ipamPage === 'routing-contexts' && <DeviceRoutingContextTab language={language} t={t} />}
-          {ipamPage === 'fhrp' && <FhrpGroupsTab language={language} t={t} />}
+          {ipamPage === 'reconciliation' && <IPReconciliationTab language={language} t={t} currentUserRole={currentUserRole} />}
+          {ipamPage === 'endpoints' && <DiscoveredEndpointsTab language={language} t={t} currentUserRole={currentUserRole} />}
+          {ipamPage === 'routing-contexts' && <DeviceRoutingContextTab language={language} t={t} currentUserRole={currentUserRole} />}
+          {ipamPage === 'fhrp' && <FhrpGroupsTab language={language} t={t} currentUserRole={currentUserRole} />}
           {ipamPage === 'resources' && <IPAMNativeModelsTab language={language} t={t} />}
           {ipamPage === 'locate' && <IPLocatorPage language={language} t={t} mode="toolbox" />}
         </Suspense>

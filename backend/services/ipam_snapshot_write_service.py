@@ -292,8 +292,6 @@ def finish_endpoint_collection_state(
             *scope_params,
         ),
     )
-    from services.ipam_read_cache import bump_ipam_read_cache
-    bump_ipam_read_cache()
     return len(normalized_rows) if replacing else int(state["current_row_count"] or 0)
 
 def reconcile_current_snapshot( conn, *, scope: tuple[str, str, str, str, str], generation: int,  rows: list[dict[str, Any]],) -> None:

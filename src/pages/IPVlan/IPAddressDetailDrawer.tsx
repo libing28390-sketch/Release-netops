@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { History, LoaderCircle, MapPin, Network, Pencil, Radar, RefreshCw, Server, X, type LucideIcon } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
@@ -113,6 +113,7 @@ interface IPAddressDetailDrawerProps {
   onShowPrefix?: (id: string) => void;
   zh: boolean;
   seed: IPAddressDetailSeed | null;
+  currentUserRole?: string;
   authHeaders: () => HeadersInit;
   onClose: () => void;
   onEdit?: (seed: IPAddressDetailSeed) => void;
@@ -169,23 +170,51 @@ function Section({ icon: Icon, title, children }: { icon: LucideIcon; title: str
   );
 }
 
-export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, authHeaders, onClose, onEdit, onDataChanged, statusLabel, purposeLabel, roleLabel,}: IPAddressDetailDrawerProps) {
+export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, currentUserRole, authHeaders, onClose, onEdit, onDataChanged, statusLabel, purposeLabel, roleLabel,}: IPAddressDetailDrawerProps) {
   const navigate = useNavigate();
-  const [detail, setDetail] = useState<AddressDetailResponse | null>(null);
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
+  const [detailState, setDetailState] = useState<{ seedId: string; data: AddressDetailResponse } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [reloadVersion, setReloadVersion] = useState(0);
+  const [reloadState, setReloadState] = useState<{ seedId: string; version: number }>({ seedId: '', version: 0 });
   const [snmpRefreshing, setSnmpRefreshing] = useState(false);
   const [snmpMessage, setSnmpMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const activeSeedIdRef = useRef(seed?.id || '');
+  const snmpAbortRef = useRef<AbortController | null>(null);
+  const detail = seed?.id && detailState?.seedId === seed.id ? detailState.data : null;
+  const reloadVersion = seed?.id && reloadState.seedId === seed.id ? reloadState.version : 0;
   useEscapeClose(Boolean(seed), onClose);
-  useEffect(() => { setSnmpMessage(null); }, [seed?.id]);
+  useEffect(() => {
+    activeSeedIdRef.current = seed?.id || '';
+    snmpAbortRef.current?.abort();
+    snmpAbortRef.current = null;
+    setDetailState(null);
+    setReloadState({ seedId: seed?.id || '', version: 0 });
+    setSnmpRefreshing(false);
+    setSnmpMessage(null);
+    return () => {
+      snmpAbortRef.current?.abort();
+      snmpAbortRef.current = null;
+    };
+  }, [seed?.id]);
   const refreshInterfacesViaSnmp = async (deviceId: string) => {
-    if (snmpRefreshing) return;
+    const activeSeedId = seed?.id;
+    if (!canWrite || snmpRefreshing || !activeSeedId) return;
+    snmpAbortRef.current?.abort();
+    const controller = new AbortController();
+    snmpAbortRef.current = controller;
     setSnmpRefreshing(true);
     setSnmpMessage(null);
     try {
-      const response = await fetch(`/api/cmdb/devices/${encodeURIComponent(deviceId)}/interfaces/snmp-refresh`, {method: 'POST', headers: authHeaders(),});
+      const response = await fetch(`/api/cmdb/devices/${encodeURIComponent(deviceId)}/interfaces/snmp-refresh`, {
+        method: 'POST',
+        headers: authHeaders(),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || snmpAbortRef.current !== controller || activeSeedIdRef.current !== activeSeedId) return;
       const payload = await response.json().catch(() => ({})) as { detail?: unknown; data?: { interface_count?: number; mac_count?: number } };
+      if (controller.signal.aborted || snmpAbortRef.current !== controller || activeSeedIdRef.current !== activeSeedId) return;
       if (!response.ok) {
         const detailText = typeof payload.detail === 'string' ? payload.detail : '';
         setSnmpMessage({
@@ -202,23 +231,34 @@ export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, authHeade
         tone: 'success',
         text: zh ? `已通过 SNMP 读取 ${count} 个接口，其中 ${macs} 个有 MAC。` : `Read ${count} interfaces via SNMP (${macs} with MAC).`,
       });
-      setReloadVersion((version) => version + 1);
+      setReloadState((prev) => ({
+        seedId: activeSeedId,
+        version: prev.seedId === activeSeedId ? prev.version + 1 : 1,
+      }));
       onDataChanged?.();
     } catch {
-      setSnmpMessage({ tone: 'error', text: zh ? '网络请求失败，请重试。' : 'Request failed; retry.' });
+      if (!controller.signal.aborted && snmpAbortRef.current === controller && activeSeedIdRef.current === activeSeedId) {
+        setSnmpMessage({ tone: 'error', text: zh ? '网络请求失败，请重试。' : 'Request failed; retry.' });
+      }
     } finally {
-      setSnmpRefreshing(false);
+      if (snmpAbortRef.current === controller) {
+        snmpAbortRef.current = null;
+        if (activeSeedIdRef.current === activeSeedId) setSnmpRefreshing(false);
+      }
     }
   };
   useEffect(() => {
-    if (reloadVersion === 0) setDetail(null);
+    const activeSeedId = seed?.id;
     setError('');
-    if (!seed?.id) return undefined;
+    if (!activeSeedId) {
+      setLoading(false);
+      return undefined;
+    }
     const controller = new AbortController();
     setLoading(true);
     void (async () => {
       try {
-        const response = await fetch(`/api/ipam/addresses/${encodeURIComponent(seed.id)}/detail`, {headers: authHeaders(), signal: controller.signal,});
+        const response = await fetch(`/api/ipam/addresses/${encodeURIComponent(activeSeedId)}/detail`, {headers: authHeaders(), signal: controller.signal,});
         if (controller.signal.aborted) return;
         if (!response.ok) {
           setError(response.status === 401
@@ -228,7 +268,8 @@ export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, authHeade
               : (zh ? `加载详情失败（HTTP ${response.status}），下方先显示列表中的信息。` : `Failed to load detail (HTTP ${response.status}).`));
           return;
         }
-        setDetail(await response.json());
+        const data = await response.json() as AddressDetailResponse;
+        if (!controller.signal.aborted) setDetailState({ seedId: activeSeedId, data });
       } catch {
         if (!controller.signal.aborted) {
           setError(zh ? '网络请求失败，下方先显示列表中的信息。' : 'Request failed; showing list data.');
@@ -284,7 +325,7 @@ export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, authHeade
               </button>
             </header>
             <div className="flex flex-wrap gap-2 border-b border-slate-200 px-5 py-3 dark:border-zinc-800">
-              {onEdit && (
+              {onEdit && canWrite && (
                 <button type="button" onClick={() => onEdit(seed)} className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-cyan-700 cursor-pointer">
                   <Pencil size={12} />{zh ? '编辑' : 'Edit'}
                 </button>
@@ -369,7 +410,7 @@ export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, authHeade
                           if (conflict.length > 1) {
                             return <span className="text-amber-700">{zh ? '邻居 ARP 中有多个 MAC：' : 'Multiple MACs: '}<span className="font-mono">{conflict.map((mac) => formatMacAddress(mac)).join('、')}</span></span>;
                           }
-                          const canRefresh = Boolean(detail?.address.device_id) && address.device_type !== 'loopback';
+                          const canRefresh = canWrite && Boolean(detail?.address.device_id) && address.device_type !== 'loopback';
                           if (canRefresh) {
                             return (
                               <span className="flex flex-col items-start gap-1">

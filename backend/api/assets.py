@@ -161,7 +161,7 @@ def _reject_disallowed_dcim_fields(body, *, has_dcim: bool, existing_row=None, r
             continue
         val = getattr(body, field, None)
         if existing_row is not None and field in row_keys:
-            if val is None or val == existing_row[field]:
+            if (val is None and field not in ('planned_start_u', 'rack_id')) or val == existing_row[field]:
                 continue
             if not _is_non_empty_payload_value(val) and not _is_non_empty_payload_value(existing_row[field]):
                 continue
@@ -239,6 +239,105 @@ def _scalar_count(conn, sql: str, params: tuple = ()) -> int:
         return int(next(iter(row.values())) or 0)
     return int(row[0] or 0)
 
+def _build_protected_references_http_error(refs: dict[str, int], *, has_dcim: bool, operation: str = 'delete') -> HTTPException:
+    total = sum(refs.values())
+    if not has_dcim:
+        return HTTPException(
+            status_code=409,
+            detail={
+                'code': 'ASSET_PROTECTED_REFERENCES',
+                'message': '该资产存在受保护的跨模块关联引用，无法执行此操作。',
+                'operation': operation,
+                'reference_count': total,
+                'details': {'operation': operation, 'reference_count': total},
+            },
+        )
+    return HTTPException(
+        status_code=409,
+        detail={
+            'code': 'ASSET_PROTECTED_REFERENCES',
+            'message': '该资产仍被机柜、ODF、光纤或空间布局引用，请先解除关联后再执行此操作。',
+            'operation': operation,
+            'reference_count': total,
+            'references': refs,
+            'details': {'operation': operation, 'reference_count': total, 'references': refs},
+        },
+    )
+
+def _batch_protected_asset_reference_errors(conn, asset_ids: list[str], *, has_dcim: bool, operation: str = 'delete') -> dict[str, HTTPException]:
+    """Batch-check protected DCIM/ODF/fiber/spatial references across multiple assets."""
+    ids = list(dict.fromkeys(str(aid) for aid in asset_ids if aid))
+    if not ids:
+        return {}
+    ph = ','.join('?' for _ in ids)
+    refs_by_asset: dict[str, dict[str, int]] = {}
+
+    def _add_ref(asset_id: str, key: str, count: int) -> None:
+        if count > 0:
+            bucket = refs_by_asset.setdefault(asset_id, {})
+            bucket[key] = bucket.get(key, 0) + count
+
+    for row in conn.execute(
+        "SELECT target_asset_id, COUNT(*) AS cnt FROM ("
+        f"SELECT rd.id, rd.asset_id AS target_asset_id FROM rack_devices rd WHERE rd.asset_id IN ({ph}) "
+        "UNION "
+        "SELECT rd.id, asm.asset_id AS target_asset_id FROM rack_devices rd "
+        "JOIN asset_stack_members asm ON asm.id = rd.stack_member_id "
+        f"WHERE COALESCE(rd.stack_member_id, '') <> '' AND asm.asset_id IN ({ph})"
+        ") matched_rd GROUP BY target_asset_id",
+        ids + ids,
+    ).fetchall():
+        _add_ref(str(row['target_asset_id']), 'rack_devices', int(row['cnt'] or 0))
+
+    asset_by_device: dict[str, str] = {}
+    for row in conn.execute(f"SELECT id, asset_id FROM devices WHERE asset_id IN ({ph})", ids).fetchall():
+        did = str(row['id'] or '')
+        aid = str(row['asset_id'] or '')
+        if did and aid:
+            asset_by_device[did] = aid
+
+    if asset_by_device:
+        device_ids = list(asset_by_device.keys())
+        dph = ','.join('?' for _ in device_ids)
+        for row in conn.execute(
+            "SELECT device_id, COUNT(*) AS cnt FROM ("
+            f"SELECT id, a_device_id AS device_id FROM odf_ports WHERE a_device_id IN ({dph}) "
+            "AND (LOWER(COALESCE(status, 'occupied')) NOT IN ('idle', 'free', 'available') "
+            "OR LOWER(COALESCE(allocation_state, '')) IN ('occupied', 'reserved')) "
+            "UNION "
+            f"SELECT id, z_device_id AS device_id FROM odf_ports WHERE z_device_id IN ({dph}) "
+            "AND (LOWER(COALESCE(status, 'occupied')) NOT IN ('idle', 'free', 'available') "
+            "OR LOWER(COALESCE(allocation_state, '')) IN ('occupied', 'reserved'))"
+            ") matched_odf GROUP BY device_id",
+            device_ids + device_ids,
+        ).fetchall():
+            aid = asset_by_device.get(str(row['device_id'] or ''))
+            if aid:
+                _add_ref(aid, 'odf_ports', int(row['cnt'] or 0))
+
+        for row in conn.execute(
+            f"SELECT fe.device_id, COUNT(*) AS cnt FROM fiber_endpoints fe WHERE fe.device_id IN ({dph}) AND ("
+            "LOWER(COALESCE(fe.status, 'active')) IN ('active', 'reserved', 'fault') "
+            "OR EXISTS (SELECT 1 FROM fiber_connections fc WHERE fc.src_endpoint_id = fe.id OR fc.dst_endpoint_id = fe.id)"
+            ") GROUP BY fe.device_id",
+            device_ids,
+        ).fetchall():
+            aid = asset_by_device.get(str(row['device_id'] or ''))
+            if aid:
+                _add_ref(aid, 'fiber_endpoints', int(row['cnt'] or 0))
+
+    for row in conn.execute(
+        f"SELECT asset_id, COUNT(*) AS cnt FROM spatial_layout_items WHERE asset_id IN ({ph}) GROUP BY asset_id",
+        ids,
+    ).fetchall():
+        _add_ref(str(row['asset_id']), 'spatial_layout_items', int(row['cnt'] or 0))
+
+    return {
+        aid: _build_protected_references_http_error(refs, has_dcim=has_dcim, operation=operation)
+        for aid, refs in refs_by_asset.items()
+        if refs
+    }
+
 def _assert_no_protected_asset_references(conn, asset_id: str, *, has_dcim: bool, operation: str = 'delete') -> None:
     """Block destructive asset deletion or site moves while active DCIM/ODF/fiber references exist."""
     refs: dict[str, int] = {}
@@ -282,29 +381,7 @@ def _assert_no_protected_asset_references(conn, asset_id: str, *, has_dcim: bool
         refs['spatial_layout_items'] = spatial_cnt
     if not refs:
         return
-    total = sum(refs.values())
-    if not has_dcim:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                'code': 'ASSET_PROTECTED_REFERENCES',
-                'message': '该资产存在受保护的跨模块关联引用，无法执行此操作。',
-                'operation': operation,
-                'reference_count': total,
-                'details': {'operation': operation, 'reference_count': total},
-            },
-        )
-    raise HTTPException(
-        status_code=409,
-        detail={
-            'code': 'ASSET_PROTECTED_REFERENCES',
-            'message': '该资产仍被机柜、ODF、光纤或空间布局引用，请先解除关联后再执行此操作。',
-            'operation': operation,
-            'reference_count': total,
-            'references': refs,
-            'details': {'operation': operation, 'reference_count': total, 'references': refs},
-        },
-    )
+    raise _build_protected_references_http_error(refs, has_dcim=has_dcim, operation=operation)
 _PUBLIC_ASSET_FIELDS = frozenset({
     'id', 'asset_type', 'asset_tag', 'serial_number', 'serial_number_source', 'vendor', 'model',
     'hostname', 'site_id', 'site_name', 'site_code', 'rack', 'rack_unit', 'rack_id', 'rack_position',
@@ -397,18 +474,26 @@ def _acquire_connectivity_slot(asset_id: str) -> None:
         raise
 
 def _find_asset_identity_duplicates(conn, values: dict, exclude_asset_id: str = '', fields: tuple[str, ...] | None = None) -> list[dict]:
-    duplicates = []
+    requested: list[tuple[str, str]] = []
     for field in (_ASSET_IDENTITY_FIELDS if fields is None else fields):
         value = str(values.get(field) or '').strip()
-        if not value:
-            continue
-        query = f"SELECT id, hostname FROM physical_assets WHERE LOWER(TRIM({field})) = LOWER(TRIM(?)) AND TRIM(COALESCE({field}, '')) <> ''"
-        params: list[str] = [value]
-        if exclude_asset_id:
-            query += ' AND id != ?'
-            params.append(exclude_asset_id)
-        existing = conn.execute(query, params).fetchone()
-        if existing:
+        if value:
+            requested.append((field, value))
+    if not requested:
+        return []
+    select_cols = list(dict.fromkeys(['id', 'hostname', *(field for field, _ in requested)]))
+    clauses = [f"(LOWER(TRIM({field})) = LOWER(TRIM(?)) AND TRIM(COALESCE({field}, '')) <> '')" for field, _ in requested]
+    params: list[str] = [value for _, value in requested]
+    query = f"SELECT {', '.join(select_cols)} FROM physical_assets WHERE ({' OR '.join(clauses)})"
+    if exclude_asset_id:
+        query += ' AND id != ?'
+        params.append(exclude_asset_id)
+    rows = conn.execute(query, params).fetchall()
+    duplicates = []
+    for field, value in requested:
+        target_key = value.lower()
+        existing = next((row for row in rows if str(row[field] or '').strip().lower() == target_key), None)
+        if existing is not None:
             duplicates.append({'field': field, 'label': _ASSET_IDENTITY_LABELS[field], 'value': value, 'existing_id': existing['id'], 'existing_hostname': existing['hostname'] or ''})
     return duplicates
 
@@ -1039,7 +1124,19 @@ def _enforce_rack_scope_by_id(conn, user, rack_id: str) -> None:
     if scope_row:
         rack_scope_service.enforce_loaded_rack(user, dict(scope_row), 'update')
 
-def _sync_rack_device_from_asset(conn, asset_id: str, obj, user: dict | None = None, *, sync_device_type: bool = True) -> None:
+_SINGLE_GEOMETRY_FIELDS = ('rack', 'rack_id', 'planned_start_u', 'rack_position', 'rack_mount_kind')
+_NULLABLE_UPDATE_FIELDS = frozenset({'planned_start_u', 'rack_id'})
+
+def _sync_rack_device_from_asset(
+    conn,
+    asset_id: str,
+    obj,
+    user: dict | None = None,
+    *,
+    sync_device_type: bool = True,
+    explicit_fields: set[str] | None = None,
+    changed_geometry_fields: set[str] | None = None,
+) -> bool:
     def get_val(key, default=None):
         val = getattr(obj, key, None)
         if val is not None: return val
@@ -1051,43 +1148,142 @@ def _sync_rack_device_from_asset(conn, asset_id: str, obj, user: dict | None = N
     def _to_int(val, default=None):
         try: return default if val in (None, '', 'null') else int(val)
         except (ValueError, TypeError): return default
-    hostname, rack, rack_id, rack_position, rack_mount_kind = (get_val(k) for k in ('hostname', 'rack', 'rack_id', 'rack_position', 'rack_mount_kind'))
-    rack_location_note, rack_model_key, serial_number, vendor, model = (get_val(k, '') for k in ('rack_location_note', 'rack_model_key', 'serial_number', 'vendor', 'model'))
-    u_height, planned_start_u, power_watts, device_role = _to_int(get_val('u_height', 1), 1), _to_int(get_val('planned_start_u')), get_val('power_watts', 0), get_val('device_role', 'switch')
-    existing = conn.execute("SELECT id, rack_id FROM rack_devices WHERE asset_id = ? LIMIT 1", (asset_id,)).fetchone()
-    from services import rack_service
-    rack_reference = rack_id or rack
-    if not str(model or '').strip():
-        if rack_reference:
-            if not (resolved_rack := rack_service.resolve_rack_reference(conn, rack_reference)):
-                raise ValueError(f"Rack '{rack_reference}' does not exist")
-            _enforce_rack_scope_by_id(conn, user, resolved_rack['id'])
-        return
-    if not (resolved_rack := rack_service.resolve_rack_reference(conn, rack_reference)):
-        if existing:
-            _enforce_rack_scope_by_id(conn, user, existing['rack_id']); rack_service.delete_rack_device(conn, existing['id'], commit=False)
-        if rack_reference: raise ValueError(f"Rack '{rack_reference}' does not exist")
-        return
-    _enforce_rack_scope_by_id(conn, user, resolved_rack['id'])
-    if planned_start_u is None and rack_mount_kind in (None, '') and not rack_position and not rack_location_note:
-        if existing: rack_service.delete_rack_device(conn, existing['id'], commit=False)
-        return
-    from services import rack_placement_service
-    dt_row = rack_placement_service._resolve_or_create_device_type_for_asset(
-        conn, asset_id=asset_id, fallback_height_u=u_height,
+    existing_rows = [
+        dict(r) for r in conn.execute(
+            "SELECT id, rack_id, device_type_id, start_u, position, mount_kind, height_u, "
+            "placement_status, placement_source, dimension_status, location_note, model_key, "
+            "serial_number, name, stack_member_id "
+            "FROM rack_devices WHERE asset_id = ? ORDER BY created_at ASC, id ASC",
+            (asset_id,),
+        ).fetchall()
+    ]
+    active_member_row = conn.execute(
+        "SELECT COUNT(*) FROM asset_stack_members WHERE asset_id = ? AND status = 'active'",
+        (asset_id,),
+    ).fetchone()
+    active_member_count = int(active_member_row[0] or 0) if active_member_row else 0
+    is_multi_or_stack = (
+        len(existing_rows) >= 2
+        or any(str(r.get('stack_member_id') or '').strip() for r in existing_rows)
+        or active_member_count >= 2
     )
-    mount_kind = str(rack_mount_kind or dt_row['default_mount_kind'] or 'u_mount').strip().lower()
-    raw_rh = get_val('rack_height_u')
+    if is_multi_or_stack:
+        if changed_geometry_fields:
+            raise ValueError("堆叠或多机位资产请在 DCIM 机柜视图或堆叠成员管理中调整机位")
+        return False
+    existing = existing_rows[0] if len(existing_rows) == 1 else None
+    def _explicit(field: str) -> bool:
+        return explicit_fields is not None and field in explicit_fields
+    def _pick_str(field: str, existing_col: str, default: str = '', *, allow_empty: bool = False) -> str:
+        raw = get_val(field)
+        if explicit_fields is not None:
+            if _explicit(field):
+                if allow_empty:
+                    return str(raw or '').strip()
+                if raw not in (None, ''):
+                    return str(raw).strip()
+            if existing is not None:
+                ev = existing.get(existing_col)
+                if ev is not None and (allow_empty or str(ev).strip()):
+                    return str(ev).strip()
+            return default
+        if raw is not None and (allow_empty or str(raw).strip()):
+            return str(raw).strip()
+        if existing is not None and existing.get(existing_col) is not None:
+            return str(existing.get(existing_col)).strip()
+        return default
+    hostname, rack, rack_id, site_id = (get_val(k) for k in ('hostname', 'rack', 'rack_id', 'site_id'))
+    site_id = str(site_id or '').strip()
+    u_height = _to_int(get_val('u_height', 1), 1)
+    if explicit_fields is not None:
+        planned_start_u = _to_int(get_val('planned_start_u')) if _explicit('planned_start_u') else (
+            _to_int(existing.get('start_u')) if existing is not None else _to_int(get_val('planned_start_u'))
+        )
+        raw_rh = get_val('rack_height_u') if _explicit('rack_height_u') else (
+            existing.get('height_u') if existing is not None else get_val('rack_height_u')
+        )
+        rack_position = _pick_str('rack_position', 'position') or None
+        rack_mount_kind = _pick_str('rack_mount_kind', 'mount_kind') or None
+        rack_location_note = _pick_str('rack_location_note', 'location_note', '', allow_empty=True)
+        rack_model_key = _pick_str('rack_model_key', 'model_key', '', allow_empty=True)
+        serial_number = _pick_str('serial_number', 'serial_number', str(get_val('serial_number') or ''), allow_empty=True)
+        name_val = _pick_str('hostname', 'name', str(hostname or ''), allow_empty=True)
+    else:
+        planned_start_u = _to_int(get_val('planned_start_u')) if get_val('planned_start_u') not in (None, '', 'null') else (
+            _to_int(existing.get('start_u')) if existing is not None else None
+        )
+        raw_rh = get_val('rack_height_u')
+        if raw_rh in (None, '', 'null') and existing is not None:
+            raw_rh = existing.get('height_u')
+        rack_position = _pick_str('rack_position', 'position') or None
+        rack_mount_kind = _pick_str('rack_mount_kind', 'mount_kind') or None
+        rack_location_note = str(get_val('rack_location_note', '') or '') if get_val('rack_location_note') not in (None, '') else str((existing or {}).get('location_note') or '')
+        rack_model_key = str(get_val('rack_model_key', '') or '') if get_val('rack_model_key') not in (None, '') else str((existing or {}).get('model_key') or '')
+        serial_number = str(get_val('serial_number', '') or '')
+        name_val = str(hostname or (existing or {}).get('name') or '')
+    from services import rack_service
+    rack_reference = str(rack_id or '').strip() or str(rack or '').strip()
+    if not rack_reference:
+        if existing:
+            _enforce_rack_scope_by_id(conn, user, existing['rack_id'])
+            rack_service.delete_rack_device(conn, existing['id'], commit=False)
+            return True
+        return False
+    if not (resolved_rack := rack_service.resolve_rack_reference(conn, rack_reference, site_id=site_id)):
+        raise ValueError(f"Rack '{rack_reference}' does not exist")
+    _enforce_rack_scope_by_id(conn, user, resolved_rack['id'])
+    if existing and str(existing.get('rack_id') or '') != str(resolved_rack['id']):
+        _enforce_rack_scope_by_id(conn, user, existing['rack_id'])
+    eff_mount_kind = str(rack_mount_kind or '').strip().lower()
+    non_u_mount = eff_mount_kind in ('zero_u', 'side_mount', 'floor', 'unknown')
+    has_explicit_non_u_fields = (
+        explicit_fields is not None
+        and (
+            (_explicit('rack_mount_kind') and str(get_val('rack_mount_kind') or '').strip().lower() in ('zero_u', 'side_mount', 'floor', 'unknown'))
+            or (_explicit('rack_location_note') and bool(str(get_val('rack_location_note') or '').strip()))
+        )
+    )
+    if planned_start_u is None and not non_u_mount:
+        if existing:
+            if str(existing.get('mount_kind') or 'u_mount').strip().lower() == 'u_mount' and not has_explicit_non_u_fields:
+                _enforce_rack_scope_by_id(conn, user, existing['rack_id'])
+                rack_service.delete_rack_device(conn, existing['id'], commit=False)
+                return True
+        elif not rack_mount_kind and not rack_position and not rack_location_note:
+            canonical_rack_name = str(resolved_rack.get('name') or resolved_rack.get('rack_name') or resolved_rack.get('rack_code') or '')
+            if str(rack_id or '').strip() != str(resolved_rack['id']) or str(rack or '').strip() != canonical_rack_name:
+                conn.execute("UPDATE physical_assets SET rack_id = ?, rack = ? WHERE id = ?", (resolved_rack['id'], canonical_rack_name, asset_id))
+            return True
+    if existing and existing.get('device_type_id') and not sync_device_type:
+        dt_id = existing['device_type_id']
+        dt_default_mount_kind, dt_dimension_status = existing.get('mount_kind') or 'u_mount', existing.get('dimension_status') or 'unknown'
+    else:
+        from services import rack_placement_service
+        dt_row = rack_placement_service._resolve_or_create_device_type_for_asset(
+            conn, asset_id=asset_id, fallback_height_u=u_height,
+        )
+        dt_id = dt_row['id']
+        dt_default_mount_kind = dt_row['default_mount_kind'] or 'u_mount'
+        dt_dimension_status = dt_row['dimension_status'] or 'unknown'
+    mount_kind = eff_mount_kind or str(dt_default_mount_kind or 'u_mount').strip().lower()
+    default_source = 'legacy_asset' if str(get_val('asset_origin', '')).lower() == 'legacy' else 'asset_import'
+    if explicit_fields is not None:
+        placement_status = _pick_str('rack_placement_status', 'placement_status', 'estimated' if mount_kind == 'u_mount' else 'unknown')
+        placement_source = _pick_str('rack_placement_source', 'placement_source', str(get_val('placement_source') or default_source))
+        dimension_status = _pick_str('rack_dimension_status', 'dimension_status', dt_dimension_status)
+    else:
+        placement_status = get_val('rack_placement_status') or (existing.get('placement_status') if existing else None) or ('estimated' if mount_kind == 'u_mount' else 'unknown')
+        placement_source = get_val('rack_placement_source') or get_val('placement_source') or (existing.get('placement_source') if existing else None) or default_source
+        dimension_status = get_val('rack_dimension_status') or (existing.get('dimension_status') if existing else None) or dt_dimension_status
     placement_kwargs = dict(
-        name=hostname, rack_id=resolved_rack['id'], device_type_id=dt_row['id'], start_u=planned_start_u,
+        name=name_val, rack_id=resolved_rack['id'], device_type_id=dt_id, start_u=planned_start_u,
         position=rack_position or ('front' if mount_kind == 'u_mount' else 'unknown'), mount_kind=mount_kind,
         height_u=(u_height if mount_kind == 'u_mount' else None) if raw_rh in (None, '', 'null') else _to_int(raw_rh),
-        placement_status=get_val('rack_placement_status') or ('estimated' if mount_kind == 'u_mount' else 'unknown'),
-        placement_source=get_val('rack_placement_source') or get_val('placement_source') or ('legacy_asset' if str(get_val('asset_origin', '')).lower() == 'legacy' else 'asset_import'),
-        dimension_status=get_val('rack_dimension_status') or dt_row['dimension_status'] or 'unknown',
+        placement_status=placement_status, placement_source=placement_source, dimension_status=dimension_status,
         location_note=rack_location_note, model_key=rack_model_key, serial_number=serial_number, asset_id=asset_id, commit=False,
     )
     rack_service.update_rack_device(conn, existing['id'], **placement_kwargs) if existing else rack_service.create_rack_device(conn, **placement_kwargs)
+    return True
 
 def _sync_enriched_asset_rack_device(item: dict, actor) -> dict[str, str]:
     """Resolve a newly detected model into the asset's rack device type."""
@@ -1110,7 +1306,12 @@ def _sync_enriched_asset_rack_device(item: dict, actor) -> dict[str, str]:
             for field in _RACK_ENRICHMENT_FIELDS:
                 if asset.get(field) in (None, '') and item.get(field) not in (None, ''):
                     asset[field] = item[field]
-            placement = conn.execute('SELECT * FROM rack_devices WHERE asset_id = ? LIMIT 1', (asset_id,)).fetchone()
+            placements = conn.execute('SELECT * FROM rack_devices WHERE asset_id = ? ORDER BY created_at ASC, id ASC', (asset_id,)).fetchall()
+            active_member_row = conn.execute("SELECT COUNT(*) FROM asset_stack_members WHERE asset_id = ? AND status = 'active'", (asset_id,)).fetchone()
+            active_member_count = int(active_member_row[0] or 0) if active_member_row else 0
+            if len(placements) >= 2 or any(str(dict(r).get('stack_member_id') or '').strip() for r in placements) or active_member_count >= 2:
+                return {'status': 'skipped', 'message': '堆叠或多机位资产跳过自动机柜型号同步'}
+            placement = placements[0] if placements else None
             placement_values = dict(placement) if placement else {}
             if not placement and not (asset.get('rack_id') or asset.get('rack')):
                 return {'status': 'skipped', 'message': '资产未配置机柜位置'}
@@ -1128,8 +1329,10 @@ def _sync_enriched_asset_rack_device(item: dict, actor) -> dict[str, str]:
                 asset['rack_model_key'] = ''
                 if placement:
                     conn.execute('UPDATE rack_devices SET model_key = ? WHERE id = ?', ('', placement_values['id']))
-            _sync_rack_device_from_asset(conn, asset_id, asset, actor)
+            rack_synced = _sync_rack_device_from_asset(conn, asset_id, asset, actor)
             conn.commit()
+            if rack_synced:
+                invalidate_read_cache('rack_page')
             refreshed = conn.execute('SELECT 1 FROM rack_devices WHERE asset_id = ? LIMIT 1', (asset_id,)).fetchone()
             return { 'status': 'synced' if refreshed else 'skipped',  'message': '机柜设备型号已同步' if refreshed else '资产尚未安装到机柜',}
         except Exception as exc:
@@ -1454,12 +1657,23 @@ def asset_summary(_user=require_role("Viewer")):
     with closing(get_db_connection()) as conn:
         sc, sp = _asset_scope_clauses(conn, _user)
         _w = lambda extra='': (' WHERE ' + ' AND '.join([*sc, *([extra] if extra else [])])) if (sc or extra) else ''
-        cnt = lambda extra='', extra_p=(): conn.execute('SELECT COUNT(*) FROM physical_assets pa' + _w(extra), [*sp, *extra_p]).fetchone()[0]
         now_str, future_str = _utc_now()[:10], (datetime.now(timezone.utc) + timedelta(days=90)).strftime('%Y-%m-%d')
-        total, servers, network, dumb_devices = cnt(), cnt("pa.asset_type = 'server'"), cnt("pa.asset_type = 'network_device'"), cnt("pa.asset_type = 'dumb_device'")
-        warranty_soon = cnt("pa.warranty_expiry != '' AND pa.warranty_expiry <= ? AND pa.warranty_expiry >= ?", (future_str, now_str))
+        agg = conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(CASE WHEN pa.asset_type = 'server' THEN 1 ELSE 0 END), 0) AS servers, "
+            "COALESCE(SUM(CASE WHEN pa.asset_type = 'network_device' THEN 1 ELSE 0 END), 0) AS network, "
+            "COALESCE(SUM(CASE WHEN pa.asset_type = 'dumb_device' THEN 1 ELSE 0 END), 0) AS dumb_devices, "
+            "COALESCE(SUM(CASE WHEN COALESCE(pa.warranty_expiry, '') <> '' AND pa.warranty_expiry <= ? AND pa.warranty_expiry >= ? THEN 1 ELSE 0 END), 0) AS warranty_soon "
+            f"FROM physical_assets pa{_w()}",
+            [future_str, now_str, *sp],
+        ).fetchone()
+        total = int(agg['total'] or 0)
+        servers = int(agg['servers'] or 0)
+        network = int(agg['network'] or 0)
+        dumb_devices = int(agg['dumb_devices'] or 0)
+        warranty_soon = int(agg['warranty_soon'] or 0)
         by_status = {r['status']: r['cnt'] for r in conn.execute(f'SELECT pa.status, COUNT(*) AS cnt FROM physical_assets pa{_w()} GROUP BY pa.status', sp)}
-        by_vendor = {r['vendor']: r['cnt'] for r in conn.execute('SELECT pa.vendor, COUNT(*) AS cnt FROM physical_assets pa' + _w("pa.vendor != ''") + ' GROUP BY pa.vendor ORDER BY cnt DESC LIMIT 10', sp)}
+        by_vendor = {r['vendor']: r['cnt'] for r in conn.execute('SELECT pa.vendor, COUNT(*) AS cnt FROM physical_assets pa' + _w("pa.vendor != ''") + ' GROUP BY pa.vendor ORDER BY cnt DESC', sp)}
         by_site = {r['site_name']: r['cnt'] for r in conn.execute(f"SELECT COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), 'unassigned') AS site_name, COUNT(*) AS cnt FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id{_w()} GROUP BY s.site_name, s.site_code ORDER BY cnt DESC", sp)}
         by_department = {r['department']: r['cnt'] for r in conn.execute('SELECT pa.department, COUNT(*) AS cnt FROM physical_assets pa' + _w("pa.department != ''") + ' GROUP BY pa.department ORDER BY cnt DESC', sp)}
         by_online, by_platform = {}, {}
@@ -1516,13 +1730,15 @@ def list_assets(
                 conditions.append(f"({' OR '.join(t_exists)})")
             params.extend(req_tags)
         if q:
-            search_clauses = [
-                "pa.asset_tag LIKE ?", "pa.serial_number LIKE ?", "pa.hostname LIKE ?",
-                "pa.vendor LIKE ?", "pa.model LIKE ?", "pa.management_ip LIKE ?",
-                "pa.business_ip LIKE ?", "pa.mac_address LIKE ?", "pa.physical_location LIKE ?",
-                "pa.rack LIKE ?", "s.site_name LIKE ?", "s.site_code LIKE ?",
-            ]
-            params.extend([f'%{q}%'] * 12)
+            from database import _USE_PG
+            _search_cols = (
+                "pa.asset_tag", "pa.serial_number", "pa.hostname",
+                "pa.vendor", "pa.model", "pa.management_ip",
+                "pa.business_ip", "pa.mac_address", "pa.physical_location",
+                "pa.rack", "s.site_name", "s.site_code",
+            )
+            search_clauses = [f"{col} ILIKE ?" for col in _search_cols] if _USE_PG else [f"LOWER({col}) LIKE LOWER(?)" for col in _search_cols]
+            params.extend([f'%{q}%'] * len(_search_cols))
             q_member = q.strip().lower()
             if q_member:
                 search_clauses.append(
@@ -1544,6 +1760,8 @@ def list_assets(
                 params.append(severity)
         where = (' WHERE ' + ' AND '.join(conditions)) if conditions else ''
         total = conn.execute(f'SELECT COUNT(*) {_ASSET_BASE_JOIN}{where}', params).fetchone()[0]
+        if total == 0:
+            return {'items': [], 'total': 0, 'page': page, 'page_size': page_size, 'total_pages': 1}
         rows = conn.execute(
             f"""SELECT pa.*, d.id AS device_id, COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled,
                        d.collection_policy_json AS _device_collection_policy, s.site_name, s.site_code, s.tenant_id AS site_tenant_id,
@@ -1580,7 +1798,7 @@ def list_assets(
                 "ORDER BY td.category, td.sort_order, td.code", device_ids,
             ).fetchall():
                 t = dict(tr); tag_map.setdefault(str(t.pop('device_id')), []).append(t)
-        web_map = _query_web_profiles_map(conn, item_ids, include_target_host=False)
+        web_map = _query_web_profiles_map(conn, item_ids, include_target_host=True)
         for item in items:
             aid = str(item.get('id') or '')
             item.update({'placement': placement_map.get(aid), 'chassis_members': chassis_map.get(aid, []), **_stack_count_fields(stack_map.get(aid)), 'tags': tag_map.get(str(item.get('device_id') or ''), []), 'web_profiles': web_map.get(aid, [])})
@@ -2025,9 +2243,10 @@ def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _u
             if legacy_prod:
                 _mark_legacy_prod_device(conn, device_id=device_id)
             logger.info('Auto-created device %s for asset %s (%s)', device_id, asset_id, body.asset_type)
+        rack_synced = False
         if has_dcim:
             try:
-                _sync_rack_device_from_asset(conn, asset_id, body, _user)
+                rack_synced = bool(_sync_rack_device_from_asset(conn, asset_id, body, _user))
             except ValueError as e:
                 conn.rollback()
                 raise HTTPException(status_code=400, detail=str(e))
@@ -2040,6 +2259,8 @@ def create_asset(body: AssetCreate, background_tasks: BackgroundTasks = None, _u
             details={'asset_type': body.asset_type, 'source': 'api'},
         )
         conn.commit()
+        if rack_synced:
+            invalidate_read_cache('rack_page')
         import_job_batch_id = None
         should_enrich = has_monitoring and body.asset_type == 'network_device' and bool(device_id)
         if should_enrich:
@@ -2067,7 +2288,7 @@ _IMMUTABLE_LABELS = {
 }
 _UPDATABLE_ASSET_FIELDS = (
     'asset_type', 'asset_tag', 'serial_number', 'vendor', 'model', 'hostname',
-    'site_id', 'rack', 'rack_unit', 'u_height', 'planned_start_u', 'management_ip', 'business_ip', 'mac_address', 'physical_location', 'device_role',
+    'site_id', 'rack', 'rack_id', 'rack_unit', 'u_height', 'planned_start_u', 'management_ip', 'business_ip', 'mac_address', 'physical_location', 'device_role',
     'vlan', 'uplink_switch', 'uplink_port', 'status', 'lifecycle_status', 'asset_origin',
     'purchase_date', 'warranty_expiry', 'department', 'notes', 'platform', 'connection_method',
     'username', 'password', 'normal_username', 'normal_password', 'admin_username', 'admin_password',
@@ -2188,10 +2409,19 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 raise HTTPException(status_code=422, detail=f'投产前请先配置设备凭据（缺少: {", ".join(missing)}）')
         updates, params, changed_fields = [], [], set()
         row_keys = set(row.keys())
+        fields_set = set(getattr(body, 'model_fields_set', set()) or set())
         defer_prod_lifecycle = has_pam and to_prod and row['asset_type'] in ('network_device', 'server')
         for field in _UPDATABLE_ASSET_FIELDS:
             val = getattr(body, field, None)
-            if val is None or (field == 'lifecycle_status' and defer_prod_lifecycle):
+            if field == 'lifecycle_status' and defer_prod_lifecycle:
+                continue
+            if field == 'rack_id' and val is not None:
+                val = str(val).strip() or None
+            if val is None:
+                if field in _NULLABLE_UPDATE_FIELDS and field in fields_set and field in row_keys and row[field] is not None:
+                    updates.append(f'{field} = ?')
+                    params.append(None)
+                    changed_fields.add(field)
                 continue
             if field == 'snmp_credential_id':
                 val = str(val or '').strip()
@@ -2206,6 +2436,23 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
                 updates.append(f'{field} = ?')
                 params.append(val)
                 changed_fields.add(field)
+        merged_for_rack = {**dict(row), **body.model_dump(exclude_unset=True)}
+        site_changed = 'site_id' in changed_fields
+        rack_site_resync = site_changed and 'rack' in fields_set and 'rack_id' not in fields_set
+        if 'rack' in fields_set and 'rack_id' not in fields_set:
+            if str(body.rack or '').strip() != str(row['rack'] or '').strip() or site_changed:
+                merged_for_rack['rack_id'] = None
+                if not str(body.rack or '').strip() and 'rack_id' in row_keys and row['rack_id'] is not None and 'rack_id' not in changed_fields:
+                    updates.append('rack_id = ?')
+                    params.append(None)
+                    changed_fields.add('rack_id')
+        elif 'rack_id' in fields_set and 'rack' not in fields_set:
+            if str(body.rack_id or '').strip() == '' and 'rack_id' in row_keys and row['rack_id'] is not None:
+                merged_for_rack['rack'] = ''
+                if 'rack' in row_keys and str(row['rack'] or '').strip() and 'rack' not in changed_fields:
+                    updates.append('rack = ?')
+                    params.append('')
+                    changed_fields.add('rack')
         if 'serial_number' in changed_fields:
             updates.append('serial_number_source = ?')
             params.append('operator' if str(body.serial_number or '').strip() else '')
@@ -2226,8 +2473,20 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
             if policy != prev_pol:
                 conn.execute('UPDATE devices SET collection_policy_json = ? WHERE id = ?', (json.dumps(policy, ensure_ascii=False), linked['id']))
                 changed_fields.add('snmp_optical_power_mode')
-        changed_placement = {f for f in _PLACEMENT_FIELDS if getattr(body, f, None) is not None and (f not in row_keys or getattr(body, f) != row[f])}
-        should_sync_rack = has_dcim and (bool(changed_fields & _ASSET_RACK_SYNC_FIELDS) or bool(changed_placement))
+        def _geometry_changed(field: str) -> bool:
+            if field not in fields_set:
+                return False
+            incoming = getattr(body, field, None)
+            stored = row[field] if field in row_keys else None
+            if field == 'planned_start_u':
+                def _int_or_none(v):
+                    try: return None if v in (None, '', 'null') else int(v)
+                    except (ValueError, TypeError): return None
+                return _int_or_none(incoming) != _int_or_none(stored)
+            return str(incoming or '').strip() != str(stored or '').strip()
+        changed_geometry = {f for f in _SINGLE_GEOMETRY_FIELDS if _geometry_changed(f)}
+        changed_placement = {f for f in _PLACEMENT_FIELDS if f in fields_set and (f not in row_keys or getattr(body, f) != row[f])}
+        should_sync_rack = has_dcim and (bool(changed_fields & _ASSET_RACK_SYNC_FIELDS) or bool(changed_placement) or rack_site_resync)
         should_sync_device = bool(changed_fields & _ASSET_DEVICE_SYNC_FIELDS)
         should_sync_mon = has_monitoring and bool(changed_fields & _ASSET_MONITORING_SYNC_FIELDS)
         exempt_at = _utc_now() if legacy_exempt else None
@@ -2236,13 +2495,16 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
             updates.append('updated_at = ?')
             params.extend([exempt_at if legacy_exempt else _utc_now(), asset_id])
             conn.execute(f"UPDATE physical_assets SET {', '.join(updates)} WHERE id = ?", tuple(params))
-        if has_dcim and (updates or (not legacy_exempt and (to_prod or should_sync_device))):
-            if should_sync_rack:
-                try:
-                    _sync_rack_device_from_asset(conn, asset_id, {**dict(row), **body.model_dump(exclude_unset=True)}, _user, sync_device_type=False)
-                except ValueError as exc:
-                    conn.rollback()
-                    raise HTTPException(status_code=400, detail=str(exc))
+        rack_synced = False
+        if should_sync_rack:
+            try:
+                rack_synced = bool(_sync_rack_device_from_asset(
+                    conn, asset_id, merged_for_rack, _user, sync_device_type=False,
+                    explicit_fields=fields_set, changed_geometry_fields=changed_geometry,
+                ))
+            except ValueError as exc:
+                conn.rollback()
+                raise HTTPException(status_code=400, detail=str(exc))
         if should_sync_device and (row['asset_type'] if legacy_exempt else eff_type) in ('network_device', 'server'):
             _sync_device_from_asset(conn, asset_id, body, changed_fields)
             if 'lifecycle_status' in changed_fields and (not to_prod or not has_pam):
@@ -2283,6 +2545,8 @@ def update_asset(asset_id: str, body: AssetUpdate, run_bg_rotate: bool = True, _
             },
         )
         conn.commit()
+        if rack_synced:
+            invalidate_read_cache('rack_page')
         if should_sync_mon:
             _trigger_asset_monitoring_sync()
         return {
@@ -2410,10 +2674,38 @@ def _finish_manual_network_asset_enrichment(item: dict, actor, job_batch_id: str
 
 @router.post('/assets/batch-delete')
 def batch_delete_assets(body: BatchAssetDeleteRequest, _user=require_role("Administrator")):
+    _has_mon, _has_pam, has_dcim, _ledger = _asset_license_flags()
     conn = get_db_connection()
     deleted_ids, deleted_device_ids, failed_items = [], [], []
     try:
+        protected_errors: dict[str, HTTPException] = {}
+        unique_ids = list(dict.fromkeys(body.asset_ids))
+        if unique_ids:
+            ph = ','.join('?' for _ in unique_ids)
+            scoped_ids: list[str] = []
+            for sr in conn.execute(
+                f'SELECT pa.id, pa.site_id, s.tenant_id AS site_tenant_id '
+                f'FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id '
+                f'WHERE pa.id IN ({ph})',
+                unique_ids,
+            ).fetchall():
+                try:
+                    _enforce_asset_row_scope(_user, sr, 'delete')
+                    scoped_ids.append(str(sr['id']))
+                except HTTPException:
+                    continue
+            if scoped_ids:
+                protected_errors = _batch_protected_asset_reference_errors(conn, scoped_ids, has_dcim=has_dcim, operation='delete')
         for index, asset_id in enumerate(body.asset_ids, start=1):
+            prefail = protected_errors.get(asset_id)
+            if prefail is not None:
+                msg = prefail.detail.get('message') if isinstance(prefail.detail, dict) else prefail.detail
+                err_code = prefail.detail.get('code') if isinstance(prefail.detail, dict) else None
+                entry = {'asset_id': asset_id, 'message': str(msg or '删除失败')}
+                if err_code:
+                    entry['code'] = str(err_code)
+                failed_items.append(entry)
+                continue
             sp = f'asset_batch_delete_{index}'
             conn.execute(f'SAVEPOINT {sp}')
             try:
@@ -2813,6 +3105,7 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
     try:
         now = _utc_now()
         created = skipped = 0
+        any_rack_synced = False
         skipped_items, failed_items, row_results = [], [], []
         pending_hostname_sync, pending_librenms_enrollment, pending_snmp_identification, pending_telemetry_imports = [], [], [], []
         import_job_progress = None
@@ -2827,6 +3120,7 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     uniq[did] = item
             return list(uniq.values())
         def _import_one(body: AssetImportCreate, row_number: int) -> dict:
+            nonlocal any_rack_synced
             _reject_disallowed_dcim_fields(body, has_dcim=has_dcim, row_number=row_number)
             _reject_disallowed_pilot_fields(body, is_ledger_only=is_ledger_only, row_number=row_number)
             if not is_ledger_only and body.web_profiles:
@@ -2977,7 +3271,8 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                 if legacy_prod:
                     _mark_legacy_prod_device(conn, device_id=device_id)
             if has_dcim:
-                _sync_rack_device_from_asset(conn, asset_id, body, _user)
+                if _sync_rack_device_from_asset(conn, asset_id, body, _user):
+                    any_rack_synced = True
             if not is_ledger_only:
                 try:
                     replace_asset_web_profiles(conn, asset_id, body.web_profiles)
@@ -3031,6 +3326,8 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                 conn.rollback()
                 raise
         conn.commit()
+        if any_rack_synced:
+            invalidate_read_cache('rack_page')
         active_ids = {str(i.get('device_id') or '') for i in row_results if i.get('status') in {'created', 'skipped'} and i.get('device_id')}
         imported_ids = {str(i.get('device_id') or '') for i in row_results if i.get('status') == 'created' and i.get('device_id')}
         pending_hostname_sync = [i for i in pending_hostname_sync if str(i.get('device_id') or '') in active_ids]
@@ -3352,35 +3649,106 @@ def batch_takeover(body: BatchTakeoverRequest, _user=require_role("Administrator
         _raise_module_disabled('pam', message='当前许可证未启用 pam 模块，不支持批量口令上收。')
     if len(body.asset_ids) > TAKEOVER_MAX_LIMIT:
         raise HTTPException(status_code=400, detail=f'批量上收的设备数量超过上限（最多支持 {TAKEOVER_MAX_LIMIT} 台设备）')
-    results, tasks = [], []
+    asset_ids = list(body.asset_ids)
+    unique_ids = list(dict.fromkeys(asset_ids))
+    results_slots: list[dict | None] = [None] * len(asset_ids)
+    ready: list[tuple[int, str, str, object, str, str]] = []
+    tasks = []
     with closing(get_db_connection()) as conn:
-        for asset_id in body.asset_ids:
+        assets_by_id: dict[str, dict] = {}
+        devices_by_asset_id: dict[str, dict] = {}
+        creds_by_id: dict[str, dict] = {}
+        ref_counts_by_cid: dict[str, int] = {}
+        if unique_ids:
+            ph = ','.join('?' for _ in unique_ids)
+            for r in conn.execute(
+                f'SELECT pa.id, pa.lifecycle_status, pa.site_id, s.tenant_id AS site_tenant_id '
+                f'FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id '
+                f'WHERE pa.id IN ({ph})',
+                unique_ids,
+            ).fetchall():
+                rd = dict(r)
+                assets_by_id[str(rd['id'])] = rd
+            for dr in conn.execute(
+                f'SELECT id, asset_id, hostname, ip_address, credential_id, admin_credential_id '
+                f'FROM devices WHERE asset_id IN ({ph})',
+                unique_ids,
+            ).fetchall():
+                dd = dict(dr)
+                aid_key = str(dd['asset_id'])
+                if aid_key not in devices_by_asset_id:
+                    devices_by_asset_id[aid_key] = dd
+            cred_ids = list(dict.fromkeys(
+                str(cid)
+                for dd in devices_by_asset_id.values()
+                for cid in (dd.get('credential_id'), dd.get('admin_credential_id'))
+                if cid
+            ))
+            if cred_ids:
+                cph = ','.join('?' for _ in cred_ids)
+                for cr in conn.execute(
+                    f'SELECT id, credential_name, account_role FROM credentials WHERE id IN ({cph})',
+                    cred_ids,
+                ).fetchall():
+                    cd = dict(cr)
+                    creds_by_id[str(cd['id'])] = cd
+                unbound_cids = [
+                    cid for cid in cred_ids
+                    if cid in creds_by_id
+                    and str((creds_by_id[cid]).get('account_role') or 'unbound').strip().lower() == 'unbound'
+                ]
+                if unbound_cids:
+                    uph = ','.join('?' for _ in unbound_cids)
+                    for rr in conn.execute(
+                        'SELECT cid, COUNT(*) AS cnt FROM ('
+                        f'SELECT id, credential_id AS cid FROM devices WHERE credential_id IN ({uph}) '
+                        'UNION '
+                        f'SELECT id, admin_credential_id AS cid FROM devices WHERE admin_credential_id IN ({uph})'
+                        ') refs GROUP BY cid',
+                        unbound_cids + unbound_cids,
+                    ).fetchall():
+                        ref_counts_by_cid[str(rr['cid'])] = int(rr['cnt'] or 0)
+        for idx, asset_id in enumerate(asset_ids):
             try:
-                row = conn.execute('SELECT pa.id, pa.lifecycle_status, pa.site_id, s.tenant_id AS site_tenant_id FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id WHERE pa.id = ?', (asset_id,)).fetchone()
+                row = assets_by_id.get(str(asset_id))
                 if not row:
                     raise HTTPException(status_code=404, detail='Asset not found')
                 _enforce_asset_row_scope(_user, row, 'update')
-                drow = conn.execute('SELECT id, hostname, ip_address, credential_id, admin_credential_id FROM devices WHERE asset_id = ?', (asset_id,)).fetchone()
+                drow = devices_by_asset_id.get(str(asset_id))
                 if not drow:
                     raise HTTPException(status_code=404, detail='Linked device not found')
                 dev_id, hostname = drow['id'], drow['hostname']
                 shared_ids, shared_names = [], []
                 for cid in (v for v in (drow['credential_id'], drow['admin_credential_id']) if v):
-                    crow = conn.execute('SELECT id, credential_name, account_role FROM credentials WHERE id = ?', (cid,)).fetchone()
-                    if credential_is_shared(conn, cid, dict(crow) if crow else None, device_hostname=hostname):
+                    crow = creds_by_id.get(str(cid))
+                    if credential_is_shared(
+                        conn,
+                        cid,
+                        crow if crow is not None else {},
+                        device_hostname=hostname,
+                        reference_count=ref_counts_by_cid.get(str(cid)),
+                    ):
                         shared_ids.append(cid)
                         if crow:
                             shared_names.append(str(crow['credential_name'] or cid))
                 if shared_ids:
-                    results.append({'id': asset_id, 'status': 'blocked_credential', 'hostname': hostname, 'management_ip': drow['ip_address'] or '', 'credential_id': drow['credential_id'] if drow['credential_id'] in shared_ids else '', 'admin_credential_id': drow['admin_credential_id'] if drow['admin_credential_id'] in shared_ids else '', 'credential_name': '、'.join(shared_names), 'message': '该设备已绑定凭据，不能执行批量口令上收；请从凭据中心发起密码同步'})
+                    results_slots[idx] = {'id': asset_id, 'status': 'blocked_credential', 'hostname': hostname, 'management_ip': drow['ip_address'] or '', 'credential_id': drow['credential_id'] if drow['credential_id'] in shared_ids else '', 'admin_credential_id': drow['admin_credential_id'] if drow['admin_credential_id'] in shared_ids else '', 'credential_name': '、'.join(shared_names), 'message': '该设备已绑定凭据，不能执行批量口令上收；请从凭据中心发起密码同步'}
                     continue
-                update_asset(asset_id, AssetUpdate(lifecycle_status='production'), run_bg_rotate=False, _user=_user)
-                tasks.append({'dev_id': dev_id, 'a_id': asset_id, 'old_lc': row['lifecycle_status'], 'hostname': hostname})
-                results.append({'id': asset_id, 'status': 'triggered', 'hostname': hostname, 'management_ip': drow['ip_address'] or '', 'message': 'Takeover process started in background'})
+                ready.append((idx, asset_id, dev_id, row['lifecycle_status'], hostname, drow['ip_address'] or ''))
             except HTTPException as e:
-                results.append({'id': asset_id, 'status': 'error', 'message': str(e.detail)})
+                results_slots[idx] = {'id': asset_id, 'status': 'error', 'message': str(e.detail)}
             except Exception as e:
-                results.append({'id': asset_id, 'status': 'error', 'message': str(e)})
+                results_slots[idx] = {'id': asset_id, 'status': 'error', 'message': str(e)}
+    for idx, asset_id, dev_id, old_lc, hostname, ip_addr in ready:
+        try:
+            update_asset(asset_id, AssetUpdate(lifecycle_status='production'), run_bg_rotate=False, _user=_user)
+            tasks.append({'dev_id': dev_id, 'a_id': asset_id, 'old_lc': old_lc, 'hostname': hostname})
+            results_slots[idx] = {'id': asset_id, 'status': 'triggered', 'hostname': hostname, 'management_ip': ip_addr, 'message': 'Takeover process started in background'}
+        except HTTPException as e:
+            results_slots[idx] = {'id': asset_id, 'status': 'error', 'message': str(e.detail)}
+        except Exception as e:
+            results_slots[idx] = {'id': asset_id, 'status': 'error', 'message': str(e)}
+    results = [item for item in results_slots if item is not None]
     if tasks:
         threading.Thread(target=_run_batch_takeover, args=(tasks,), daemon=True).start()
     return {

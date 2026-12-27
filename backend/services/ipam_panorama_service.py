@@ -5,6 +5,7 @@ import math
 import re
 from typing import Any, Mapping
 from core.interface_utils import normalize_interface_name
+import database
 from database import get_db_connection
 
 def _format_mac_dash(value: Any) -> str:
@@ -15,9 +16,25 @@ def _row_dict(row: Any) -> dict[str, Any]:
     return row if isinstance(row, dict) else (dict(row) if isinstance(row, Mapping) or hasattr(row, "keys") else {})
 
 def _safe_query(db: Any, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+    sp_active = False
+    if getattr(database, "_USE_PG", False) and not getattr(db, "autocommit", False):
+        try:
+            db.execute("SAVEPOINT _nexora_pano_sq")
+            sp_active = True
+        except Exception:
+            sp_active = False
     try:
-        return [_row_dict(r) for r in db.execute(sql, params).fetchall()]
+        rows = db.execute(sql, params).fetchall()
+        if sp_active:
+            db.execute("RELEASE SAVEPOINT _nexora_pano_sq")
+        return [_row_dict(r) for r in rows]
     except Exception:
+        if sp_active:
+            try:
+                db.execute("ROLLBACK TO SAVEPOINT _nexora_pano_sq")
+                db.execute("RELEASE SAVEPOINT _nexora_pano_sq")
+            except Exception:
+                pass
         return []
 
 def resolve_vxlan_vtep_leaf( conn: Any, vtep_ip: str, *, authorized_device_ids: set[str] | None = None,) -> dict[str, Any] | None:
@@ -182,53 +199,111 @@ def get_device_holographic_panorama(
                     })
         q = str(arp_mac_filter or "").strip().lower()
         q_compact = re.sub(r"[^0-9a-f]", "", q)
-        def _matches(ip_s: str, mac_d: str, iface: str, vlan_s: str) -> bool:
-            if not q or q in f"{ip_s} {mac_d} {iface} {vlan_s}".lower():
-                return True
-            return len(q_compact) >= 4 and q_compact in re.sub(r"[^0-9a-f]", "", mac_d.lower())
-        all_macs, seen_macs = [], set()
-        for sql, vlan_col, ts_col in (
-            (
-                """SELECT o.mac_address, o.interface_name, o.vlan_key, o.entry_type, o.observed_at
-                     FROM ipam_current_fdb_observations o
-                     JOIN ipam_endpoint_collection_states s ON s.device_id = o.source_device_id
-                      AND s.observation_source = 'fdb' AND s.context_source = o.context_source
-                      AND s.context_type = o.context_type AND s.local_context_key = o.local_context_key
-                      AND s.last_success_generation = o.generation
-                    WHERE o.source_device_id = ? ORDER BY o.observed_at DESC""",
-                "vlan_key", "observed_at",
-            ),
-            ("SELECT mac_address, interface_name, vlan_id, entry_type, last_updated FROM mac_table WHERE device_id = ? ORDER BY last_updated DESC", "vlan_id", "last_updated"),
-        ):
-            for r in _safe_query(db, sql, (device_id,)):
-                mac_d, iface, v = _format_mac_dash(r.get("mac_address") or ""), str(r.get("interface_name") or ""), str(r.get(vlan_col) or "")
-                dk = (mac_d, normalize_interface_name(iface).lower(), v)
-                if dk not in seen_macs:
-                    seen_macs.add(dk)
-                    if _matches("", mac_d, iface, v):
-                        all_macs.append({"mac": mac_d, "interface": iface, "vlan": "" if v == "0" else v, "type": str(r.get("entry_type") or "dynamic"), "last_updated": str(r.get(ts_col) or "")})
-        all_arps, seen_arps = [], set()
-        for r in _safe_query(
+        def _escape_like(val: str) -> str:
+            return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        def _search_clause(ip_expr: str, mac_expr: str, iface_expr: str, vlan_expr: str) -> tuple[str, list[Any]]:
+            if not q:
+                return "", []
+            pat = f"%{_escape_like(q)}%"
+            clauses = [
+                f"LOWER(COALESCE({ip_expr}, '')) LIKE ? ESCAPE '\\'",
+                f"LOWER(COALESCE({mac_expr}, '')) LIKE ? ESCAPE '\\'",
+                f"LOWER(COALESCE({iface_expr}, '')) LIKE ? ESCAPE '\\'",
+                f"LOWER(COALESCE({vlan_expr}, '')) LIKE ? ESCAPE '\\'",
+            ]
+            params_q: list[Any] = [pat, pat, pat, pat]
+            if len(q_compact) >= 4:
+                cpat = f"%{q_compact}%"
+                clauses.append(f"regexp_replace(LOWER(COALESCE({mac_expr}, '')), '[^0-9a-f]', '', 'g') LIKE ?")
+                params_q.append(cpat)
+            return f" AND ({' OR '.join(clauses)})", params_q
+        mac_q_fdb, mac_p_fdb = _search_clause("''", "o.mac_address", "o.interface_name", "NULLIF(CAST(o.vlan_key AS text), '0')")
+        mac_q_tbl, mac_p_tbl = _search_clause("''", "mac_address", "interface_name", "NULLIF(CAST(vlan_id AS text), '0')")
+        mac_dedup_cte = f"""WITH combined_mac AS (
+                SELECT 0 AS src_prio, o.mac_address, o.interface_name,
+                       COALESCE(CAST(o.vlan_key AS text), '') AS vlan_val,
+                       COALESCE(o.entry_type, 'dynamic') AS entry_type,
+                       CAST(o.observed_at AS text) AS ts_val,
+                       regexp_replace(LOWER(COALESCE(o.mac_address, '')), '[^0-9a-f]', '', 'g') AS mac_key,
+                       LOWER(BTRIM(COALESCE(NULLIF(o.normalized_interface_name, ''), o.interface_name, ''))) AS if_key
+                  FROM ipam_current_fdb_observations o
+                  JOIN ipam_endpoint_collection_states s ON s.device_id = o.source_device_id
+                   AND s.observation_source = 'fdb' AND s.context_source = o.context_source
+                   AND s.context_type = o.context_type AND s.local_context_key = o.local_context_key
+                   AND s.last_success_generation = o.generation
+                 WHERE o.source_device_id = ?{mac_q_fdb}
+                UNION ALL
+                SELECT 1 AS src_prio, mac_address, interface_name,
+                       COALESCE(CAST(vlan_id AS text), '') AS vlan_val,
+                       COALESCE(entry_type, 'dynamic') AS entry_type,
+                       CAST(last_updated AS text) AS ts_val,
+                       regexp_replace(LOWER(COALESCE(mac_address, '')), '[^0-9a-f]', '', 'g') AS mac_key,
+                       LOWER(BTRIM(COALESCE(interface_name, ''))) AS if_key
+                  FROM mac_table
+                 WHERE device_id = ?{mac_q_tbl}
+            ), dedup_mac AS (
+                SELECT DISTINCT ON (mac_key, if_key, vlan_val)
+                       mac_address, interface_name, vlan_val, entry_type, ts_val
+                  FROM combined_mac
+                 ORDER BY mac_key, if_key, vlan_val, src_prio ASC, ts_val DESC
+            )"""
+        mac_base_params = (device_id, *mac_p_fdb, device_id, *mac_p_tbl)
+        mac_count_rows = _safe_query(db, f"{mac_dedup_cte} SELECT COUNT(*) AS total FROM dedup_mac", mac_base_params)
+        mac_total = int(mac_count_rows[0].get("total") or 0) if mac_count_rows else 0
+        mac_pages = max(1, math.ceil(mac_total / mac_ps))
+        mac_p = min(mac_p, mac_pages)
+        mac_page_rows = _safe_query(
             db,
-            """SELECT host(o.ip_address) AS ip_address, o.mac_address, o.interface_name, o.vlan_key, o.observed_at
-                 FROM ipam_current_endpoint_observations o
-                 JOIN ipam_endpoint_collection_states s ON s.device_id = o.source_device_id
-                  AND s.observation_source = o.observation_source AND s.context_source = o.context_source
-                  AND s.context_type = o.context_type AND s.local_context_key = o.local_context_key
-                  AND s.last_success_generation = o.generation
-                WHERE o.source_device_id = ? AND o.observation_source = 'arp'
-                ORDER BY o.observed_at DESC, o.ip_address ASC""",
-            (device_id,),
-        ):
-            ip_s, mac_d, iface, v = str(r.get("ip_address") or ""), _format_mac_dash(r.get("mac_address") or ""), str(r.get("interface_name") or ""), str(r.get("vlan_key") or "")
-            dk = (ip_s, mac_d, normalize_interface_name(iface).lower())
-            if dk not in seen_arps:
-                seen_arps.add(dk)
-                if _matches(ip_s, mac_d, iface, v):
-                    all_arps.append({"ip": ip_s, "mac": mac_d, "interface": iface, "vlan": "" if v == "0" else v, "observed_at": str(r.get("observed_at") or "")})
-        arp_total, mac_total = len(all_arps), len(all_macs)
-        arp_pages, mac_pages = max(1, math.ceil(arp_total / arp_ps)), max(1, math.ceil(mac_total / mac_ps))
-        arp_p, mac_p = min(arp_p, arp_pages), min(mac_p, mac_pages)
+            f"{mac_dedup_cte} SELECT mac_address, interface_name, vlan_val, entry_type, ts_val "
+            f"FROM dedup_mac ORDER BY ts_val DESC, mac_address ASC LIMIT ? OFFSET ?",
+            (*mac_base_params, mac_ps, (mac_p - 1) * mac_ps),
+        ) if mac_total > 0 else []
+        mac_items = [
+            {
+                "mac": _format_mac_dash(r.get("mac_address") or ""),
+                "interface": str(r.get("interface_name") or ""),
+                "vlan": "" if str(r.get("vlan_val") or "") == "0" else str(r.get("vlan_val") or ""),
+                "type": str(r.get("entry_type") or "dynamic"),
+                "last_updated": str(r.get("ts_val") or ""),
+            }
+            for r in mac_page_rows
+        ]
+        arp_q_sql, arp_p_sql = _search_clause("host(o.ip_address)", "o.mac_address", "o.interface_name", "NULLIF(CAST(o.vlan_key AS text), '0')")
+        arp_dedup_cte = f"""WITH dedup_arp AS (
+                SELECT DISTINCT ON (host(o.ip_address), regexp_replace(LOWER(COALESCE(o.mac_address, '')), '[^0-9a-f]', '', 'g'), LOWER(BTRIM(COALESCE(NULLIF(o.normalized_interface_name, ''), o.interface_name, ''))))
+                       host(o.ip_address) AS ip_address, o.mac_address, o.interface_name,
+                       COALESCE(CAST(o.vlan_key AS text), '') AS vlan_val,
+                       CAST(o.observed_at AS text) AS observed_at,
+                       o.ip_address AS ip_inet
+                  FROM ipam_current_endpoint_observations o
+                  JOIN ipam_endpoint_collection_states s ON s.device_id = o.source_device_id
+                   AND s.observation_source = o.observation_source AND s.context_source = o.context_source
+                   AND s.context_type = o.context_type AND s.local_context_key = o.local_context_key
+                   AND s.last_success_generation = o.generation
+                 WHERE o.source_device_id = ? AND o.observation_source = 'arp'{arp_q_sql}
+                 ORDER BY host(o.ip_address), regexp_replace(LOWER(COALESCE(o.mac_address, '')), '[^0-9a-f]', '', 'g'), LOWER(BTRIM(COALESCE(NULLIF(o.normalized_interface_name, ''), o.interface_name, ''))), o.observed_at DESC
+            )"""
+        arp_base_params = (device_id, *arp_p_sql)
+        arp_count_rows = _safe_query(db, f"{arp_dedup_cte} SELECT COUNT(*) AS total FROM dedup_arp", arp_base_params)
+        arp_total = int(arp_count_rows[0].get("total") or 0) if arp_count_rows else 0
+        arp_pages = max(1, math.ceil(arp_total / arp_ps))
+        arp_p = min(arp_p, arp_pages)
+        arp_page_rows = _safe_query(
+            db,
+            f"{arp_dedup_cte} SELECT ip_address, mac_address, interface_name, vlan_val, observed_at "
+            f"FROM dedup_arp ORDER BY observed_at DESC, ip_inet ASC LIMIT ? OFFSET ?",
+            (*arp_base_params, arp_ps, (arp_p - 1) * arp_ps),
+        ) if arp_total > 0 else []
+        arp_items = [
+            {
+                "ip": str(r.get("ip_address") or ""),
+                "mac": _format_mac_dash(r.get("mac_address") or ""),
+                "interface": str(r.get("interface_name") or ""),
+                "vlan": "" if str(r.get("vlan_val") or "") == "0" else str(r.get("vlan_val") or ""),
+                "observed_at": str(r.get("observed_at") or ""),
+            }
+            for r in arp_page_rows
+        ]
         topology_neighbors = []
         for r in _safe_query(
             db,
@@ -255,9 +330,9 @@ def get_device_holographic_panorama(
             "l3_interfaces": l3_interfaces,
             "target_port_diagnostics": target_port_diagnostics,
             "arp_mac_preview": {
-                "arp": all_arps[(arp_p - 1) * arp_ps : arp_p * arp_ps], "arp_total": arp_total,
+                "arp": arp_items, "arp_total": arp_total,
                 "arp_page": arp_p, "arp_page_size": arp_ps, "arp_total_pages": arp_pages,
-                "mac": all_macs[(mac_p - 1) * mac_ps : mac_p * mac_ps], "mac_total": mac_total,
+                "mac": mac_items, "mac_total": mac_total,
                 "mac_page": mac_p, "mac_page_size": mac_ps, "mac_total_pages": mac_pages,
                 "limit": arp_ps,
             },

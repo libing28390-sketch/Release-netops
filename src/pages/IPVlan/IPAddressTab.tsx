@@ -67,7 +67,24 @@ interface Prefix {
   id: string; prefix: string; name: string; site_id?: string; parent_prefix_id?: string | null;
   status?: string; network_type?: string; gateway?: string; vrf_id?: string; vrf_name?: string; vlan_id?: string; vlan_display_name?: string;
 }
-interface IPAddressTabProps { language: string; t: (key: string) => string }
+interface IPAddressTabProps { language: string; t: (key: string) => string; currentUserRole?: string }
+
+const MAX_PREFIX_OPTIONS = 100;
+
+const toDateTimeLocalValue = (raw?: string | null): string => {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const dt = new Date(trimmed);
+    if (!Number.isNaN(dt.getTime())) {
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    }
+  }
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})/);
+  return match ? `${match[1]}T${match[2]}` : '';
+};
 
 const isEnabledFlag = (v: unknown) => v === true || v === 1;
 const isDisabledFlag = (v: unknown) => v === false || v === 0;
@@ -217,8 +234,23 @@ const PrefixSearchSelect: React.FC<{ prefixes: Prefix[]; value: string; onChange
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
-  const selected = prefixes.find(p => p.id === value);
-  const byId = useMemo(() => new Map(prefixes.map(p => [p.id, p])), [prefixes]);
+  const selected = useMemo(() => prefixes.find(p => p.id === value), [prefixes, value]);
+  const depthById = useMemo(() => {
+    const byId = new Map(prefixes.map(p => [p.id, p]));
+    const depths = new Map<string, number>();
+    for (const p of prefixes) {
+      let d = 0;
+      let pid = p.parent_prefix_id;
+      const seen = new Set<string>();
+      while (pid && byId.has(pid) && !seen.has(pid) && d < 6) {
+        seen.add(pid);
+        d += 1;
+        pid = byId.get(pid)?.parent_prefix_id;
+      }
+      depths.set(p.id, d);
+    }
+    return depths;
+  }, [prefixes]);
   useEffect(() => {
     const onDown = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) { setOpen(false); setQuery(''); } };
     document.addEventListener('mousedown', onDown);
@@ -228,16 +260,24 @@ const PrefixSearchSelect: React.FC<{ prefixes: Prefix[]; value: string; onChange
     const q = query.trim().toLowerCase();
     return prefixes.filter(p => !q || p.prefix.toLowerCase().includes(q) || (p.name || '').toLowerCase().includes(q));
   }, [prefixes, query]);
-  const depthOf = (p: Prefix) => {
-    let d = 0, pid = p.parent_prefix_id; const seen = new Set<string>();
-    while (pid && byId.has(pid) && !seen.has(pid) && d < 6) { seen.add(pid); d++; pid = byId.get(pid)?.parent_prefix_id; }
-    return d;
-  };
-  const renderGroup = (title: string, items: Prefix[]) => (
+  const { cap, host, capRendered, hostRendered, truncatedCount } = useMemo(() => {
+    const capItems = visible.filter(p => !isHostRoutePrefix(p.prefix));
+    const hostItems = visible.filter(p => isHostRoutePrefix(p.prefix));
+    const nextCap = capItems.slice(0, MAX_PREFIX_OPTIONS);
+    const nextHost = hostItems.slice(0, Math.max(0, MAX_PREFIX_OPTIONS - nextCap.length));
+    return {
+      cap: capItems,
+      host: hostItems,
+      capRendered: nextCap,
+      hostRendered: nextHost,
+      truncatedCount: visible.length - (nextCap.length + nextHost.length),
+    };
+  }, [visible]);
+  const renderGroup = (title: string, totalCount: number, items: Prefix[]) => (
     <>
-      <div className="sticky top-0 bg-slate-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">{title} · {items.length}</div>
+      <div className="sticky top-0 bg-slate-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">{title} · {totalCount}</div>
       {items.map(p => {
-        const d = depthOf(p);
+        const d = depthById.get(p.id) ?? 0;
         return (
           <button type="button" key={p.id} onClick={() => { onChange(p.id); setOpen(false); setQuery(''); }} className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-cyan-50 ${p.id === value ? 'bg-cyan-50 font-bold text-cyan-700' : 'text-gray-700'}`}>
             <span className="shrink-0" style={{ width: `${d * 12}px` }} />{d > 0 && <span className="text-gray-300">└</span>}
@@ -248,8 +288,6 @@ const PrefixSearchSelect: React.FC<{ prefixes: Prefix[]; value: string; onChange
       })}
     </>
   );
-  const cap = visible.filter(p => !isHostRoutePrefix(p.prefix));
-  const host = visible.filter(p => isHostRoutePrefix(p.prefix));
   return (
     <div ref={wrapRef} className="relative min-w-[200px]">
       <div className="relative">
@@ -263,8 +301,13 @@ const PrefixSearchSelect: React.FC<{ prefixes: Prefix[]; value: string; onChange
               {zh ? '全部网段' : 'All prefixes'}
             </button>
           )}
-          {cap.length > 0 && renderGroup(zh ? '容量与业务网段' : 'Capacity & business prefixes', cap)}
-          {host.length > 0 && renderGroup(zh ? '主机路由（不计容量）' : 'Host routes (excluded from capacity)', host)}
+          {capRendered.length > 0 && renderGroup(zh ? '容量与业务网段' : 'Capacity & business prefixes', cap.length, capRendered)}
+          {hostRendered.length > 0 && renderGroup(zh ? '主机路由（不计容量）' : 'Host routes (excluded from capacity)', host.length, hostRendered)}
+          {truncatedCount > 0 && (
+            <div className="border-t border-slate-100 px-3 py-2 text-center text-[10px] text-slate-400">
+              {zh ? `仅显示前 ${MAX_PREFIX_OPTIONS} 项，另有 ${truncatedCount} 项，请输入关键字缩小范围` : `Showing first ${MAX_PREFIX_OPTIONS} of ${visible.length}; type to narrow`}
+            </div>
+          )}
           {visible.length === 0 && <div className="px-4 py-5 text-center text-xs text-gray-400">{zh ? '没有匹配的 Prefix' : 'No matching prefix'}</div>}
         </div>
       )}
@@ -346,10 +389,12 @@ const DeviceSearchSelect: React.FC<{ value: string; onChange: (id: string) => vo
   );
 };
 
-const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
+const IPAddressTab: React.FC<IPAddressTabProps> = ({ language, currentUserRole }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
   const addressTableRef = useRef<HTMLTableElement>(null);
   const params = new URLSearchParams(location.search);
   const prefixIdParam = params.get('prefix_id') || '';
@@ -387,6 +432,9 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
   const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [deleteMode, setDeleteMode] = useState<'release' | 'delete'>('release');
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [detailAddress, setDetailAddress] = useState<IPAddress | null>(null);
   const [form, setForm] = useState({ subnet_id: '', pool_id: '', address: '', hostname: '', device_id: '', interface_id: '', interface_name: '', mac_address: '', device_type: 'server', purpose: 'business', status: 'active', description: '', info_point: '', department: '', owner: '', expires_at: '' });
   const [departmentSuggestions, setDepartmentSuggestions] = useState<string[]>([]);
@@ -397,6 +445,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
   const inventoryRequest = useRef<AbortController | null>(null);
   const registeredEditRequest = useRef<AbortController | null>(null);
   const poolRequest = useRef<AbortController | null>(null);
+  const suggestRequest = useRef<AbortController | null>(null);
   const pendingCreateRequest = useRef<{ fingerprint: string; key: string } | null>(null);
   const authHeaders = useCallback(() => httpAuthHeaders(false) as Record<string, string>, []);
   const getCreateIdempotencyKey = (payload: unknown) => {
@@ -509,7 +558,25 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
     inventoryRequest.current?.abort(); inventoryRequest.current = null;
     registeredEditRequest.current?.abort(); registeredEditRequest.current = null;
     poolRequest.current?.abort(); poolRequest.current = null;
+    suggestRequest.current?.abort(); suggestRequest.current = null;
   }, []);
+  useEffect(() => {
+    if (!showAddEdit) {
+      suggestRequest.current?.abort();
+      suggestRequest.current = null;
+    }
+  }, [showAddEdit]);
+  useEffect(() => {
+    suggestRequest.current?.abort();
+    suggestRequest.current = null;
+  }, [form.subnet_id, form.pool_id]);
+  useEffect(() => {
+    if (loading || inventoryError || filters.isMatrix) return;
+    const totalPages = Math.max(1, Math.ceil(totalItems / filters.pageSize));
+    if (filters.page > totalPages) {
+      setFilters(f => (f.page > totalPages ? { ...f, page: totalPages } : f));
+    }
+  }, [loading, inventoryError, filters.isMatrix, filters.page, filters.pageSize, totalItems]);
   // Eligible pools loader
   useEffect(() => {
     poolRequest.current?.abort(); poolRequest.current = null;
@@ -551,6 +618,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
   useEffect(() => {
     // Navigation, including browser history, invalidates the previous pool and IP.
     resetAllocationDraft(selectedPrefixId);
+    setFilters(f => (f.page === 1 ? f : { ...f, page: 1 }));
     setDetailAddress(null);
     if (editingIP || isQuickAllocation) setShowAddEdit(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -615,26 +683,47 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
     const q = buildIPAddressInventoryQuery({ includeObservations, siteId: selectedSiteId, prefixId: selectedPrefixId, vrfFilter: selectedVrf, search: filters.search, statusFilter: filters.status, typeFilter: filters.type, purposeFilter: filters.purpose, isMatrixView: filters.isMatrix });
     const all = await fetchAllIpamExportItems<IPAddress>('/api/ipam/addresses', q);
     return buildVisibleIpamExportData(addressTableRef.current, [
-      { header: zh ? '站点' : 'Site', value: n => n.site_name || '-' },
-      { header: zh ? 'IPAM登记网段 / CIDR' : 'IPAM Registered Prefix / CIDR', value: n => (n.source === 'interface_cli' && n.observed_prefix ? `${n.subnet_prefix || (zh ? '未关联网段' : 'No linked prefix')} · ${zh ? '接口观察' : 'Observed'} ${n.observed_prefix} · ${observedPrefixScopeLabel(n.prefix_match_status, zh)}` : (n.subnet_prefix || (zh ? '未关联网段' : 'No linked prefix'))) },
-      { header: zh ? 'IP地址' : 'IP Address', value: n => n.address },
-      { header: zh ? '用途' : 'Purpose', value: n => purposeLabel(n.purpose || inferIpPurpose(n.network_type), zh) },
-      { header: zh ? '类型' : 'Role Type', value: n => roleLabel(n.device_type, zh) },
-      { header: zh ? '主机名 / 域名' : 'DNS Hostname', value: n => getIPAddressReadOnlyDisplayFields(n).hostname || '-' },
-      { header: zh ? 'IPAM分配对象 / 接入交换机' : 'IPAM Assignment / Access Switch', value: n => getIPAddressDeviceAssignmentDisplay(n, zh) },
-      { header: zh ? '资产编号' : 'Asset Tag', value: n => n.asset_tag || '-' },
-      { header: zh ? '资产序列号' : 'Asset Serial', value: n => n.asset_serial_number || '-' },
-      { header: zh ? '接口' : 'Interface', value: n => getIPAddressReadOnlyDisplayFields(n).switchPort || '-' },
-      { header: zh ? 'MAC地址' : 'MAC Address', value: n => formatMacAddress(getIPAddressReadOnlyDisplayFields(n).macAddress) || '-' },
-      { header: zh ? '状态' : 'Status', value: n => n.prefix_candidate ? (zh ? '归属待确认' : 'Unconfirmed scope') : statusLabel(n.status, zh) },
+      { header: zh ? 'IP 地址' : 'IP Address', value: n => n.address },
+      {
+        header: zh ? '归属网段' : 'Prefix / Site',
+        value: n => {
+          const prefixText = n.source === 'interface_cli' && n.observed_prefix
+            ? `${n.subnet_prefix || (zh ? '未关联网段' : 'No linked prefix')} · ${zh ? '接口观察' : 'Observed'} ${n.observed_prefix} · ${observedPrefixScopeLabel(n.prefix_match_status, zh)}`
+            : (n.subnet_prefix || (zh ? '未关联网段' : 'No linked prefix'));
+          return [prefixText, n.vrf_name ? `VRF ${n.vrf_name}` : '', n.site_name || ''].filter(Boolean).join(' · ');
+        },
+      },
+      {
+        header: zh ? 'VLAN / 用途' : 'VLAN / Purpose',
+        value: n => {
+          const vnum = String(n.vlan_number || n.vlan || n.observed_vlan || '').trim();
+          return [vnum ? `VLAN ${vnum}` : '', purposeLabel(n.purpose || inferIpPurpose(n.network_type), zh)].filter(Boolean).join(' · ');
+        },
+      },
+      {
+        header: zh ? '资产 / 接口' : 'Asset / Interface',
+        value: n => {
+          const dev = getIPAddressDeviceAssignmentDisplay(n, zh);
+          const ro = getIPAddressReadOnlyDisplayFields(n);
+          const mac = formatMacAddress(ro.macAddress || n.interface_mac || '');
+          return [dev !== '-' ? dev : '', ro.hostname, n.asset_tag, n.asset_serial_number, ro.switchPort, mac].filter(Boolean).join(' · ') || '-';
+        },
+      },
+      {
+        header: zh ? '台账 / 观测' : 'Ledger / Observation',
+        value: n => n.prefix_candidate ? (zh ? '归属待确认' : 'Unconfirmed scope') : (getIPAddressObservationStatus(n, zh)?.label || statusLabel(n.status, zh)),
+      },
+      { header: zh ? '类型' : 'Type', value: n => roleLabel(n.device_type, zh) },
       { header: zh ? '座位号 / 部门 / 使用人' : 'Seat / Dept / Owner', value: n => [n.info_point, n.department, n.owner].map(v => String(v || '').trim()).filter(Boolean).join(' · ') || '-' },
-      { header: zh ? '备注描述' : 'Description', value: n => n.description || '-' },
-      { header: zh ? '最近发现 / 采集 / 更新时间' : 'Last Discovered / Collected / Updated', value: n => { const ts = getIPAddressTimestampPresentation(n, zh); return ts.value ? `${ts.label}: ${ts.value}` : ts.label; } },
+      { header: zh ? '备注' : 'Notes', value: n => n.description || '-' },
+      { header: zh ? '更新时间' : 'Updated', value: n => { const ts = getIPAddressTimestampPresentation(n, zh); return ts.value ? `${ts.label}: ${ts.value}` : ts.label; } },
     ], all);
   }, [filters, includeObservations, selectedPrefixId, selectedSiteId, selectedVrf, zh]);
   const openForm = async (ipItem: IPAddress | null = null, quickAllocation = false) => {
+    if (!canWrite) return;
     pendingCreateRequest.current = null;
     registeredEditRequest.current?.abort(); registeredEditRequest.current = null;
+    suggestRequest.current?.abort(); suggestRequest.current = null;
     setEditLookup({ loading: false, id: '', error: '' });
     setErrorMsg(''); setSuggestionWarning('');
     setIsQuickAllocation(quickAllocation && !ipItem?.id);
@@ -649,7 +738,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
         if (registeredEditRequest.current !== controller) return;
         const p = inferIpPurpose(rec.network_type || activePrefix?.network_type);
         setEditingIP(rec); setIsQuickAllocation(false); setShowAdvancedFields(true);
-        setForm({ subnet_id: rec.subnet_id || selectedPrefixId, pool_id: '', address: rec.address, hostname: rec.hostname || '', device_id: rec.device_id || '', interface_id: rec.interface_id || '', interface_name: rec.interface_name || '', mac_address: rec.mac_address || '', device_type: rec.device_type || defaultRoleForPurpose(p), purpose: rec.purpose || p, status: rec.status || 'active', description: rec.description || '', info_point: rec.info_point || '', department: rec.department || '', owner: rec.owner || '', expires_at: rec.expires_at || '' });
+        setForm({ subnet_id: rec.subnet_id || selectedPrefixId, pool_id: '', address: rec.address, hostname: rec.hostname || '', device_id: rec.device_id || '', interface_id: rec.interface_id || '', interface_name: rec.interface_name || '', mac_address: rec.mac_address || '', device_type: rec.device_type || defaultRoleForPurpose(p), purpose: rec.purpose || p, status: rec.status || 'active', description: rec.description || '', info_point: rec.info_point || '', department: rec.department || '', owner: rec.owner || '', expires_at: toDateTimeLocalValue(rec.expires_at) });
         setShowAddEdit(true);
       } catch (err) {
         if (controller.signal.aborted || registeredEditRequest.current !== controller) return;
@@ -662,43 +751,78 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
       return;
     }
     const p = inferIpPurpose(ipItem?.network_type || activePrefix?.network_type);
-    setForm({ subnet_id: ipItem?.subnet_id || selectedPrefixId, pool_id: '', address: ipItem?.address || '', hostname: ipItem?.hostname || '', device_id: ipItem?.device_id || '', interface_id: ipItem?.interface_id || '', interface_name: ipItem?.interface_name || '', mac_address: ipItem?.mac_address || '', device_type: ipItem?.device_type || defaultRoleForPurpose(p), purpose: ipItem?.purpose || p, status: ipItem?.status && ipItem.status !== 'available' ? ipItem.status : 'active', description: ipItem?.description || '', info_point: ipItem?.info_point || '', department: ipItem?.department || '', owner: ipItem?.owner || '', expires_at: ipItem?.expires_at || '' });
+    setForm({ subnet_id: ipItem?.subnet_id || selectedPrefixId, pool_id: '', address: ipItem?.address || '', hostname: ipItem?.hostname || '', device_id: ipItem?.device_id || '', interface_id: ipItem?.interface_id || '', interface_name: ipItem?.interface_name || '', mac_address: ipItem?.mac_address || '', device_type: ipItem?.device_type || defaultRoleForPurpose(p), purpose: ipItem?.purpose || p, status: ipItem?.status && ipItem.status !== 'available' ? ipItem.status : 'active', description: ipItem?.description || '', info_point: ipItem?.info_point || '', department: ipItem?.department || '', owner: ipItem?.owner || '', expires_at: toDateTimeLocalValue(ipItem?.expires_at) });
     setShowAddEdit(true);
   };
   const handleGetSuggestedIP = async () => {
     setErrorMsg(''); setSuggestionWarning('');
     if (!form.subnet_id) { setErrorMsg(zh ? '请先选择一个归属前缀网段' : 'Please select an allocating prefix first'); return; }
+    suggestRequest.current?.abort();
+    const controller = new AbortController();
+    suggestRequest.current = controller;
     try {
-      const res = await fetch(buildNextAvailableIpUrl(form.subnet_id, form.pool_id), { headers: authHeaders() });
+      const res = await fetch(buildNextAvailableIpUrl(form.subnet_id, form.pool_id), { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted || suggestRequest.current !== controller) return;
       if (res.ok) {
         const data = await res.json();
+        if (controller.signal.aborted || suggestRequest.current !== controller) return;
         setForm(p => ({ ...p, address: data.next_available_ip || '' }));
         setSuggestionWarning(formatPendingDiscoveryWarning(Number(data.pending_discovery_count || 0), zh));
       } else {
         const err = await res.json().catch(() => null);
+        if (controller.signal.aborted || suggestRequest.current !== controller) return;
         setErrorMsg(err?.detail || (zh ? '无法获取推荐 IP，网段可能已满。' : 'Failed to fetch suggested IP. Subnet might be full.'));
       }
-    } catch { setErrorMsg(zh ? '获取推荐 IP 出错' : 'Error fetching suggested IP'); }
+    } catch {
+      if (!controller.signal.aborted && suggestRequest.current === controller) {
+        setErrorMsg(zh ? '获取推荐 IP 出错' : 'Error fetching suggested IP');
+      }
+    } finally {
+      if (suggestRequest.current === controller) suggestRequest.current = null;
+    }
   };
   const handleSave = async () => {
+    if (saving || !canWrite) return;
     setErrorMsg('');
     if (!form.address) { setErrorMsg(zh ? 'IP地址是必填项' : 'IP address is required'); return; }
     if (!form.subnet_id) { setErrorMsg(zh ? '必须选择归属前缀' : 'Prefix is required'); return; }
+    setSaving(true);
     try {
       const { pool_id, ...fields } = form;
       const payload = editingIP ? { ...fields, expected_revision: editingIP.revision } : (!isQuickAllocation && pool_id ? { ...fields, pool_id } : fields);
-      const res = await fetch(editingIP ? `/api/ipam/addresses/${editingIP.id}` : `/api/ipam/subnets/${form.subnet_id}/addresses`, {
+      const res = await fetch(editingIP ? `/api/ipam/addresses/${encodeURIComponent(editingIP.id)}` : `/api/ipam/subnets/${encodeURIComponent(form.subnet_id)}/addresses`, {
         method: editingIP ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(!editingIP ? { 'Idempotency-Key': getCreateIdempotencyKey(payload) } : {}) },
         body: JSON.stringify(payload),
       });
       if (res.ok) { if (!editingIP) pendingCreateRequest.current = null; setShowAddEdit(false); void loadData(); }
-      else { const err = await res.json(); setErrorMsg(err.detail || (zh ? '操作失败' : 'Operation failed')); }
+      else {
+        const err = await res.json().catch(() => ({})) as { detail?: unknown };
+        const detailText = typeof err.detail === 'string'
+          ? err.detail
+          : Array.isArray(err.detail)
+            ? err.detail.map((item: { msg?: string }) => item?.msg || JSON.stringify(item)).join('；')
+            : '';
+        setErrorMsg(
+          res.status === 401
+            ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
+            : res.status === 403
+              ? (zh ? '当前账号没有保存 IP 地址的权限。' : 'You do not have permission to save this IP address.')
+              : detailText || (zh ? `操作失败 (HTTP ${res.status})` : `Operation failed (HTTP ${res.status})`),
+        );
+      }
     } catch { setErrorMsg(zh ? '网络请求出错' : 'Network request error'); }
+    finally { setSaving(false); }
   };
   const handleDelete = async (id: string, mode: 'release' | 'delete' = deleteMode) => {
+    if (deleting || !canWrite) return;
     const addr = addresses.find(i => i.id === id);
-    if (!addr) return;
+    if (!addr) {
+      setDeleteError(zh ? '未在当前列表中找到该 IP 记录，请关闭后刷新重试。' : 'IP record not found in current list. Refresh and retry.');
+      return;
+    }
+    setDeleting(true);
+    setDeleteError('');
     try {
       const res = mode === 'delete'
         ? await fetch(`/api/ipam/addresses/${encodeURIComponent(id)}?expected_revision=${encodeURIComponent(String(addr.revision || 1))}`, {
@@ -707,8 +831,26 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
         : await fetch(`/api/ipam/addresses/${encodeURIComponent(id)}/release`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ expected_revision: addr.revision }),
           });
-      if (res.ok) { setShowDeleteConfirm(null); void loadData(); }
-    } catch (e) { console.error(e); }
+      if (res.ok) {
+        setShowDeleteConfirm(null);
+        setDeleteError('');
+        void loadData();
+      } else {
+        const err = await res.json().catch(() => ({})) as { detail?: unknown };
+        const detailText = typeof err.detail === 'string' ? err.detail : '';
+        setDeleteError(
+          res.status === 401
+            ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
+            : res.status === 403
+              ? (zh ? '当前账号没有释放或删除 IP 地址的权限。' : 'You do not have permission to release or delete this IP address.')
+              : detailText || (zh ? `操作失败 (HTTP ${res.status})` : `Operation failed (HTTP ${res.status})`),
+        );
+      }
+    } catch {
+      setDeleteError(zh ? '网络请求失败，请检查连接后重试。' : 'Network request failed. Check the connection and retry.');
+    } finally {
+      setDeleting(false);
+    }
   };
   const modalPrefix = useMemo(() => prefixes.find(p => p.id === form.subnet_id) || activePrefix, [prefixes, form.subnet_id, activePrefix]);
   useEffect(() => {
@@ -874,23 +1016,29 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
       },
     },
     {
-      key: '_actions', align: 'right', isAction: true, width: 112,
+      key: '_actions', align: 'right', isAction: true, headerClassName: 'nx-action-column-header', width: 112,
       header: (
         <div className="flex items-center justify-end gap-2">
           <span>{zh ? '操作' : 'Actions'}</span>
-          <TableExportMenu tableRef={addressTableRef} exportData={exportData} filename="ipam-addresses" language={zh ? 'zh' : 'en'} disabled={!addresses.length} />
+          <span data-export="ignore" className="inline-flex">
+            <TableExportMenu tableRef={addressTableRef} exportData={exportData} filename="ipam-addresses" language={zh ? 'zh' : 'en'} disabled={!addresses.length} />
+          </span>
         </div>
       ),
       renderCell: n => (n.prefix_candidate || (n.is_discovered && !n.subnet_id && !n.matched_prefix_id) ? (
         <button type="button" className="text-xs text-cyan-700 hover:underline" onClick={() => navigate('/ipam/routing-contexts')}>{zh ? '核对映射' : 'Review mapping'}</button>
       ) : !n.is_discovered && !n.is_virtual_gateway ? (
-        <ActionIconGroup label={zh ? '地址操作' : 'Address actions'}>
-          <ActionIconButton icon={editLookup.id === n.id ? LoaderCircle : Pencil} iconClassName={editLookup.id === n.id ? 'animate-spin' : undefined} label={editLookup.id === n.id ? (zh ? '正在读取记录' : 'Loading record') : (zh ? '编辑' : 'Edit')} disabled={editLookup.id === n.id} onClick={() => void openForm(n)} />
-          {!n.is_prefix_gateway && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteMode('release'); setShowDeleteConfirm(n.id); }} />}
-        </ActionIconGroup>
+        canWrite ? (
+          <ActionIconGroup label={zh ? '地址操作' : 'Address actions'}>
+            <ActionIconButton icon={editLookup.id === n.id ? LoaderCircle : Pencil} iconClassName={editLookup.id === n.id ? 'animate-spin' : undefined} label={editLookup.id === n.id ? (zh ? '正在读取记录' : 'Loading record') : (zh ? '编辑' : 'Edit')} disabled={editLookup.id === n.id} onClick={() => void openForm(n)} />
+            {!n.is_prefix_gateway && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteMode('release'); setDeleteError(''); setShowDeleteConfirm(n.id); }} />}
+          </ActionIconGroup>
+        ) : (
+          <span className="text-[10px] text-slate-400">{zh ? '只读' : 'Read-only'}</span>
+        )
       ) : n.is_virtual_gateway ? (
         <span className="text-[10px] font-semibold text-amber-700">{zh ? '网段网关' : 'Gateway'}</span>
-      ) : (
+      ) : canWrite ? (
         <button
           type="button"
           onClick={() => {
@@ -908,9 +1056,11 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
         >
           {zh ? '一键登记' : 'Register'}
         </button>
+      ) : (
+        <span className="text-[10px] text-slate-400">{zh ? '只读' : 'Read-only'}</span>
       )),
     },
-  ], [addresses.length, editLookup.id, exportData, includeObservations, navigate, prefixes, selectedPrefixId, siteScopedPrefixes, zh]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [addresses.length, canWrite, editLookup.id, exportData, includeObservations, navigate, prefixes, selectedPrefixId, siteScopedPrefixes, zh]); // eslint-disable-line react-hooks/exhaustive-deps
   const statsSummaryBar = (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <span className="font-bold text-slate-800 tabular-nums">
@@ -954,12 +1104,16 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
             <button type="button" onClick={() => setShowGuide(v => !v)} aria-expanded={showGuide} className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${showGuide ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
               <BookOpen size={13} />{zh ? '指引' : 'Guide'}
             </button>
-            <button type="button" onClick={() => setShowImportModal(true)} disabled={!prefixes.length} title={!prefixes.length ? (zh ? '请先在网段规划中创建网段' : 'Create a prefix first') : undefined} className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all ${prefixes.length ? 'cursor-pointer border-slate-200 bg-white text-slate-700 hover:bg-slate-50' : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300'}`}>
-              <Upload size={13} />{zh ? '批量导入' : 'Import'}
-            </button>
-            <button type="button" onClick={() => void openForm(null)} disabled={!prefixes.length} title={!prefixes.length ? (zh ? '请先在网段规划中创建网段' : 'Create a prefix first') : undefined} className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold text-white transition-all ${prefixes.length ? 'cursor-pointer bg-gradient-to-r from-cyan-500 to-blue-600 shadow-sm hover:from-cyan-600 hover:to-blue-700' : 'cursor-not-allowed bg-gray-200'}`}>
-              <Plus size={14} />{zh ? '分配IP地址' : 'Allocate IP'}
-            </button>
+            {canWrite && (
+              <>
+                <button type="button" onClick={() => setShowImportModal(true)} disabled={!prefixes.length} title={!prefixes.length ? (zh ? '请先在网段规划中创建网段' : 'Create a prefix first') : undefined} className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all ${prefixes.length ? 'cursor-pointer border-slate-200 bg-white text-slate-700 hover:bg-slate-50' : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300'}`}>
+                  <Upload size={13} />{zh ? '批量导入' : 'Import'}
+                </button>
+                <button type="button" onClick={() => void openForm(null)} disabled={!prefixes.length} title={!prefixes.length ? (zh ? '请先在网段规划中创建网段' : 'Create a prefix first') : undefined} className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold text-white transition-all ${prefixes.length ? 'cursor-pointer bg-gradient-to-r from-cyan-500 to-blue-600 shadow-sm hover:from-cyan-600 hover:to-blue-700' : 'cursor-not-allowed bg-gray-200'}`}>
+                  <Plus size={14} />{zh ? '分配IP地址' : 'Allocate IP'}
+                </button>
+              </>
+            )}
           </div>
         }
       />
@@ -1055,14 +1209,15 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
                 return (
                   <div
                     key={cell.ip}
-                    title={cell.status === 'system' ? `${cell.ip} (${cell.systemReason})` : cell.isGateway ? `${cell.ip} (${zh ? '前缀网关' : 'Prefix gateway'})` : cell.data ? `${cell.ip} (${cell.data.hostname || '-'})` : `${cell.ip} (${zh ? '空闲' : 'Available'})`}
+                    title={cell.status === 'system' ? `${cell.ip} (${cell.systemReason})` : cell.isGateway ? `${cell.ip} (${zh ? '前缀网关' : 'Prefix gateway'})` : cell.data ? `${cell.ip} (${cell.data.hostname || '-'})` : canWrite ? `${cell.ip} (${zh ? '空闲' : 'Available'})` : `${cell.ip} (${zh ? '空闲（只读）' : 'Available (read-only)'})`}
                     onClick={() => {
                       if (cell.status === 'system') return;
                       if (cell.isGateway) { navigate(`/ipam/locate?ip=${encodeURIComponent(cell.ip)}`); return; }
                       if (cell.data) { if (cell.data.id && !cell.data.is_discovered) setDetailAddress(cell.data); else navigate(`/ipam/locate?ip=${encodeURIComponent(cell.ip)}`); return; }
+                      if (!canWrite) return;
                       void openForm({ id: '', revision: 0, subnet_id: selectedPrefixId, address: cell.ip, hostname: '', device_id: '', interface_name: '', mac_address: '', device_type: 'host', purpose: inferIpPurpose(activePrefix?.network_type), status: 'active', description: '', last_seen: '', created_at: '', updated_at: '' }, true);
                     }}
-                    className={`flex h-14 w-14 cursor-pointer select-none flex-col items-center justify-center rounded-lg border font-mono text-sm font-bold transition-all active:scale-95 ${bg}`}
+                    className={`flex h-14 w-14 select-none flex-col items-center justify-center rounded-lg border font-mono text-sm font-bold transition-all ${cell.status === 'system' || (!cell.data && !cell.isGateway && !canWrite) ? 'cursor-default' : 'cursor-pointer active:scale-95'} ${bg}`}
                   >
                     <span>.{cell.ip.split('.').pop()}</span>
                     {cell.isGateway && <span className="text-[8px] font-black leading-none">GW</span>}
@@ -1073,6 +1228,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
           </div>
         ) : (
           <VirtualDataTable
+            tableRef={addressTableRef}
             rows={addresses}
             columns={columns}
             getRowKey={r => r.id}
@@ -1090,7 +1246,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
           />
         )}
       </div>
-      <IPAddressDetailDrawer onShowPrefix={showPrefixAddresses} zh={zh} seed={detailAddress} authHeaders={authHeaders} onClose={() => setDetailAddress(null)} onDataChanged={() => void loadData()} onEdit={() => { const t = detailAddress; setDetailAddress(null); if (t) void openForm(t); }} statusLabel={statusLabel} purposeLabel={purposeLabel} roleLabel={roleLabel} />
+      <IPAddressDetailDrawer onShowPrefix={showPrefixAddresses} zh={zh} seed={detailAddress} currentUserRole={currentUserRole} authHeaders={authHeaders} onClose={() => setDetailAddress(null)} onDataChanged={() => void loadData()} onEdit={canWrite ? () => { const t = detailAddress; setDetailAddress(null); if (t) void openForm(t); } : undefined} statusLabel={statusLabel} purposeLabel={purposeLabel} roleLabel={roleLabel} />
       <IPAddressImportModal
         open={showImportModal}
         zh={zh}
@@ -1103,13 +1259,14 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
       />
       <CrudModal
         open={showAddEdit}
-        onClose={() => { setShowAddEdit(false); setEditingIP(null); }}
+        onClose={() => { if (!saving) { setShowAddEdit(false); setEditingIP(null); } }}
         title={editingIP ? (zh ? '编辑IP记录' : 'Edit IP Address') : isQuickAllocation ? (zh ? '快速分配 IP' : 'Quick Allocate IP') : (zh ? '分配IP地址' : 'Allocate IP Address')}
         description={isQuickAllocation ? (zh ? '矩阵已选定 IP；填写主机名即可，其他信息可按需补充' : 'Matrix selected IP; enter hostname and optional details.') : (zh ? '填写 IP 和主机名即可；设备、接口等信息按需补充' : 'Enter IP and hostname; optional details below.')}
         size="md"
         language={language}
         error={errorMsg || null}
-        submitLabel={isQuickAllocation ? (zh ? '确认分配' : 'Allocate') : (zh ? '确定保存' : 'Save')}
+        submitting={saving}
+        submitLabel={saving ? (zh ? '保存中…' : 'Saving…') : isQuickAllocation ? (zh ? '确认分配' : 'Allocate') : (zh ? '确定保存' : 'Save')}
         onSubmit={handleSave}
       >
         <div className="space-y-4">
@@ -1136,7 +1293,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
                     onChange={e => {
                       const nextId = e.target.value;
                       const picked = prefixes.find(p => p.id === nextId);
-                      setForm(c => ({ ...c, subnet_id: nextId, pool_id: '', purpose: picked?.network_type ? inferIpPurpose(picked.network_type) : c.purpose }));
+                      setForm(c => ({ ...c, subnet_id: nextId, pool_id: '', address: '', purpose: picked?.network_type ? inferIpPurpose(picked.network_type) : c.purpose }));
                       setSuggestionWarning('');
                       setErrorMsg('');
                     }}
@@ -1260,20 +1417,22 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language }) => {
       </CrudModal>
       <CrudModal
         open={Boolean(showDeleteConfirm)}
-        onClose={() => setShowDeleteConfirm(null)}
+        onClose={() => { if (!deleting) { setShowDeleteConfirm(null); setDeleteError(''); } }}
         title={deleteMode === 'delete' ? (zh ? '彻底删除 IP 记录？' : 'Delete IP Record?') : (zh ? '回收释放 IP 地址？' : 'Release IP Address?')}
         size="sm"
         language={language}
-        submitLabel={deleteMode === 'delete' ? (zh ? '彻底删除' : 'Delete') : (zh ? '释放IP' : 'Release')}
+        error={deleteError || null}
+        submitting={deleting}
+        submitLabel={deleting ? (zh ? '处理中…' : 'Processing…') : deleteMode === 'delete' ? (zh ? '彻底删除' : 'Delete') : (zh ? '释放IP' : 'Release')}
         onSubmit={() => (showDeleteConfirm ? handleDelete(showDeleteConfirm, deleteMode) : undefined)}
       >
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => setDeleteMode('release')} className={`rounded-xl border px-3 py-2 text-left text-xs transition ${deleteMode === 'release' ? 'border-cyan-400 bg-cyan-50 font-bold text-cyan-800' : 'border-slate-200 bg-white text-slate-600'}`}>
+            <button type="button" disabled={deleting} onClick={() => { setDeleteMode('release'); setDeleteError(''); }} className={`rounded-xl border px-3 py-2 text-left text-xs transition ${deleteMode === 'release' ? 'border-cyan-400 bg-cyan-50 font-bold text-cyan-800' : 'border-slate-200 bg-white text-slate-600'}`}>
               <div>{zh ? '回收释放' : 'Release'}</div>
               <div className="mt-0.5 text-[10px] font-normal opacity-80">{zh ? '保留记录并冷却 24h' : '24h cooldown'}</div>
             </button>
-            <button type="button" onClick={() => setDeleteMode('delete')} className={`rounded-xl border px-3 py-2 text-left text-xs transition ${deleteMode === 'delete' ? 'border-rose-400 bg-rose-50 font-bold text-rose-700' : 'border-slate-200 bg-white text-slate-600'}`}>
+            <button type="button" disabled={deleting} onClick={() => { setDeleteMode('delete'); setDeleteError(''); }} className={`rounded-xl border px-3 py-2 text-left text-xs transition ${deleteMode === 'delete' ? 'border-rose-400 bg-rose-50 font-bold text-rose-700' : 'border-slate-200 bg-white text-slate-600'}`}>
               <div>{zh ? '彻底删除' : 'Delete'}</div>
               <div className="mt-0.5 text-[10px] font-normal opacity-80">{zh ? '直接清除（适合删错记录）' : 'Remove immediately'}</div>
             </button>

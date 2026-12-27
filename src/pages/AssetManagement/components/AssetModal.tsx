@@ -55,6 +55,8 @@ interface AssetModalProps {
   language: string;
   setFeedbackMsg: (msg: any) => void;
   allTags: TagDefinition[];
+  initialSites?: Array<{ id: string; site_name: string; site_code: string }>;
+  initialRacks?: any[];
 }
 
 export const AssetModal: React.FC<AssetModalProps> = ({
@@ -76,6 +78,8 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   language,
   setFeedbackMsg,
   allTags,
+  initialSites,
+  initialRacks,
 }) => {
   const zh = language === 'zh';
   const { hasModule } = useSystem();
@@ -114,6 +118,10 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   const [showWebProfilesDialog, setShowWebProfilesDialog] = React.useState(false);
   const [webProfilesDraft, setWebProfilesDraft] = React.useState<any[]>([]);
   const webProfilesBeforeDialogRef = React.useRef<any[] | null>(null);
+  const initialSitesRef = React.useRef(initialSites);
+  initialSitesRef.current = initialSites;
+  const initialRacksRef = React.useRef(initialRacks);
+  initialRacksRef.current = initialRacks;
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const webProfilesDialogRef = React.useRef<HTMLDivElement>(null);
   const saveLockRef = React.useRef(false);
@@ -215,11 +223,19 @@ export const AssetModal: React.FC<AssetModalProps> = ({
       return { data: result.value.data, failure: null, empty: result.value.data.length === 0 };
     };
     const loadLookups = async () => {
+      const cachedRacks = initialRacksRef.current;
+      const cachedSites = initialSitesRef.current;
+      const reuseRacks = dcimAllowed && lookupRetry === 0 && Array.isArray(cachedRacks) && cachedRacks.length > 0;
+      const reuseSites = lookupRetry === 0 && Array.isArray(cachedSites) && cachedSites.length > 0;
       const results = await Promise.allSettled([
         dcimAllowed
-          ? apiRequest<{ success?: boolean; data?: unknown }>('/api/racks', { signal: controller.signal })
+          ? (reuseRacks
+            ? Promise.resolve({ success: true, data: cachedRacks })
+            : apiRequest<{ success?: boolean; data?: unknown }>('/api/racks', { signal: controller.signal }))
           : Promise.resolve({ success: true, data: [] }),
-        apiRequest<{ success?: boolean; data?: unknown }>('/api/cmdb/sites', { signal: controller.signal }),
+        reuseSites
+          ? Promise.resolve({ success: true, data: cachedSites })
+          : apiRequest<{ success?: boolean; data?: unknown }>('/api/cmdb/sites', { signal: controller.signal }),
         credentialsAllowed
           ? apiRequest<{ success?: boolean; data?: unknown }>('/api/credentials', { signal: controller.signal })
           : Promise.resolve({ success: true, data: [] }),
@@ -328,15 +344,32 @@ export const AssetModal: React.FC<AssetModalProps> = ({
       return withTechnologyTag({ ...current, platform: defaultPlatform }, current.vendor, defaultPlatform);
     });
   }, [allTags, form.asset_type, form.platform, form.vendor, isEditMode, setForm]);
+  const isMultiPlacedAsset = Boolean(
+    isEditMode
+    && editingAsset
+    && (
+      editingAsset.rack_location_status === 'multi_placed'
+      || /^\d+处:/.test(String(editingAsset.rack_unit || '').trim())
+    ),
+  );
+  const matchedRackId = React.useMemo(() => {
+    if (!form.rack) return '';
+    if (form.rack_id) return String(form.rack_id);
+    const matches = form.site_id
+      ? racks.filter(r => r.name === form.rack && r.site_id === form.site_id)
+      : racks.filter(r => r.name === form.rack);
+    return matches.length === 1 && matches[0]?.id ? String(matches[0].id) : '';
+  }, [form.rack, form.rack_id, form.site_id, racks]);
   // Real-time U-position validation (DCIM only)
   React.useEffect(() => {
-    if (!dcimAllowed) {
+    if (!isOpen || !dcimAllowed || isMultiPlacedAsset) {
       setUValidationError(null);
       return;
     }
     const placementChanged = !isEditMode || !editingAsset
       || String(form.site_id || '') !== String(editingAsset.site_id || '')
       || String(form.rack || '') !== String(editingAsset.rack || '')
+      || String(form.rack_id || '') !== String(editingAsset.rack_id || '')
       || String(form.planned_start_u ?? '').trim() !== String(editingAsset.planned_start_u ?? '').trim();
     if (!placementChanged) {
       setUValidationError(null);
@@ -352,24 +385,29 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     const controller = new AbortController();
     const validate = async () => {
       try {
-        const url = `/api/racks/validate-u?rack=${encodeURIComponent(rack)}&start_u=${startU}&u_height=${height}&exclude_asset_id=${editingAsset?.id || ''}`;
+        const siteParam = form.site_id ? `&site_id=${encodeURIComponent(String(form.site_id))}` : '';
+        const rackIdParam = matchedRackId ? `&rack_id=${encodeURIComponent(matchedRackId)}` : '';
+        const url = `/api/racks/validate-u?rack=${encodeURIComponent(rack)}&start_u=${startU}&u_height=${height}&exclude_asset_id=${editingAsset?.id || ''}${siteParam}${rackIdParam}`;
         const data = await apiRequest<{ success?: boolean; reason?: string }>(url, { signal: controller.signal });
         if (!data.success) setUValidationError(data.reason || (zh ? '机柜位置校验失败' : 'Rack position validation failed'));
         else setUValidationError(null);
       } catch (error) {
         if (controller.signal.aborted) return;
         const status = error instanceof ApiError ? error.status : null;
+        const code = error instanceof ApiError ? error.code : undefined;
         const message = status === 401
           ? (zh ? '登录状态已失效，请重新登录后校验机柜位置。' : 'Your session has expired. Sign in again to validate rack placement.')
           : status === 403
             ? (zh ? '你没有权限校验机柜位置。' : 'You do not have permission to validate rack placement.')
-            : (zh ? '机柜位置校验失败，请稍后重试。' : 'Unable to validate rack placement. Retry shortly.');
+            : (status === 409 || code === 'RACK_NOT_UNIQUE')
+              ? (zh ? '存在多个同名机柜，请先选择站点后再校验机柜位置。' : 'Multiple racks share this name. Select a site first to validate placement.')
+              : (zh ? '机柜位置校验失败，请稍后重试。' : 'Unable to validate rack placement. Retry shortly.');
         setUValidationError(message);
       }
     };
     const timer = setTimeout(() => { void validate(); }, 300);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [dcimAllowed, form.site_id, form.rack, form.planned_start_u, form.u_height, editingAsset, isEditMode, language]);
+  }, [isOpen, dcimAllowed, isMultiPlacedAsset, form.site_id, form.rack, form.rack_id, matchedRackId, form.planned_start_u, form.u_height, editingAsset, isEditMode, language]);
   if (!isOpen) return null;
   return (
     <>
@@ -1220,7 +1258,10 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   value={form.site_id || ''}
                   onChange={e => {
                     const siteId = e.target.value;
-                    setForm(f => ({ ...f, site_id: siteId, rack: f.site_id === siteId ? f.rack : '' }));
+                    setForm(f => {
+                      if (isMultiPlacedAsset || f.site_id === siteId) return { ...f, site_id: siteId };
+                      return { ...f, site_id: siteId, rack: '', rack_id: '' };
+                    });
                   }}
                   className="w-full bg-white border border-black/8 rounded-lg px-2.5 py-1.5 text-xs text-black/65 focus:outline-none focus:border-[#00bceb]/25"
                   title={zh ? '站点' : 'Site'}
@@ -1235,11 +1276,18 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     <Field
                       label={zh ? '机柜' : 'Rack'}
                       value={form.rack}
+                      disabled={isMultiPlacedAsset}
                       onChange={v => {
                         setForm(f => {
-                          const matched = racks.find(r => r.name === v);
+                          if (!v.trim()) return { ...f, rack: '', rack_id: '' };
+                          const scopedMatches = f.site_id
+                            ? racks.filter(r => r.name === v && r.site_id === f.site_id)
+                            : racks.filter(r => r.name === v);
+                          const matched = scopedMatches.length === 1
+                            ? scopedMatches[0]
+                            : (f.site_id ? scopedMatches[0] : undefined);
                           const newSiteId = !f.site_id && matched?.site_id ? matched.site_id : f.site_id;
-                          return { ...f, rack: v, site_id: newSiteId };
+                          return { ...f, rack: v, rack_id: matched?.id || '', site_id: newSiteId };
                         });
                       }}
                       placeholder="A-01"
@@ -1247,7 +1295,17 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     />
                     <datalist id="rack-options"> {filteredRacks.map(rk => ( <option key={rk} value={rk} /> ))} </datalist>
                     {(() => {
-                      const matchedRack = form.rack ? racks.find(r => r.name === form.rack && (!form.site_id || !r.site_id || r.site_id === form.site_id)) : null;
+                      const matchedRack = form.rack
+                        ? (
+                          (form.rack_id ? racks.find(r => String(r.id) === String(form.rack_id)) : null)
+                          || (form.site_id
+                            ? racks.find(r => r.name === form.rack && r.site_id === form.site_id)
+                            : (() => {
+                              const matches = racks.filter(r => r.name === form.rack);
+                              return matches.length === 1 ? matches[0] : null;
+                            })())
+                        )
+                        : null;
                       if (!matchedRack) return null;
                       const formLabel =
                         matchedRack.mount_form === 'wall_mount'
@@ -1269,7 +1327,12 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     })()}
                   </div>
                   <Field type="number" label={zh ? '设备高度(U)' : 'Height (U)'} value={form.u_height} onChange={v => setForm(f => ({ ...f, u_height: v }))} placeholder="1" disabled={isEditMode} />
-                  <Field type="number" label={zh ? '计划起始U(选填)' : 'Planned start U'} value={form.planned_start_u} onChange={v => setForm(f => ({ ...f, planned_start_u: v }))} placeholder="" />
+                  <Field type="number" label={zh ? '计划起始U(选填)' : 'Planned start U'} value={form.planned_start_u} onChange={v => setForm(f => ({ ...f, planned_start_u: v }))} placeholder="" disabled={isMultiPlacedAsset} />
+                  {isMultiPlacedAsset && (
+                    <p className="sm:col-span-2 text-[11px] text-amber-700 dark:text-amber-300">
+                      {zh ? '多机位/堆叠资产请在 DCIM 机柜视图或堆叠成员中调整机位' : 'Adjust placement for multi-placed/stacked assets in DCIM rack view or stack members.'}
+                    </p>
+                  )}
                 </>
               )}
               <Field label={zh ? '机位备注(选填)' : 'Location note'} value={form.rack_unit} onChange={v => setForm(f => ({ ...f, rack_unit: v }))} placeholder={zh ? '文本备注' : 'Optional note'} />

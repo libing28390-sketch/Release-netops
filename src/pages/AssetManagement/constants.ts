@@ -48,7 +48,7 @@ export const LIFECYCLE_STATUSES = [
 
 export const EMPTY_FORM = {
   asset_type: 'server', asset_tag: '', serial_number: '', vendor: '', model: '',
-  hostname: '', site_id: '', rack: '', rack_unit: '', u_height: '1', planned_start_u: '', management_ip: '',
+  hostname: '', site_id: '', rack: '', rack_id: '', rack_unit: '', u_height: '1', planned_start_u: '', management_ip: '',
   business_ip: '', mac_address: '', physical_location: '', device_role: '', vlan: '', uplink_switch: '', uplink_port: '',
   status: 'active', lifecycle_status: 'staging', asset_origin: 'new', takeover_exempt_reason: '', purchase_date: '', warranty_expiry: '', department: '', notes: '',
   platform: '', connection_method: 'ssh', ssh_algorithm_profile: 'auto',

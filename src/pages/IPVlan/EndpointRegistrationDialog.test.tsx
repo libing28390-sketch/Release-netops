@@ -61,5 +61,57 @@ describe('current endpoint registration', () => {
     expect(canRegisterEndpoint({ ...endpoint, evidence_status: 'conflict' })).toBe(false);
     expect(canRegisterEndpoint({ ...endpoint, registration_status: 'registered' })).toBe(false);
   });
+
+  it('refetches eligible prefixes when vrf_id changes and clears stale options on error', async () => {
+    let fail = false;
+    const fetcher = vi.fn(async () => {
+      if (fail) return response({ detail: 'forbidden' }, 403);
+      return response([
+        { ...prefix, id: 'p-vrf-a', prefix: '192.0.2.0/24', vrf_id: 'vrf-a', address_space_name: 'VRF-A' },
+        { ...prefix, id: 'p-vrf-b', prefix: '192.0.3.0/24', vrf_id: 'vrf-b', address_space_name: 'VRF-B' },
+      ]);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const { rerender } = render(
+      <MemoryRouter>
+        <EndpointRegistrationDialog
+          item={{ ...endpoint, vrf_context_status: 'explicit_vrf', vrf_id: 'vrf-a' }}
+          zh
+          onClose={vi.fn()}
+          onRegistered={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('option', { name: /VRF-A/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /VRF-B/ })).toBeNull();
+
+    rerender(
+      <MemoryRouter>
+        <EndpointRegistrationDialog
+          item={{ ...endpoint, vrf_context_status: 'explicit_vrf', vrf_id: 'vrf-b' }}
+          zh
+          onClose={vi.fn()}
+          onRegistered={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('option', { name: /VRF-B/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /VRF-A/ })).toBeNull();
+
+    fail = true;
+    rerender(
+      <MemoryRouter>
+        <EndpointRegistrationDialog
+          item={{ ...endpoint, vrf_context_status: 'explicit_vrf', vrf_id: 'vrf-c' }}
+          zh
+          onClose={vi.fn()}
+          onRegistered={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /VRF-B/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+  });
 });
 

@@ -42,6 +42,7 @@ interface StackMembersModalProps {
   mode: 'import' | 'members';
   asset?: { id: string; asset_tag?: string; hostname?: string; management_ip?: string } | null;
   language: string;
+  monitoringAllowed?: boolean;
   onClose: () => void;
   onChanged?: () => void;
 }
@@ -52,19 +53,70 @@ const TEMPLATE_CSV = [
   'WH-ACC-STACK01,2,PHY-S6850-01B,SN-STACK-01B,S6850-56HF,RACK-A01,39,1,Standby chassis',
 ].join('\n');
 
+const NUMERIC_COLUMNS = new Set(['member_number', 'u_start', 'u_height']);
+const STRICT_INT_RE = /^-?\d+$/;
+
+function parseCsvRows(text: string): string[][] {
+  const input = text.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && field.trim() === '') {
+      field = '';
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && input[i + 1] === '\n') i += 1;
+      row.push(field.trim());
+      if (row.some((cell) => cell !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  row.push(field.trim());
+  if (row.some((cell) => cell !== '')) rows.push(row);
+  return rows;
+}
+
 export function parseStackMemberCsv(text: string) {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (lines.length < 2) return [];
-  const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
-  return lines.slice(1).map((line, idx) => {
-    const cols = line.split(',').map((c) => c.trim());
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) return [];
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  return rows.slice(1).map((cols, idx) => {
     const rec: Record<string, unknown> = { row_number: idx + 2 };
-    headers.forEach((h, i) => { const val = cols[i] ?? ''; rec[h] = (h === 'member_number' || h === 'u_start' || h === 'u_height') ? (val ? Number(val) : undefined) : val; });
+    headers.forEach((h, i) => {
+      const val = cols[i] ?? '';
+      if (NUMERIC_COLUMNS.has(h)) {
+        rec[h] = val === '' ? undefined : (STRICT_INT_RE.test(val) ? Number(val) : val);
+      } else {
+        rec[h] = val;
+      }
+    });
     return rec;
   });
 }
 
-export default function StackMembersModal({ mode, asset, language, onClose, onChanged }: StackMembersModalProps) {
+export default function StackMembersModal({ mode, asset, language, monitoringAllowed = true, onClose, onChanged }: StackMembersModalProps) {
   const zh = language === 'zh';
   const [activeTab, setActiveTab] = useState<'members' | 'import'>(mode);
   const [members, setMembers] = useState<StackMemberRecord[]>([]);
@@ -96,7 +148,7 @@ export default function StackMembersModal({ mode, asset, language, onClose, onCh
   }, [asset?.id]);
   useEffect(() => { if (activeTab === 'members' && asset?.id) void loadMembers(); }, [activeTab, asset?.id, loadMembers]);
   const handleReconcile = async () => {
-    if (!asset?.id || reconciling) return;
+    if (!monitoringAllowed || !asset?.id || reconciling) return;
     setReconciling(true); setError(''); setNotice('');
     try {
       const res = await fetch(`/api/assets/${encodeURIComponent(asset.id)}/stack-members/reconcile-snmp`, { method: 'POST', headers: authHeaders() });
@@ -238,9 +290,11 @@ export default function StackMembersModal({ mode, asset, language, onClose, onCh
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-slate-500">{zh ? '一组堆叠保持单一管理入口，以下为各物理机箱的独立台账、机柜位置与 SNMP 对账状态。' : 'Logical stack shares one management IP while each chassis maintains its own inventory record and rack coordinates.'}</p>
-              <button type="button" disabled={reconciling} onClick={() => void handleReconcile()} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
-                <RefreshCw size={13} className={reconciling ? 'animate-spin' : ''} />{zh ? 'SNMP 对账' : 'Reconcile SNMP'}
-              </button>
+              {monitoringAllowed && (
+                <button type="button" disabled={reconciling} onClick={() => void handleReconcile()} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+                  <RefreshCw size={13} className={reconciling ? 'animate-spin' : ''} />{zh ? 'SNMP 对账' : 'Reconcile SNMP'}
+                </button>
+              )}
             </div>
             {reconcileResult && reconcileResult.unregistered_chassis.length > 0 && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-amber-900">
@@ -286,7 +340,7 @@ export default function StackMembersModal({ mode, asset, language, onClose, onCh
                 <button type="button" onClick={handleDownloadCsvTemplate} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"><Download size={13} />{zh ? '下载成员模板 CSV' : 'Download CSV Template'}</button>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50">
                   <Upload size={13} />{zh ? '读取 CSV 文件' : 'Load CSV File'}
-                  <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then((t) => { setCsvText(t.replace(/^\uFEFF/, '')); setPreview(null); }); }} />
+                  <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((t) => { setCsvText(t.replace(/^\uFEFF/, '')); setPreview(null); }); }} />
                 </label>
               </div>
             </div>

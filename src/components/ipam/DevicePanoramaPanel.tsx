@@ -88,42 +88,75 @@ export const DevicePanoramaPanel: React.FC<DevicePanoramaPanelProps> = ({deviceI
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [filterText, setFilterText] = useState('');
-  const [arpPage, setArpPage] = useState(1);
+  const [debouncedFilter, setDebouncedFilter] = useState('');
+  const [pageState, setPageState] = useState({ deviceId, arpPage: 1, macPage: 1 });
   const [arpPageSize, setArpPageSize] = useState(10);
-  const [macPage, setMacPage] = useState(1);
   const [macPageSize, setMacPageSize] = useState(10);
-  useEffect(() => { setArpPage(1); setMacPage(1); }, [deviceId, filterText, arpPageSize, macPageSize]);
+  const arpPage = pageState.deviceId === deviceId ? pageState.arpPage : 1;
+  const macPage = pageState.deviceId === deviceId ? pageState.macPage : 1;
+  const setArpPage = (updater: number | ((prev: number) => number)) =>
+    setPageState((prev) => {
+      const base = prev.deviceId === deviceId ? prev.arpPage : 1;
+      const next = typeof updater === 'function' ? updater(base) : updater;
+      return { deviceId, arpPage: next, macPage: prev.deviceId === deviceId ? prev.macPage : 1 };
+    });
+  const setMacPage = (updater: number | ((prev: number) => number)) =>
+    setPageState((prev) => {
+      const base = prev.deviceId === deviceId ? prev.macPage : 1;
+      const next = typeof updater === 'function' ? updater(base) : updater;
+      return { deviceId, arpPage: prev.deviceId === deviceId ? prev.arpPage : 1, macPage: next };
+    });
+  useEffect(() => {
+    setPageState((prev) => (prev.deviceId === deviceId ? prev : { deviceId, arpPage: 1, macPage: 1 }));
+    setData(null);
+  }, [deviceId]);
+  useEffect(() => {
+    const trimmed = filterText.trim();
+    if (trimmed === debouncedFilter) return;
+    if (!trimmed) {
+      setDebouncedFilter('');
+      setPageState({ deviceId, arpPage: 1, macPage: 1 });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedFilter(trimmed);
+      setPageState({ deviceId, arpPage: 1, macPage: 1 });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [filterText, debouncedFilter, deviceId]);
   useEffect(() => {
     if (!deviceId) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
     const token = localStorage.getItem('netops_token') || localStorage.getItem('token') || '';
     const params = new URLSearchParams();
     if (highlightPort) params.set('highlight_port', highlightPort);
-    if (filterText.trim()) params.set('q', filterText.trim());
+    if (debouncedFilter) params.set('q', debouncedFilter);
     params.set('arp_page', String(arpPage));
     params.set('arp_page_size', String(arpPageSize));
     params.set('mac_page', String(macPage));
     params.set('mac_page_size', String(macPageSize));
     fetch(`/api/ip-locator/device-panorama/${encodeURIComponent(deviceId)}?${params.toString()}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: controller.signal,
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as PanoramaData;
       })
       .then((payload) => {
-        if (!cancelled) setData(payload);
+        if (!controller.signal.aborted) setData(payload);
       })
       .catch((err) => {
-        if (!cancelled) setError(String(err?.message || 'Failed to load panorama'));
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setError(String(err?.message || 'Failed to load panorama'));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { cancelled = true; };
-  }, [deviceId, highlightPort, filterText, arpPage, arpPageSize, macPage, macPageSize]);
+    return () => { controller.abort(); };
+  }, [deviceId, highlightPort, debouncedFilter, arpPage, arpPageSize, macPage, macPageSize]);
   if (!deviceId) return null;
   const arpTotal = data?.arp_mac_preview.arp_total ?? data?.arp_mac_preview.arp.length ?? 0;
   const arpTotalPages = data?.arp_mac_preview.arp_total_pages ?? 1;
@@ -284,6 +317,8 @@ export const DevicePanoramaPanel: React.FC<DevicePanoramaPanelProps> = ({deviceI
                     const size = Number(e.target.value);
                     setArpPageSize(size);
                     setMacPageSize(size);
+                    setArpPage(1);
+                    setMacPage(1);
                   }}
                   className="rounded border border-black/10 dark:border-white/15 bg-transparent px-2 py-1 text-xs"
                 >

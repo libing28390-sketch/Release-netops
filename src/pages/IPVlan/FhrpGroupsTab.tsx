@@ -29,7 +29,7 @@ import {
 import { useEscapeClose } from '../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 
-interface FhrpGroupsTabProps { language: string; t: (key: string) => string;}
+interface FhrpGroupsTabProps { language: string; t: (key: string) => string; currentUserRole?: string;}
 
 interface AddressSpaceOption { id: string; name: string; kind: 'global' | 'vrf'; vrf_id?: string | null; vrf_name?: string | null; status?: string;}
 
@@ -139,8 +139,10 @@ const idempotencyFingerprint = (operation: string, payload: unknown): string => 
   `${operation}:${JSON.stringify(payload)}`
 );
 
-const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
+const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
   const [addressSpaces, setAddressSpaces] = useState<AddressSpaceOption[]>([]);
   const [addressSpacesLoading, setAddressSpacesLoading] = useState(true);
   const [addressSpacesError, setAddressSpacesError] = useState('');
@@ -169,12 +171,18 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
   const [devicesError, setDevicesError] = useState('');
   const [vipQuery, setVipQuery] = useState('');
   const [vipOptions, setVipOptions] = useState<IpamFhrpVipSearchResult[]>([]);
+  const [vipTotal, setVipTotal] = useState(0);
+  const [hasSearchedVip, setHasSearchedVip] = useState(false);
   const [vipSearchLoading, setVipSearchLoading] = useState(false);
   const [vipSearchError, setVipSearchError] = useState('');
   const [formError, setFormError] = useState('');
   const [mutationError, setMutationError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [refreshToken, setRefreshToken] = useState(0);
+  const [spacesRefreshToken, setSpacesRefreshToken] = useState(0);
+  const [listRefreshToken, setListRefreshToken] = useState(0);
+  const [detailRefreshToken, setDetailRefreshToken] = useState(0);
+  const [currentRefreshToken, setCurrentRefreshToken] = useState(0);
+  const devicesLoadedRef = useRef(false);
   const pendingRequest = useRef<{ fingerprint: string; key: string } | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
   const confirmDialogRef = useRef<HTMLElement | null>(null);
@@ -214,8 +222,12 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
     return () => controller.abort();
     // selectedSpaceId is intentionally not a dependency: lookup refresh must not loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshToken, zh]);
-  const reloadGroups = useCallback(() => setRefreshToken((token) => token + 1), []);
+  }, [spacesRefreshToken, zh]);
+  const reloadGroups = useCallback(() => {
+    setSpacesRefreshToken((token) => token + 1);
+    setListRefreshToken((token) => token + 1);
+    if (selectedGroupId) setDetailRefreshToken((token) => token + 1);
+  }, [selectedGroupId]);
   useEffect(() => {
     const controller = new AbortController();
     const requestId = ++groupListRequest.current;
@@ -224,12 +236,18 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
     listFhrpGroups({ addressSpaceId: selectedSpaceId, search, page, pageSize, signal: controller.signal, })
       .then((payload) => {
         if (requestId !== groupListRequest.current) return;
+        const total = Number(payload.total || 0);
+        const totalPages = Math.max(1, Number(payload.total_pages || Math.ceil(total / Math.max(1, pageSize)) || 1));
+        if (page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
         setGroups({
           items: Array.isArray(payload.items) ? payload.items : [],
-          total: Number(payload.total || 0),
+          total,
           page: Number(payload.page || page),
           page_size: Number(payload.page_size || pageSize),
-          total_pages: Number(payload.total_pages || 1),
+          total_pages: totalPages,
         });
       })
       .catch((error: unknown) => {
@@ -241,7 +259,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
         if (!controller.signal.aborted && requestId === groupListRequest.current) setGroupsLoading(false);
       });
     return () => controller.abort();
-  }, [page, pageSize, refreshToken, search, selectedSpaceId, zh]);
+  }, [page, pageSize, listRefreshToken, search, selectedSpaceId, zh]);
   useEffect(() => {
     if (!selectedGroupId) {
       setGroupDetail(null);
@@ -263,9 +281,10 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
         if (!controller.signal.aborted && requestId === detailRequest.current) setDetailLoading(false);
       });
     return () => controller.abort();
-  }, [selectedGroupId, refreshToken, zh]);
+  }, [selectedGroupId, detailRefreshToken, zh]);
+  const selectedGroupType = groupDetail?.id === selectedGroupId ? groupDetail.group_type : null;
   useEffect(() => {
-    if (!selectedGroupId) {
+    if (!selectedGroupId || selectedGroupType !== 'fhrp') {
       setCurrentObservations([]);
       setCollectionStates([]);
       setCurrentLoading(false);
@@ -291,13 +310,19 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
       })
       .finally(() => { if (!controller.signal.aborted) setCurrentLoading(false); });
     return () => controller.abort();
-  }, [selectedGroupId, refreshToken, zh]);
+  }, [selectedGroupId, selectedGroupType, currentRefreshToken, zh]);
   useEffect(() => {
     if (dialog !== 'member') return undefined;
+    if (devicesLoadedRef.current && devices.length > 0 && !devicesError) return undefined;
     const controller = new AbortController();
     setDevicesLoading(true);
     setDevicesError('');
-    apiRequest<unknown>('/api/devices?mode=light', { signal: controller.signal }) .then((payload) => setDevices(unwrapItems<DeviceOption>(payload).filter((device) => device.id)))
+    apiRequest<unknown>('/api/devices?mode=light', { signal: controller.signal })
+      .then((payload) => {
+        if (controller.signal.aborted) return;
+        setDevices(unwrapItems<DeviceOption>(payload).filter((device) => device.id));
+        devicesLoadedRef.current = true;
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setDevices([]);
@@ -305,9 +330,15 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
       })
       .finally(() => { if (!controller.signal.aborted) setDevicesLoading(false); });
     return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dialog, zh]);
   useEffect(() => () => vipSearchController.current?.abort(), []);
-  const refreshGroupDetail = () => { setRefreshToken((token) => token + 1); };
+  const refreshGroupDetail = () => { setDetailRefreshToken((token) => token + 1); };
+  const reloadCurrentSnapshot = () => { setCurrentRefreshToken((token) => token + 1); };
+  const refreshAfterMutation = () => {
+    setListRefreshToken((token) => token + 1);
+    setDetailRefreshToken((token) => token + 1);
+  };
   const openCreate = () => {
     pendingRequest.current = null;
     setGroupForm({ ...EMPTY_GROUP_FORM, address_space_id: selectedSpaceId || activeAddressSpaces[0]?.id || '' });
@@ -336,6 +367,8 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
     vipSearchController.current?.abort();
     setVipQuery('');
     setVipOptions([]);
+    setVipTotal(0);
+    setHasSearchedVip(false);
     setVipSearchLoading(false);
     setVipSearchError('');
     setFormError('');
@@ -374,7 +407,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
       }
       setDialog(null);
       setFormError('');
-      setRefreshToken((token) => token + 1);
+      refreshAfterMutation();
     } catch (error) {
       setFormError(errorMessage(error, zh, zh ? '保存 FHRP 组失败。' : 'Failed to save the group.'));
     } finally {
@@ -407,7 +440,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
       await addFhrpGroupMember(groupDetail.id, payload, getIdempotencyKey('member.add', payload));
       clearIdempotencyKey();
       setDialog(null);
-      setRefreshToken((token) => token + 1);
+      refreshAfterMutation();
     } catch (error) {
       setFormError(errorMessage(error, zh, zh ? '添加成员失败。' : 'Failed to add the member.'));
     } finally {
@@ -425,12 +458,16 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
     vipSearchController.current = controller;
     setVipSearchLoading(true);
     setVipSearchError('');
+    setHasSearchedVip(true);
     try {
-      const payload = await searchFhrpVipOptions(vipQuery.trim(), controller.signal);
-      setVipOptions(Array.isArray(payload.items) ? payload.items : []);
+      const payload = await searchFhrpVipOptions(vipQuery.trim(), controller.signal, groupDetail?.protocol);
+      const nextItems = Array.isArray(payload.items) ? payload.items : [];
+      setVipOptions(nextItems);
+      setVipTotal(Number(payload.total ?? nextItems.length));
     } catch (error) {
       if (controller.signal.aborted) return;
       setVipOptions([]);
+      setVipTotal(0);
       setVipSearchError(errorMessage(error, zh, zh ? '搜索 VIP 失败。' : 'Failed to search VIPs.'));
     } finally {
       if (!controller.signal.aborted) setVipSearchLoading(false);
@@ -456,7 +493,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
       await attachFhrpGroupVip( groupDetail.id, payload, getIdempotencyKey('vip.attach', payload),);
       clearIdempotencyKey();
       setDialog(null);
-      setRefreshToken((token) => token + 1);
+      refreshAfterMutation();
     } catch (error) {
       setFormError(errorMessage(error, zh, zh ? '关联 VIP 失败。' : 'Failed to link the VIP.'));
     } finally {
@@ -494,7 +531,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
         clearIdempotencyKey();
       }
       setConfirmAction(null);
-      setRefreshToken((token) => token + 1);
+      refreshAfterMutation();
     } catch (error) {
       setMutationError(errorMessage(error, zh, zh ? '操作失败，请刷新后重试。' : 'The action failed. Refresh and retry.'));
     } finally {
@@ -521,9 +558,11 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
         actions={(
           <>
             <ActionButton icon={RefreshCw} variant="default" onClick={reloadGroups} disabled={groupsLoading || addressSpacesLoading}> {zh ? '刷新' : 'Refresh'} </ActionButton>
-            <ActionButton icon={Plus} variant="primary" onClick={openCreate} disabled={addressSpacesLoading || activeAddressSpaces.length === 0}>
-              {zh ? '新增组' : 'Add group'}
-            </ActionButton>
+            {canWrite && (
+              <ActionButton icon={Plus} variant="primary" onClick={openCreate} disabled={addressSpacesLoading || activeAddressSpaces.length === 0}>
+                {zh ? '新增组' : 'Add group'}
+              </ActionButton>
+            )}
           </>
         )}
         extras={(
@@ -694,12 +733,14 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
                         {groupDetail.address_space_name || groupDetail.address_space_id} · {zh ? '版本' : 'Revision'} {groupDetail.revision}
                       </p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <ActionButton onClick={openEdit} variant="default">{zh ? '编辑' : 'Edit'}</ActionButton>
-                      <ActionButton onClick={() => setConfirmAction({ kind: 'delete-group', group: groupDetail })} variant="danger" >
-                        <Trash2 size={15} />{zh ? '删除' : 'Delete'}
-                      </ActionButton>
-                    </div>
+                    {canWrite && (
+                      <div className="flex flex-wrap gap-2">
+                        <ActionButton onClick={openEdit} variant="default">{zh ? '编辑' : 'Edit'}</ActionButton>
+                        <ActionButton onClick={() => setConfirmAction({ kind: 'delete-group', group: groupDetail })} variant="danger" >
+                          <Trash2 size={15} />{zh ? '删除' : 'Delete'}
+                        </ActionButton>
+                      </div>
+                    )}
                   </div>
                   {groupDetail.group_type === 'anycast' && (
                     <p className="mt-3 rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs text-cyan-900 dark:border-cyan-900 dark:bg-cyan-950/30 dark:text-cyan-100">
@@ -713,7 +754,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
                       <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{zh ? '成员接口' : 'Member interfaces'}</h3>
                       <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{zh ? '设备与接口必须明确登记；采集到的相同 IP/MAC 不会自动认领成员。' : 'Register each device and interface explicitly; matching IP/MAC observations do not auto-claim members.'}</p>
                     </div>
-                    <ActionButton icon={Plus} onClick={openAddMember} variant="default">{zh ? '添加成员' : 'Add member'}</ActionButton>
+                    {canWrite && <ActionButton icon={Plus} onClick={openAddMember} variant="default">{zh ? '添加成员' : 'Add member'}</ActionButton>}
                   </div>
                   {groupDetail.members.length === 0 ? (
                     <p className="rounded-lg bg-slate-50 px-3 py-3 text-xs text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">{zh ? '当前账号可见范围内没有成员。' : 'No members are visible in the current access scope.'}</p>
@@ -725,12 +766,14 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
                             <div className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{member.device_name}</div>
                             <div className="truncate text-xs text-slate-500 dark:text-slate-400">{member.interface_name}{member.role ? ` · ${member.role}` : ''}{member.priority !== null ? ` · ${zh ? '优先级' : 'Priority'} ${member.priority}` : ''}</div>
                           </div>
-                          <ActionIconButton
-                            icon={Unlink}
-                            label={zh ? '移除成员' : 'Remove member'}
-                            variant="danger"
-                            onClick={() => setConfirmAction({ kind: 'remove-member', memberId: member.id, label: `${member.device_name} · ${member.interface_name}` })}
-                          />
+                          {canWrite && (
+                            <ActionIconButton
+                              icon={Unlink}
+                              label={zh ? '移除成员' : 'Remove member'}
+                              variant="danger"
+                              onClick={() => setConfirmAction({ kind: 'remove-member', memberId: member.id, label: `${member.device_name} · ${member.interface_name}` })}
+                            />
+                          )}
                         </div>
                       ))}
                     </div>
@@ -742,9 +785,11 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
                       <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{zh ? '正式 VIP' : 'Formal VIPs'}</h3>
                       <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{zh ? '只关联已有正式 VIP；不会从运行观察自动建账。' : 'Link existing formal VIPs only; runtime observations never create ledger entries.'}</p>
                     </div>
-                    <ActionButton icon={Link2} onClick={openAttachVip} variant="default" disabled={groupDetail.group_type === 'anycast' && groupDetail.vips.length > 0} >
-                      {zh ? '关联 VIP' : 'Link VIP'}
-                    </ActionButton>
+                    {canWrite && (
+                      <ActionButton icon={Link2} onClick={openAttachVip} variant="default" disabled={groupDetail.group_type === 'anycast' && groupDetail.vips.length > 0} >
+                        {zh ? '关联 VIP' : 'Link VIP'}
+                      </ActionButton>
+                    )}
                   </div>
                   {groupDetail.vips.length === 0 ? (
                     <p className="rounded-lg bg-slate-50 px-3 py-3 text-xs text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">{zh ? '当前账号可见范围内没有关联 VIP。' : 'No VIP links are visible in the current access scope.'}</p>
@@ -756,12 +801,14 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
                             <div className="truncate font-mono text-sm font-semibold text-slate-800 dark:text-slate-100">{vip.address}</div>
                             <div className="truncate text-xs text-slate-500 dark:text-slate-400">{protocolLabel(groupDetail.protocol, zh)} · {vip.status} · rev {vip.revision}</div>
                           </div>
-                          <ActionIconButton
-                            icon={Unlink}
-                            label={zh ? '解除 VIP 关联' : 'Unlink VIP'}
-                            variant="danger"
-                            onClick={() => setConfirmAction({ kind: 'detach-vip', vipId: vip.vip_id, address: vip.address })}
-                          />
+                          {canWrite && (
+                            <ActionIconButton
+                              icon={Unlink}
+                              label={zh ? '解除 VIP 关联' : 'Unlink VIP'}
+                              variant="danger"
+                              onClick={() => setConfirmAction({ kind: 'detach-vip', vipId: vip.vip_id, address: vip.address })}
+                            />
+                          )}
                         </div>
                       ))}
                     </div>
@@ -774,7 +821,7 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
                         <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{zh ? '当前运行观察' : 'Current runtime observations'}</h3>
                         <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{zh ? '仅显示当前快照；未知或不匹配范围不会自动关联或登记 VIP。此操作只重载已保存结果，不发起设备连接。' : 'Shows only the current snapshot. Unknown or mismatched scope never auto-links or registers a VIP. Reloading does not start a device session.'}</p>
                       </div>
-                      <ActionButton icon={RefreshCw} onClick={refreshGroupDetail} variant="default" disabled={currentLoading}>
+                      <ActionButton icon={RefreshCw} onClick={reloadCurrentSnapshot} variant="default" disabled={currentLoading}>
                         {currentLoading ? (zh ? '重载中…' : 'Reloading…') : (zh ? '重载快照' : 'Reload snapshot')}
                       </ActionButton>
                     </div>
@@ -991,11 +1038,16 @@ const FhrpGroupsTab: React.FC<FhrpGroupsTabProps> = ({ language }) => {
               <div className="space-y-4 p-5">
                 <form onSubmit={searchVips} className="flex flex-col gap-2 sm:flex-row">
                   <label className="sr-only" htmlFor="fhrp-vip-search">{zh ? '搜索 VIP 地址或描述' : 'Search VIP address or description'}</label>
-                  <input id="fhrp-vip-search" value={vipQuery} onChange={(event) => setVipQuery(event.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" placeholder={zh ? '输入 VIP 地址或描述' : 'Enter a VIP address or description'} />
+                  <input id="fhrp-vip-search" value={vipQuery} onChange={(event) => { setVipQuery(event.target.value); setHasSearchedVip(false); }} className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" placeholder={zh ? '输入 VIP 地址或描述' : 'Enter a VIP address or description'} />
                   <ActionButton type="submit" icon={Search} disabled={vipSearchLoading}>{vipSearchLoading ? (zh ? '搜索中…' : 'Searching…') : (zh ? '搜索已有 VIP' : 'Search VIPs')}</ActionButton>
                 </form>
                 {vipSearchError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{vipSearchError}</p>}
-                {!vipSearchLoading && vipQuery.trim() && vipOptions.length === 0 && !vipSearchError && <p className="text-sm text-slate-500 dark:text-slate-400">{zh ? '没有匹配的 VIP。' : 'No VIPs matched.'}</p>}
+                {!vipSearchLoading && hasSearchedVip && vipOptions.length === 0 && !vipSearchError && <p className="text-sm text-slate-500 dark:text-slate-400">{zh ? '没有匹配的 VIP。' : 'No VIPs matched.'}</p>}
+                {!vipSearchLoading && vipTotal > vipOptions.length && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                    {zh ? `匹配到 ${vipTotal} 条 VIP，当前仅显示前 ${vipOptions.length} 条，请输入更精确的地址缩小范围。` : `Matched ${vipTotal} VIPs; showing the first ${vipOptions.length}. Enter a more specific query to narrow results.`}
+                  </p>
+                )}
                 {!vipSearchLoading && vipOptions.length > 0 && eligibleVips.length === 0 && (
                   <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
                     {zh ? '搜索结果中没有符合当前组地址空间、协议和地址族的未关联 VIP。' : 'No search result is unlinked and compatible with this group’s space, protocol and address family.'}

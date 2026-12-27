@@ -175,9 +175,11 @@ def _locked_device(conn, device_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 def _locked_address_space(conn, address_space_id: str, *, security_tenant_id: str, context_type: str) -> dict[str, Any]:
-    row = conn.execute( "SELECT id, security_tenant_id, name, kind, vrf_id FROM ipam_address_spaces WHERE id = ? FOR UPDATE",  (address_space_id,),).fetchone()
+    row = conn.execute( "SELECT id, security_tenant_id, name, kind, vrf_id, status FROM ipam_address_spaces WHERE id = ? FOR UPDATE",  (address_space_id,),).fetchone()
     if not row or str(row['security_tenant_id'] or '').strip() != security_tenant_id:
         raise ValueError('Address space not found in this security tenant')
+    if str(row['status'] or '').strip() != 'active':
+        raise ValueError('Address space is not active')
     expected = 'vrf' if context_type == 'vrf' else 'global'
     if str(row['kind'] or '').strip() != expected:
         raise ValueError(f'{context_type} context must map to an address space of kind {expected}')
@@ -229,10 +231,12 @@ def create_device_routing_context(
             raise RuntimeError('Created routing-context mapping could not be loaded')
         _write_audit(conn, audit_context, event_type='ipam.device_routing_context.create', context=ctx)
         conn.commit()
+        from services.ipam_read_cache import bump_ipam_read_cache
+        bump_ipam_read_cache()
         return ctx
     except Exception as exc:
         conn.rollback()
-        if getattr(exc, 'sqlstate', '') == '23505':
+        if (getattr(exc, 'pgcode', '') or getattr(exc, 'sqlstate', '')) == '23505':
             raise ValueError('A mapping already exists for this device-local context') from exc
         raise
     finally:
@@ -295,6 +299,8 @@ def update_device_routing_context(
         before = {k: cur.get(k) for k in ('device_id', 'context_source', 'context_type', 'local_context_key', 'local_context_name', 'address_space_id', 'status', 'revision')}
         _write_audit(conn, audit_context, event_type='ipam.device_routing_context.update', context=updated, before=before)
         conn.commit()
+        from services.ipam_read_cache import bump_ipam_read_cache
+        bump_ipam_read_cache()
         return updated
     except Exception:
         conn.rollback()

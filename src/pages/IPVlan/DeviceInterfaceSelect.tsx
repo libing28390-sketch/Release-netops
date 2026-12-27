@@ -45,6 +45,8 @@ export const DeviceInterfaceSelect: React.FC<DeviceInterfaceSelectProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [totalInterfaces, setTotalInterfaces] = useState(0);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const forceRefreshRef = useRef(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const cacheRef = useRef<Map<string, { items: DeviceInterfaceOption[]; total: number; at: number }>>(new Map());
   const reqRef = useRef<AbortController | null>(null);
@@ -69,7 +71,9 @@ export const DeviceInterfaceSelect: React.FC<DeviceInterfaceSelectProps> = ({
       return;
     }
     const cacheKey = `${cleanId}|${includeVirtual ? '1' : '0'}`;
-    const cached = cacheRef.current.get(cacheKey);
+    const shouldForce = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+    const cached = !shouldForce ? cacheRef.current.get(cacheKey) : undefined;
     if (cached && Date.now() - cached.at < 60_000) {
       setOptions(cached.items);
       setTotalInterfaces(cached.total);
@@ -82,7 +86,10 @@ export const DeviceInterfaceSelect: React.FC<DeviceInterfaceSelectProps> = ({
     reqRef.current = controller;
     setLoading(true);
     setError('');
-    const qs = includeVirtual ? '?include_virtual=true' : '';
+    const params = new URLSearchParams();
+    if (includeVirtual) params.set('include_virtual', 'true');
+    if (shouldForce) params.set('force_refresh', 'true');
+    const qs = params.toString() ? `?${params.toString()}` : '';
     fetch(`/api/ipam/devices/${encodeURIComponent(cleanId)}/interfaces${qs}`, {
       headers: authHeaders(),
       signal: controller.signal,
@@ -121,7 +128,7 @@ export const DeviceInterfaceSelect: React.FC<DeviceInterfaceSelectProps> = ({
       controller.abort();
       if (reqRef.current === controller) reqRef.current = null;
     };
-  }, [deviceId, includeVirtual, authHeaders, zh]);
+  }, [deviceId, includeVirtual, authHeaders, zh, refreshNonce]);
 
   const filtered = useMemo(() => {
     const q = interfaceName.trim().toLowerCase();
@@ -137,23 +144,9 @@ export const DeviceInterfaceSelect: React.FC<DeviceInterfaceSelectProps> = ({
     const cleanId = deviceId.trim();
     if (!cleanId) return;
     cacheRef.current.delete(`${cleanId}|${includeVirtual ? '1' : '0'}`);
+    forceRefreshRef.current = true;
     setOpen(true);
-    setLoading(true);
-    const qs = includeVirtual ? '?include_virtual=true' : '';
-    fetch(`/api/ipam/devices/${encodeURIComponent(cleanId)}/interfaces${qs}`, {
-      headers: authHeaders(),
-    })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = await res.json();
-        const items = Array.isArray(data?.items) ? (data.items as DeviceInterfaceOption[]) : [];
-        const total = Number(data?.total_interfaces ?? items.length);
-        cacheRef.current.set(`${cleanId}|${includeVirtual ? '1' : '0'}`, { items, total, at: Date.now() });
-        setOptions(items);
-        setTotalInterfaces(total);
-        setError('');
-      })
-      .finally(() => setLoading(false));
+    setRefreshNonce((n) => n + 1);
   };
 
   return (

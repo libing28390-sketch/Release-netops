@@ -187,13 +187,28 @@ _CLI_CMD_ERROR_RE = re.compile(
     r"unknown command|syntax error|%\s*invalid|error:\s*(?:unrecognized|incomplete|wrong|ambiguous))",
     re.IGNORECASE,
 )
+_NO_VRF_RE = re.compile(
+    r"(?:no\s+vpn[- ]instance|no\s+vrf|total\s+vpn[- ]instance(?:\s+number)?\s*[:=]?\s*0\b|"
+    r"total\s+(?:number\s+of\s+)?vrfs?\s*[:=]?\s*0\b|0\s+vpn[- ]instance|"
+    r"nothing\s+to\s+display|does\s+not\s+exist|no\s+routing\s+instance|no\s+entries)",
+    re.IGNORECASE,
+)
 
 
 def _is_cli_command_error(output: str) -> bool:
     return bool(_CLI_CMD_ERROR_RE.search(str(output or "")))
 
 
-def _collect_vrfs_from_device(dev: dict[str, Any]) -> list[dict[str, Any]]:
+def _classify_vrf_error(exc: Exception) -> str:
+    msg = f"{type(exc).__name__} {exc}".lower()
+    if any(k in msg for k in ("authentication", "auth_failed", "permission denied", "login failed", "bad credentials")):
+        return "auth_failed"
+    if any(k in msg for k in ("timeout", "timed out", "refused", "reset", "unreachable", "banner", "socket", "eof", "connection")):
+        return "unreachable"
+    return "error"
+
+
+def _collect_vrfs_from_device(dev: dict[str, Any]) -> dict[str, Any]:
     from core.platform_utils import normalize_device_platform
     from drivers.ssh_compat import is_ssh_port_open
     from netmiko import ConnectHandler
@@ -202,7 +217,7 @@ def _collect_vrfs_from_device(dev: dict[str, Any]) -> list[dict[str, Any]]:
 
     port = int(dev.get("management_port") or dev.get("port") or 22)
     if not is_ssh_port_open(dev.get("ip_address"), port):
-        return []
+        return {"status": "unreachable", "rows": [], "error": "ssh_port_unreachable"}
     plat = normalize_device_platform(str(dev.get("vendor") or ""), str(dev.get("platform") or ""))
     if plat.startswith("huawei") or "vrp" in plat or plat.startswith("hp_comware") or "h3c" in plat or "comware" in plat:
         cmds = ["display ip vpn-instance verbose", "display ip vpn-instance"]
@@ -213,7 +228,7 @@ def _collect_vrfs_from_device(dev: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         cp = _build_connection_params(dev)
         if not cp.get("username") or not cp.get("password"):
-            return []
+            return {"status": "auth_failed", "rows": [], "error": "missing_ssh_credentials"}
         # VRF query is a short read-only command: avoid _SLOW_CLI_TYPES artificial sleeps and long connect hangs.
         cp.update({
             "fast_cli": True,
@@ -225,6 +240,9 @@ def _collect_vrfs_from_device(dev: dict[str, Any]) -> list[dict[str, Any]]:
             "session_timeout": 20,
             "blocking_timeout": 15,
         })
+        saw_cmd_error = False
+        saw_unparsed = False
+        saw_blank = False
         with limited_connect_handler(dev, ConnectHandler, **cp) as cli:
             if cp.get("secret"):
                 try:
@@ -233,15 +251,30 @@ def _collect_vrfs_from_device(dev: dict[str, Any]) -> list[dict[str, Any]]:
                     pass
             for cmd in cmds:
                 out = cli.send_command(cmd, cmd_verify=False, strip_prompt=True, strip_command=True, read_timeout=10)
-                rows = parse_vrfs_from_cli(out, plat)
+                out_text = str(out or "").strip()
+                rows = parse_vrfs_from_cli(out_text, plat)
                 if rows:
-                    return rows
-                # Command succeeded cleanly with 0 VRFs configured — do not waste another RTT on fallback commands.
-                if not _is_cli_command_error(out):
-                    return []
+                    return {"status": "ok", "rows": rows, "error": ""}
+                if not out_text:
+                    saw_blank = True
+                    continue
+                if _is_cli_command_error(out_text):
+                    saw_cmd_error = True
+                    continue
+                # Only skip fallback commands when output explicitly indicates zero VRFs.
+                if _NO_VRF_RE.search(out_text):
+                    return {"status": "ok", "rows": [], "error": ""}
+                saw_unparsed = True
+        if saw_blank and not saw_cmd_error and not saw_unparsed:
+            return {"status": "ok", "rows": [], "error": ""}
+        if saw_unparsed:
+            return {"status": "error", "rows": [], "error": "cli_output_unparsed"}
+        if saw_cmd_error:
+            return {"status": "error", "rows": [], "error": "cli_command_error"}
+        return {"status": "ok", "rows": [], "error": ""}
     except Exception as exc:
         logger.warning("[CMDB VRF Sync] Failed on %s: %s", dev.get("hostname") or dev.get("id"), exc)
-    return []
+        return {"status": _classify_vrf_error(exc), "rows": [], "error": str(exc) or type(exc).__name__}
 
 
 def _format_vrf_description(item: dict[str, Any]) -> str:
@@ -263,29 +296,61 @@ def sync_vrfs_from_devices(*, tenant_id: str = "tenant-default", device_ids: set
     from services.ipam_address_space_service import ensure_vrf_address_space
     from services.scheduler_service import _fetch_online_devices
 
+    target_tenant = str(tenant_id or "tenant-default").strip() or "tenant-default"
     conn = get_db_connection()
     try:
         devices = _fetch_online_devices(conn, device_ids)
+        if devices:
+            dev_ids = [str(d["id"]) for d in devices if d.get("id")]
+            if dev_ids:
+                allowed_rows = conn.execute(
+                    "SELECT id FROM devices WHERE id = ANY(?) AND COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') = ?",
+                    (dev_ids, target_tenant),
+                ).fetchall()
+                allowed_ids = {str(r["id"]) for r in allowed_rows}
+                devices = [d for d in devices if str(d.get("id") or "") in allowed_ids]
+            else:
+                devices = []
     finally:
         conn.close()
 
     if not devices:
-        return {"target_devices": 0, "scanned_devices": 0, "discovered_vrfs": 0, "created": 0, "updated": 0, "skipped_existing": 0}
+        return {
+            "target_devices": 0,
+            "scanned_devices": 0,
+            "discovered_vrfs": 0,
+            "created": 0,
+            "updated": 0,
+            "skipped_existing": 0,
+            "failed_devices": [],
+            "errors": [],
+        }
 
     discovered: dict[str, dict[str, Any]] = {}
     device_iface_vrf_bindings: list[tuple[str, str, str]] = []
+    failed_devices: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     scanned = 0
     with ThreadPoolExecutor(max_workers=min(16, len(devices))) as ex:
         fmap = {ex.submit(_collect_vrfs_from_device, d): d for d in devices}
         for fut in as_completed(fmap):
             dev = fmap[fut]
-            scanned += 1
-            try:
-                rows = fut.result()
-            except Exception:
-                rows = []
             did = str(dev.get("id") or "")
             host = dev.get("hostname") or dev.get("ip_address") or ""
+            try:
+                res = fut.result()
+            except Exception as exc:
+                res = {"status": "error", "rows": [], "error": str(exc) or type(exc).__name__}
+            if isinstance(res, list):
+                res = {"status": "ok", "rows": res, "error": ""}
+            status = str(res.get("status") or "error")
+            if status != "ok":
+                err_msg = str(res.get("error") or status)
+                failed_devices.append({"device_id": did, "hostname": host, "status": status, "error": err_msg})
+                errors.append({"device_id": did, "status": status, "error": err_msg})
+                continue
+            scanned += 1
+            rows = res.get("rows") or []
             for row in rows:
                 key = row["vrf_name"].lower()
                 for ifname in row.get("interfaces") or []:
@@ -308,12 +373,11 @@ def sync_vrfs_from_devices(*, tenant_id: str = "tenant-default", device_ids: set
                         discovered[key]["devices"].append(host)
 
     created = updated = skipped = interfaces_bound = 0
-    target_tenant = str(tenant_id or "tenant-default").strip() or "tenant-default"
     conn = get_db_connection()
     try:
         from core.interface_utils import normalize_interface_name
         existing_rows = conn.execute(
-            "SELECT id, vrf_name, rd, description FROM vrfs WHERE COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?",
+            "SELECT id, vrf_name, rd, description FROM vrfs WHERE COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') = ?",
             (target_tenant,),
         ).fetchall()
         existing_by_lower = {str(r["vrf_name"] or "").strip().lower(): dict(r) for r in existing_rows}
@@ -367,8 +431,15 @@ def sync_vrfs_from_devices(*, tenant_id: str = "tenant-default", device_ids: set
         if created or updated or interfaces_bound:
             _bump_cmdb_reference_versions(conn, reference_domain="vrfs")
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
+
+    if created or updated or interfaces_bound:
+        from services.ipam_read_cache import bump_ipam_read_cache
+        bump_ipam_read_cache()
 
     return {
         "target_devices": len(devices),
@@ -378,4 +449,6 @@ def sync_vrfs_from_devices(*, tenant_id: str = "tenant-default", device_ids: set
         "updated": updated,
         "skipped_existing": skipped,
         "interfaces_bound": interfaces_bound,
+        "failed_devices": failed_devices,
+        "errors": errors,
     }

@@ -4,7 +4,7 @@ from database import get_db_connection
 from services.vlan_discovery_service import is_svi_interface
 from services.vlan_discovery_service import parse_vlan_id_from_interface
 from services.vlan_discovery_service import parse_vlan_values
-from typing import Any
+from typing import Any, Iterable
 from functools import lru_cache
 import ipaddress
 import logging
@@ -85,6 +85,27 @@ def _select_best_route( route_rows: list[Any],  ip_obj: ipaddress._BaseAddress |
 def _interface_status_is_unknown(value: Any) -> bool:
     return str(value or '').strip().lower() in {'', 'unknown', '-', '--'}
 
+def _ctx_savepoint_fetchall(conn, sql: str, params: tuple[Any, ...] = (), *, sp_name: str = '_nexora_ctx_sp') -> list[Any]:
+    sp_created = False
+    try:
+        try:
+            conn.execute(f'SAVEPOINT {sp_name}')
+            sp_created = True
+        except Exception:
+            sp_created = False
+        rows = list(conn.execute(sql, params).fetchall())
+        if sp_created:
+            conn.execute(f'RELEASE SAVEPOINT {sp_name}')
+        return rows
+    except Exception:
+        if sp_created:
+            try:
+                conn.execute(f'ROLLBACK TO SAVEPOINT {sp_name}')
+                conn.execute(f'RELEASE SAVEPOINT {sp_name}')
+            except Exception:
+                pass
+        return []
+
 def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  target_mac: Any,) -> list[dict[str, Any]]:
     """Join a current ARP MAC to same-device VLAN member and FDB evidence.
 
@@ -98,15 +119,21 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
     if not device_id or not vlan_number:
         return []
     interface_by_name: dict[str, dict[str, Any]] = {}
+    all_interface_rows: list[dict[str, Any]] = []
+    vlan_obs_by_norm: dict[str, dict[str, Any]] = {}
     try:
-        for raw in conn.execute(
-            '''SELECT interface_name, description, interface_type, switchport_mode,
+        for raw in _ctx_savepoint_fetchall(
+            conn,
+            '''SELECT id, device_id, interface_name, description, interface_type,
+                      parent_interface_id, channel_group, switchport_mode,
                       access_vlan, native_vlan, allowed_vlans, admin_status,
                       oper_status, last_seen
                FROM interfaces WHERE device_id = ?''',
             (device_id,),
-        ).fetchall():
+            sp_name='_nexora_ctx_ifaces',
+        ):
             row = dict(raw)
+            all_interface_rows.append(row)
             interface_name = str(row.get('interface_name') or '').strip()
             key = normalize_interface_name(interface_name).lower()
             if not key or is_svi_interface(interface_name) or parse_vlan_id_from_interface(interface_name) == vlan_number:
@@ -117,12 +144,18 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
                 row['port_mode'] = str(row.get('switchport_mode') or 'unknown')
                 row['tagging'] = 'unknown'
                 interface_by_name[key] = row
-        current_vlan_ports = conn.execute(
-            '''SELECT p.interface_name, p.normalized_interface_name, p.port_mode,
+        current_vlan_ports = _ctx_savepoint_fetchall(
+            conn,
+            '''SELECT p.vlan_id, p.interface_name, p.normalized_interface_name, p.port_mode,
                       p.tagging, p.observed_at,
-                      i.interface_type, i.description AS observed_description,
+                      p.observed_at AS vlan_observed_at,
+                      i.interface_name AS observed_interface_name,
+                      i.interface_type,
+                      i.interface_type AS observed_interface_type,
+                      i.description AS observed_description,
                       i.admin_status AS observed_admin_status,
-                      i.oper_status AS observed_oper_status
+                      i.oper_status AS observed_oper_status,
+                      i.observed_at AS interface_observed_at
                FROM cmdb_device_vlan_port_observations p
                JOIN cmdb_collection_snapshots vlan_snapshot
                  ON vlan_snapshot.device_id = p.device_id
@@ -130,7 +163,7 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
                 AND vlan_snapshot.successful_generation = p.generation
                LEFT JOIN cmdb_device_interface_observations i
                  ON i.device_id = p.device_id
-                AND i.normalized_interface_name = p.normalized_interface_name
+                AND LOWER(i.normalized_interface_name) = LOWER(p.normalized_interface_name)
                LEFT JOIN cmdb_collection_snapshots interface_snapshot
                  ON interface_snapshot.device_id = i.device_id
                 AND interface_snapshot.domain = 'interface_inventory'
@@ -139,12 +172,15 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
                  AND (i.device_id IS NULL OR interface_snapshot.successful_generation IS NOT NULL)
                ORDER BY p.observed_at DESC''',
             (device_id, vlan_number),
-        ).fetchall()
+            sp_name='_nexora_ctx_vlan_obs',
+        )
         for raw in current_vlan_ports:
             row = dict(raw)
             interface_name = str(row.get('interface_name') or '').strip()
             key = str(row.get('normalized_interface_name') or '').strip().lower()
             key = key or normalize_interface_name(interface_name).lower()
+            if key and key not in vlan_obs_by_norm:
+                vlan_obs_by_norm[key] = row
             if not key or is_svi_interface(interface_name) or parse_vlan_id_from_interface(interface_name) == vlan_number:
                 continue
             existing = interface_by_name.get(key, {})
@@ -162,11 +198,13 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
             }
         mac_matches: dict[str, list[dict[str, Any]]] = {}
         if normalized_mac:
-            for raw in conn.execute(
+            for raw in _ctx_savepoint_fetchall(
+                conn,
                 '''SELECT mac_address, interface_name, last_updated
                    FROM mac_table WHERE device_id = ? AND vlan_id = ?''',
                 (device_id, vlan_number),
-            ).fetchall():
+                sp_name='_nexora_ctx_mac_vlan',
+            ):
                 row = dict(raw)
                 if _normalize_mac(str(row.get('mac_address') or '')) != normalized_mac:
                     continue
@@ -194,7 +232,14 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
         latest_mac_row = max( matching_mac_rows,  key=lambda item: str(item.get('last_updated') or ''),  default=None,)
         mac_age = _trace_observation_age_seconds(latest_mac_row.get('last_updated')) if latest_mac_row else None
         mac_is_fresh = bool( latest_mac_row  and mac_age is not None  and -60 <= mac_age <= ENDPOINT_CACHE_TTL_SECONDS)
-        identity = _load_trace_port_identity(conn, device_id, interface_name, vlan_number)
+        identity = _load_trace_port_identity(
+            conn,
+            device_id,
+            interface_name,
+            vlan_number,
+            preloaded_interfaces=all_interface_rows,
+            preloaded_vlan_port_obs=vlan_obs_by_norm,
+        )
         access_confirmed = bool( mac_is_fresh  and _trace_identity_confirms_access_terminal(identity))
         candidates.append({
             'device_id': device_id,
@@ -216,7 +261,13 @@ def _locator_vlan_member_candidates( conn,  *,  device_id: str,  vlan_id: Any,  
     candidates.sort( key=lambda item: (  not item['access_confirmed'],  not item['mac_match'],  normalize_interface_name(item['interface_name']).lower(), ))
     return candidates
 
-def _load_locator_topology_links(conn, device_id: str = '') -> list[dict[str, Any]]:
+def _load_locator_topology_links(
+    conn,
+    device_id: str = '',
+    *,
+    tenant_id: str | None = None,
+    authorized_device_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     """Current managed LLDP links for locator uplink/path projection.
 
     Reads the compatibility ``topology_links`` projection first. When it is
@@ -225,29 +276,39 @@ def _load_locator_topology_links(conn, device_id: str = '') -> list[dict[str, An
     evidence graph exactly like ``GET /api/topology/links`` does, so the
     locator and the Topology page agree on which links exist.
     """
+    if authorized_device_ids is not None and not authorized_device_ids:
+        return []
+    where = ["COALESCE(status, 'unknown') <> 'stale'"]
+    params: list[Any] = []
+    if authorized_device_ids is not None:
+        dev_list = sorted(authorized_device_ids)
+        placeholders = ','.join('?' for _ in dev_list)
+        where.append(f"(source_device_id IN ({placeholders}) AND target_device_id IN ({placeholders}))")
+        params.extend(dev_list)
+        params.extend(dev_list)
     rows = [
         dict(row)
         for row in conn.execute(
-            '''SELECT source_device_id, source_hostname, source_port,
-                      target_device_id, target_hostname, target_port,
-                      status, last_seen
-               FROM topology_links
-               WHERE COALESCE(status, 'unknown') <> 'stale' '''
+            f'''SELECT source_device_id, source_hostname, source_port,
+                       target_device_id, target_hostname, target_port,
+                       status, last_seen
+                FROM topology_links
+                WHERE {' AND '.join(where)}''',
+            tuple(params),
         ).fetchall()
     ]
     if rows:
         return rows
-    tenant_id = 'tenant-default'
-    if device_id:
-        try:
-            tenant_row = conn.execute( "SELECT COALESCE(NULLIF(tenant_id, ''), 'tenant-default') AS tenant_id FROM devices WHERE id = ?",  (device_id,),).fetchone()
-            if tenant_row and tenant_row['tenant_id']:
-                tenant_id = str(tenant_row['tenant_id'])
-        except Exception:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
+    resolved_tenant = str(tenant_id or '').strip() or 'tenant-default'
+    if not tenant_id and device_id:
+        t_rows = _ctx_savepoint_fetchall(
+            conn,
+            "SELECT COALESCE(NULLIF(tenant_id, ''), 'tenant-default') AS tenant_id FROM devices WHERE id = ?",
+            (device_id,),
+            sp_name='_nexora_ctx_link_tenant',
+        )
+        if t_rows and t_rows[0]['tenant_id']:
+            resolved_tenant = str(t_rows[0]['tenant_id'])
     try:
         from services.topology_graph_service import get_physical_links
         return [
@@ -261,14 +322,29 @@ def _load_locator_topology_links(conn, device_id: str = '') -> list[dict[str, An
                 'status': link.get('status') or 'active',
                 'last_seen': link.get('last_seen') or '',
             }
-            for link in get_physical_links(tenant_id=tenant_id, include_stale=False)
+            for link in get_physical_links(tenant_id=resolved_tenant, include_stale=False)
             if str(link.get('status') or 'active').lower() != 'stale'
+            and (
+                authorized_device_ids is None
+                or (
+                    str(link.get('source_device_id') or '') in authorized_device_ids
+                    and str(link.get('target_device_id') or '') in authorized_device_ids
+                )
+            )
         ]
     except Exception as exc:
         logger.debug("[IPLocator] evidence-graph link fallback unavailable (%s)", type(exc).__name__)
         return []
 
-def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None,  *,  allow_live_interface_status: bool,  read_live_status,) -> dict[str, Any]:
+def build_locator_context(
+    target_ip: str,
+    result: dict[str, Any] | None = None,
+    *,
+    allow_live_interface_status: bool,
+    read_live_status,
+    tenant_id: str | None = None,
+    authorized_device_ids: Iterable[str] | None = None,
+) -> dict[str, Any]:
     """Aggregate existing IPAM, endpoint, interface and route facts for one IP.
 
     V2 queued runs pass ``allow_live_interface_status=False`` so this
@@ -308,26 +384,44 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
         ip_obj = ipaddress.ip_address(target_ip)
     except ValueError:
         ip_obj = None
+    norm_tenant = str(tenant_id or '').strip() or None
+    auth_dev_set: set[str] | None = (
+        {str(d).strip() for d in authorized_device_ids if str(d).strip()}
+        if authorized_device_ids is not None
+        else None
+    )
     try:
         conn = get_db_connection()
         try:
-            ip_rows = conn.execute(
-                '''SELECT ip.subnet_id, ip.address, ip.hostname, ip.mac_address, ip.device_id,
-                          ip.interface_name, ip.device_type, ip.status, ip.description,
-                          ip.last_seen
-                   FROM ip_addresses ip
-                   WHERE ip.address = ? OR ip.ip_address = ?
-                   LIMIT 2''',
-                (target_ip, target_ip),
-            ).fetchall()
+            if norm_tenant:
+                ip_rows = conn.execute(
+                    '''SELECT ip.subnet_id, ip.address, ip.hostname, ip.mac_address, ip.device_id,
+                              ip.interface_name, ip.device_type, ip.status, ip.description,
+                              ip.last_seen
+                       FROM ip_addresses ip
+                       JOIN prefixes p_scope ON p_scope.id = ip.subnet_id
+                       WHERE (ip.address = ? OR ip.ip_address = ?)
+                         AND COALESCE(NULLIF(p_scope.tenant_id, ''), 'tenant-default') = ?
+                       LIMIT 2''',
+                    (target_ip, target_ip, norm_tenant),
+                ).fetchall()
+            else:
+                ip_rows = conn.execute(
+                    '''SELECT ip.subnet_id, ip.address, ip.hostname, ip.mac_address, ip.device_id,
+                              ip.interface_name, ip.device_type, ip.status, ip.description,
+                              ip.last_seen
+                       FROM ip_addresses ip
+                       WHERE ip.address = ? OR ip.ip_address = ?
+                       LIMIT 2''',
+                    (target_ip, target_ip),
+                ).fetchall()
             # A bare IP can refer to several address spaces. Do not pick an arbitrary binding.
             if len(ip_rows) > 1:
                 context['address']['ledger_status'] = 'ambiguous'
                 return context
             ip_row = ip_rows[0] if ip_rows else None
             context['address']['ledger_status'] = (ip_row['status'] or 'active') if ip_row else ''
-            prefix_rows = conn.execute(
-                '''SELECT p.id, p.prefix, p.name, p.network_type, p.gateway, p.vlan_id,
+            _prefix_select = '''SELECT p.id, p.prefix, p.name, p.network_type, p.gateway, p.vlan_id,
                           p.vrf_id, p.site_id, p.tenant_id, p.gateway_device_id,
                           p.gateway_interface_id, p.description,
                           vl.vlan_id AS vlan_number, vl.name AS vlan_name,
@@ -341,7 +435,42 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                    LEFT JOIN tenants t ON p.tenant_id = t.id
                    LEFT JOIN devices gd ON p.gateway_device_id = gd.id
                    LEFT JOIN interfaces gi ON p.gateway_interface_id = gi.id'''
-            ).fetchall()
+            prefix_rows: list[Any] = []
+            if ip_obj:
+                if ip_row and ip_row['subnet_id']:
+                    if norm_tenant:
+                        prefix_rows = list(conn.execute(
+                            f"{_prefix_select} WHERE p.id = ? AND COALESCE(NULLIF(p.tenant_id, ''), 'tenant-default') = ?",
+                            (ip_row['subnet_id'], norm_tenant),
+                        ).fetchall())
+                    else:
+                        prefix_rows = list(conn.execute(
+                            f'{_prefix_select} WHERE p.id = ?',
+                            (ip_row['subnet_id'],),
+                        ).fetchall())
+                else:
+                    if norm_tenant:
+                        prefix_rows = _ctx_savepoint_fetchall(
+                            conn,
+                            f"{_prefix_select} WHERE p.prefix_cidr >>= CAST(? AS inet) AND COALESCE(NULLIF(p.tenant_id, ''), 'tenant-default') = ? ORDER BY masklen(p.prefix_cidr) DESC LIMIT 4",
+                            (target_ip, norm_tenant),
+                            sp_name='_nexora_ctx_pfx_gist',
+                        )
+                    else:
+                        prefix_rows = _ctx_savepoint_fetchall(
+                            conn,
+                            f'{_prefix_select} WHERE p.prefix_cidr >>= CAST(? AS inet) ORDER BY masklen(p.prefix_cidr) DESC LIMIT 4',
+                            (target_ip,),
+                            sp_name='_nexora_ctx_pfx_gist',
+                        )
+                    if not prefix_rows:
+                        if norm_tenant:
+                            prefix_rows = list(conn.execute(
+                                f"{_prefix_select} WHERE COALESCE(NULLIF(p.tenant_id, ''), 'tenant-default') = ?",
+                                (norm_tenant,),
+                            ).fetchall())
+                        else:
+                            prefix_rows = list(conn.execute(_prefix_select).fetchall())
             best_prefix = None
             best_network = None
             if ip_obj:
@@ -387,19 +516,30 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                 set_if_empty(context['business'], 'hostname', ip_row['hostname'])
                 set_if_empty(context['business'], 'description', ip_row['description'])
                 set_if_empty(context['l2'], 'mac', ip_row['mac_address'])
-            endpoint = conn.execute(
-                '''SELECT ne.ip, ne.mac, ne.hostname, ne.asset_type, ne.switch_id,
-                          ne.switch_port, ne.vlan, ne.vrf, ne.site, ne.source_type,
-                           ne.last_seen, d.hostname AS switch_name, d.owner_team,
-                           d.criticality, d.site_id AS device_site_id,
-                           COALESCE(s.site_name, s.site_code, d.site) AS device_site
-                   FROM network_endpoints ne
-                   LEFT JOIN devices d ON d.id = ne.switch_id
-                   LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''))
-                   WHERE ne.ip = ? AND ne.is_active = 1
-                   ORDER BY ne.last_seen DESC LIMIT 1''',
-                (target_ip,),
-            ).fetchone()
+            endpoint = None
+            if auth_dev_set is None or auth_dev_set:
+                ep_where = ['ne.ip = ?', 'ne.is_active = 1']
+                ep_params: list[Any] = [target_ip]
+                if auth_dev_set is not None:
+                    dev_list = sorted(auth_dev_set)
+                    ep_where.append(f"ne.switch_id IN ({','.join('?' for _ in dev_list)})")
+                    ep_params.extend(dev_list)
+                elif norm_tenant:
+                    ep_where.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
+                    ep_params.append(norm_tenant)
+                endpoint = conn.execute(
+                    f'''SELECT ne.ip, ne.mac, ne.hostname, ne.asset_type, ne.switch_id,
+                               ne.switch_port, ne.vlan, ne.vrf, ne.site, ne.source_type,
+                               ne.last_seen, d.hostname AS switch_name, d.owner_team,
+                               d.criticality, d.site_id AS device_site_id,
+                               COALESCE(s.site_name, s.site_code, d.site) AS device_site
+                        FROM network_endpoints ne
+                        LEFT JOIN devices d ON d.id = ne.switch_id
+                        LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''))
+                        WHERE {' AND '.join(ep_where)}
+                        ORDER BY ne.last_seen DESC LIMIT 1''',
+                    tuple(ep_params),
+                ).fetchone()
             endpoint_needs_retrace = False
             endpoint_identity: dict[str, Any] = {}
             if endpoint:
@@ -483,15 +623,26 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                     'access_confirmed': False,
                     'evidence': ['trace_candidate'],
                 })
-            arp_row = conn.execute(
-                '''SELECT a.mac_address, a.vlan_id, a.interface_name, a.last_updated,
-                          d.hostname AS device_name, a.device_id
-                   FROM arp_table a
-                   LEFT JOIN devices d ON d.id = a.device_id
-                   WHERE a.ip_address = ?
-                   ORDER BY a.last_updated DESC LIMIT 1''',
-                (target_ip,),
-            ).fetchone()
+            arp_row = None
+            if auth_dev_set is None or auth_dev_set:
+                arp_where = ['a.ip_address = ?']
+                arp_params: list[Any] = [target_ip]
+                if auth_dev_set is not None:
+                    dev_list = sorted(auth_dev_set)
+                    arp_where.append(f"a.device_id IN ({','.join('?' for _ in dev_list)})")
+                    arp_params.extend(dev_list)
+                elif norm_tenant:
+                    arp_where.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
+                    arp_params.append(norm_tenant)
+                arp_row = conn.execute(
+                    f'''SELECT a.mac_address, a.vlan_id, a.interface_name, a.last_updated,
+                               d.hostname AS device_name, a.device_id
+                        FROM arp_table a
+                        LEFT JOIN devices d ON d.id = a.device_id
+                        WHERE {' AND '.join(arp_where)}
+                        ORDER BY a.last_updated DESC LIMIT 1''',
+                    tuple(arp_params),
+                ).fetchone()
             if arp_row:
                 arp_interface_vlan = parse_vlan_id_from_interface(arp_row['interface_name'])
                 arp_vlan = str(arp_row['vlan_id'] or arp_interface_vlan or '')
@@ -640,30 +791,30 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                     or str(l2.get('admin_status') or '').strip().lower() in {'', 'unknown', '-', '--'}
                     or str(l2.get('oper_status') or '').strip().lower() in {'', 'unknown', '-', '--'}
                 ):
-                    try:
-                        obs_row = conn.execute(
-                            '''SELECT i.description, i.admin_status, i.oper_status, i.observed_at
-                               FROM cmdb_device_interface_observations i
-                               JOIN cmdb_collection_snapshots s
-                                 ON s.device_id = i.device_id
-                                AND s.domain = 'interface_inventory'
-                                AND s.successful_generation = i.generation
-                               WHERE i.device_id = ?
-                                 AND LOWER(i.normalized_interface_name) = ?
-                               ORDER BY i.observed_at DESC
-                               LIMIT 1''',
-                            (switch_id, port_key),
-                        ).fetchone()
-                        if obs_row:
-                            if not str(l2.get('description') or '').strip() and str(obs_row['description'] or '').strip():
-                                l2['description'] = str(obs_row['description']).strip()
-                            for status_field in ('admin_status', 'oper_status'):
-                                current_val = str(l2.get(status_field) or '').strip().lower()
-                                obs_val = str(obs_row[status_field] or '').strip()
-                                if current_val in {'', 'unknown', '-', '--'} and obs_val.lower() not in {'', 'unknown', '-', '--'}:
-                                    l2[status_field] = obs_val
-                    except Exception:
-                        pass
+                    obs_rows = _ctx_savepoint_fetchall(
+                        conn,
+                        '''SELECT i.description, i.admin_status, i.oper_status, i.observed_at
+                           FROM cmdb_device_interface_observations i
+                           JOIN cmdb_collection_snapshots s
+                             ON s.device_id = i.device_id
+                            AND s.domain = 'interface_inventory'
+                            AND s.successful_generation = i.generation
+                           WHERE i.device_id = ?
+                             AND LOWER(i.normalized_interface_name) = ?
+                           ORDER BY i.observed_at DESC
+                           LIMIT 1''',
+                        (switch_id, port_key),
+                        sp_name='_nexora_ctx_intf_obs',
+                    )
+                    obs_row = obs_rows[0] if obs_rows else None
+                    if obs_row:
+                        if not str(l2.get('description') or '').strip() and str(obs_row['description'] or '').strip():
+                            l2['description'] = str(obs_row['description']).strip()
+                        for status_field in ('admin_status', 'oper_status'):
+                            current_val = str(l2.get(status_field) or '').strip().lower()
+                            obs_val = str(obs_row[status_field] or '').strip()
+                            if current_val in {'', 'unknown', '-', '--'} and obs_val.lower() not in {'', 'unknown', '-', '--'}:
+                                l2[status_field] = obs_val
                 # VLAN discovery can create an access-port row before the
                 # interface-status collector has a CLI/IP snapshot for that
                 # port, leaving admin/oper status as ``unknown``.  The
@@ -737,23 +888,32 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                 resolved_site_id = str(endpoint['device_site_id'] or '')
             vlan_number = _parse_vlan_id(l2.get('vlan'))
             if vlan_number:
+                vlan_where = ["vlan_id = ?", "(? = '' OR COALESCE(site_id, '') = ?)"]
+                vlan_params: list[Any] = [vlan_number, resolved_site_id, resolved_site_id]
+                if norm_tenant:
+                    vlan_where.append("COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?")
+                    vlan_params.append(norm_tenant)
+                vlan_params.append(resolved_site_id)
                 vlan_row = conn.execute(
-                    '''SELECT name FROM vlans
-                       WHERE vlan_id = ? AND (? = '' OR COALESCE(site_id, '') = ?)
-                       ORDER BY CASE WHEN COALESCE(site_id, '') = ? THEN 0 ELSE 1 END
-                       LIMIT 1''',
-                     (vlan_number, resolved_site_id, resolved_site_id, resolved_site_id),
+                    f'''SELECT name FROM vlans
+                        WHERE {' AND '.join(vlan_where)}
+                        ORDER BY CASE WHEN COALESCE(site_id, '') = ? THEN 0 ELSE 1 END
+                        LIMIT 1''',
+                    tuple(vlan_params),
                 ).fetchone()
                 if vlan_row:
                     l2['vlan_name'] = vlan_row['name'] or ''
+                bind_where = ["vlan_id = ?", "(site_id = ? OR (site_id = '' AND ? = ''))", "status <> 'retired'"]
+                bind_params: list[Any] = [vlan_number, resolved_site_id, resolved_site_id]
+                if norm_tenant:
+                    bind_where.append("COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?")
+                    bind_params.append(norm_tenant)
                 binding_rows = conn.execute(
-                    '''SELECT business_system, department, owner, business_level
-                       FROM vlan_business_bindings
-                       WHERE vlan_id = ?
-                         AND (site_id = ? OR (site_id = '' AND ? = ''))
-                         AND status <> 'retired'
-                       ORDER BY business_system''',
-                     (vlan_number, resolved_site_id, resolved_site_id),
+                    f'''SELECT business_system, department, owner, business_level
+                        FROM vlan_business_bindings
+                        WHERE {' AND '.join(bind_where)}
+                        ORDER BY business_system''',
+                    tuple(bind_params),
                 ).fetchall()
                 if binding_rows:
                     context['business']['business_systems'] = [row['business_system'] for row in binding_rows]
@@ -791,6 +951,8 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                 if not context['address']['status']:
                     context['address']['status'] = asset['status'] or ''
             device_ids = {str(v) for v in (  l2.get('switch_id'), best_prefix['gateway_device_id'] if best_prefix else '' ) if v}
+            if auth_dev_set is not None:
+                device_ids &= auth_dev_set
             if device_ids:
                 placeholders = ','.join('?' for _ in device_ids)
                 backup = conn.execute(
@@ -801,27 +963,50 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                 ).fetchone()
                 if backup:
                     context['business']['config_backup_at'] = backup['backup_time'] or ''
-                alert_rows = conn.execute(
-                    f'''SELECT id, severity, title, created_at, interface_name
-                        FROM alert_events
-                        WHERE resolved_at IS NULL
-                          AND COALESCE(workflow_status, 'open') != 'suppressed'
-                          AND (device_id IN ({placeholders}) OR title LIKE ? OR message LIKE ?)
-                        ORDER BY created_at DESC LIMIT 5''',
-                    (*device_ids, f'%{target_ip}%', f'%{target_ip}%'),
-                ).fetchall()
+                if norm_tenant or auth_dev_set is not None:
+                    alert_rows = conn.execute(
+                        f'''SELECT id, severity, title, created_at, interface_name
+                            FROM alert_events
+                            WHERE resolved_at IS NULL
+                              AND COALESCE(workflow_status, 'open') != 'suppressed'
+                              AND device_id IN ({placeholders})
+                            ORDER BY created_at DESC LIMIT 5''',
+                        tuple(device_ids),
+                    ).fetchall()
+                else:
+                    alert_rows = conn.execute(
+                        f'''SELECT id, severity, title, created_at, interface_name
+                            FROM alert_events
+                            WHERE resolved_at IS NULL
+                              AND COALESCE(workflow_status, 'open') != 'suppressed'
+                              AND (device_id IN ({placeholders}) OR title LIKE ? OR message LIKE ?)
+                            ORDER BY created_at DESC LIMIT 5''',
+                        (*device_ids, f'%{target_ip}%', f'%{target_ip}%'),
+                    ).fetchall()
                 context['business']['open_alerts'] = [
                     { 'id': row['id'], 'severity': row['severity'], 'title': row['title'],  'created_at': row['created_at'], 'interface': row['interface_name'] or '',}
                     for row in alert_rows
                 ]
-            route_rows = conn.execute(
-                '''SELECT rt.device_id, rt.destination, rt.next_hop, rt.protocol, rt.outgoing_interface,
-                          rt.vrf_name, rt.last_updated, d.hostname AS device_name
-                   FROM route_table rt
-                   LEFT JOIN devices d ON d.id = rt.device_id
-                   WHERE COALESCE(rt.active, 1) = 1
-                   ORDER BY rt.last_updated DESC LIMIT 1000'''
-            ).fetchall()
+            route_rows: list[Any] = []
+            if auth_dev_set is None or auth_dev_set:
+                rt_where = ['COALESCE(rt.active, 1) = 1']
+                rt_params: list[Any] = []
+                if auth_dev_set is not None:
+                    dev_list = sorted(auth_dev_set)
+                    rt_where.append(f"rt.device_id IN ({','.join('?' for _ in dev_list)})")
+                    rt_params.extend(dev_list)
+                elif norm_tenant:
+                    rt_where.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
+                    rt_params.append(norm_tenant)
+                route_rows = list(conn.execute(
+                    f'''SELECT rt.device_id, rt.destination, rt.next_hop, rt.protocol, rt.outgoing_interface,
+                               rt.vrf_name, rt.last_updated, d.hostname AS device_name
+                        FROM route_table rt
+                        LEFT JOIN devices d ON d.id = rt.device_id
+                        WHERE {' AND '.join(rt_where)}
+                        ORDER BY rt.last_updated DESC LIMIT 1000''',
+                    tuple(rt_params),
+                ).fetchall())
             # Prefer live trace direct-gateway evidence (connected L3 hop /
             # gateway_candidates) over stale or upstream BGP entries in route_table.
             # ``result`` is optional: context-only callers (and the LLDP
@@ -862,49 +1047,47 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                     })
                 if not context['l3'].get('gateway') and gw_dev_id:
                     gw_iface_norm = normalize_interface_name(gw_iface).lower() if gw_iface else ''
-                    try:
-                        gw_ip_candidates = list(conn.execute(
-                            '''SELECT interface_name, ip_address, ip_prefix_length
-                               FROM interfaces
-                               WHERE device_id = ?
-                                 AND ip_address IS NOT NULL AND ip_address != '' ''',
-                            (gw_dev_id,),
-                        ).fetchall())
-                        try:
-                            gw_ip_candidates.extend(conn.execute(
-                                '''SELECT i.interface_name, i.ip_address, i.ip_prefix_length
-                                   FROM cmdb_device_interface_observations i
-                                   JOIN cmdb_collection_snapshots s
-                                     ON s.device_id = i.device_id
-                                    AND s.domain = 'interface_inventory'
-                                    AND s.successful_generation = i.generation
-                                   WHERE i.device_id = ?
-                                     AND i.ip_address IS NOT NULL AND i.ip_address != '' ''',
-                                (gw_dev_id,),
-                            ).fetchall())
-                        except Exception:
-                            pass
-                        matched_gw_ip = ''
-                        for cand in gw_ip_candidates:
-                            cand_ip = str(cand['ip_address'] or '').strip()
-                            if not cand_ip:
-                                continue
-                            cand_norm = normalize_interface_name(str(cand['interface_name'] or '')).lower()
-                            if gw_iface_norm and cand_norm == gw_iface_norm:
-                                matched_gw_ip = cand_ip
-                                break
-                            cand_plen = cand['ip_prefix_length']
-                            if cand_plen is not None:
-                                try:
-                                    cand_net = ipaddress.ip_network(f'{cand_ip}/{int(cand_plen)}', strict=False)
-                                    if cand_net.version == ip_obj.version and ip_obj in cand_net:
-                                        matched_gw_ip = cand_ip
-                                except (ValueError, TypeError):
-                                    pass
-                        if matched_gw_ip:
-                            context['l3']['gateway'] = matched_gw_ip
-                    except Exception:
-                        pass
+                    gw_ip_candidates = _ctx_savepoint_fetchall(
+                        conn,
+                        '''SELECT interface_name, ip_address, ip_prefix_length
+                           FROM interfaces
+                           WHERE device_id = ?
+                             AND ip_address IS NOT NULL AND ip_address != '' ''',
+                        (gw_dev_id,),
+                        sp_name='_nexora_ctx_gw_ifaces',
+                    )
+                    gw_ip_candidates.extend(_ctx_savepoint_fetchall(
+                        conn,
+                        '''SELECT i.interface_name, i.ip_address, i.ip_prefix_length
+                           FROM cmdb_device_interface_observations i
+                           JOIN cmdb_collection_snapshots s
+                             ON s.device_id = i.device_id
+                            AND s.domain = 'interface_inventory'
+                            AND s.successful_generation = i.generation
+                           WHERE i.device_id = ?
+                             AND i.ip_address IS NOT NULL AND i.ip_address != '' ''',
+                        (gw_dev_id,),
+                        sp_name='_nexora_ctx_gw_obs',
+                    ))
+                    matched_gw_ip = ''
+                    for cand in gw_ip_candidates:
+                        cand_ip = str(cand['ip_address'] or '').strip()
+                        if not cand_ip:
+                            continue
+                        cand_norm = normalize_interface_name(str(cand['interface_name'] or '')).lower()
+                        if gw_iface_norm and cand_norm == gw_iface_norm:
+                            matched_gw_ip = cand_ip
+                            break
+                        cand_plen = cand['ip_prefix_length']
+                        if cand_plen is not None and ip_obj is not None:
+                            try:
+                                cand_net = ipaddress.ip_network(f'{cand_ip}/{int(cand_plen)}', strict=False)
+                                if cand_net.version == ip_obj.version and ip_obj in cand_net:
+                                    matched_gw_ip = cand_ip
+                            except (ValueError, TypeError):
+                                pass
+                    if matched_gw_ip:
+                        context['l3']['gateway'] = matched_gw_ip
             best_route = _select_best_route(
                 route_rows,
                 ip_obj,
@@ -944,7 +1127,7 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                 # same switch as the endpoint. In that case there is no
                 # access-to-gateway BFS to run, but the switch can still have
                 # an LLDP uplink to a distribution/core neighbor.
-                link_rows = _load_locator_topology_links(conn, access_id)
+                link_rows = _load_locator_topology_links(conn, access_id, tenant_id=norm_tenant, authorized_device_ids=auth_dev_set)
                 upstream_candidates: list[tuple[str, str, str, str]] = []
                 seen_candidates: set[tuple[str, str, str, str]] = set()
                 endpoint_port_key = normalize_interface_name(str(l2.get('port') or '')).lower()
@@ -979,7 +1162,7 @@ def build_locator_context( target_ip: str,  result: dict[str, Any] | None = None
                     ]
                 path.append({  'kind': 'gateway',  'label': context['l3']['gateway_device'] or gateway_id,  'detail': context['l3']['gateway_interface'] or '', })
             elif access_id and gateway_id and access_id != gateway_id:
-                link_rows = _load_locator_topology_links(conn, access_id)
+                link_rows = _load_locator_topology_links(conn, access_id, tenant_id=norm_tenant, authorized_device_ids=auth_dev_set)
                 adjacency: dict[str, list[tuple[str, str, str, str]]] = {}
                 for link in link_rows:
                     source_id = str(link['source_device_id'] or '')

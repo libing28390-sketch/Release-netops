@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import IPLocatorPage from './IPLocatorPage';
+import { DevicePanoramaPanel } from '../components/ipam/DevicePanoramaPanel';
 import { locateIpWithRun } from '../utils/ipLocatorRuns';
 
 vi.mock('../utils/ipLocatorRuns', () => ({ locateIpWithRun: vi.fn() }));
@@ -133,6 +134,81 @@ describe('IPLocatorPage search controls', () => {
       .map(([url]) => String(url))
       .filter((url) => url.includes('/api/ip-locator/network-endpoints'));
     expect(nsotCalls).toHaveLength(1);
+  });
+
+  it('preserves ARP sweep failure error after fallback ARP table refresh succeeds', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/api/ip-locator/arp-sweep')) {
+        return { ok: false, status: 500, json: async () => ({ detail: 'ARP sweep failed on core' }) };
+      }
+      if (target.includes('/api/ip-locator/arp-table')) {
+        return { ok: true, status: 200, json: async () => ({ total: 0, ttl_seconds: 300, sweep_interval_seconds: 600, entries: [], timestamp: '2026-12-27T00:00:00Z' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    }));
+    renderLocator();
+    fireEvent.click(screen.getByRole('button', { name: 'ARP Table' }));
+    const sweepBtn = await screen.findByRole('button', { name: 'Sweep Now' });
+    await waitFor(() => expect((sweepBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(sweepBtn);
+    expect(await screen.findByText('ARP sweep failed on core')).toBeTruthy();
+  });
+
+  it('aborts diagnose request and clears polling timer on unmount', async () => {
+    let diagSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes('/api/ip-locator/diagnose')) {
+        diagSignal = init?.signal as AbortSignal | undefined;
+        return new Promise(() => {});
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ items: [] }) });
+    }));
+    const { unmount } = renderLocator('diagnose-only');
+    fireEvent.change(screen.getByPlaceholderText('e.g. 10.1.1.10'), { target: { value: '10.0.0.1' } });
+    fireEvent.change(screen.getByPlaceholderText('e.g. 172.16.1.100'), { target: { value: '10.0.0.2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start Diagnose' }));
+    await waitFor(() => expect(diagSignal).toBeDefined());
+    expect(diagSignal?.aborted).toBe(false);
+    unmount();
+    expect(diagSignal?.aborted).toBe(true);
+  });
+
+  it('debounces DevicePanoramaPanel search and resets page without double-fetching on device switch', async () => {
+    const makePanorama = (id: string) => ({
+      asset_identity: { device_id: id, entity_uid: id, hostname: `sw-${id}`, canonical_mgmt_ip: '10.0.0.1', status: 'online', role: 'access', vendor: 'h3c', platform: 'comware', model: 's6850', os_version: '7.1', serial_number: 'sn', vsys_id: 'default', ha_cluster_id: '', ha_role: 'STANDALONE', base_mac: 'aabbccddeeff', uptime: '1d', site_id: 's1', physical_location: '' },
+      l3_interfaces: [],
+      target_port_diagnostics: null,
+      arp_mac_preview: { arp: [], arp_total: 25, arp_page: 1, arp_page_size: 10, arp_total_pages: 3, mac: [], mac_total: 0, mac_page: 1, mac_page_size: 10, mac_total_pages: 1, limit: 10 },
+      topology_neighbors: [],
+    });
+    const fetchMock = vi.fn().mockImplementation(async (url: RequestInfo | URL) => {
+      const id = String(url).includes('/dev2') ? 'dev2' : 'dev1';
+      return { ok: true, status: 200, json: async () => makePanorama(id) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { rerender } = render(<DevicePanoramaPanel deviceId="dev1" zh={false} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: /ARP & MAC/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(String(fetchMock.mock.calls[1][0])).toContain('arp_page=2');
+
+    // Rapid typing should debounce into a single fetch at page 1.
+    const searchInput = screen.getByPlaceholderText('Search IP / MAC / Interface / VLAN...');
+    fireEvent.change(searchInput, { target: { value: '10.' } });
+    fireEvent.change(searchInput, { target: { value: '10.0.' } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(String(fetchMock.mock.calls[2][0])).toContain('q=10.0.');
+    expect(String(fetchMock.mock.calls[2][0])).toContain('arp_page=1');
+
+    // Switching deviceId should fire once with arp_page=1 and abort cleanly if superseded.
+    rerender(<DevicePanoramaPanel deviceId="dev2" zh={false} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(String(fetchMock.mock.calls[3][0])).toContain('/dev2?');
+    expect(String(fetchMock.mock.calls[3][0])).toContain('arp_page=1');
+    expect((fetchMock.mock.calls[3][1] as RequestInit)?.signal).toBeInstanceOf(AbortSignal);
   });
 });
 

@@ -63,13 +63,21 @@ def list_vlan_groups(*, tenant_id: str | None = None, scope_id: str = '') -> lis
         if tenant_id:
             clauses.append('g.tenant_id = ?')
             params.append(_tenant(tenant_id))
-        if scope_id:
+        if clean_scope_id := str(scope_id or '').strip():
             clauses.append('g.scope_id = ?')
-            params.append(scope_id.strip())
+            params.append(clean_scope_id)
         cols = ', '.join(f'g.{c.strip()}' for c in _VLG_COLS.split(','))
         rows = conn.execute(
-            f"""SELECT {cols}, (SELECT COUNT(*) FROM vlans v WHERE v.vlan_group_id = g.id) AS vlan_count
-                  FROM ipam_vlan_groups g WHERE {' AND '.join(clauses)} ORDER BY g.name""",
+            f"""SELECT {cols}, COALESCE(vc.vlan_count, 0) AS vlan_count
+                  FROM ipam_vlan_groups g
+                  LEFT JOIN (
+                      SELECT vlan_group_id, COUNT(*) AS vlan_count
+                        FROM vlans
+                       WHERE vlan_group_id IS NOT NULL
+                       GROUP BY vlan_group_id
+                  ) vc ON vc.vlan_group_id = g.id
+                 WHERE {' AND '.join(clauses)}
+                 ORDER BY g.name""",
             tuple(params),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -212,13 +220,25 @@ def set_vrf_route_targets( vrf_id: str, *, import_target_ids: list[str], export_
         link_rows = [ *((vrf_id, rt_id, 'import', now) for rt_id in imp_ids),  *((vrf_id, rt_id, 'export', now) for rt_id in exp_ids),]
         if link_rows:
             execute_values_batch( conn,  'INSERT INTO ipam_vrf_route_targets (vrf_id, route_target_id, direction, created_at) VALUES %s',  link_rows,)
+        rows = conn.execute(
+            """SELECT link.direction, rt.id, rt.name, rt.description
+                 FROM ipam_vrf_route_targets link
+                 JOIN ipam_route_targets rt ON rt.id = link.route_target_id
+                WHERE link.vrf_id = ? ORDER BY link.direction, rt.name""",
+            (vrf_id,),
+        ).fetchall()
         conn.commit()
+        return {
+            'vrf_id': vrf_id,
+            'vrf_name': vrf['vrf_name'],
+            'import_targets': [dict(r) for r in rows if r['direction'] == 'import'],
+            'export_targets': [dict(r) for r in rows if r['direction'] == 'export'],
+        }
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
-    return get_vrf_route_targets(vrf_id, tenant_id=eff_tenant)
 # ── RIRs, Aggregates & ASNs ───────────────────────────────────────────────────
 
 def list_rirs(*, tenant_id: str | None = None) -> list[dict[str, Any]]:
@@ -228,9 +248,19 @@ def list_rirs(*, tenant_id: str | None = None) -> list[dict[str, Any]]:
         where = ' WHERE r.tenant_id = ?' if tenant_id else ''
         rows = conn.execute(
             f"""SELECT {cols},
-                       (SELECT COUNT(*) FROM ipam_aggregates a WHERE a.rir_id = r.id) AS aggregate_count,
-                       (SELECT COUNT(*) FROM ipam_asns n WHERE n.rir_id = r.id) AS asn_count
-                  FROM ipam_rirs r{where} ORDER BY r.name""",
+                       COALESCE(ac.aggregate_count, 0) AS aggregate_count,
+                       COALESCE(nc.asn_count, 0) AS asn_count
+                  FROM ipam_rirs r
+                  LEFT JOIN (
+                      SELECT rir_id, COUNT(*) AS aggregate_count
+                        FROM ipam_aggregates
+                       GROUP BY rir_id
+                  ) ac ON ac.rir_id = r.id
+                  LEFT JOIN (
+                      SELECT rir_id, COUNT(*) AS asn_count
+                        FROM ipam_asns
+                       GROUP BY rir_id
+                  ) nc ON nc.rir_id = r.id{where} ORDER BY r.name""",
             (_tenant(tenant_id),) if tenant_id else (),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -273,9 +303,9 @@ def list_aggregates(*, tenant_id: str | None = None, rir_id: str = '') -> list[d
         if tenant_id:
             clauses.append('a.tenant_id = ?')
             params.append(_tenant(tenant_id))
-        if rir_id:
+        if clean_rir_id := str(rir_id or '').strip():
             clauses.append('a.rir_id = ?')
-            params.append(rir_id.strip())
+            params.append(clean_rir_id)
         rows = conn.execute(
             f"""SELECT a.id, a.prefix, a.ip_version, a.rir_id, r.name AS rir_name,
                        a.date_added, a.description, a.tenant_id, a.created_at, a.updated_at,
@@ -334,9 +364,9 @@ def list_asns(*, tenant_id: str | None = None, rir_id: str = '') -> list[dict[st
         if tenant_id:
             clauses.append('n.tenant_id = ?')
             params.append(_tenant(tenant_id))
-        if rir_id:
+        if clean_rir_id := str(rir_id or '').strip():
             clauses.append('n.rir_id = ?')
-            params.append(rir_id.strip())
+            params.append(clean_rir_id)
         rows = conn.execute(f"{_ASN_SELECT} WHERE {' AND '.join(clauses)} ORDER BY n.asn", tuple(params)).fetchall()
         return [dict(r) for r in rows]
     finally:

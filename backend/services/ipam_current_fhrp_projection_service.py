@@ -1,9 +1,13 @@
 """Project current HSRP/VRRP observations against current interface snapshots."""
 from __future__ import annotations
 import hashlib
+import inspect
 from typing import Any
 from services.ipam_current_fhrp_observation_service import ( get_current_fhrp_collection_states,  list_current_fhrp_observations,)
-from services.ipam_fhrp_projection_service import resolve_current_fhrp_observation_scope
+from services.ipam_fhrp_projection_service import (
+    index_fhrp_interface_ip_observations,
+    resolve_current_fhrp_observation_scope,
+)
 
 def list_current_fhrp_observation_projection(
     conn,
@@ -21,12 +25,22 @@ def list_current_fhrp_observation_projection(
     rows = list_current_fhrp_observations( conn, device_id=device_id, device_ids=device_ids, protocol=protocol,)
     if not rows:
         return []
+    obs_device_ids = sorted({str(row.get("device_id") or "") for row in rows if row.get("device_id")})
     from services.ipam_service import _current_cmdb_interface_ip_observations
-    interface_rows = _current_cmdb_interface_ip_observations(conn)
+    try:
+        params = inspect.signature(_current_cmdb_interface_ip_observations).parameters
+        accepts_device_ids = "device_ids" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        accepts_device_ids = True
+    interface_rows = (
+        _current_cmdb_interface_ip_observations(conn, device_ids=obs_device_ids)
+        if accepts_device_ids
+        else _current_cmdb_interface_ip_observations(conn)
+    )
+    interface_index = index_fhrp_interface_ip_observations(interface_rows)
     states = get_current_fhrp_collection_states( conn, device_id=device_id, device_ids=device_ids, protocol=protocol,)
     state_by_identity = { (str(state.get("device_id") or ""), str(state.get("protocol") or "")): state  for state in states}
-    device_ids = sorted({str(row.get("device_id") or "") for row in rows if row.get("device_id")})
-    device_marks = ", ".join("?" for _ in device_ids)
+    device_marks = ", ".join("?" for _ in obs_device_ids)
     device_rows = conn.execute(
         f"""SELECT device.id, device.hostname,
                    COALESCE(NULLIF(btrim(device.tenant_id), ''), 'tenant-default') AS tenant_id,
@@ -35,10 +49,10 @@ def list_current_fhrp_observation_projection(
                    COALESCE(site.site_name, site.site_code, '') AS site_name
               FROM devices AS device
               LEFT JOIN physical_assets AS asset ON asset.id = device.asset_id
-              LEFT JOIN sites AS site ON site.id = COALESCE(asset.site_id, device.site_id)
+              LEFT JOIN sites AS site ON site.id = COALESCE(NULLIF(asset.site_id, ''), NULLIF(device.site_id, ''))
              WHERE device.id IN ({device_marks})""",
-        tuple(device_ids),
-    ).fetchall()
+        tuple(obs_device_ids),
+    ).fetchall() if obs_device_ids else []
     devices = {str(row["id"]): dict(row) for row in device_rows}
     projected: list[dict[str, Any]] = []
     for raw in rows:
@@ -48,7 +62,7 @@ def list_current_fhrp_observation_projection(
         if not device:
             # An orphan current observation cannot convey a trustworthy scope.
             continue
-        scope = resolve_current_fhrp_observation_scope(observation, interface_rows)
+        scope = resolve_current_fhrp_observation_scope(observation, interface_index)
         state = state_by_identity.get((source_device_id, str(observation.get("protocol") or "")), {})
         latest_status = str(state.get("latest_status") or "")
         latest_generation = int(state.get("latest_attempt_generation") or 0)

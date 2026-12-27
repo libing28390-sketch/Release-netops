@@ -604,9 +604,13 @@ def enqueue_locator_tasks(run_id: str, task_specs: Iterable[Mapping[str, Any]], 
         return results
 
 def _fail_task_subscribers(conn, task_ids: list[str], now: datetime) -> None:
-    for tid in task_ids:
-        conn.execute("UPDATE locator_run_tasks SET status = 'failed', updated_at = ? WHERE task_id = ? AND status = 'subscribed'", (now, tid))
-        _refresh_subscriber_runs(conn, tid, now)
+    unique_ids = sorted({_non_empty(tid) for tid in task_ids if _non_empty(tid)})
+    if not unique_ids:
+        return
+    marks = ", ".join("?" for _ in unique_ids)
+    conn.execute(f"UPDATE locator_run_tasks SET status = 'failed', updated_at = ? WHERE task_id IN ({marks}) AND status = 'subscribed'", (now, *unique_ids))
+    run_rows = conn.execute(f"SELECT DISTINCT run_id FROM locator_run_tasks WHERE task_id IN ({marks}) AND status <> 'detached' ORDER BY run_id", tuple(unique_ids)).fetchall()
+    _refresh_subscriber_run_ids(conn, [_non_empty(r[0]) for r in run_rows if _non_empty(r[0])], now)
 
 def claim_locator_task(*, worker_id: str, task_id: str | None = None, lease_seconds: int = DEFAULT_TASK_LEASE_SECONDS) -> dict[str, Any] | None:
     worker = _non_empty(worker_id)
@@ -637,9 +641,8 @@ def claim_locator_task(*, worker_id: str, task_id: str | None = None, lease_seco
 def renew_locator_task(task_id: str, *, worker_id: str, lease_token: str, lease_seconds: int = DEFAULT_TASK_LEASE_SECONDS) -> bool:
     return _renew_bounded_lease("locator_query_tasks", task_id, worker_id, lease_token, lease_seconds, require_future_deadline=False)
 
-def _refresh_subscriber_runs(conn, task_id: str, now: datetime) -> None:
-    for run_row in conn.execute("SELECT DISTINCT run_id FROM locator_run_tasks WHERE task_id = ? AND status <> 'detached'", (_non_empty(task_id),)).fetchall():
-        rid = _non_empty(run_row[0])
+def _refresh_subscriber_run_ids(conn, run_ids: Iterable[str], now: datetime) -> None:
+    for rid in sorted({_non_empty(r) for r in run_ids if _non_empty(r)}):
         run = conn.execute("SELECT status FROM locator_runs WHERE id = ? FOR UPDATE", (rid,)).fetchone()
         if run is None or str(run[0]) == "cancelled":
             continue
@@ -650,6 +653,10 @@ def _refresh_subscriber_runs(conn, task_id: str, now: datetime) -> None:
         ).fetchone())
         status, comp = ("completed", now) if (req and ful == req) else (("partial" if ful else "failed", now) if (fail and not sub and not running) else ("running", None))
         conn.execute("UPDATE locator_runs SET status = ?, completed_at = COALESCE(?, completed_at), updated_at = ?, version = version + 1 WHERE id = ? AND status NOT IN ('cancelled', 'completed', 'partial', 'failed', 'needs_context')", (status, comp, now, rid))
+
+def _refresh_subscriber_runs(conn, task_id: str, now: datetime) -> None:
+    run_rows = conn.execute("SELECT DISTINCT run_id FROM locator_run_tasks WHERE task_id = ? AND status <> 'detached' ORDER BY run_id", (_non_empty(task_id),)).fetchall()
+    _refresh_subscriber_run_ids(conn, (_non_empty(r[0]) for r in run_rows), now)
 
 def complete_locator_task(
     task_id: str, *, worker_id: str, lease_token: str, success: bool, result: Mapping[str, Any] | None = None,
@@ -692,10 +699,13 @@ def cancel_locator_run(run_id: str, *, owner_id: str) -> dict[str, Any] | None:
         task_rows = conn.execute("SELECT task_id FROM locator_run_tasks WHERE run_id = ? AND status = 'subscribed' FOR UPDATE", (rid,)).fetchall()
         conn.execute("UPDATE locator_runs SET status = 'cancelled', cancel_requested_at = ?, completed_at = ?, lease_owner = '', lease_token = '', lease_until = NULL, updated_at = ?, version = version + 1 WHERE id = ? AND status NOT IN ('completed', 'partial', 'failed', 'cancelled', 'needs_context')", (now, now, now, rid))
         conn.execute("UPDATE locator_run_tasks SET status = 'detached', updated_at = ? WHERE run_id = ? AND status = 'subscribed'", (now, rid))
-        for tr in task_rows:
-            tid = _non_empty(tr[0])
-            if not conn.execute("SELECT 1 FROM locator_run_tasks WHERE task_id = ? AND status = 'subscribed' LIMIT 1", (tid,)).fetchone():
-                conn.execute("UPDATE locator_query_tasks SET status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END, completed_at = CASE WHEN status = 'pending' THEN ? ELSE completed_at END, cancel_requested_at = CASE WHEN status = 'running' THEN ? ELSE cancel_requested_at END, updated_at = ? WHERE id = ? AND status IN ('pending', 'running')", (now, now, now, tid))
+        task_ids = sorted({_non_empty(tr[0]) for tr in task_rows if _non_empty(tr[0])})
+        if task_ids:
+            marks = ", ".join("?" for _ in task_ids)
+            conn.execute(
+                f"UPDATE locator_query_tasks SET status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END, completed_at = CASE WHEN status = 'pending' THEN ? ELSE completed_at END, cancel_requested_at = CASE WHEN status = 'running' THEN ? ELSE cancel_requested_at END, updated_at = ? WHERE id IN ({marks}) AND status IN ('pending', 'running') AND NOT EXISTS (SELECT 1 FROM locator_run_tasks rt WHERE rt.task_id = locator_query_tasks.id AND rt.status = 'subscribed')",
+                (now, now, now, *task_ids),
+            )
         conn.commit()
         return _fetch_run(conn, rid, owner_id=owner_id)
 
@@ -705,8 +715,9 @@ def cleanup_locator_tasks(*, result_retention_seconds: int = 180, task_retention
     with _transaction() as conn:
         scrubbed = conn.execute("WITH expired AS (SELECT id FROM locator_query_tasks WHERE status IN ('succeeded', 'failed', 'cancelled', 'expired') AND completed_at IS NOT NULL AND completed_at <= ? AND result_json <> '{}'::jsonb ORDER BY completed_at LIMIT ? FOR UPDATE SKIP LOCKED) UPDATE locator_query_tasks AS t SET result_json = '{}'::jsonb, updated_at = ? FROM expired WHERE t.id = expired.id", (res_cutoff, sel_limit, now)).rowcount
         deleted = conn.execute("WITH expired AS (SELECT t.id FROM locator_query_tasks AS t WHERE t.status IN ('succeeded', 'failed', 'cancelled', 'expired') AND COALESCE(t.completed_at, t.updated_at) <= ? AND NOT EXISTS (SELECT 1 FROM locator_run_tasks AS r WHERE r.task_id = t.id AND r.status = 'subscribed') ORDER BY COALESCE(t.completed_at, t.updated_at) LIMIT ? FOR UPDATE SKIP LOCKED) DELETE FROM locator_query_tasks AS t USING expired WHERE t.id = expired.id", (task_cutoff, sel_limit)).rowcount
+        outbox_deleted = conn.execute("WITH expired AS (SELECT id FROM locator_invalidation_outbox WHERE status IN ('processed', 'failed') AND COALESCE(processed_at, updated_at) <= ? ORDER BY COALESCE(processed_at, updated_at) LIMIT ? FOR UPDATE SKIP LOCKED) DELETE FROM locator_invalidation_outbox AS o USING expired WHERE o.id = expired.id", (task_cutoff, sel_limit)).rowcount
         conn.commit()
-        return {"results_scrubbed": max(0, int(scrubbed or 0)), "tasks_deleted": max(0, int(deleted or 0))}
+        return {"results_scrubbed": max(0, int(scrubbed or 0)), "tasks_deleted": max(0, int(deleted or 0)), "outbox_deleted": max(0, int(outbox_deleted or 0))}
 
 def _downgrade_stale_locator_result(result: dict[str, Any], gaps: list[str]) -> None:
     existing = result.get("coverage_gaps")

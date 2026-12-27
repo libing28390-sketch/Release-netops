@@ -15,6 +15,8 @@ import {
   getReconciliationCategoryCount,
   getReconciliationEmptyMessage,
   getReconciliationEmptyState,
+  getReconciliationObservationId,
+  getReconciliationTimestampStatus,
   RECONCILIATION_TABS,
   type ReconciliationTab,
 } from './ipReconciliationPresentation';
@@ -91,7 +93,7 @@ interface SubnetOption {
 
 interface EndpointEvidenceDetail extends Record<string, unknown> { observations?: Array<Record<string, unknown>>;}
 
-interface IPReconciliationTabProps { language: string; t: (key: string) => string;}
+interface IPReconciliationTabProps { language: string; t: (key: string) => string; currentUserRole?: string; }
 
 const TAB_METADATA: Record<ReconciliationTab, { title: [string, string]; icon: React.ComponentType<{ size?: number; className?: string }>; countKey: string }> = {
   undocumented: { title: ['发现未登记', 'Undocumented'], icon: Plus, countKey: 'total_undocumented' },
@@ -129,6 +131,7 @@ const textValue = (row: ReconciliationRow, ...keys: string[]): string => {
   for (const key of keys) {
     const value = row[key];
     if (typeof value === 'string' && value.trim()) return value;
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   }
   return '';
 };
@@ -172,10 +175,14 @@ const getRowsForTab = (data: ReconciliationData, tab: ReconciliationTab): Reconc
   return Array.isArray(rows) ? rows as ReconciliationRow[] : [];
 };
 
-const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) => {
+const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const isAdmin = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin';
+  const canWrite = isAdmin || normalizedRole === 'operator';
   const navigate = useNavigate();
   const requestRef = useRef<AbortController | null>(null);
+  const registerLoadRef = useRef<AbortController | null>(null);
   const requestSequence = useRef(0);
   const [data, setData] = useState<ReconciliationData>(emptyData);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -202,9 +209,21 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
   const [calibrateConfirmed, setCalibrateConfirmed] = useState(false);
   const [calibrateError, setCalibrateError] = useState('');
   const [calibrateSubmitting, setCalibrateSubmitting] = useState(false);
+  const closeRegister = useCallback(() => {
+    registerLoadRef.current?.abort();
+    registerLoadRef.current = null;
+    setRegisterItem(null);
+    setSubnetsLoading(false);
+  }, []);
   useEscapeClose(Boolean(evidenceItem), () => setEvidenceItem(null));
-  useEscapeClose(Boolean(registerItem), () => setRegisterItem(null));
+  useEscapeClose(Boolean(registerItem), closeRegister);
   useEscapeClose(Boolean(calibrateItem), () => setCalibrateItem(null));
+  useEffect(() => () => { registerLoadRef.current?.abort(); }, []);
+  useEffect(() => {
+    if (!successMessage) return;
+    const timer = window.setTimeout(() => setSuccessMessage(''), 4500);
+    return () => window.clearTimeout(timer);
+  }, [successMessage]);
   const authHeaders = useCallback((): Record<string, string> => {
     const token = localStorage.getItem('netops_token');
     return token ? { Authorization: `Bearer ${token}` } : {};
@@ -230,6 +249,11 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
       const summary = asRecord(payload.summary) || {};
       const rawResultTotal = payload.result_total ?? payload.total;
       const resultTotal = typeof rawResultTotal === 'number' && rawResultTotal >= 0 ? rawResultTotal : getReconciliationCategoryCount(summary, activeTab);
+      const maxPage = Math.max(1, Math.ceil(resultTotal / Math.max(1, pageSize)));
+      if (page > maxPage) {
+        setPage(maxPage);
+        return;
+      }
       setData({
         undocumented_endpoints: asRows(payload.undocumented_endpoints),
         mismatched_endpoints: asRows(payload.mismatched_endpoints),
@@ -266,13 +290,21 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
   const refresh = () => { void loadData(); };
   const applySearch = () => { setPage(1); setSearch(searchDraft.trim()); };
   const openRegister = async (item: ReconciliationRow) => {
+    if (!canWrite) return;
+    registerLoadRef.current?.abort();
+    const controller = new AbortController();
+    registerLoadRef.current = controller;
     setRegisterItem(item);
     setRegisterSubnetId('');
     setConfirmedScope(false);
     setRegisterError('');
     setSubnetsLoading(true);
     try {
-      const response = await cachedIpamFetchJson('/api/ipam/subnets?include_metrics=false', { headers: authHeaders() });
+      const response = await cachedIpamFetchJson('/api/ipam/subnets?include_metrics=false', {
+        headers: authHeaders(),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || registerLoadRef.current !== controller) return;
       if (!response.ok) {
         const body = asRecord(response.data);
         const detail = body?.detail ?? body?.message;
@@ -302,15 +334,19 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
           tenant_id: typeof row.tenant_id === 'string' ? row.tenant_id : null,
         }];
       }));
-    } catch {
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
       setRegisterError(zh ? '网络错误，无法加载可选网段。' : 'Network error while loading candidate prefixes.');
     } finally {
-      setSubnetsLoading(false);
+      if (registerLoadRef.current === controller) {
+        registerLoadRef.current = null;
+        setSubnetsLoading(false);
+      }
     }
   };
   const submitRegister = async () => {
-    if (!registerItem) return;
-    const observationId = textValue(registerItem, 'observation_id');
+    if (!canWrite || !registerItem) return;
+    const observationId = getReconciliationObservationId(registerItem, 'undocumented');
     const observedAt = textValue(registerItem, 'observed_at');
     const ip = textValue(registerItem, 'ip', 'address');
     if (!observationId || !observedAt || !ip || !registerSubnetId || !confirmedScope) {
@@ -329,9 +365,8 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
         setRegisterError(await safeErrorMessage(response, zh));
         return;
       }
-      setRegisterItem(null);
+      closeRegister();
       setSuccessMessage(zh ? `已登记 IP ${ip}。原观察中的未知归属不会被回写。` : `Registered ${ip}. Unknown scope on the source observation was not rewritten.`);
-      window.setTimeout(() => setSuccessMessage(''), 4500);
       void loadData();
     } catch {
       setRegisterError(zh ? '网络错误，登记未完成。' : 'Network error. Registration was not completed.');
@@ -340,10 +375,11 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
     }
   };
   const submitMacCalibration = async () => {
-    if (!calibrateItem || !canCalibrateMac(calibrateItem) || !calibrateConfirmed) {
+    if (!canWrite || !calibrateItem || !canCalibrateMac(calibrateItem) || !calibrateConfirmed) {
       setCalibrateError(zh ? '请确认只校准此 IPAM 地址的 MAC。' : 'Confirm that only this IPAM address MAC will be calibrated.');
       return;
     }
+    const observationId = getReconciliationObservationId(calibrateItem, 'mismatched');
     setCalibrateSubmitting(true);
     setCalibrateError('');
     try {
@@ -351,7 +387,7 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
-          observation_id: calibrateItem.observation_id,
+          observation_id: observationId,
           ipam_address_id: calibrateItem.ipam_address_id,
           expected_observed_at: calibrateItem.observed_at,
           expected_mac_address: calibrateItem.ipam_mac,
@@ -365,7 +401,6 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
       const ip = textValue(calibrateItem, 'ip', 'address');
       setCalibrateItem(null);
       setSuccessMessage(zh ? `已更新 ${ip} 的登记 MAC。` : `Updated the registered MAC for ${ip}.`);
-      window.setTimeout(() => setSuccessMessage(''), 4500);
       void loadData();
     } catch {
       setCalibrateError(zh ? '网络错误，MAC 校准未完成。' : 'Network error. MAC calibration was not completed.');
@@ -380,7 +415,7 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
       setEvidenceLoading(false);
       return;
     }
-    const observationId = textValue(evidenceItem, 'observation_id');
+    const observationId = getReconciliationObservationId(evidenceItem, activeTab);
     if (!observationId) {
       setEvidenceDetail(null);
       setEvidenceError('');
@@ -409,7 +444,7 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
       })
       .finally(() => { if (!controller.signal.aborted) setEvidenceLoading(false); });
     return () => controller.abort();
-  }, [authHeaders, evidenceItem, zh]);
+  }, [activeTab, authHeaders, evidenceItem, zh]);
   const selectedSubnet = subnets.find((subnet) => subnet.id === registerSubnetId) || null;
   const categoryCountDisplay = (tab: ReconciliationTab): string => {
     const key = TAB_METADATA[tab].countKey;
@@ -423,7 +458,7 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
     const site = (item: ReconciliationRow) => `${textValue(item, 'site_name', 'site') || '—'} / ${textValue(item, 'vrf_name', 'vrf') || '—'}`;
     if (activeTab === 'unavailable') return {
       headers: [zh ? '来源设备' : 'Source device', zh ? '来源类型' : 'Source type', zh ? '采集状态' : 'Collection status', zh ? '最近成功时间' : 'Last success', zh ? '原因' : 'Reason'],
-      rows: rows.map(item => [textValue(item, 'source_device_name', 'source_device_id'), textValue(item, 'source_type'), textValue(item, 'status'), textValue(item, 'last_success_at'), textValue(item, 'reason')]),
+      rows: rows.map(item => [textValue(item, 'source_device_name', 'source_device_id'), textValue(item, 'kind', 'source_type'), textValue(item, 'status'), textValue(item, 'last_success_at'), textValue(item, 'reason')]),
     };
     if (activeTab === 'stale') return {
       headers: ['IP', zh ? '状态' : 'Status', zh ? '网段' : 'Prefix', zh ? '站点 / VRF' : 'Site / VRF', zh ? '本轮完整采集时间' : 'Latest complete sweep', zh ? '本轮结果' : 'Sweep result'],
@@ -442,7 +477,7 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
     };
     return {
       headers: ['IP', 'MAC', zh ? '站点 / VRF' : 'Site / VRF', zh ? '来源设备 / 端口' : 'Source device / port', zh ? '网段' : 'Prefix', zh ? '观察时间' : 'Observed at', zh ? '范围 / 证据' : 'Scope / evidence'],
-      rows: rows.map(item => [textValue(item, 'ip', 'address'), textValue(item, 'mac'), site(item), `${textValue(item, 'source_device_name', 'switch_name')} / ${textValue(item, 'switch_port')}`, textValue(item, 'subnet_prefix'), textValue(item, 'observed_at', 'last_observed_at'), `${scopeStatusLabel(textValue(item, 'scope_status'), zh)} / ${evidenceStatusLabel(textValue(item, 'evidence_status'), zh)}`]),
+      rows: rows.map(item => [textValue(item, 'ip', 'address'), textValue(item, 'mac'), site(item), `${textValue(item, 'source_device_name', 'switch_name')} / ${textValue(item, 'interface_name', 'switch_port')}`, textValue(item, 'subnet_prefix'), textValue(item, 'observed_at', 'last_observed_at'), `${scopeStatusLabel(textValue(item, 'scope_status'), zh)} / ${evidenceStatusLabel(textValue(item, 'evidence_status'), zh)}`]),
     };
   }, [activeTab, search, zh]);
   return (
@@ -499,17 +534,18 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
                 <tbody>
                   {activeRows.length ? activeRows.map((item, index) => {
                     const ip = textValue(item, 'ip', 'address');
-                    const observationId = textValue(item, 'observation_id');
-                    const isRegisterable = activeTab === 'undocumented'
+                    const observationId = getReconciliationObservationId(item, activeTab);
+                    const isRegisterable = canWrite
+                      && activeTab === 'undocumented'
                       && Boolean(observationId && ip && textValue(item, 'observed_at'))
                       && textValue(item, 'evidence_status') === 'recent'
-                      && textValue(item, 'timestamp_status') === 'valid';
-                    const isCalibratable = activeTab === 'mismatched' && canCalibrateMac(item);
+                      && getReconciliationTimestampStatus(item) === 'valid';
+                    const isCalibratable = canWrite && activeTab === 'mismatched' && canCalibrateMac(item);
                     return <tr key={observationId || textValue(item, 'ipam_address_id', 'id') || `${activeTab}-${index}`}>
-                      {activeTab === 'unavailable' ? <><td>{textValue(item, 'source_device_name', 'source_device_id') || (zh ? '未知来源' : 'Unknown source')}</td><td>{textValue(item, 'source_type') || '—'}</td><td>{textValue(item, 'status') || (zh ? '未知' : 'Unknown')}</td><td className="font-mono">{textValue(item, 'last_success_at') || '—'}</td><td>{textValue(item, 'reason') || '—'}</td></>
+                      {activeTab === 'unavailable' ? <><td>{textValue(item, 'source_device_name', 'source_device_id') || (zh ? '未知来源' : 'Unknown source')}</td><td>{textValue(item, 'kind', 'source_type') || '—'}</td><td>{textValue(item, 'status') || (zh ? '未知' : 'Unknown')}</td><td className="font-mono">{textValue(item, 'last_success_at') || '—'}</td><td>{textValue(item, 'reason') || '—'}</td></>
                         : activeTab === 'stale' ? <><td className="font-mono font-semibold">{ip || '—'}</td><td>{textValue(item, 'registration_status', 'status') || (zh ? '已登记' : 'Registered')}</td><td className="font-mono">{textValue(item, 'subnet_prefix') || '—'}</td><td>{textValue(item, 'site_name', 'site') || (zh ? '未知站点' : 'Unknown site')} / {textValue(item, 'vrf_name', 'vrf') || (zh ? '待确认' : 'Pending')}</td><td className="font-mono">{textValue(item, 'last_checked_at') || '—'}</td><td>{`${textValue(item, 'miss_count') || '1'}/${textValue(item, 'required_misses') || '1'}`}</td></>
                       : activeTab === 'mismatched' ? <><td className="font-mono font-semibold">{ip || '—'}</td><td className="font-mono">{textValue(item, 'ipam_mac') || '—'}</td><td className="font-mono">{textValue(item, 'observed_mac') || '—'}</td><td>{textValue(item, 'site_name', 'site') || (zh ? '未知站点' : 'Unknown site')} / {textValue(item, 'vrf_name', 'vrf') || (zh ? '待确认' : 'Pending')}</td><td className="font-mono">{textValue(item, 'observed_at') || '—'}</td><td>{scopeStatusLabel(textValue(item, 'scope_status'), zh)} / {evidenceStatusLabel(textValue(item, 'evidence_status'), zh)}</td></>
-                            : <><td className="font-mono font-semibold">{ip || '—'}</td><td className="font-mono">{textValue(item, 'mac') || '—'}</td><td>{textValue(item, 'site_name', 'site') || (zh ? '未知站点' : 'Unknown site')} / {textValue(item, 'vrf_name', 'vrf') || (zh ? '待确认' : 'Pending')}</td><td>{textValue(item, 'source_device_name', 'switch_name') || (zh ? '未知设备' : 'Unknown device')} / {textValue(item, 'switch_port') || (zh ? '端口待定位' : 'Port pending')}</td><td className="font-mono">{textValue(item, 'subnet_prefix') || '—'}</td><td className="font-mono">{textValue(item, 'observed_at', 'last_observed_at') || '—'}</td><td>{scopeStatusLabel(textValue(item, 'scope_status'), zh)} / {evidenceStatusLabel(textValue(item, 'evidence_status'), zh)}</td></>}
+                            : <><td className="font-mono font-semibold">{ip || '—'}</td><td className="font-mono">{textValue(item, 'mac') || '—'}</td><td>{textValue(item, 'site_name', 'site') || (zh ? '未知站点' : 'Unknown site')} / {textValue(item, 'vrf_name', 'vrf') || (zh ? '待确认' : 'Pending')}</td><td>{textValue(item, 'source_device_name', 'switch_name') || (zh ? '未知设备' : 'Unknown device')} / {textValue(item, 'interface_name', 'switch_port') || (zh ? '端口待定位' : 'Port pending')}</td><td className="font-mono">{textValue(item, 'subnet_prefix') || '—'}</td><td className="font-mono">{textValue(item, 'observed_at', 'last_observed_at') || '—'}</td><td>{scopeStatusLabel(textValue(item, 'scope_status'), zh)} / {evidenceStatusLabel(textValue(item, 'evidence_status'), zh)}</td></>}
                       <TableActionCell><div className="flex items-center justify-end gap-1">
                         <ActionIconButton icon={Eye} label={zh ? '查看证据' : 'View evidence'} onClick={() => setEvidenceItem(item)} />
                         {isRegisterable && <ActionIconButton icon={Plus} label={zh ? '登记到 IPAM' : 'Register in IPAM'} variant="accent" onClick={() => void openRegister(item)} />}
@@ -525,7 +561,7 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
       </section>
       {evidenceItem && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEvidenceItem(null); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="reconciliation-evidence-title" className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
-          <header className="flex items-start justify-between border-b border-[var(--ui-border)] px-5 py-4"><div><h2 id="reconciliation-evidence-title" className="text-sm font-bold text-[var(--ui-fg)]">{zh ? '核查证据' : 'Review evidence'}</h2><p className="mt-1 font-mono text-xs text-[var(--ui-fg-muted)]">{textValue(evidenceItem, 'ip', 'address') || '—'} · {textValue(evidenceItem, 'observation_id') || (zh ? '无观察 ID' : 'No observation ID')}</p></div><button type="button" onClick={() => setEvidenceItem(null)} aria-label={zh ? '关闭证据' : 'Close evidence'} className="rounded-lg p-2 text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]"><X size={15} /></button></header>
+          <header className="flex items-start justify-between border-b border-[var(--ui-border)] px-5 py-4"><div><h2 id="reconciliation-evidence-title" className="text-sm font-bold text-[var(--ui-fg)]">{zh ? '核查证据' : 'Review evidence'}</h2><p className="mt-1 font-mono text-xs text-[var(--ui-fg-muted)]">{textValue(evidenceItem, 'ip', 'address') || '—'} · {getReconciliationObservationId(evidenceItem, activeTab) || (zh ? '无观察 ID' : 'No observation ID')}</p></div><button type="button" onClick={() => setEvidenceItem(null)} aria-label={zh ? '关闭证据' : 'Close evidence'} className="rounded-lg p-2 text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]"><X size={15} /></button></header>
           <div className="min-h-0 flex-1 overflow-y-auto p-5">
             {evidenceLoading && <div className="flex items-center gap-2 py-4 text-xs text-[var(--ui-fg-muted)]"><RefreshCw size={14} className="animate-spin" />{zh ? '正在加载来源证据…' : 'Loading source evidence…'}</div>}
             {evidenceError && <div role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{evidenceError}</div>}
@@ -535,17 +571,17 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
               <div><dt className="text-[var(--ui-fg-muted)]">{zh ? '站点 / VRF' : 'Site / VRF'}</dt><dd className="mt-1">{textValue(evidenceItem, 'site_name', 'site') || '—'} / {textValue(evidenceItem, 'vrf_name', 'vrf') || '—'}</dd></div>
               <div><dt className="text-[var(--ui-fg-muted)]">{zh ? '范围 / 证据状态' : 'Scope / evidence status'}</dt><dd className="mt-1">{scopeStatusLabel(textValue(evidenceItem, 'scope_status'), zh)} / {evidenceStatusLabel(textValue(evidenceItem, 'evidence_status'), zh)}</dd></div>
               <div><dt className="text-[var(--ui-fg-muted)]">{zh ? '观察时间 / 最近成功' : 'Observed / last success'}</dt><dd className="mt-1 font-mono">{textValue(evidenceItem, 'observed_at', 'last_observed_at', 'last_success_at') || '—'}</dd></div>
-              <div><dt className="text-[var(--ui-fg-muted)]">{zh ? '来源 / 原因' : 'Source / reason'}</dt><dd className="mt-1">{textValue(evidenceItem, 'source_device_name', 'source_device_id', 'source_type') || '—'} / {textValue(evidenceItem, 'reason') || '—'}</dd></div>
+              <div><dt className="text-[var(--ui-fg-muted)]">{zh ? '来源 / 原因' : 'Source / reason'}</dt><dd className="mt-1">{textValue(evidenceItem, 'source_device_name', 'source_device_id', 'kind', 'source_type') || '—'} / {textValue(evidenceItem, 'reason') || '—'}</dd></div>
             </dl>
             {evidenceDetail?.observations?.length ? <div className="mt-4 space-y-2"><h3 className="text-xs font-bold">{zh ? '原始观察' : 'Source observations'}</h3>{evidenceDetail.observations.map((observation, index) => <article key={String(observation.source_version || observation.observed_at || index)} className="rounded-xl border border-[var(--ui-border)] p-3 text-xs"><div className="flex justify-between gap-2"><strong>{asString(observation.source_type).toUpperCase() || '—'} · {asString(observation.source_device_name) || asString(observation.source_device_id) || '—'}</strong><span className="font-mono">{asString(observation.observed_at) || (zh ? '时间未知' : 'Time unknown')}</span></div><div className="mt-2 grid grid-cols-2 gap-2 text-[var(--ui-fg-muted)] sm:grid-cols-4"><span>IP: {asString(observation.ip) || '—'}</span><span>MAC: {asString(observation.mac) || '—'}</span><span>{zh ? '接口' : 'Interface'}: {asString(observation.interface_name) || '—'}</span><span>VLAN: {asString(observation.vlan) || '—'}</span></div><div className="mt-1 text-[10px] text-[var(--ui-fg-muted)]">{zh ? '源版本' : 'Source version'}: {asString(observation.source_version) || '—'} · {zh ? '时间校验' : 'Timestamp'}: {asString(observation.timestamp_status) || '—'} · {zh ? '覆盖状态' : 'Coverage'}: {asString(observation.coverage_status) || '—'}</div></article>)}</div> : null}
-            {!textValue(evidenceItem, 'observation_id') && <p className="mt-3 text-[11px] text-[var(--ui-fg-muted)]">{zh ? '该记录没有单条观察 ID，以上为对账返回的历史/来源状态；请前往 IP 地址台账继续核查。' : 'This row has no individual observation ID. The fields above are the returned historical/source status; continue in the IP address ledger.'}</p>}
+            {!getReconciliationObservationId(evidenceItem, activeTab) && <p className="mt-3 text-[11px] text-[var(--ui-fg-muted)]">{zh ? '该记录没有单条观察 ID，以上为对账返回的历史/来源状态；请前往 IP 地址台账继续核查。' : 'This row has no individual observation ID. The fields above are the returned historical/source status; continue in the IP address ledger.'}</p>}
             <button type="button" onClick={() => { setEvidenceItem(null); navigate('/ipam/ips'); }} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs font-semibold text-[var(--ui-fg)]"><Globe size={13} />{zh ? '打开 IP 地址台账' : 'Open IP address ledger'}</button>
           </div>
         </section>
       </div>}
-      {registerItem && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRegisterItem(null); }}>
+      {registerItem && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeRegister(); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="register-observation-title" className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
-          <header className="flex items-start justify-between border-b border-[var(--ui-border)] px-5 py-4"><div><h2 id="register-observation-title" className="text-sm font-bold">{zh ? '登记观察到的 IP' : 'Register observed IP'}</h2><p className="mt-1 text-[11px] text-[var(--ui-fg-muted)]">{zh ? '请选择目标网段并明确确认地址归属；不会修改原始观察的站点或 VRF。' : 'Choose the target prefix and explicitly confirm scope. The source observation site or VRF will not be changed.'}</p></div><button type="button" onClick={() => setRegisterItem(null)} aria-label={zh ? '关闭登记' : 'Close registration'}><X size={15} /></button></header>
+          <header className="flex items-start justify-between border-b border-[var(--ui-border)] px-5 py-4"><div><h2 id="register-observation-title" className="text-sm font-bold">{zh ? '登记观察到的 IP' : 'Register observed IP'}</h2><p className="mt-1 text-[11px] text-[var(--ui-fg-muted)]">{zh ? '请选择目标网段并明确确认地址归属；不会修改原始观察的站点或 VRF。' : 'Choose the target prefix and explicitly confirm scope. The source observation site or VRF will not be changed.'}</p></div><button type="button" onClick={closeRegister} aria-label={zh ? '关闭登记' : 'Close registration'}><X size={15} /></button></header>
           <div className="space-y-3 p-5">
             <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--ui-border)] p-3 text-xs"><div><span className="text-[var(--ui-fg-muted)]">IP</span><div className="mt-1 font-mono font-bold">{textValue(registerItem, 'ip', 'address') || '—'}</div></div><div><span className="text-[var(--ui-fg-muted)]">MAC</span><div className="mt-1 font-mono">{textValue(registerItem, 'mac') || '—'}</div></div><div><span className="text-[var(--ui-fg-muted)]">{zh ? '来源站点 / VRF' : 'Observed site / VRF'}</span><div className="mt-1">{textValue(registerItem, 'site_name', 'site') || (zh ? '待确认' : 'Pending')} / {textValue(registerItem, 'vrf_name', 'vrf') || (zh ? '待确认' : 'Pending')}</div></div><div><span className="text-[var(--ui-fg-muted)]">{zh ? '来源版本时间' : 'Observation version'}</span><div className="mt-1 font-mono">{textValue(registerItem, 'observed_at') || '—'}</div></div></div>
             <label className="block text-xs font-semibold">{zh ? '目标网段' : 'Target prefix'}<select aria-label={zh ? '目标 IPAM 网段' : 'Target IPAM prefix'} value={registerSubnetId} onChange={(event) => setRegisterSubnetId(event.target.value)} disabled={subnetsLoading} className="mt-1.5 h-10 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs"><option value="">{subnetsLoading ? (zh ? '加载网段…' : 'Loading prefixes…') : (zh ? '请选择网段' : 'Select a prefix')}</option>{subnets.map((subnet) => <option key={subnet.id} value={subnet.id}>{subnet.prefix}{subnet.name ? ` · ${subnet.name}` : ''} · {subnet.site_name || subnet.site_id || (zh ? '未知站点' : 'Unknown site')}{subnet.vrf_name ? ` · ${subnet.vrf_name}` : ''}</option>)}</select></label>
@@ -553,13 +589,13 @@ const IPReconciliationTab: React.FC<IPReconciliationTabProps> = ({ language }) =
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><input type="checkbox" checked={confirmedScope} onChange={(event) => setConfirmedScope(event.target.checked)} className="mt-0.5" /><span>{zh ? '我已核对来源、目标网段和站点归属，确认将此 IP 登记到所选网段。若服务端无法验证来源设备范围，操作会被拒绝。' : 'I reviewed the source, target prefix, and site assignment and confirm registering this IP in the selected prefix. The server will reject the operation if the source device scope cannot be verified.'}</span></label>
             {registerError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">{registerError}</div>}
           </div>
-          <footer className="flex justify-end gap-2 border-t border-[var(--ui-border)] px-5 py-3"><button type="button" onClick={() => setRegisterItem(null)} className="rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs">{zh ? '取消' : 'Cancel'}</button><button type="button" onClick={() => void submitRegister()} disabled={registerSubmitting || subnetsLoading || !registerSubnetId || !confirmedScope} className="rounded-lg bg-[var(--ui-accent)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{registerSubmitting ? (zh ? '提交中…' : 'Submitting…') : (zh ? '确认登记' : 'Confirm registration')}</button></footer>
+          <footer className="flex justify-end gap-2 border-t border-[var(--ui-border)] px-5 py-3"><button type="button" onClick={closeRegister} className="rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs">{zh ? '取消' : 'Cancel'}</button><button type="button" onClick={() => void submitRegister()} disabled={registerSubmitting || subnetsLoading || !registerSubnetId || !confirmedScope} className="rounded-lg bg-[var(--ui-accent)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{registerSubmitting ? (zh ? '提交中…' : 'Submitting…') : (zh ? '确认登记' : 'Confirm registration')}</button></footer>
         </section>
       </div>}
       {calibrateItem && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCalibrateItem(null); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="calibrate-mac-title" className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
           <header className="flex items-start justify-between border-b border-[var(--ui-border)] px-5 py-4"><div><h2 id="calibrate-mac-title" className="text-sm font-bold">{zh ? '确认校准登记 MAC' : 'Confirm registered MAC calibration'}</h2><p className="mt-1 text-[11px] text-[var(--ui-fg-muted)]">{zh ? '仅更新当前 IPAM 地址的 MAC；不会修改主机名、状态、站点或 VRF。' : 'Only the MAC on this IPAM address will change. Hostname, status, site, and VRF remain unchanged.'}</p></div><button type="button" onClick={() => setCalibrateItem(null)} aria-label={zh ? '关闭校准' : 'Close calibration'}><X size={15} /></button></header>
-          <div className="space-y-3 p-5 text-xs"><div className="rounded-xl border border-[var(--ui-border)] p-3"><div>{zh ? 'IP / 站点 / VRF' : 'IP / Site / VRF'}: <strong className="font-mono">{textValue(calibrateItem, 'ip')}</strong> · {textValue(calibrateItem, 'site_name', 'site') || '—'} / {textValue(calibrateItem, 'vrf_name', 'vrf') || '—'}</div><div className="mt-2 font-mono">{textValue(calibrateItem, 'ipam_mac')} → {textValue(calibrateItem, 'observed_mac')}</div><div className="mt-2 text-[10px] text-[var(--ui-fg-muted)]">{zh ? '当前观察版本' : 'Observation version'}: {textValue(calibrateItem, 'observed_at')}</div></div><p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">{zh ? '仅当范围明确、当前 ARP 观察唯一且无同 IP 多 MAC 冲突时允许校准。提交会携带当前 MAC 与观察时间做版本校验。' : 'Calibration is allowed only for a resolved scope with one current ARP observation and no same-IP multi-MAC conflict. The request carries the current MAC and observation timestamp for version checks.'}</p><label className="flex items-start gap-2"><input type="checkbox" checked={calibrateConfirmed} onChange={(event) => setCalibrateConfirmed(event.target.checked)} className="mt-0.5" /><span>{zh ? '我确认仅将 IPAM 登记 MAC 更新为本次显示的 ARP 观察 MAC。' : 'I confirm changing only the registered MAC to the ARP MAC shown above.'}</span></label>{calibrateError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-800">{calibrateError}</div>}</div>
+          <div className="space-y-3 p-5 text-xs"><div className="rounded-xl border border-[var(--ui-border)] p-3"><div>{zh ? 'IP / 站点 / VRF' : 'IP / Site / VRF'}: <strong className="font-mono">{textValue(calibrateItem, 'ip', 'address')}</strong> · {textValue(calibrateItem, 'site_name', 'site') || '—'} / {textValue(calibrateItem, 'vrf_name', 'vrf') || '—'}</div><div className="mt-2 font-mono">{textValue(calibrateItem, 'ipam_mac')} → {textValue(calibrateItem, 'observed_mac')}</div><div className="mt-2 text-[10px] text-[var(--ui-fg-muted)]">{zh ? '当前观察版本' : 'Observation version'}: {textValue(calibrateItem, 'observed_at')}</div></div><p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">{zh ? '仅当范围明确、当前 ARP 观察唯一且无同 IP 多 MAC 冲突时允许校准。提交会携带当前 MAC 与观察时间做版本校验。' : 'Calibration is allowed only for a resolved scope with one current ARP observation and no same-IP multi-MAC conflict. The request carries the current MAC and observation timestamp for version checks.'}</p><label className="flex items-start gap-2"><input type="checkbox" checked={calibrateConfirmed} onChange={(event) => setCalibrateConfirmed(event.target.checked)} className="mt-0.5" /><span>{zh ? '我确认仅将 IPAM 登记 MAC 更新为本次显示的 ARP 观察 MAC。' : 'I confirm changing only the registered MAC to the ARP MAC shown above.'}</span></label>{calibrateError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-800">{calibrateError}</div>}</div>
           <footer className="flex justify-end gap-2 border-t border-[var(--ui-border)] px-5 py-3"><button type="button" onClick={() => setCalibrateItem(null)} className="rounded-lg border border-[var(--ui-border)] px-3 py-2 text-xs">{zh ? '取消' : 'Cancel'}</button><button type="button" onClick={() => void submitMacCalibration()} disabled={calibrateSubmitting || !calibrateConfirmed} className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{calibrateSubmitting ? (zh ? '校准中…' : 'Calibrating…') : (zh ? '确认校准 MAC' : 'Confirm MAC calibration')}</button></footer>
         </section>
       </div>}

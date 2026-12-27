@@ -48,21 +48,33 @@ export function getDefaultLeaseDateRange(now: Date): { start: string; end: strin
   return { start: formatLocalDateInput(now), end: formatLocalDateInput(end) };
 }
 
-interface DHCPLeaseTabProps { language: string; t: (key: string) => string }
+interface DHCPLeaseTabProps { language: string; t: (key: string) => string; currentUserRole?: string; }
 
-const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
+const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const isAdmin = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin';
+  const canWrite = isAdmin || normalizedRole === 'operator';
+  const canDelete = isAdmin;
   const [leases, setLeases] = useState<DHCPLease[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [stateFilter, setStateFilter] = useState('all');
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState({ page: 1, q: '', state: 'all' });
+  const page = pageState.q === debouncedSearch && pageState.state === stateFilter ? pageState.page : 1;
+  const setPage = useCallback((nextPage: number) => {
+    setPageState({ page: nextPage, q: debouncedSearch, state: stateFilter });
+  }, [debouncedSearch, stateFilter]);
   const [pageSize, setPageSize] = useState(10);
   const [totalLeases, setTotalLeases] = useState(0);
   const [loadError, setLoadError] = useState('');
   const [showAddEdit, setShowAddEdit] = useState(false);
   const [editingLease, setEditingLease] = useState<DHCPLease | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [form, setForm] = useState({ address: '', pool_id: '', mac_address: '', hostname: '', dhcp_server: '', lease_state: 'active', lease_start: '', lease_end: '' });
   const [errorMsg, setErrorMsg] = useState('');
   const [externalPools, setExternalPools] = useState<ExternalDhcpPoolOption[]>([]);
@@ -70,6 +82,8 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
   const [poolLoadError, setPoolLoadError] = useState('');
   const [poolRetryCount, setPoolRetryCount] = useState(0);
   const poolRequest = useRef<AbortController | null>(null);
+  const leaseRequestRef = useRef<AbortController | null>(null);
+  const leaseRequestSeq = useRef(0);
   const pendingCreateRequest = useRef<{ fingerprint: string; key: string } | null>(null);
   const getCreateIdempotencyKey = (payload: unknown) => {
     const fp = JSON.stringify(payload);
@@ -78,26 +92,52 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
     }
     return pendingCreateRequest.current.key;
   };
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
   const loadData = useCallback(async () => {
+    leaseRequestRef.current?.abort();
+    const controller = new AbortController();
+    leaseRequestRef.current = controller;
+    const seq = ++leaseRequestSeq.current;
     setLoading(true); setLoadError('');
     try {
-      const res = await fetch(`/api/ipam/leases?q=${encodeURIComponent(search.trim())}&state=${encodeURIComponent(stateFilter)}&page=${page}&page_size=${pageSize}`, { headers: authHeaders() });
+      const res = await fetch(`/api/ipam/leases?q=${encodeURIComponent(debouncedSearch)}&state=${encodeURIComponent(stateFilter)}&page=${page}&page_size=${pageSize}`, { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted || seq !== leaseRequestSeq.current) return;
       if (!res.ok) {
+        setLeases([]);
+        setTotalLeases(0);
         setLoadError(res.status === 401 ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
           : res.status === 403 ? (zh ? '当前账号没有查看 DHCP 租约的权限。' : 'You do not have permission to view DHCP leases.')
           : (zh ? '加载 DHCP 租约失败，请重试。' : 'Failed to load DHCP leases. Please retry.'));
         return;
       }
-      const payload = await res.json();
+      const payload = await res.json().catch(() => null);
+      if (controller.signal.aborted || seq !== leaseRequestSeq.current) return;
       const data = payload?.data && !Array.isArray(payload.data) ? payload.data : payload;
-      const items = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : Array.isArray(data) ? data : (data?.items || []);
+      const items = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+      const nextTotal = Array.isArray(data) ? items.length : Number(data?.total || payload?.total || items.length);
+      const maxPage = Math.max(1, Math.ceil(nextTotal / Math.max(1, pageSize)));
+      if (page > maxPage) {
+        setPage(maxPage);
+        return;
+      }
       setLeases(items);
-      setTotalLeases(Array.isArray(data) ? items.length : Number(data?.total || payload?.total || items.length));
-    } catch {
+      setTotalLeases(nextTotal);
+    } catch (e) {
+      if (controller.signal.aborted || seq !== leaseRequestSeq.current || (e instanceof DOMException && e.name === 'AbortError')) return;
+      setLeases([]);
+      setTotalLeases(0);
       setLoadError(zh ? '加载 DHCP 租约失败，请检查网络后重试。' : 'Failed to load DHCP leases. Check the connection and retry.');
-    } finally { setLoading(false); }
-  }, [page, pageSize, search, stateFilter, zh]);
-  useEffect(() => { loadData(); }, [loadData]);
+    } finally {
+      if (!controller.signal.aborted && seq === leaseRequestSeq.current) setLoading(false);
+    }
+  }, [debouncedSearch, page, pageSize, setPage, stateFilter, zh]);
+  useEffect(() => {
+    void loadData();
+    return () => { leaseRequestRef.current?.abort(); };
+  }, [loadData]);
   useEffect(() => {
     poolRequest.current?.abort(); poolRequest.current = null;
     setExternalPools([]); setPoolLoadError(''); setIsLoadingPools(false);
@@ -107,7 +147,7 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
     setIsLoadingPools(true);
     void (async () => {
       try {
-        const res = await fetch('/api/ipam/pools?status=active&page=1&page_size=100', { headers: authHeaders(), signal: controller.signal });
+        const res = await fetch('/api/ipam/pools?status=active&management_mode=external_dhcp&page=1&page_size=200', { headers: authHeaders(), signal: controller.signal });
         if (controller.signal.aborted || poolRequest.current !== controller) return;
         if (!res.ok) {
           setExternalPools([]);
@@ -132,7 +172,8 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
     })();
     return () => { controller.abort(); if (poolRequest.current === controller) poolRequest.current = null; };
   }, [editingLease, poolRetryCount, showAddEdit, zh]);
-  const openForm = (lease: DHCPLease | null = null) => {
+  const openForm = useCallback((lease: DHCPLease | null = null) => {
+    if (!canWrite) return;
     setErrorMsg(''); pendingCreateRequest.current = null; setEditingLease(lease);
     if (lease) {
       setForm({ address: lease.address, pool_id: lease.pool_id || '', mac_address: lease.mac_address, hostname: lease.hostname || '', dhcp_server: lease.dhcp_server || '', lease_state: lease.lease_state || 'active', lease_start: lease.lease_start || '', lease_end: lease.lease_end || '' });
@@ -141,29 +182,47 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
       setForm({ address: '', pool_id: '', mac_address: '', hostname: '', dhcp_server: 'Infoblox', lease_state: 'active', lease_start: r.start, lease_end: r.end });
     }
     setShowAddEdit(true);
-  };
+  }, [canWrite]);
   const handleSave = async () => {
+    if (!canWrite || saving) return;
     setErrorMsg('');
     if (!form.address || !form.mac_address) { setErrorMsg(zh ? '请填写所有必填字段' : 'Please fill all required fields'); return; }
     const { pool_id, ...leaseFields } = form;
     const payload = editingLease ? { ...leaseFields, pool_id, expected_revision: editingLease.revision } : pool_id ? { ...leaseFields, pool_id } : leaseFields;
+    setSaving(true);
     try {
       const res = await fetch(editingLease ? `/api/ipam/leases/${editingLease.id}` : '/api/ipam/leases', {
         method: editingLease ? 'PUT' : 'POST',
         headers: { ...authHeaders(true), ...(!editingLease ? { 'Idempotency-Key': getCreateIdempotencyKey(payload) } : {}) },
         body: JSON.stringify(payload),
       });
-      if (res.ok) { if (!editingLease) pendingCreateRequest.current = null; setShowAddEdit(false); loadData(); }
-      else { const err = await res.json().catch(() => ({})); setErrorMsg(err.detail || (zh ? '操作失败' : 'Operation failed')); }
+      if (res.ok) { if (!editingLease) pendingCreateRequest.current = null; setShowAddEdit(false); setEditingLease(null); void loadData(); }
+      else { const err = await res.json().catch(() => ({})); setErrorMsg(typeof err?.detail === 'string' && err.detail.trim() ? err.detail : (zh ? '操作失败' : 'Operation failed')); }
     } catch { setErrorMsg(zh ? '网络请求错误' : 'Network request error'); }
+    finally { setSaving(false); }
   };
   const handleDelete = async (id: string) => {
+    if (!canDelete || deleting) return;
     const lease = leases.find((i) => i.id === id);
     if (!lease) return;
+    setDeleting(true);
+    setDeleteError('');
     try {
       const res = await fetch(`/api/ipam/leases/${encodeURIComponent(id)}?expected_revision=${encodeURIComponent(String(lease.revision))}`, { method: 'DELETE', headers: authHeaders() });
-      if (res.ok) { setShowDeleteConfirm(null); loadData(); }
-    } catch (e) { console.error(e); }
+      if (res.ok) {
+        setShowDeleteConfirm(null);
+        if (leases.length === 1 && page > 1) setPage(page - 1);
+        else void loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setDeleteError(typeof err?.detail === 'string' && err.detail.trim() ? err.detail : (zh ? '删除失败，请重试。' : 'Failed to delete lease. Please retry.'));
+      }
+    } catch (e) {
+      console.error(e);
+      setDeleteError(zh ? '网络请求错误，删除未完成。' : 'Network error. Deletion was not completed.');
+    } finally {
+      setDeleting(false);
+    }
   };
   const exportData = useCallback(async () => {
     const all = await fetchAllIpamExportItems<DHCPLease>('/api/ipam/leases', new URLSearchParams({ q: search.trim(), state: stateFilter }));
@@ -214,14 +273,14 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
     { key: 'lease_end', header: zh ? '租用过期时间' : 'Lease Expires', renderCell: (n) => <span className="font-mono text-[10px] text-gray-500">{n.lease_end || '-'}</span> },
     {
       key: 'actions', header: zh ? '操作' : 'Actions', align: 'right',
-      renderCell: (n) => (
+      renderCell: (n) => (canWrite || canDelete) ? (
         <ActionIconGroup label={zh ? '租约操作' : 'Lease actions'}>
-          <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />
-          <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => setShowDeleteConfirm(n.id)} />
+          {canWrite && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />}
+          {canDelete && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(''); setShowDeleteConfirm(n.id); }} />}
         </ActionIconGroup>
-      ),
+      ) : null,
     },
-  ], [zh]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [canDelete, canWrite, openForm, zh]);
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden px-6 py-5 space-y-4">
       <PageHero
@@ -231,21 +290,23 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
         actions={
           <div className="flex items-center gap-2">
             <TableExportMenu exportData={exportData} filename="ipam-dhcp-leases" language={zh ? 'zh' : 'en'} disabled={loading || leases.length === 0} />
-            <button type="button" onClick={() => openForm(null)} className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-500/20">
-              <Plus size={14} />{zh ? '创建租约' : 'Add Lease'}
-            </button>
+            {canWrite && (
+              <button type="button" onClick={() => openForm(null)} className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-500/20">
+                <Plus size={14} />{zh ? '创建租约' : 'Add Lease'}
+              </button>
+            )}
           </div>
         }
         extras={
           <div className="flex items-center gap-3 w-full md:w-auto">
-            <select value={stateFilter} onChange={(e) => { setStateFilter(e.target.value); setPage(1); }} className="px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
+            <select value={stateFilter} onChange={(e) => { setStateFilter(e.target.value); }} className="px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
               <option value="all">{zh ? '所有租约状态' : 'All Lease States'}</option>
               <option value="active">ACTIVE (活跃)</option>
               <option value="expired">EXPIRED (过期)</option>
             </select>
             <div className="relative w-full md:w-64">
               <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder={zh ? '搜索IP、MAC地址、DHCP服务器...' : 'Search DHCP leases...'} className="w-full pl-10 pr-4 py-1.5 text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
+              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); }} placeholder={zh ? '搜索IP、MAC地址、DHCP服务器...' : 'Search DHCP leases...'} className="w-full pl-10 pr-4 py-1.5 text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
             </div>
           </div>
         }
@@ -270,6 +331,7 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
         description={zh ? '输入动态分配IP的MAC物理地址绑定与有效期' : 'Enter MAC bindings and lease durations.'}
         size="md"
         language={language}
+        submitting={saving}
         error={errorMsg || null}
         submitLabel={zh ? '确认保存' : 'Save'}
         onSubmit={handleSave}
@@ -333,10 +395,12 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language }) => {
       </CrudModal>
       <CrudModal
         open={Boolean(showDeleteConfirm)}
-        onClose={() => setShowDeleteConfirm(null)}
+        onClose={() => { setShowDeleteConfirm(null); setDeleteError(''); }}
         title={zh ? '删除租约记录？' : 'Delete Lease?'}
         size="sm"
         language={language}
+        submitting={deleting}
+        error={deleteError || null}
         submitLabel={zh ? '确定删除' : 'Delete'}
         onSubmit={() => { if (showDeleteConfirm) void handleDelete(showDeleteConfirm); }}
       >

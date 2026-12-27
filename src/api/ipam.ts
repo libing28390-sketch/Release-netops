@@ -3,18 +3,21 @@ import type { AddressAllocationInput, IpamAddress, IpamPrefix, ReconciliationFin
 
 export const listPrefixes = (search = '') => apiRequest<IpamPrefix[]>(`/api/ipam/subnets?q=${encodeURIComponent(search)}`);
 export const createPrefix = (payload: Record<string, unknown>) => apiRequest<{ id: string; prefix: string }>('/api/ipam/subnets', { method: 'POST', body: JSON.stringify(payload) });
-export const listAddresses = (prefixId: string) => apiRequest<IpamAddress[]>(`/api/ipam/subnets/${prefixId}/addresses`);
+export const listAddresses = (prefixId: string) => apiRequest<IpamAddress[]>(`/api/ipam/subnets/${encodeURIComponent(prefixId)}/addresses`);
 
 export const allocateNextAddress = (prefixId: string, payload: AddressAllocationInput) => (
-  apiRequest<IpamAddress>(`/api/ipam/subnets/${prefixId}/allocate-next`, { method: 'POST', body: JSON.stringify(payload) })
+  apiRequest<IpamAddress>(`/api/ipam/subnets/${encodeURIComponent(prefixId)}/allocate-next`, { method: 'POST', body: JSON.stringify(payload) })
 );
 
 export const reserveAddress = (prefixId: string, address: string, payload: AddressAllocationInput) => (
-  apiRequest<IpamAddress>(`/api/ipam/subnets/${prefixId}/reserve`, {method: 'POST', body: JSON.stringify({ ...payload, address }),})
+  apiRequest<IpamAddress>(`/api/ipam/subnets/${encodeURIComponent(prefixId)}/reserve`, {method: 'POST', body: JSON.stringify({ ...payload, address }),})
 );
 
-export const releaseAddress = (addressId: string) => (
-  apiRequest<{ ok: boolean }>(`/api/ipam/addresses/${addressId}/release`, { method: 'POST', body: '{}' })
+export const releaseAddress = (addressId: string, expectedRevision: number, releasedBy = '') => (
+  apiRequest<{ ok: boolean }>(`/api/ipam/addresses/${encodeURIComponent(addressId)}/release`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_revision: expectedRevision, released_by: releasedBy }),
+  })
 );
 
 export const createReconciliationRun = () => apiRequest<{ id: string; total_findings: number }>('/api/ipam/reconciliation/runs', { method: 'POST', body: '{}' });
@@ -315,8 +318,9 @@ export const detachFhrpGroupVip = (
   );
 };
 
-export const searchFhrpVipOptions = (addressQuery: string, signal?: AbortSignal) => {
+export const searchFhrpVipOptions = (addressQuery: string, signal?: AbortSignal, vipType?: string) => {
   const query = new URLSearchParams({ q: addressQuery, status: 'active', page: '1', page_size: '100', });
+  if (vipType && vipType.trim()) query.set('vip_type', vipType.trim());
   return apiRequest<{ items: IpamFhrpVipSearchResult[]; total: number }>(
     `/api/ipam/vips?${query.toString()}`,
     { signal },

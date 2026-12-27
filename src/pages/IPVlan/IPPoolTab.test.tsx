@@ -15,7 +15,7 @@ const basePool = {
 const setup = (poolRows: Record<string, unknown>[] = [], subnets: unknown[] = [prefix], shouldRender = true) => {
   const fetchMock = stubFetchRoutes((url, init) => {
     if (url.startsWith('/api/ipam/pools?')) return jsonResponse({ items: poolRows, total: poolRows.length });
-    if (url === '/api/ipam/subnets') return jsonResponse(subnets);
+    if (url.startsWith('/api/ipam/subnets')) return jsonResponse(subnets);
     if (url === '/api/ipam/pools' && init?.method === 'POST') return jsonResponse({ id: 'pool-new' });
     if (url.startsWith('/api/ipam/pools/') && init?.method === 'PUT') return jsonResponse({ ok: true });
     return jsonResponse({});
@@ -49,7 +49,7 @@ describe('IPPoolTab status presentation', () => {
     const pending = { ...basePool, name: 'Pending range', policy_pending: true };
     const requests: URLSearchParams[] = [];
     stubFetchRoutes((url, _init, parsed) => {
-      if (url === '/api/ipam/subnets') return jsonResponse([prefix]);
+      if (url.startsWith('/api/ipam/subnets')) return jsonResponse([prefix]);
       if (parsed.searchParams.get('page_size') === '100') requests.push(parsed.searchParams);
       return jsonResponse({ items: [parsed.searchParams.get('page') === '2' ? pending : active], total: 2 });
     });
@@ -161,7 +161,7 @@ describe('IPPoolTab status presentation', () => {
     let createAttempts = 0;
     stubFetchRoutes((url, init) => {
       if (url.startsWith('/api/ipam/pools?')) return jsonResponse({ items: [], total: 0 });
-      if (url === '/api/ipam/subnets') return jsonResponse([prefix]);
+      if (url.startsWith('/api/ipam/subnets')) return jsonResponse([prefix]);
       if (url === '/api/ipam/pools' && init?.method === 'POST') {
         seenKeys.push(new Headers(init.headers).get('Idempotency-Key') || '');
         return (++createAttempts) === 1 ? jsonResponse({ detail: 'temporary failure' }, 503) : jsonResponse({ id: 'pool-new' });

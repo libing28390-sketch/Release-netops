@@ -7,6 +7,7 @@ import { TableExportMenu } from '../../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../../components/ui/VirtualDataTable';
 import { authHeaders } from '../../api/http';
 import { buildVisibleIpamExportData, fetchAllIpamExportItems } from './ipamExport';
+import { cachedIpamFetchJson } from './ipamReferenceCache';
 
 type IPPoolManagementMode = 'local_static' | 'reserved' | 'external_dhcp' | 'external_other';
 
@@ -76,20 +77,42 @@ const getStatusPresentation = (status: string) => {
   return { badge: 'bg-slate-50 text-slate-600 border-slate-300', dot: 'bg-slate-400' };
 };
 
-interface IPPoolTabProps { language: string; t: (key: string) => string; prefixId?: string; embedded?: boolean;}
+interface IPPoolTabProps { language: string; t: (key: string) => string; prefixId?: string; embedded?: boolean; currentUserRole?: string; }
 
 const INPUT_CLS = 'w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 outline-none focus:border-cyan-400 focus:bg-white transition-all font-medium bg-gray-50/50';
 const LABEL_CLS = 'text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1';
 
-const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded = false }) => {
+const unwrapList = <T,>(payload: unknown): T[] => {
+  if (Array.isArray(payload)) return payload as T[];
+  if (!payload || typeof payload !== 'object') return [];
+  const root = payload as { data?: unknown; items?: unknown };
+  if (Array.isArray(root.items)) return root.items as T[];
+  if (Array.isArray(root.data)) return root.data as T[];
+  if (root.data && typeof root.data === 'object') return unwrapList<T>(root.data);
+  return [];
+};
+
+const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded = false, currentUserRole }) => {
   const zh = language === 'zh';
+  const normalizedRole = (currentUserRole || '').trim().toLowerCase();
+  const isAdmin = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin';
+  const canWrite = isAdmin || normalizedRole === 'operator';
   const tableRef = useRef<HTMLTableElement>(null);
   const [pools, setPools] = useState<IPPool[]>([]);
   const [prefixes, setPrefixes] = useState<Prefix[]>([]);
+  const [prefixLoadError, setPrefixLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const hasLoadedPools = useRef(false);
+  const poolRequestRef = useRef<AbortController | null>(null);
+  const poolRequestSeq = useRef(0);
+  const prefixRequestRef = useRef<AbortController | null>(null);
   const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [pageState, setPageState] = useState({ page: 1, prefixId, q: '' });
+  const page = pageState.prefixId === prefixId && pageState.q === debouncedSearch ? pageState.page : 1;
+  const setPage = useCallback((nextPage: number) => {
+    setPageState({ page: nextPage, prefixId, q: debouncedSearch });
+  }, [prefixId, debouncedSearch]);
   const [pageSize, setPageSize] = useState(10);
   const [totalPools, setTotalPools] = useState(0);
   const [loadError, setLoadError] = useState('');
@@ -97,6 +120,9 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
   const [editingPool, setEditingPool] = useState<IPPool | null>(null);
   const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [form, setForm] = useState({
     name: '',
     prefix_id: '',
@@ -122,19 +148,58 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
     }
     return pendingCreateRequest.current.key;
   };
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  const loadPrefixes = useCallback(async (forceRefresh = false) => {
+    prefixRequestRef.current?.abort();
+    const controller = new AbortController();
+    prefixRequestRef.current = controller;
+    setPrefixLoadError('');
+    try {
+      const result = await cachedIpamFetchJson('/api/ipam/subnets?include_metrics=false', {
+        headers: authHeaders(),
+        signal: controller.signal,
+        forceRefresh,
+      });
+      if (controller.signal.aborted || prefixRequestRef.current !== controller) return;
+      if (!result.ok) {
+        setPrefixes([]);
+        setPrefixLoadError(
+          result.status === 401
+            ? (zh ? '登录已过期，无法加载所属网段。' : 'Your session has expired; parent prefixes could not be loaded.')
+            : result.status === 403
+              ? (zh ? '当前账号没有查看所属网段的权限。' : 'You do not have permission to view parent prefixes.')
+              : (zh ? '加载所属网段失败，请重试。' : 'Failed to load parent prefixes. Please retry.'),
+        );
+        return;
+      }
+      setPrefixes(unwrapList<Prefix>(result.data));
+    } catch (e) {
+      if (controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+      console.error(e);
+      setPrefixLoadError(zh ? '加载所属网段失败，请重试。' : 'Failed to load parent prefixes. Please retry.');
+    } finally {
+      if (prefixRequestRef.current === controller) prefixRequestRef.current = null;
+    }
+  }, [zh]);
   const loadData = useCallback(async () => {
+    poolRequestRef.current?.abort();
+    const controller = new AbortController();
+    poolRequestRef.current = controller;
+    const seq = ++poolRequestSeq.current;
     if (!hasLoadedPools.current) setLoading(true);
     setLoadError('');
-    const hdrs = authHeaders();
     let poolsLoaded = false;
     try {
-      const poolQuery = new URLSearchParams({ q: search.trim(), page: String(page), page_size: String(pageSize) });
+      const poolQuery = new URLSearchParams({ q: debouncedSearch, page: String(page), page_size: String(pageSize) });
       if (prefixId) poolQuery.set('prefix_id', prefixId);
-      const [poolRes, prefRes] = await Promise.all([
-        fetch(`/api/ipam/pools?${poolQuery.toString()}`, { headers: hdrs }),
-        fetch('/api/ipam/subnets', { headers: hdrs }),
-      ]);
+      const poolRes = await fetch(`/api/ipam/pools?${poolQuery.toString()}`, { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted || seq !== poolRequestSeq.current) return;
       if (!poolRes.ok) {
+        setPools([]);
+        setTotalPools(0);
         setLoadError(
           poolRes.status === 401
             ? (zh ? '登录已过期，请重新登录后重试。' : 'Your session has expired. Sign in and retry.')
@@ -143,34 +208,44 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
               : (zh ? '加载地址池失败，请重试。' : 'Failed to load IP pools. Please retry.'),
         );
       } else {
-        const payload = await poolRes.json();
+        const payload = await poolRes.json().catch(() => null);
+        if (controller.signal.aborted || seq !== poolRequestSeq.current) return;
         const data = payload?.data && !Array.isArray(payload.data) ? payload.data : payload;
-        setPools(Array.isArray(data) ? data : (data?.items || []));
-        setTotalPools(Array.isArray(data) ? data.length : Number(data?.total || 0));
+        const nextItems = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+        const nextTotal = Array.isArray(data) ? data.length : Number(data?.total || 0);
+        const maxPage = Math.max(1, Math.ceil(nextTotal / Math.max(1, pageSize)));
+        if (page > maxPage) {
+          setPage(maxPage);
+          return;
+        }
+        setPools(nextItems);
+        setTotalPools(nextTotal);
         poolsLoaded = true;
       }
-      if (prefRes.ok) {
-        setPrefixes(await prefRes.json());
-      } else if (poolRes.ok) {
-        setLoadError(
-          prefRes.status === 401
-            ? (zh ? '登录已过期，无法加载所属网段。' : 'Your session has expired; parent prefixes could not be loaded.')
-            : prefRes.status === 403
-              ? (zh ? '当前账号没有查看所属网段的权限。' : 'You do not have permission to view parent prefixes.')
-              : (zh ? '加载所属网段失败，请重试。' : 'Failed to load parent prefixes. Please retry.'),
-        );
-      }
     } catch (e) {
+      if (controller.signal.aborted || seq !== poolRequestSeq.current || (e instanceof DOMException && e.name === 'AbortError')) return;
       console.error(e);
+      setPools([]);
+      setTotalPools(0);
       setLoadError(zh ? '加载地址池失败，请检查网络后重试。' : 'Failed to load IP pools. Check the connection and retry.');
     } finally {
       if (poolsLoaded) hasLoadedPools.current = true;
-      setLoading(false);
+      if (!controller.signal.aborted && seq === poolRequestSeq.current) setLoading(false);
     }
-  }, [page, pageSize, prefixId, search, zh]);
-  useEffect(() => { loadData(); }, [loadData]);
-  useEffect(() => { setPage(1); }, [prefixId]);
+  }, [debouncedSearch, page, pageSize, prefixId, setPage, zh]);
+  useEffect(() => {
+    void loadData();
+    return () => { poolRequestRef.current?.abort(); };
+  }, [loadData]);
+  useEffect(() => {
+    void loadPrefixes();
+    return () => { prefixRequestRef.current?.abort(); };
+  }, [loadPrefixes]);
+  useEffect(() => {
+    if (showAddEdit && prefixes.length === 0) void loadPrefixes();
+  }, [showAddEdit, prefixes.length, loadPrefixes]);
   const openForm = useCallback((poolItem: IPPool | null = null) => {
+    if (!canWrite) return;
     setErrorMsg('');
     setShowAdvancedFields(Boolean(poolItem));
     pendingCreateRequest.current = null;
@@ -203,8 +278,9 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
           },
     );
     setShowAddEdit(true);
-  }, [prefixId]);
+  }, [canWrite, prefixId]);
   const handleSave = async () => {
+    if (!canWrite || saving) return;
     setErrorMsg('');
     if (!form.name || !form.prefix_id || !form.start_ip || !form.end_ip) {
       setErrorMsg(zh ? '请填写所有必填字段' : 'Please fill all required fields');
@@ -218,6 +294,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
       setErrorMsg(zh ? '请选择地址池生命周期状态' : 'Select a pool lifecycle status');
       return;
     }
+    setSaving(true);
     try {
       const url = editingPool ? `/api/ipam/pools/${editingPool.id}` : '/api/ipam/pools';
       const requestBody = {
@@ -233,27 +310,40 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
       if (res.ok) {
         if (!editingPool) pendingCreateRequest.current = null;
         setShowAddEdit(false);
-        loadData();
+        setEditingPool(null);
+        void loadData();
       } else {
-        const err = await res.json();
-        setErrorMsg(err.detail || (zh ? '操作失败' : 'Operation failed'));
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(typeof err?.detail === 'string' && err.detail.trim() ? err.detail : (zh ? '操作失败' : 'Operation failed'));
       }
     } catch {
       setErrorMsg(zh ? '网络请求错误' : 'Network request error');
+    } finally {
+      setSaving(false);
     }
   };
   const handleDelete = async (id: string) => {
+    if (!canWrite || deleting) return;
     const pool = pools.find((item) => item.id === id);
     if (!pool) return;
+    setDeleting(true);
+    setDeleteError('');
     try {
       const query = new URLSearchParams({ expected_revision: String(pool.revision) });
-      const res = await fetch(`/api/ipam/pools/${encodeURIComponent(id)}?${query.toString()}`, {method: 'DELETE', headers: authHeaders(),});
+      const res = await fetch(`/api/ipam/pools/${encodeURIComponent(id)}?${query.toString()}`, { method: 'DELETE', headers: authHeaders() });
       if (res.ok) {
         setShowDeleteConfirm(null);
-        loadData();
+        if (pools.length === 1 && page > 1) setPage(page - 1);
+        else void loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setDeleteError(typeof err?.detail === 'string' && err.detail.trim() ? err.detail : (zh ? '删除失败，请重试。' : 'Failed to delete pool. Please retry.'));
       }
     } catch (e) {
       console.error(e);
+      setDeleteError(zh ? '网络请求错误，删除未完成。' : 'Network error. Deletion was not completed.');
+    } finally {
+      setDeleting(false);
     }
   };
   const formatPoolPolicyText = useCallback((p: IPPool) => {
@@ -354,14 +444,14 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
       key: 'actions',
       header: zh ? '操作' : 'Actions',
       align: 'right',
-      renderCell: (n) => (
+      renderCell: (n) => canWrite ? (
         <ActionIconGroup label={zh ? '地址池操作' : 'Pool actions'}>
           <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />
-          <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => setShowDeleteConfirm(n.id)} />
+          <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(''); setShowDeleteConfirm(n.id); }} />
         </ActionIconGroup>
-      ),
+      ) : null,
     },
-  ], [openForm, zh]);
+  ], [canWrite, formatPoolPolicyText, openForm, zh]);
   const activePrefix = prefixId ? prefixes.find((item) => item.id === prefixId) : undefined;
   const searchInput = (
     <div className={`relative w-full ${embedded ? 'md:w-72' : 'md:w-64'}`}>
@@ -369,7 +459,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
       <input
         type="search"
         value={search}
-        onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+        onChange={(e) => { setSearch(e.target.value); }}
         placeholder={zh ? '搜索地址池名称、网段...' : 'Search pools...'}
         className={`w-full pl-10 pr-4 ${embedded ? 'py-2' : 'py-1.5'} text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white transition-all font-medium`}
       />
@@ -378,14 +468,16 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
   const headerActions = (
     <div className="flex items-center gap-2">
       <TableExportMenu tableRef={tableRef} exportData={exportData} filename="ipam-address-pools" language={zh ? 'zh' : 'en'} disabled={loading || pools.length === 0} />
-      <button
-        type="button"
-        onClick={() => openForm(null)}
-        className={`flex items-center gap-1.5 ${embedded ? 'px-3' : 'px-4'} py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-500/20 active:scale-95 transition-all`}
-      >
-        <Plus size={14} />
-        {zh ? '创建地址池' : 'Create Pool'}
-      </button>
+      {canWrite && (
+        <button
+          type="button"
+          onClick={() => openForm(null)}
+          className={`flex items-center gap-1.5 ${embedded ? 'px-3' : 'px-4'} py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-500/20 active:scale-95 transition-all`}
+        >
+          <Plus size={14} />
+          {zh ? '创建地址池' : 'Create Pool'}
+        </button>
+      )}
     </div>
   );
   return (
@@ -442,6 +534,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
         description={zh ? '登记一个 IP 地址范围并统计使用情况' : 'Record an IP range and track its utilization.'}
         language={language}
         size="md"
+        submitting={saving}
         submitLabel={zh ? '确认保存' : 'Save'}
         cancelLabel={zh ? '取消' : 'Cancel'}
         error={errorMsg || null}
@@ -467,6 +560,12 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
                     <option key={item.id} value={item.id}>{item.prefix} {item.name ? `(${item.name})` : ''}</option>
                   ))}
                 </select>
+                {prefixLoadError && (
+                  <div role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[10px] font-semibold text-rose-700">
+                    <span>{prefixLoadError}</span>
+                    <button type="button" onClick={() => void loadPrefixes(true)} className="rounded bg-white px-2 py-0.5 text-rose-700 shadow-sm">{zh ? '重试' : 'Retry'}</button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="col-span-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3">
@@ -598,10 +697,12 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
       </CrudModal>
       <CrudModal
         open={Boolean(showDeleteConfirm)}
-        onClose={() => setShowDeleteConfirm(null)}
+        onClose={() => { setShowDeleteConfirm(null); setDeleteError(''); }}
         title={zh ? '删除地址池？' : 'Delete IP Pool?'}
         language={language}
         size="sm"
+        submitting={deleting}
+        error={deleteError || null}
         submitLabel={zh ? '确定删除' : 'Delete'}
         cancelLabel={zh ? '取消' : 'Cancel'}
         onSubmit={() => { if (showDeleteConfirm) void handleDelete(showDeleteConfirm); }}

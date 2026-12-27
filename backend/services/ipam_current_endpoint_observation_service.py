@@ -129,8 +129,6 @@ def finish_current_endpoint_collection(
         identity_fn=lambda r: ( r["context_source"], r["context_type"], r["local_context_key"],  r["ip_address"], r["mac_address"], r["normalized_interface_name"], r["vlan_key"],),
         validate_context_match=True,
     )
-    from services.ipam_read_cache import bump_ipam_read_cache
-    bump_ipam_read_cache()
     return result
 
 def list_current_endpoint_observations(
@@ -141,6 +139,7 @@ def list_current_endpoint_observations(
     observation_sources: list[str] | tuple[str, ...] | None = None,
     target_ip: str | None = None,
     target_ips: list[str] | tuple[str, ...] | None = None,
+    target_mac: str | None = None,
     page_cidrs: list[str] | tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     """Read current ARP/ND rows and resolve only exact active context mappings."""
@@ -175,6 +174,9 @@ def list_current_endpoint_observations(
             return []
         extra_filter += " AND observation.ip_address = ANY(?::inet[])"
         params.append(sorted(norm_ips))
+    if target_mac is not None:
+        extra_filter += " AND LOWER(COALESCE(observation.mac_address, '')) = ?"
+        params.append(_normalize_mac(target_mac))
     if page_cidrs is not None:
         clean_cidrs = [str(c).strip() for c in page_cidrs if str(c or "").strip()]
         if not clean_cidrs:
