@@ -171,5 +171,18 @@ describe('business request handoff', () => {
     expect(link.getAttribute('href')).toBe('/business/my-services');
     expect(handoff().getByText('SVC-104')).toBeTruthy();
   });
+  it('passes an AbortSignal to getRequest and aborts it on unmount', async () => {
+    let seenSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation((_url, init) => {
+      seenSignal = init?.signal as AbortSignal | undefined;
+      return new Promise(() => {});
+    });
+    const view = open('rc');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(seenSignal).toBeDefined();
+    expect(seenSignal?.aborted).toBe(false);
+    view.unmount();
+    expect(seenSignal?.aborted).toBe(true);
+  });
 });
 

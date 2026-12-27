@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Iterable
 from core.interface_utils import normalize_interface_name
+from database.core import execute_values_batch
 from services.normalizers.common import interface_type as infer_interface_type
 from services.vlan_discovery_service import is_system_default_vlan, parse_vlan_id_from_interface
 _VLAN_ID_RE = re.compile(r"\d+")
@@ -267,41 +268,44 @@ def replace_cmdb_interface_observations( conn,  attempt: dict[str, Any],  rows: 
     conn.execute( "DELETE FROM cmdb_device_interface_address_observations WHERE device_id = ?",  (device_id,),)
     conn.execute( "DELETE FROM cmdb_device_interface_observations WHERE device_id = ?",  (device_id,),)
     metadata_json = _json_metadata(metadata)
+    intf_batch = []
+    addr_batch = []
     for normalized_name, item in sorted(normalized_rows.items()):
-        conn.execute(
+        intf_batch.append((
+            device_id, normalized_name, item["interface_name"], item["description"],
+            item["admin_status"], item["oper_status"], item["ip_address"],
+            item["ip_prefix_length"], item["interface_type"], generation,
+            str(observed_at), run_id, metadata_json,
+        ))
+        for address in item["addresses"]:
+            addr_batch.append((
+                device_id, normalized_name, address["interface_name"],
+                address["context_source"], address["context_type"],
+                address["local_context_key"], address["local_context_name"],
+                address["ip_address"], address["ip_prefix_length"],
+                generation, child_observed_at, run_id, metadata_json,
+            ))
+    if intf_batch:
+        execute_values_batch(
+            conn,
             """INSERT INTO cmdb_device_interface_observations (
                    device_id, normalized_interface_name, interface_name, description,
                    admin_status, oper_status, ip_address, ip_prefix_length,
                    interface_type, generation, observed_at, run_id, metadata_json
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                device_id, normalized_name, item["interface_name"], item["description"],
-                item["admin_status"], item["oper_status"], item["ip_address"],
-                item["ip_prefix_length"], item["interface_type"], generation,
-                str(observed_at), run_id, metadata_json,
-            ),
+            intf_batch,
         )
-        for address in item["addresses"]:
-            conn.execute(
-                """INSERT INTO cmdb_device_interface_address_observations (
-                       device_id, normalized_interface_name, interface_name,
-                       context_source, context_type, local_context_key,
-                       local_context_name, ip_address, ip_prefix_length,
-                       generation, observed_at, run_id, metadata_json
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB))""",
-                (
-                    device_id, normalized_name, address["interface_name"],
-                    address["context_source"], address["context_type"],
-                    address["local_context_key"], address["local_context_name"],
-                    address["ip_address"], address["ip_prefix_length"],
-                    generation, child_observed_at, run_id, metadata_json,
-                ),
-            )
-    try:
-        from services.ipam_radix_index_service import invalidate_ipam_radix_index
-        invalidate_ipam_radix_index()
-    except Exception:
-        pass
+    if addr_batch:
+        execute_values_batch(
+            conn,
+            """INSERT INTO cmdb_device_interface_address_observations (
+                   device_id, normalized_interface_name, interface_name,
+                   context_source, context_type, local_context_key,
+                   local_context_name, ip_address, ip_prefix_length,
+                   generation, observed_at, run_id, metadata_json
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB))""",
+            addr_batch,
+        )
     return len(normalized_rows)
 
 def _single_record_value(record: dict[str, Any], *keys: str) -> str:
@@ -432,24 +436,32 @@ def replace_cmdb_vlan_observations( conn,  attempt: dict[str, Any],  records: li
     # Deleting the parent VLAN observations cascades the prior port membership
     # rows. Both tables are then rebuilt with the locked attempt generation.
     conn.execute( "DELETE FROM cmdb_device_vlan_observations WHERE device_id = ?",  (device_id,),)
-    for item in vlan_rows:
-        conn.execute(
+    if vlan_rows:
+        execute_values_batch(
+            conn,
             """INSERT INTO cmdb_device_vlan_observations (
                    device_id, vlan_id, site_id, vlan_name, vlan_status,
                    generation, observed_at, run_id
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            ( device_id, item["vlan_id"], item["site_id"], item["vlan_name"],  item["vlan_status"], generation, str(observed_at), run_id,),
+            [
+                (device_id, item["vlan_id"], item["site_id"], item["vlan_name"], item["vlan_status"], generation, str(observed_at), run_id)
+                for item in vlan_rows
+            ],
         )
-    for item in port_rows:
-        conn.execute(
+    if port_rows:
+        execute_values_batch(
+            conn,
             """INSERT INTO cmdb_device_vlan_port_observations (
                    device_id, vlan_id, normalized_interface_name, interface_name,
                    port_mode, tagging, generation, observed_at, run_id, metadata_json
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                device_id, item["vlan_id"], item["normalized_interface_name"],
-                item["interface_name"], item["port_mode"], item["tagging"],
-                generation, str(observed_at), run_id, _json_metadata(item["metadata"]),
-            ),
+            [
+                (
+                    device_id, item["vlan_id"], item["normalized_interface_name"],
+                    item["interface_name"], item["port_mode"], item["tagging"],
+                    generation, str(observed_at), run_id, _json_metadata(item["metadata"]),
+                )
+                for item in port_rows
+            ],
         )
     return {"vlans": len(vlan_rows), "interfaces": len(port_rows)}

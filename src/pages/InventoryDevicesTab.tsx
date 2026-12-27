@@ -70,6 +70,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   setSelectedDevice, setActiveTab, onRefresh, language, currentUserRole, t,
 }) => {
   const zh = language === 'zh';
+  const canWrite = !currentUserRole || currentUserRole === 'Operator' || currentUserRole === 'Administrator';
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedStatus = searchParams.get('status') || '';
   const requestedSiteId = searchParams.get('site_id') || '';
@@ -98,8 +99,24 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   const [batchTagOpen, setBatchTagOpen] = useState(false);
   const [batchTagIds, setBatchTagIds] = useState<string[]>([]);
   const [batchTagLoading, setBatchTagLoading] = useState(false);
+  const [batchTagError, setBatchTagError] = useState('');
   const [batchPlatformOpen, setBatchPlatformOpen] = useState(false);
+  const [searchDraft, setSearchDraft] = useState(inventorySearch);
   const batchTagRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setSearchDraft(inventorySearch);
+  }, [inventorySearch]);
+  useEffect(() => {
+    if (searchDraft === inventorySearch) return undefined;
+    if (!searchDraft.trim()) {
+      setInventorySearch('');
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setInventorySearch(searchDraft);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [inventorySearch, searchDraft, setInventorySearch]);
   useEffect(() => {
     if (requestedStatus === 'offline') {
       setInventoryStatusFilter('offline');
@@ -131,6 +148,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   }, [
     fetchInventory,
     inventorySearch,
+    inventorySiteIdFilter,
     inventoryPlatformFilter,
     inventoryRoleFilter,
     inventoryStatusFilter,
@@ -220,6 +238,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
     quickFilter !== 'all'
   );
   const clearAllFilters = () => {
+    setSearchDraft('');
     setInventorySearch('');
     setInventorySiteIdFilter('all');
     setInventoryPlatformFilter('all');
@@ -241,8 +260,9 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   };
   const handleManage = (device: Device) => { setSelectedDevice(device); setActiveTab('automation'); };
   const handleBatchTagApply = async () => {
-    if (batchTagIds.length === 0 || selectedDeviceIds.length === 0) return;
+    if (!canWrite || batchTagIds.length === 0 || selectedDeviceIds.length === 0 || batchTagLoading) return;
     setBatchTagLoading(true);
+    setBatchTagError('');
     try {
       const token = localStorage.getItem('netops_token');
       const resp = await fetch('/api/tags/devices/batch', {
@@ -250,13 +270,25 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({ device_ids: selectedDeviceIds, tag_ids: batchTagIds }),
       });
-      if (resp.ok) {
-        setBatchTagOpen(false);
-        setBatchTagIds([]);
-        onRefresh();
+      const payload = await resp.json().catch(() => null);
+      if (!resp.ok || payload?.success === false) {
+        const detail = typeof payload?.detail === 'string'
+          ? payload.detail
+          : typeof payload?.message === 'string'
+            ? payload.message
+            : '';
+        setBatchTagError(detail || (zh ? `批量应用标签失败（HTTP ${resp.status}）` : `Failed to apply tags (HTTP ${resp.status})`));
+        return;
       }
-    } catch { /* ignore */ }
-    setBatchTagLoading(false);
+      setBatchTagOpen(false);
+      setBatchTagIds([]);
+      setBatchTagError('');
+      onRefresh();
+    } catch (err) {
+      setBatchTagError(err instanceof Error && err.message ? err.message : (zh ? '网络错误，标签应用失败' : 'Network error while applying tags'));
+    } finally {
+      setBatchTagLoading(false);
+    }
   };
   return (
     <div className="nx-page-shell flex flex-col h-full overflow-hidden">
@@ -378,9 +410,9 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
                 className="min-w-[220px] 2xl:max-w-[320px]"
                 aria-label={zh ? '搜索 IP、主机名、序列号或站点' : 'Search IP, hostname, serial number, or site'}
                 placeholder={zh ? '搜索 IP / 主机名 / 序列号 / 站点…' : 'Search IP / hostname / SN / site…'}
-                value={inventorySearch}
-                onChange={e => setInventorySearch(e.target.value)}
-                onClear={() => setInventorySearch('')}
+                value={searchDraft}
+                onChange={e => setSearchDraft(e.target.value)}
+                onClear={() => { setSearchDraft(''); setInventorySearch(''); }}
               />
             {/* Platform Select */}
             <select
@@ -511,85 +543,100 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => {
-                  const selected = inventoryRows.filter(d => selectedDeviceIds.includes(d.id));
-                  selected.forEach(d => handleTestConnection(d, 'quick'));
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold
-                  border border-violet-200 dark:border-violet-500/30 bg-white dark:bg-zinc-800 text-violet-700 dark:text-violet-300
-                  hover:bg-violet-50 dark:hover:bg-violet-950/40 transition-all cursor-pointer shadow-2xs"
-              >
-                <Activity size={13} className="text-violet-500" />
-                <span>{zh ? '批量连通检查' : 'Batch Check'}</span>
-              </button>
-              <button
-                onClick={() => {
-                  const selected = inventoryRows.filter(d => selectedDeviceIds.includes(d.id));
-                  if (selected.length > 0) {
-                    setSelectedDevice(selected[0]);
-                    setActiveTab('automation');
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold
-                  border border-blue-200 dark:border-blue-500/30 bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300
-                  hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-all cursor-pointer shadow-2xs"
-              >
-                <Shield size={13} className="text-blue-500" />
-                <span>{zh ? '批量配置变更' : 'Batch Config'}</span>
-              </button>
+              {canWrite && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const selected = inventoryRows.filter(d => selectedDeviceIds.includes(d.id));
+                      selected.forEach(d => handleTestConnection(d, 'quick'));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold
+                      border border-violet-200 dark:border-violet-500/30 bg-white dark:bg-zinc-800 text-violet-700 dark:text-violet-300
+                      hover:bg-violet-50 dark:hover:bg-violet-950/40 transition-all cursor-pointer shadow-2xs"
+                  >
+                    <Activity size={13} className="text-violet-500" />
+                    <span>{zh ? '批量连通检查' : 'Batch Check'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const selected = inventoryRows.filter(d => selectedDeviceIds.includes(d.id));
+                      if (selected.length > 0) {
+                        setSelectedDevice(selected[0]);
+                        setActiveTab('automation');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold
+                      border border-blue-200 dark:border-blue-500/30 bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300
+                      hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-all cursor-pointer shadow-2xs"
+                  >
+                    <Shield size={13} className="text-blue-500" />
+                    <span>{zh ? '批量配置变更' : 'Batch Config'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchPlatformOpen(true)}
+                    disabled={selectedDeviceIds.length > 200}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-200 bg-white px-3 py-1.5 text-xs font-semibold text-cyan-700 shadow-2xs transition-all hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-cyan-500/30 dark:bg-zinc-800 dark:text-cyan-300 dark:hover:bg-cyan-950/40"
+                    title={selectedDeviceIds.length > 200 ? (zh ? '批量平台操作最多支持 200 台设备' : 'Batch platform operations support up to 200 devices') : undefined}
+                  >
+                    <Settings2 size={13} className="text-cyan-500" />
+                    <span>{zh ? '批量平台' : 'Batch Platform'}</span>
+                  </button>
+                  <div ref={batchTagRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => { setBatchTagError(''); setBatchTagOpen(!batchTagOpen); }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold
+                        border border-teal-200 dark:border-teal-500/30 bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300
+                        hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-all cursor-pointer shadow-2xs"
+                    >
+                      <Tag size={13} className="text-teal-500" />
+                      <span>{zh ? '批量标签' : 'Batch Tags'}</span>
+                    </button>
+                    {batchTagOpen && (
+                      <div className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-2xl border border-gray-100 dark:border-zinc-800
+                        bg-white dark:bg-zinc-900 shadow-xl shadow-black/10 dark:shadow-black/40 overflow-hidden">
+                        <div className="px-3.5 py-2.5 border-b border-gray-100 dark:border-zinc-800 text-xs font-bold text-gray-700 dark:text-zinc-200">
+                          {zh
+                            ? `为选中的 ${selectedDeviceIds.length} 台设备添加标签`
+                            : `Add tags to ${selectedDeviceIds.length} devices`}
+                        </div>
+                        <div className="p-3 space-y-2">
+                          <TagFilterDropdown allTags={allTags} selectedTagIds={batchTagIds} onChange={setBatchTagIds} language={language} excludeStatusTags />
+                          {batchTagError && (
+                            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+                              {batchTagError}
+                            </div>
+                          )}
+                        </div>
+                        <div className="px-3.5 py-2.5 border-t border-gray-100 dark:border-zinc-800 flex justify-end gap-2 bg-gray-50/50 dark:bg-zinc-800/40">
+                          <button
+                            type="button"
+                            onClick={() => { setBatchTagOpen(false); setBatchTagError(''); }}
+                            className="px-3 py-1.5 rounded-xl text-xs font-semibold text-gray-600 dark:text-zinc-400 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            {zh ? '取消' : 'Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleBatchTagApply()}
+                            disabled={batchTagIds.length === 0 || batchTagLoading}
+                            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-2xs"
+                          >
+                            {batchTagLoading
+                              ? (zh ? '应用中…' : 'Applying…')
+                              : (zh ? '应用标签' : 'Apply')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => setBatchPlatformOpen(true)}
-                disabled={selectedDeviceIds.length > 200}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-200 bg-white px-3 py-1.5 text-xs font-semibold text-cyan-700 shadow-2xs transition-all hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-cyan-500/30 dark:bg-zinc-800 dark:text-cyan-300 dark:hover:bg-cyan-950/40"
-                title={selectedDeviceIds.length > 200 ? (zh ? '批量平台操作最多支持 200 台设备' : 'Batch platform operations support up to 200 devices') : undefined}
-              >
-                <Settings2 size={13} className="text-cyan-500" />
-                <span>{zh ? '批量平台' : 'Batch Platform'}</span>
-              </button>
-              <div ref={batchTagRef} className="relative">
-                <button
-                  onClick={() => setBatchTagOpen(!batchTagOpen)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold
-                    border border-teal-200 dark:border-teal-500/30 bg-white dark:bg-zinc-800 text-teal-700 dark:text-teal-300
-                    hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-all cursor-pointer shadow-2xs"
-                >
-                  <Tag size={13} className="text-teal-500" />
-                  <span>{zh ? '批量标签' : 'Batch Tags'}</span>
-                </button>
-                {batchTagOpen && (
-                  <div className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-2xl border border-gray-100 dark:border-zinc-800
-                    bg-white dark:bg-zinc-900 shadow-xl shadow-black/10 dark:shadow-black/40 overflow-hidden">
-                    <div className="px-3.5 py-2.5 border-b border-gray-100 dark:border-zinc-800 text-xs font-bold text-gray-700 dark:text-zinc-200">
-                      {zh
-                        ? `为选中的 ${selectedDeviceIds.length} 台设备添加标签`
-                        : `Add tags to ${selectedDeviceIds.length} devices`}
-                    </div>
-                    <div className="p-3">
-                      <TagFilterDropdown allTags={allTags} selectedTagIds={batchTagIds} onChange={setBatchTagIds} language={language} excludeStatusTags />
-                    </div>
-                    <div className="px-3.5 py-2.5 border-t border-gray-100 dark:border-zinc-800 flex justify-end gap-2 bg-gray-50/50 dark:bg-zinc-800/40">
-                      <button
-                        onClick={() => setBatchTagOpen(false)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold text-gray-600 dark:text-zinc-400 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
-                      >
-                        {zh ? '取消' : 'Cancel'}
-                      </button>
-                      <button
-                        onClick={handleBatchTagApply}
-                        disabled={batchTagIds.length === 0 || batchTagLoading}
-                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-2xs"
-                      >
-                        {batchTagLoading
-                          ? (zh ? '应用中…' : 'Applying…')
-                          : (zh ? '应用标签' : 'Apply')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-              <button
                 onClick={() => setSelectedDeviceIds([])}
                 className="p-1.5 rounded-xl text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
                 title={zh ? '取消全选' : 'Clear selection'}
@@ -601,6 +648,12 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
         )}
         {/* ════ Table Container ════ */}
         <div className="rounded-2xl border border-gray-100 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 shadow-2xs overflow-hidden">
+          {batchTagError && !batchTagOpen && (
+            <div className="mx-4 mt-4 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300" role="alert">
+              <span>{batchTagError}</span>
+              <button type="button" onClick={() => setBatchTagError('')} aria-label={zh ? '关闭错误提示' : 'Dismiss error'} className="cursor-pointer hover:opacity-75"><X size={13} /></button>
+            </div>
+          )}
           {inventoryError && (
             <div className="mx-4 mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300" role="alert">
               {inventoryError}

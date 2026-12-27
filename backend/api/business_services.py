@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.rbac import require_permission, require_role
+from core.tenant_policy import tenant_id_for_write
 from services import sales_assignment_service as sales
 from services import resource_check_service as checks  # registers workflow hooks
 from services import activation_service as activations  # registers workflow hooks
@@ -425,17 +426,7 @@ class ServiceChangeCreate(BaseModel):
     ticket_ref: str = Field(default="", max_length=120)
 
 
-def _ensure_change_ledger(conn) -> None:
-    from database.migrations import m0383_wan_service_change_ledger
-    m0383_wan_service_change_ledger.upgrade(conn.cursor(), use_pg=True)
-
-
-def _tenant_id_of(user: dict) -> str:
-    return str(user.get("tenant_id") or "default").strip() or "default"
-
-
 def _list_service_changes(conn, tenant_id: str, service_id: str) -> list[dict]:
-    _ensure_change_ledger(conn)
     rows = conn.execute(
         """
         SELECT id, tenant_id, service_id, change_type,
@@ -458,19 +449,18 @@ def _list_service_changes(conn, tenant_id: str, service_id: str) -> list[dict]:
 
 @router.get("/business/services/{service_id}/changes")
 def read_service_changes(service_id: str, user=require_role("Administrator")):
-    tenant_id = _tenant_id_of(user)
+    tenant_id = tenant_id_for_write(user=user)
     return _tx(lambda conn: {"items": _list_service_changes(conn, tenant_id, service_id)})
 
 
 @router.post("/business/services/{service_id}/changes", status_code=201)
 def record_service_change(service_id: str, body: ServiceChangeCreate, user=require_role("Administrator")):
     import uuid
-    tenant_id = _tenant_id_of(user)
+    tenant_id = tenant_id_for_write(user=user)
     actor_id = str(user.get("id") or user.get("user_id") or "")
     actor_name = str(user.get("username") or user.get("display_name") or "admin")
 
     def work(conn):
-        _ensure_change_ledger(conn)
         svc = conn.execute(
             "SELECT id FROM wan_services WHERE id = ? AND tenant_id = ?",
             (service_id, tenant_id),
@@ -530,5 +520,5 @@ def record_service_change(service_id: str, body: ServiceChangeCreate, user=requi
 def read_my_service_changes(service_id: str, user=require_permission("business_service", "view")):
     _require_enabled()
     sales.get_my_service(user, service_id)
-    tenant_id = _tenant_id_of(user)
+    tenant_id = tenant_id_for_write(user=user)
     return _tx(lambda conn: {"items": _list_service_changes(conn, tenant_id, service_id)})

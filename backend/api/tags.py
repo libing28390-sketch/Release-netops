@@ -25,7 +25,7 @@ from database import get_db_connection
 from core.rbac import require_role
 from core.read_cache import ( invalidate_read_cache,)
 from services.audit_service import log_audit_event
-from services import tag_service
+from services import rack_scope_service, tag_service
 from schemas.schemas import ( TagDefinitionCreate,  TagDefinitionUpdate,  DeviceTagsUpdate,  BatchDeviceTagsUpdate,  TagTargetFilter,)
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tags", tags=["tags"])
@@ -104,7 +104,7 @@ def create_definition(req: TagDefinitionCreate, current_user=require_role("Admin
 def update_definition(tag_id: str, req: TagDefinitionUpdate, current_user=require_role("Administrator")):
     conn = get_db_connection()
     try:
-        updates = {k: v for k, v in req.model_dump().items() if v is not None}
+        updates = {k: v for k, v in req.model_dump(exclude_unset=True).items() if v is not None}
         tag = tag_service.update_tag_definition(conn, tag_id, **updates)
         if not tag:
             raise HTTPException(status_code=404, detail="Tag definition not found")
@@ -125,6 +125,10 @@ def update_definition(tag_id: str, req: TagDefinitionUpdate, current_user=requir
         return {"success": True, "data": tag}
     except HTTPException:
         raise
+    except ValueError as e:
+        conn.rollback()
+        status = 403 if "system tag" in str(e).lower() else 400
+        raise HTTPException(status_code=status, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to update tag {tag_id}: {e}")
         raise HTTPException(status_code=500, detail="Internal error")
@@ -135,7 +139,9 @@ def update_definition(tag_id: str, req: TagDefinitionUpdate, current_user=requir
 def delete_definition(tag_id: str, current_user=require_role("Administrator")):
     conn = get_db_connection()
     try:
-        tag_service.delete_tag_definition(conn, tag_id)
+        deleted = tag_service.delete_tag_definition(conn, tag_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Tag definition not found")
         log_audit_event(
             conn=conn,
             event_type="delete_tag",
@@ -150,8 +156,12 @@ def delete_definition(tag_id: str, current_user=require_role("Administrator")):
         )
         invalidate_read_cache('references')
         return {"success": True, "message": "Tag deleted"}
+    except HTTPException:
+        raise
     except ValueError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        conn.rollback()
+        status = 403 if "system tag" in str(e).lower() else 409
+        raise HTTPException(status_code=status, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to delete tag {tag_id}: {e}")
         raise HTTPException(status_code=500, detail="Internal error")
@@ -172,7 +182,18 @@ def tag_statistics(current_user=require_role("Viewer")):
 def get_device_tags(device_id: str, current_user=require_role("Viewer")):
     conn = get_db_connection()
     try:
-        tags = tag_service.get_device_tags(conn, device_id)
+        row = conn.execute(
+            "SELECT id, asset_id, site_id, site, tenant_id, device_group_id FROM devices WHERE id = ?",
+            (device_id,),
+        ).fetchone()
+        if not row:
+            return {"success": True, "data": []}
+        device = dict(row)
+        if not str(device.get("site_id") or "").strip() and str(device.get("site") or "").strip():
+            device["site_id"] = str(device["site"]).strip()
+        rack_scope_service.enforce_loaded_resource(current_user, device, "asset", "view", conn=conn)
+        scope = rack_scope_service.allowed_resource_scope(conn, current_user, "asset", "view")
+        tags = tag_service.get_device_tags(conn, device_id, scope=scope)
         return {"success": True, "data": tags}
     finally:
         conn.close()
@@ -292,7 +313,8 @@ def query_devices_by_tags(
             return {"success": True, "data": []}
         excluded = [t.strip() for t in exclude_tag_ids.split(",") if t.strip()]
         groups = [[tag_id] for tag_id in ids] if match_all else [ids]
-        device_ids = tag_service.resolve_device_ids_by_filter(conn, groups, excluded)
+        scope = rack_scope_service.allowed_resource_scope(conn, current_user, "asset", "view")
+        device_ids = tag_service.resolve_device_ids_by_filter(conn, groups, excluded, scope=scope)
         return {"success": True, "data": device_ids}
     finally:
         conn.close()
@@ -301,10 +323,11 @@ def query_devices_by_tags(
 def resolve_tag_targets(req: TagTargetFilter, current_user=require_role("Viewer")):
     conn = get_db_connection()
     try:
+        scope = rack_scope_service.allowed_resource_scope(conn, current_user, "asset", "view")
         device_ids = (
-            tag_service.resolve_device_ids_by_expression(conn, req.expression)
+            tag_service.resolve_device_ids_by_expression(conn, req.expression, scope=scope)
             if req.expression is not None
-            else tag_service.resolve_device_ids_by_filter(conn, req.include_groups, req.exclude_tag_ids)
+            else tag_service.resolve_device_ids_by_filter(conn, req.include_groups, req.exclude_tag_ids, scope=scope)
         )
         return {"success": True, "data": {"device_ids": device_ids, "count": len(device_ids)}}
     finally:

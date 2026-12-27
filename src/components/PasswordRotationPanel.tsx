@@ -1,5 +1,5 @@
 import { DataTable } from './DataTable';
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import Pagination from './Pagination';
 import PageHero from './PageHero';
 import { motion } from 'motion/react';
@@ -51,6 +51,16 @@ const DEFAULT_POLICY: RotationPolicy = {
 const SELECT_CLS = 'h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/10';
 const isServer = (p: string) => /linux|ubuntu|centos|server|debian/.test((p || '').toLowerCase());
 const authHeader = () => ({ Authorization: `Bearer ${localStorage.getItem('netops_token') || ''}` });
+
+const SECRET_AUTO_HIDE_MS = 30_000;
+const isAbortError = (e: unknown) => (e as { name?: string })?.name === 'AbortError';
+
+const sleepWithSignal = (ms: number, signal: AbortSignal) => new Promise<boolean>((resolve) => {
+  if (signal.aborted) { resolve(false); return; }
+  const onAbort = () => { window.clearTimeout(timer); resolve(false); };
+  const timer = window.setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(true); }, ms);
+  signal.addEventListener('abort', onAbort, { once: true });
+});
 
 async function rotationApi(path: string, init: RequestInit = {}, fallbackErr = 'Request failed') {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -152,6 +162,42 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
   const [policyImpact, setPolicyImpact] = useState<RotationPolicyImpact | null>(null);
   const [showPolicyEditor, setShowPolicyEditor] = useState(false);
   const [policyDraft, setPolicyDraft] = useState<{ interval_days: number; notify_days: number; included_roles: RoleKey[] }>({ interval_days: 90, notify_days: 14, included_roles: ['admin'] });
+  const zhRef = useRef(zh);
+  zhRef.current = zh;
+  const mountedRef = useRef(true);
+  const statusSeqRef = useRef(0);
+  const statusAbortRef = useRef<AbortController | null>(null);
+  const secretSeqRef = useRef(0);
+  const secretAbortRef = useRef<AbortController | null>(null);
+  const localSecretSeqRef = useRef(0);
+  const localSecretAbortRef = useRef<AbortController | null>(null);
+  const bulkAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      statusSeqRef.current += 1;
+      statusAbortRef.current?.abort();
+      secretSeqRef.current += 1;
+      secretAbortRef.current?.abort();
+      localSecretSeqRef.current += 1;
+      localSecretAbortRef.current?.abort();
+      bulkAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!revealedSecret) return undefined;
+    const timer = window.setTimeout(() => { setRevealedSecret(null); setSecretCopied(false); }, SECRET_AUTO_HIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealedSecret]);
+
+  useEffect(() => {
+    if (!localRevealedSecret) return undefined;
+    const timer = window.setTimeout(() => { setLocalRevealedSecret(null); setLocalSecretCopied(false); }, SECRET_AUTO_HIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [localRevealedSecret]);
 
   useEscapeClose(showBulkConfirm, () => setShowBulkConfirm(false));
   useEscapeClose(Boolean(pendingRotation) && !rotatingPassword, () => setPendingRotation(null));
@@ -161,21 +207,36 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
   useEscapeClose(showPolicyEditor && !policySaving, () => setShowPolicyEditor(false));
 
   const fetchStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
     setLoading(true); setError(null);
     try {
       const headers = authHeader();
       const [resp, policyResp] = await Promise.all([
-        fetch(`${API_BASE}/api/devices/rotation/status`, { headers }),
-        fetch(`${API_BASE}/api/devices/rotation/policy`, { headers }).catch(() => null),
+        fetch(`${API_BASE}/api/devices/rotation/status`, { headers, signal: controller.signal }),
+        fetch(`${API_BASE}/api/devices/rotation/policy`, { headers, signal: controller.signal }).catch(() => null),
       ]);
-      const data = await resp.json();
-      if (data.success) setDevices(data.data || []);
+      const data = await resp.json().catch(() => ({}));
+      if (seq !== statusSeqRef.current || controller.signal.aborted) return;
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.detail || data?.message || (zhRef.current ? '凭据轮换状态加载失败' : 'Failed to load rotation status'));
+      }
+      setDevices(Array.isArray(data.data) ? data.data : []);
       if (policyResp?.ok) {
         const pp = await policyResp.json().catch(() => null);
-        if (pp?.success && pp?.data) setPolicy({ ...DEFAULT_POLICY, ...pp.data });
+        if (seq === statusSeqRef.current && !controller.signal.aborted && pp?.success && pp?.data) {
+          setPolicy({ ...DEFAULT_POLICY, ...pp.data });
+        }
       }
-    } catch (e: unknown) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); }
+    } catch (e: unknown) {
+      if (seq === statusSeqRef.current && !controller.signal.aborted && !isAbortError(e)) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (seq === statusSeqRef.current && !controller.signal.aborted) setLoading(false);
+    }
   }, []);
 
   useEffect(() => { fetchStatus(); }, [fetchStatus]);
@@ -208,23 +269,39 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
       if (!acc?.id) return;
       const role = acc.roleKey as RoleKey, key = `${acc.id}:${role}`;
       if (localRevealedSecret?.deviceId === acc.id && localRevealedSecret.role === role) { setLocalRevealedSecret(null); setLocalSecretCopied(false); return; }
+      const seq = ++localSecretSeqRef.current;
+      localSecretAbortRef.current?.abort();
+      const controller = new AbortController();
+      localSecretAbortRef.current = controller;
       setLocalSecretLoading(key); setLocalSecretCopied(false);
       try {
-        const p = await rotationApi(`/api/devices/${encodeURIComponent(acc.id)}/reveal-password?role=${encodeURIComponent(role)}`, {}, zh ? '设备本地密码读取失败' : 'Unable to read device-local password');
+        const p = await rotationApi(`/api/devices/${encodeURIComponent(acc.id)}/reveal-password?role=${encodeURIComponent(role)}`, { signal: controller.signal }, zh ? '设备本地密码读取失败' : 'Unable to read device-local password');
+        if (seq !== localSecretSeqRef.current || controller.signal.aborted) return;
         setLocalRevealedSecret({ deviceId: acc.id, role, secret: String(p.data?.password || '') });
-      } catch (e: any) { setCredentialError(e.message || String(e)); }
-      finally { setLocalSecretLoading(null); }
+      } catch (e: any) {
+        if (seq === localSecretSeqRef.current && !controller.signal.aborted && !isAbortError(e)) setCredentialError(e.message || String(e));
+      } finally {
+        if (seq === localSecretSeqRef.current && !controller.signal.aborted) setLocalSecretLoading(null);
+      }
     } else {
       const id = credIdFor(acc);
       if (!id) return;
       if (revealedSecret?.id === id && revealedSecret.type === type) { setRevealedSecret(null); setSecretCopied(false); return; }
       const key = `${id}:${type}`;
+      const seq = ++secretSeqRef.current;
+      secretAbortRef.current?.abort();
+      const controller = new AbortController();
+      secretAbortRef.current = controller;
       setSecretLoading(key); setSecretCopied(false);
       try {
-        const p = await rotationApi(`/api/credentials/${encodeURIComponent(id)}/secret?type=${encodeURIComponent(type)}`, {}, zh ? '凭据密码读取失败' : 'Unable to read credential secret');
+        const p = await rotationApi(`/api/credentials/${encodeURIComponent(id)}/secret?type=${encodeURIComponent(type)}`, { signal: controller.signal }, zh ? '凭据密码读取失败' : 'Unable to read credential secret');
+        if (seq !== secretSeqRef.current || controller.signal.aborted) return;
         setRevealedSecret({ id, type, secret: String(p.data?.secret || '') });
-      } catch (e: any) { setCredentialError(e.message || String(e)); }
-      finally { setSecretLoading(null); }
+      } catch (e: any) {
+        if (seq === secretSeqRef.current && !controller.signal.aborted && !isAbortError(e)) setCredentialError(e.message || String(e));
+      } finally {
+        if (seq === secretSeqRef.current && !controller.signal.aborted) setSecretLoading(null);
+      }
     }
   };
 
@@ -288,16 +365,22 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
 
   const startBulkRotation = async () => {
     if (bulkProgress?.status === 'running' || bulkProgress?.status === 'starting') return;
+    bulkAbortRef.current?.abort();
+    const controller = new AbortController();
+    bulkAbortRef.current = controller;
     setShowBulkConfirm(false); setCredentialError(''); setNotice('');
     try {
-      const p = await rotationApi(`/api/devices/rotation/rotate-all?role=${encodeURIComponent(bulkRole)}`, { method: 'POST' }, zh ? '批量轮换启动失败' : 'Failed to start bulk rotation');
+      const p = await rotationApi(`/api/devices/rotation/rotate-all?role=${encodeURIComponent(bulkRole)}`, { method: 'POST', signal: controller.signal }, zh ? '批量轮换启动失败' : 'Failed to start bulk rotation');
+      if (controller.signal.aborted || !mountedRef.current) return;
       const runId = String(p.data?.run_id || '');
       if (!runId) throw new Error(zh ? '批量轮换启动失败' : 'Failed to start bulk rotation');
       setBulkProgress({ status: 'starting', run_id: runId, total: 0, done: 0, rotated: 0, failed: 0 });
       for (let i = 0; i < 200; i += 1) {
-        await new Promise((r) => window.setTimeout(r, 1500));
-        const res = await fetch(`${API_BASE}/api/devices/rotation/rotate-all/${encodeURIComponent(runId)}/progress`, { headers: authHeader() });
+        const keptGoing = await sleepWithSignal(1500, controller.signal);
+        if (!keptGoing || !mountedRef.current) return;
+        const res = await fetch(`${API_BASE}/api/devices/rotation/rotate-all/${encodeURIComponent(runId)}/progress`, { headers: authHeader(), signal: controller.signal });
         const pp = await res.json().catch(() => ({}));
+        if (controller.signal.aborted || !mountedRef.current) return;
         if (!res.ok || !pp.success) continue;
         const prog = pp.data || {};
         setBulkProgress(prog);
@@ -307,7 +390,9 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
         }
       }
       throw new Error(zh ? '批量轮换仍在后台执行，请稍后刷新状态。' : 'Bulk rotation is still running; refresh status later.');
-    } catch (e: any) { setCredentialError(e.message || String(e)); }
+    } catch (e: any) {
+      if (!controller.signal.aborted && mountedRef.current && !isAbortError(e)) setCredentialError(e.message || String(e));
+    }
   };
 
   const openEnableAutoDialog = async () => {
@@ -347,12 +432,12 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
         total++;
         if (days === null && !(d as any)[`${r}_password_last_rotated`]) unconfigured++;
         else if (isExp) expired++;
-        else if (days !== null && days <= 14) expiring++;
+        else if (days !== null && days <= policy.notify_days) expiring++;
         else healthy++;
       }
     }));
     return { total, healthy, expiring, expired, unconfigured };
-  }, [devices]);
+  }, [devices, policy.notify_days]);
 
   const accountList = useMemo(() => {
     const roles: Array<{ key: RoleKey; label: string }> = [
@@ -371,11 +456,11 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
       }
     }));
     if (search.trim()) { const q = search.toLowerCase(); list = list.filter((a) => [a.hostname, a.ip_address, a.currentUsername].some((v) => (v || '').toLowerCase().includes(q))); }
-    if (statusFilter !== 'all') list = list.filter((a) => statusFilter === 'expired' ? a.currentExpired : statusFilter === 'expiring' ? a.currentDays !== null && a.currentDays <= 14 && a.currentDays >= 0 : statusFilter === 'healthy' ? !a.currentExpired && a.currentDays !== null && a.currentDays > 14 : a.currentDays === null && !a.currentLastRotated);
+    if (statusFilter !== 'all') list = list.filter((a) => statusFilter === 'expired' ? a.currentExpired : statusFilter === 'expiring' ? a.currentDays !== null && a.currentDays <= policy.notify_days && a.currentDays >= 0 : statusFilter === 'healthy' ? !a.currentExpired && a.currentDays !== null && a.currentDays > policy.notify_days : a.currentDays === null && !a.currentLastRotated);
     if (roleFilter !== 'all') list = list.filter((a) => a.roleKey === roleFilter);
     if (targetFilter !== 'all') list = list.filter((a) => targetFilter === 'credential' ? isSharedCred(a) : !isSharedCred(a));
     return list;
-  }, [devices, roleFilter, search, statusFilter, targetFilter, zh]);
+  }, [devices, policy.notify_days, roleFilter, search, statusFilter, targetFilter, zh]);
 
   const rotationGroups = useMemo(() => {
     const groups = new Map<string, RotationCredentialGroup>();
@@ -399,7 +484,7 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
   }, [deviceDrawerGroup, devicePlatform, deviceSearch]);
   const drawerDeviceRows = deviceDrawerGroup?.isCredential ? devicePageData?.items || [] : localDeviceMatches.slice((devicePage - 1) * devicePageSize, devicePage * devicePageSize);
   const drawerDeviceTotal = deviceDrawerGroup?.isCredential ? devicePageData?.total || 0 : localDeviceMatches.length;
-  const rotationExportData = useMemo(() => buildPasswordRotationExportData(rotationGroups, zh), [rotationGroups, zh]);
+  const getRotationExportData = useCallback(() => buildPasswordRotationExportData(rotationGroups, zh), [rotationGroups, zh]);
 
   const statCards = [
     { key: 'total', value: stats.total, label: zh ? '凭据总数' : 'Total', sub: zh ? '已纳管' : 'MANAGED', Icon: KeyRound, filter: 'all' as StatusFilter, tone: 'neutral' },
@@ -518,7 +603,7 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
               <span className="hidden h-4 w-px bg-slate-200 sm:block" /><span className="hidden whitespace-nowrap sm:inline">{zh ? '展开行可查看全部字段' : 'Expand a row to view all fields'}</span>
             </div>
           </div>
-          <DataTable unstyled exportConfig={{ filename: 'password-rotation-credentials', language: zh ? 'zh' : 'en', disabled: loading || !rotationGroups.length, exportData: rotationExportData }} className={`nx-data-table nx-data-table--compact w-full table-fixed ${visibleRoleColumns.length === 3 ? 'min-w-[1120px]' : 'min-w-[820px]'}`}>
+          <DataTable unstyled exportConfig={{ filename: 'password-rotation-credentials', language: zh ? 'zh' : 'en', disabled: loading || !rotationGroups.length, exportData: getRotationExportData }} className={`nx-data-table nx-data-table--compact w-full table-fixed ${visibleRoleColumns.length === 3 ? 'min-w-[1120px]' : 'min-w-[820px]'}`}>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90">
                 <th data-export="public" className="w-[190px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '凭据组' : 'Credential'}</th>
@@ -562,7 +647,7 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
                         const isBusy = isLocal ? localSecretLoading === `${acc.id}:${acc.roleKey}` : secretLoading === `${cid}:${st}`;
                         const secretVal = isRev ? (isLocal ? localRevealedSecret?.secret : revealedSecret?.secret) : '';
                         const copied = isLocal ? localSecretCopied : secretCopied;
-                        const status = roleRotationStatus(roleAccs, zh);
+                        const status = roleRotationStatus(roleAccs, zh, policy.notify_days);
                         return (
                           <td key={role.key} className="px-3 py-3 align-top"><div className="min-h-[88px] rounded-xl border border-slate-200 bg-white px-3 py-2.5">
                             <div className="flex min-w-0 items-start justify-between gap-2"><span className="min-w-0 truncate pt-0.5 font-mono text-sm font-semibold text-slate-700" title={acc.currentUsername || ''}>{acc.currentUsername || '—'}</span><span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${status.className}`}>{status.label}</span></div>
@@ -593,7 +678,7 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
                             <div className="mt-2 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
                               {visibleRoleColumns.map((role) => {
                                 const roleAccs = group.accounts.filter((a) => a.roleKey === role.key), idx = 5 + accountRoleColumns.findIndex((c) => c.key === role.key) * 5;
-                                const status = roleAccs.length ? roleRotationStatus(roleAccs, zh) : null;
+                                const status = roleAccs.length ? roleRotationStatus(roleAccs, zh, policy.notify_days) : null;
                                 const fields = [
                                   [zh ? '用户名' : 'Username', roleAccs[0]?.currentUsername || '—'], [zh ? '设备数' : 'Devices', exportRow[idx + 1]],
                                   [zh ? '状态' : 'Status', status?.label || (role.key === 'enable' && isDevServer ? (zh ? '不适用' : 'Not applicable') : (zh ? '未配置' : 'Not configured'))],

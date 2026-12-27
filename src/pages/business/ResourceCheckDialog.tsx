@@ -92,13 +92,28 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
   const invalidCount = Object.keys(errors).length;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const submittingRef = useRef(false);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerTotal, setCustomerTotal] = useState<number | null>(null);
   const [customerLookupFailed, setCustomerLookupFailed] = useState(false);
   const [showOptional, setShowOptional] = useState(false);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const optionalFilledCount = [form.access_type, form.sla, form.requirements].filter((v) => v.trim()).length;
   const singleSite = form.business_type === 'internet';
-  useEffect(() => { businessApi.customers({ page_size: 100 }).then((body) => setCustomers(body.items)).catch(() => setCustomerLookupFailed(true)); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    businessApi.customers({ page_size: 100 }, controller.signal)
+      .then((body) => {
+        if (controller.signal.aborted) return;
+        setCustomers(body.items);
+        setCustomerTotal(typeof body.total === 'number' ? body.total : body.items.length);
+      })
+      .catch((exc) => {
+        if (controller.signal.aborted || (exc as { name?: string })?.name === 'AbortError') return;
+        setCustomerLookupFailed(true);
+      });
+    return () => controller.abort();
+  }, []);
   const customerId = useMemo( () => customers.find((c) => c.name === form.customer_name.trim())?.id ?? null, [customers, form.customer_name], );
   const set = (key: keyof CheckFormState) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
   // The shared controls associate helper text but don't expose input refs.
@@ -115,12 +130,14 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
     else el.click();
   };
   const submit = async () => {
+    if (submittingRef.current || busy) return;
     const found = validateCheckForm(form, zh);
     if (Object.keys(found).length) {
       setError('');
       setAttempts(count => count + 1);
       return;
     }
+    submittingRef.current = true;
     setBusy(true);
     setError('');
     try {
@@ -146,6 +163,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
           ? (zh ? '管理员还没有发布“资源核查”流程，暂时不能提交。' : 'The resource check workflow is not published yet.')
           : exc instanceof ApiError ? exc.message : String(exc));
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   };
@@ -208,6 +226,13 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
                     </button>
                   ))}
                 </div>
+              )}
+              {customerTotal !== null && customerTotal > customers.length && (
+                <p className="mt-1 text-[11px] text-[var(--ui-fg-muted)]">
+                  {zh
+                    ? `仅预加载前 ${customers.length} 位客户（共 ${customerTotal} 位），其他客户可直接输入名称。`
+                    : `Loaded first ${customers.length} of ${customerTotal} customers; enter any other name directly.`}
+                </p>
               )}
             </div>
             <div className="md:col-span-2">

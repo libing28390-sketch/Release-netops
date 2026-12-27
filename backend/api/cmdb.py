@@ -98,7 +98,7 @@ def _cmdb_cache_generation(conn, domains: tuple[str, ...]) -> dict:
     return {'cmdb': read_versions(conn, domains)}
 def _cmdb_projection_meta(
     conn, generation: dict, cache_state: str, snapshot_domains: tuple[str, ...], *,
-    tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, site_id: str = "",
+    tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None, site_id: str = "",
 ) -> dict:
     domains = sorted({str(v).strip() for v in snapshot_domains if str(v).strip()})
     last_success_at: dict[str, str | None] = {}
@@ -107,8 +107,14 @@ def _cmdb_projection_meta(
         scope_clauses, scope_params = [], []
         if tenant_id is not None:
             scope_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?"); scope_params.append(tenant_id)
-        if site_ids is not None:
-            scope_clauses.append(f"d.site_id IN ({','.join('?' for _ in site_ids)})" if site_ids else "1 = 0"); scope_params.extend(site_ids)
+        if site_ids is not None or device_group_ids is not None:
+            obj_preds, obj_params = [], []
+            if site_ids:
+                obj_preds.append(f"d.site_id IN ({','.join('?' for _ in site_ids)})"); obj_params.extend(site_ids)
+            if device_group_ids:
+                obj_preds.append(f"d.device_group_id IN ({','.join('?' for _ in device_group_ids)})"); obj_params.extend(device_group_ids)
+            scope_clauses.append("(" + " OR ".join(obj_preds) + ")" if obj_preds else "1 = 0")
+            scope_params.extend(obj_params)
         if site_id:
             dev_site = "COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''), '')"
             scope_clauses.append(f"{dev_site} = ''" if site_id == "unassigned" else f"{dev_site} = ?")
@@ -167,8 +173,9 @@ def _cached_cmdb_projection(resource: str, generation: dict, scope: dict, query:
         return value, 'miss'
     finally:
         cache.release_rebuild_lock(lock)
-def _run_cached(conn, resource: str, domains: tuple[str, ...], scope: dict, query: dict, build, *, response: Response | None, meta_domains: tuple[str, ...] | None = None, meta_kwargs: dict | None = None, on_hit=None):
-    _begin_cmdb_read_snapshot(conn)
+def _run_cached(conn, resource: str, domains: tuple[str, ...], scope: dict, query: dict, build, *, response: Response | None, meta_domains: tuple[str, ...] | None = None, meta_kwargs: dict | None = None, on_hit=None, begin_snapshot: bool = True):
+    if begin_snapshot:
+        _begin_cmdb_read_snapshot(conn)
     generation = _cmdb_cache_generation(conn, domains)
     data, cache_state = _cached_cmdb_projection(resource, generation, scope, query, build)
     if cache_state == 'hit' and on_hit:
@@ -262,14 +269,112 @@ def _audit(user, event_type, severity, summary, target_type, target_id=None, tar
         )
     except Exception:
         logger.debug("audit log failed", exc_info=True)
-def _cmdb_interface_resource_scope(conn, user, action: str) -> tuple[str | None, tuple[str, ...] | None]:
+def _cmdb_interface_resource_scope(conn, user, action: str) -> tuple[str | None, tuple[str, ...] | None, tuple[str, ...] | None]:
     if not isinstance(user, dict):
         raise HTTPException(status_code=401, detail="Authentication required")
     from services.rack_scope_service import allowed_resource_scope
     scope = allowed_resource_scope(conn, user, "asset", action)
     if scope.site_ids == () and not scope.device_group_ids:
         _deny_scope("Insufficient permission for the interface scope")
-    return scope.tenant_id, scope.site_ids
+    return scope.tenant_id, scope.site_ids, scope.device_group_ids
+
+def _resolve_cmdb_filter_scope(
+    conn, user, *, action: str = "view", requested_tenant_id: str = "", requested_site_id: str = "",
+) -> tuple[str, tuple[str, ...] | None, str]:
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    from services.rack_scope_service import allowed_resource_scope
+    scope = allowed_resource_scope(conn, user, "asset", action)
+    req_tenant = str(requested_tenant_id or "").strip()
+    req_site = str(requested_site_id or "").strip()
+    if scope.tenant_id:
+        if req_tenant and req_tenant != scope.tenant_id:
+            _deny_scope("Requested tenant is outside your scope")
+        effective_tenant = scope.tenant_id
+    else:
+        effective_tenant = req_tenant
+    effective_site_ids: tuple[str, ...] | None = scope.site_ids
+    effective_site = req_site
+    if scope.site_ids is not None:
+        if req_site:
+            if req_site == "unassigned" or req_site not in scope.site_ids:
+                _deny_scope("Requested site is outside your scope")
+            effective_site_ids = (req_site,)
+        elif not scope.site_ids and scope.device_group_ids:
+            # Resolve sites containing devices in the caller's authorized groups.
+            rows = conn.execute(
+                f"SELECT DISTINCT COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS sid "
+                f"FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+                f"WHERE d.device_group_id IN ({','.join('?' for _ in scope.device_group_ids)})",
+                tuple(scope.device_group_ids),
+            ).fetchall()
+            effective_site_ids = tuple(sorted({str(r["sid"] or "").strip() for r in rows if str(r["sid"] or "").strip()}))
+    return effective_tenant, effective_site_ids, effective_site
+
+def _enforce_cmdb_site_scope(conn, user, site_id: str, action: str, *, allow_empty: bool = False) -> None:
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    from core.rbac import enforce_resource_scope
+    sid = str(site_id or "").strip()
+    if not sid:
+        if allow_empty:
+            enforce_resource_scope(user, "asset", action, conn=conn)
+            return
+        raise HTTPException(status_code=404, detail="Site not found")
+    row = conn.execute("SELECT id, tenant_id FROM sites WHERE id = ?", (sid,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Site not found")
+    enforce_resource_scope(user, "asset", action, conn=conn, tenant_id=row["tenant_id"], site_id=sid)
+
+def _enforce_cmdb_vrf_scope(conn, user, vrf_id: str, action: str) -> dict:
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    from core.rbac import enforce_resource_scope
+    row = conn.execute("SELECT * FROM vrfs WHERE id = ?", (str(vrf_id or "").strip(),)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="VRF not found")
+    rec = dict(row)
+    enforce_resource_scope(user, "asset", action, conn=conn, tenant_id=rec.get("tenant_id"))
+    return rec
+
+def _enforce_cmdb_vlan_scope(conn, user, vlan_pk: str, action: str) -> dict:
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    from core.rbac import enforce_resource_scope
+    pk = str(vlan_pk or "").strip()
+    if pk.startswith("cmdb-vlan-observed:"):
+        try:
+            stoken, _ = pk.removeprefix("cmdb-vlan-observed:").rsplit(":", 1)
+            vlan_site = "" if stoken == "unassigned" else stoken
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="VLAN not found") from exc
+        tenant_id = None
+        if vlan_site:
+            srow = conn.execute("SELECT tenant_id FROM sites WHERE id = ?", (vlan_site,)).fetchone()
+            tenant_id = srow["tenant_id"] if srow else None
+        enforce_resource_scope(user, "asset", action, conn=conn, tenant_id=tenant_id, site_id=vlan_site or None)
+        return {"id": pk, "site_id": vlan_site, "tenant_id": tenant_id}
+    row = conn.execute("SELECT * FROM vlans WHERE id = ?", (pk,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="VLAN not found")
+    rec = dict(row)
+    enforce_resource_scope(user, "asset", action, conn=conn, tenant_id=rec.get("tenant_id"), site_id=rec.get("site_id") or None)
+    return rec
+
+def _enforce_cmdb_binding_scope(conn, user, binding_id: str, action: str) -> dict:
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    from core.rbac import enforce_resource_scope
+    row = conn.execute(
+        "SELECT b.*, s.tenant_id AS site_tenant_id FROM vlan_business_bindings b "
+        "LEFT JOIN sites s ON s.id = NULLIF(b.site_id, '') WHERE b.id = ?",
+        (str(binding_id or "").strip(),),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="VLAN business binding not found")
+    rec = dict(row)
+    enforce_resource_scope(user, "asset", action, conn=conn, tenant_id=rec.get("site_tenant_id"), site_id=rec.get("site_id") or None)
+    return rec
 def _enforce_cmdb_device_scope(conn, user, device_id: str, action: str) -> None:
     row = conn.execute(
         "SELECT d.id AS device_id, d.asset_id, d.device_group_id, "
@@ -394,15 +499,25 @@ def api_cmdb_assets(
 ):
     with _db_conn() as conn:
         conditions, params, _ = _cmdb_asset_scope_clauses(conn, _user, action="view", asset_alias="pa")
-        for col, val, skip in (("pa.site_id", site_id, ""), ("pa.asset_type", asset_type, "all"), ("pa.device_category", device_category, ""), ("pa.device_role", device_role, ""), (_ONLINE_STATUS_SQL, status, "all")):
+        for col, val, skip in (("pa.asset_type", asset_type, "all"), ("pa.device_category", device_category, ""), (_ONLINE_STATUS_SQL, status, "all")):
             if val and val != skip:
                 conditions.append(f"{col} = ?"); params.append(val)
+        if site_id:
+            if site_id == "unassigned":
+                conditions.append("COALESCE(NULLIF(TRIM(pa.site_id), ''), 'unassigned') = 'unassigned'")
+            else:
+                conditions.append("pa.site_id = ?"); params.append(site_id)
+        if device_role:
+            if device_role == "unassigned":
+                conditions.append("COALESCE(NULLIF(TRIM(pa.device_role), ''), 'unassigned') = 'unassigned'")
+            else:
+                conditions.append("pa.device_role = ?"); params.append(device_role)
         req_tags = [v.strip() for v in tag_ids.split(",") if v.strip()][:100]
         if req_tags:
             exists = ["EXISTS (SELECT 1 FROM tag_assignments dt_filter WHERE dt_filter.resource_type='device' AND dt_filter.resource_id = d.id AND dt_filter.tag_id = ?)"] * len(req_tags)
             conditions.append(f"({(' AND ' if tag_match_all else ' OR ').join(exists)})"); params.extend(req_tags)
         if q:
-            conditions.append("(pa.hostname LIKE ? OR pa.asset_tag LIKE ? OR pa.serial_number LIKE ? OR pa.vendor LIKE ? OR pa.model LIKE ? OR pa.management_ip LIKE ?)"); params.extend([f"%{q}%"] * 6)
+            conditions.append("(pa.hostname ILIKE ? OR pa.asset_tag ILIKE ? OR pa.serial_number ILIKE ? OR pa.vendor ILIKE ? OR pa.model ILIKE ? OR pa.management_ip ILIKE ?)"); params.extend([f"%{q}%"] * 6)
         where, offset = (f" WHERE {' AND '.join(conditions)}" if conditions else ""), (page - 1) * page_size
         rows = conn.execute(
             f"SELECT {_CMDB_PA_SELECT_SQL}, d.id AS device_id, s.site_code, s.site_name, {_ONLINE_STATUS_SQL} AS online_status, "
@@ -425,14 +540,14 @@ def api_cmdb_assets(
 @router.get("/cmdb/resources")
 def api_cmdb_resources(
     q: str = "", search_field: str = "all", search_mode: str = "fuzzy", site_id: str = "",
-    asset_type: str = "all", device_category: str = "", vendor: str = "", platform: str = "",
+    asset_type: str = "all", device_category: str = "", device_role: str = "", vendor: str = "", platform: str = "",
     status: str = "all", lifecycle_status: str = "all", tag_ids: str = "", tag_match_all: bool = True,
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000), _user=require_role("Viewer"),
 ):
     with _db_conn() as conn:
         result = cmdb_service.list_resource_search(
             conn, q=q, search_field=search_field, search_mode=search_mode, site_id=site_id,
-            asset_type=asset_type, device_category=device_category, vendor=vendor, platform=platform,
+            asset_type=asset_type, device_category=device_category, device_role=device_role, vendor=vendor, platform=platform,
             status=status, lifecycle_status=lifecycle_status,
             tag_ids=[v.strip() for v in tag_ids.replace('，', ',').replace(';', ',').split(',') if v.strip()],
             tag_match_all=tag_match_all, page=page, page_size=page_size, **_asset_scope_kwargs(conn, _user),
@@ -452,19 +567,25 @@ def api_list_cmdb_interfaces(
     response: Response = None, user=require_role("Viewer"),
 ):
     with _db_conn() as conn:
-        tenant_id, site_ids = _cmdb_interface_resource_scope(conn, user, "view")
+        _begin_cmdb_read_snapshot(conn)
+        tenant_id, site_ids, device_group_ids = _cmdb_interface_resource_scope(conn, user, "view")
         return _run_cached(
             conn, 'interfaces', ('interfaces',),
-            {'role': str(user.get('role') or ''), 'tenant_id': tenant_id, 'site_ids': sorted(site_ids) if site_ids is not None else None},
+            {
+                'role': str(user.get('role') or ''),
+                'tenant_id': tenant_id,
+                'site_ids': sorted(site_ids) if site_ids is not None else None,
+                'device_group_ids': sorted(device_group_ids) if device_group_ids is not None else None,
+            },
             {'has_ip': has_ip, 'device_id': device_id or '', 'search': (search or '').strip(), 'page': page, 'page_size': page_size},
-            lambda: cmdb_service.list_cmdb_interfaces(conn, has_ip=has_ip, device_id=device_id, search=search, page=page, page_size=page_size, tenant_id=tenant_id, site_ids=site_ids),
-            response=response, meta_domains=("interface_inventory",), meta_kwargs={'tenant_id': tenant_id, 'site_ids': site_ids}, on_hit=_refresh_interface_profiles,
+            lambda: cmdb_service.list_cmdb_interfaces(conn, has_ip=has_ip, device_id=device_id, search=search, page=page, page_size=page_size, tenant_id=tenant_id, site_ids=site_ids, device_group_ids=device_group_ids),
+            response=response, meta_domains=("interface_inventory",), meta_kwargs={'tenant_id': tenant_id, 'site_ids': site_ids, 'device_group_ids': device_group_ids}, on_hit=_refresh_interface_profiles, begin_snapshot=False,
         )
 @router.patch("/cmdb/interfaces/{interface_id}/monitoring-profile")
 def api_update_cmdb_interface_monitoring_profile(interface_id: str, body: InterfaceMonitoringProfileUpdate, user=require_role("Operator")):
     def _op(conn):
-        tenant_id, site_ids = _cmdb_interface_resource_scope(conn, user, "update")
-        return cmdb_service.update_interface_monitoring_profile(conn, interface_id, tenant_id=tenant_id, site_ids=site_ids, **body.model_dump(exclude_unset=True))
+        tenant_id, site_ids, device_group_ids = _cmdb_interface_resource_scope(conn, user, "update")
+        return cmdb_service.update_interface_monitoring_profile(conn, interface_id, tenant_id=tenant_id, site_ids=site_ids, device_group_ids=device_group_ids, **body.model_dump(exclude_unset=True))
     return _crud_mut(user, _op, event="interface.monitoring_profile.update", severity="info", summary=f"Updated monitoring profile for interface {interface_id}", target_type="interface", target_id_fn=lambda _: interface_id, target_name_fn=lambda p: p.get("interface_name"), msg="Interface monitoring profile updated")
 @router.post("/cmdb/devices/{device_id}/interfaces/snmp-refresh")
 def api_refresh_device_interfaces_snmp(device_id: str, user=require_role("Operator")):
@@ -578,19 +699,23 @@ def api_delete_tenant(tenant_id: str, _user=require_role("Administrator")): _mul
 def api_list_sites(tenant_id: str = Query('', description="Filter by tenant"), q: str = Query('', description="Search site code or name"), page: int | None = Query(None, ge=1), page_size: int = Query(20, ge=1, le=100), _user=require_role("Viewer")):
     with _db_conn() as conn:
         if page is not None:
-            return _ok(cmdb_service.list_sites(conn, tenant_id=tenant_id, q=q, page=page, page_size=page_size))
+            eff_tenant, eff_site_ids, _ = _resolve_cmdb_filter_scope(conn, _user, action="view", requested_tenant_id=tenant_id)
+            return _ok(cmdb_service.list_sites(conn, tenant_id=eff_tenant, q=q, page=page, page_size=page_size, site_ids=eff_site_ids))
         _begin_cmdb_read_snapshot(conn)
-        ck = f'sites:{tenant_id}:{q}:{page}:{page_size}:revision:{read_versions(conn, ("sites",)).get("sites", 0)}'
+        eff_tenant, eff_site_ids, _ = _resolve_cmdb_filter_scope(conn, _user, action="view", requested_tenant_id=tenant_id)
+        scope_key = json.dumps({'tenant_id': eff_tenant, 'site_ids': sorted(eff_site_ids) if eff_site_ids is not None else None}, separators=(',', ':'))
+        ck = f'sites:{scope_key}:{q}:{page}:{page_size}:revision:{read_versions(conn, ("sites",)).get("sites", 0)}'
         hit, cached = read_cache.get('references', ck)
         if hit:
             return cached
-        resp = _ok(cmdb_service.list_sites(conn, tenant_id=tenant_id, q=q))
+        resp = _ok(cmdb_service.list_sites(conn, tenant_id=eff_tenant, q=q, site_ids=eff_site_ids))
         read_cache.set('references', ck, resp, REFERENCE_CACHE_TTL_SECONDS)
         return resp
 @router.get("/cmdb/sites/export")
 def api_export_sites(tenant_id: str = Query('', description="Filter by tenant"), q: str = Query('', description="Search site code or name"), _user=require_role("Viewer")):
     with _db_conn() as conn:
-        rows = cmdb_service.list_sites(conn, tenant_id=tenant_id, q=q)
+        eff_tenant, eff_site_ids, _ = _resolve_cmdb_filter_scope(conn, _user, action="view", requested_tenant_id=tenant_id)
+        rows = cmdb_service.list_sites(conn, tenant_id=eff_tenant, q=q, site_ids=eff_site_ids)
         return _csv_response("sites_export.csv", [col for col, _ in _SITE_EXPORT_COLUMNS], ({col: row.get(field) or '' for col, field in _SITE_EXPORT_COLUMNS} for row in rows))
 @router.post("/cmdb/sites/import")
 def api_import_sites(body: SiteImportRequest, user=require_role("Operator")):
@@ -629,7 +754,10 @@ def api_import_sites(body: SiteImportRequest, user=require_role("Operator")):
         return _ok({'imported': len(imported), 'failed': 0, 'errors': [], 'items': imported}, 'Site import processed')
 @router.get("/cmdb/sites/{site_id}")
 def api_get_site(site_id: str, _user=require_role("Viewer")):
-    return _crud_write(lambda conn: _ok(cmdb_service.get_site(conn, site_id)), status_code=404)
+    def _op(conn):
+        _enforce_cmdb_site_scope(conn, _user, site_id, "view")
+        return _ok(cmdb_service.get_site(conn, site_id))
+    return _crud_write(_op, status_code=404)
 @router.post("/cmdb/sites", status_code=201)
 def api_create_site(body: SiteCreate, user=require_role("Operator")):
     payload = _site_payload(body, user, create=True)
@@ -637,15 +765,24 @@ def api_create_site(body: SiteCreate, user=require_role("Operator")):
 @router.put("/cmdb/sites/{site_id}")
 def api_update_site(site_id: str, body: SiteUpdate, user=require_role("Operator")):
     payload = _site_payload(body, user, create=False)
-    return _crud_mut(user, lambda conn: cmdb_service.update_site(conn, site_id, **payload), event="site.update", severity="info", summary=f"Updated site {site_id}", target_type="site", target_id_fn=lambda _: site_id, msg="Site updated", invalidate_sites=True)
+    def _op(conn):
+        _enforce_cmdb_site_scope(conn, user, site_id, "update")
+        return cmdb_service.update_site(conn, site_id, **payload)
+    return _crud_mut(user, _op, event="site.update", severity="info", summary=f"Updated site {site_id}", target_type="site", target_id_fn=lambda _: site_id, msg="Site updated", invalidate_sites=True)
 @router.delete("/cmdb/sites/{site_id}")
 def api_delete_site(site_id: str, replacement_site_id: str = Query('', description="Move references to this site before deletion"), user=require_role("Administrator")):
-    return _crud_mut(user, lambda conn: cmdb_service.delete_site(conn, site_id, replacement_site_id=replacement_site_id), event="site.delete", severity="warning", summary=f"Deleted site {site_id}", target_type="site", target_id_fn=lambda _: site_id, msg="Site deleted", invalidate_sites=True)
+    def _op(conn):
+        _enforce_cmdb_site_scope(conn, user, site_id, "delete")
+        if replacement_site_id and replacement_site_id.strip():
+            _enforce_cmdb_site_scope(conn, user, replacement_site_id.strip(), "update")
+        return cmdb_service.delete_site(conn, site_id, replacement_site_id=replacement_site_id)
+    return _crud_mut(user, _op, event="site.delete", severity="warning", summary=f"Deleted site {site_id}", target_type="site", target_id_fn=lambda _: site_id, msg="Site deleted", invalidate_sites=True)
 # ─── VRFs ───────────────────────────────────────────────
 @router.get("/cmdb/vrfs")
 def api_list_vrfs(tenant_id: str = Query('', description="Filter by tenant"), q: str = Query('', description="Search VRF, RD or description"), page: int | None = Query(None, ge=1), page_size: int = Query(20, ge=1, le=100), _user=require_role("Viewer")):
     with _db_conn() as conn:
-        return _ok(cmdb_service.list_vrfs(conn, tenant_id=tenant_id, q=q, page=page, page_size=page_size))
+        eff_tenant, _, _ = _resolve_cmdb_filter_scope(conn, _user, action="view", requested_tenant_id=tenant_id)
+        return _ok(cmdb_service.list_vrfs(conn, tenant_id=eff_tenant, q=q, page=page, page_size=page_size))
 @router.post("/cmdb/vrfs/sync")
 async def api_sync_vrfs(user=require_role("Operator")):
     import asyncio
@@ -660,10 +797,16 @@ def api_create_vrf(body: VrfCreate, user=require_role("Operator")):
 @router.put("/cmdb/vrfs/{vrf_id}")
 def api_update_vrf(vrf_id: str, body: VrfUpdate, user=require_role("Operator")):
     payload = _site_payload(body, user, create=False)
-    return _crud_mut(user, lambda conn: cmdb_service.update_vrf(conn, vrf_id, **payload), event="vrf.update", severity="info", summary=f"Updated VRF {vrf_id}", target_type="vrf", target_id_fn=lambda _: vrf_id, msg="VRF updated")
+    def _op(conn):
+        _enforce_cmdb_vrf_scope(conn, user, vrf_id, "update")
+        return cmdb_service.update_vrf(conn, vrf_id, **payload)
+    return _crud_mut(user, _op, event="vrf.update", severity="info", summary=f"Updated VRF {vrf_id}", target_type="vrf", target_id_fn=lambda _: vrf_id, msg="VRF updated")
 @router.delete("/cmdb/vrfs/{vrf_id}")
 def api_delete_vrf(vrf_id: str, user=require_role("Administrator")):
-    return _crud_mut(user, lambda conn: cmdb_service.delete_vrf(conn, vrf_id), event="vrf.delete", severity="warning", summary=f"Deleted VRF {vrf_id}", target_type="vrf", target_id_fn=lambda _: vrf_id, msg="VRF deleted")
+    def _op(conn):
+        _enforce_cmdb_vrf_scope(conn, user, vrf_id, "delete")
+        return cmdb_service.delete_vrf(conn, vrf_id)
+    return _crud_mut(user, _op, event="vrf.delete", severity="warning", summary=f"Deleted VRF {vrf_id}", target_type="vrf", target_id_fn=lambda _: vrf_id, msg="VRF deleted")
 # ─── VLANs ──────────────────────────────────────────────
 @router.get("/cmdb/vlans")
 def api_list_vlans(
@@ -676,35 +819,57 @@ def api_list_vlans(
     response: Response = None, _user=require_role("Viewer"),
 ):
     with _db_conn() as conn:
+        _begin_cmdb_read_snapshot(conn)
+        eff_tenant, eff_site_ids, eff_site = _resolve_cmdb_filter_scope(conn, _user, action="view", requested_tenant_id=tenant_id, requested_site_id=site_id)
         return _run_cached(
             conn, 'vlans', ('vlans', 'bindings', 'interfaces'),
-            {'role': str(_user.get('role') or ''), 'site_filter': site_id, 'tenant_filter': tenant_id},
-            {'site_id': site_id, 'tenant_id': tenant_id, 'q': q.strip(), 'status': status, 'asset_type': asset_type, 'device_category': device_category, 'device_role': device_role, 'page': page, 'page_size': page_size, 'include_details': include_details},
-            lambda: cmdb_service.list_vlans(conn, site_id=site_id, tenant_id=tenant_id, q=q, status=status, asset_type=asset_type, device_category=device_category, device_role=device_role, page=page, page_size=page_size, include_details=include_details, device_scoped=True),
-            response=response, meta_domains=("vlan_inventory",), meta_kwargs={'tenant_id': tenant_id or None, 'site_id': site_id},
+            {'role': str(_user.get('role') or ''), 'tenant_id': eff_tenant, 'site_ids': sorted(eff_site_ids) if eff_site_ids is not None else None},
+            {'site_id': eff_site, 'tenant_id': eff_tenant, 'q': q.strip(), 'status': status, 'asset_type': asset_type, 'device_category': device_category, 'device_role': device_role, 'page': page, 'page_size': page_size, 'include_details': include_details},
+            lambda: cmdb_service.list_vlans(conn, site_id=eff_site, tenant_id=eff_tenant, site_ids=eff_site_ids, q=q, status=status, asset_type=asset_type, device_category=device_category, device_role=device_role, page=page, page_size=page_size, include_details=include_details, device_scoped=True),
+            response=response, meta_domains=("vlan_inventory",), meta_kwargs={'tenant_id': eff_tenant or None, 'site_ids': eff_site_ids, 'site_id': eff_site}, begin_snapshot=False,
         )
 @router.get("/cmdb/vlans/{vlan_pk}/details")
 def api_get_vlan_details(vlan_pk: str, site_id: str = Query('', max_length=128), device_id: str = Query('', max_length=128), response: Response = None, user=require_role("Viewer")):
-    return _crud_write(lambda conn: _run_cached(
-        conn, 'vlan_details', ('vlans', 'bindings', 'interfaces'),
-        {'role': str(user.get('role') or '')}, {'vlan_pk': vlan_pk, 'site_id': site_id, 'device_id': device_id},
-        lambda: cmdb_service.get_vlan_details(conn, vlan_pk, site_id=site_id, device_id=device_id), response=response,
-    ), status_code=404)
+    def _op(conn):
+        _begin_cmdb_read_snapshot(conn)
+        eff_tenant, eff_site_ids, eff_site = _resolve_cmdb_filter_scope(conn, user, action="view", requested_site_id=site_id)
+        _enforce_cmdb_vlan_scope(conn, user, vlan_pk, "view")
+        if device_id and device_id.strip():
+            _enforce_cmdb_device_scope(conn, user, device_id.strip(), "view")
+        return _run_cached(
+            conn, 'vlan_details', ('vlans', 'bindings', 'interfaces'),
+            {'role': str(user.get('role') or ''), 'tenant_id': eff_tenant, 'site_ids': sorted(eff_site_ids) if eff_site_ids is not None else None},
+            {'vlan_pk': vlan_pk, 'site_id': eff_site, 'device_id': device_id},
+            lambda: cmdb_service.get_vlan_details(conn, vlan_pk, site_id=eff_site, device_id=device_id), response=response, begin_snapshot=False,
+        )
+    return _crud_write(_op, status_code=404)
 @router.post("/cmdb/vlans", status_code=201)
 def api_create_vlan(body: VlanCreate, user=require_role("Operator")):
     payload = _site_payload(body, user, create=True)
-    return _crud_mut(user, lambda conn: cmdb_service.create_vlan(conn, **payload), event="vlan.create", severity="info", summary=f"Created VLAN {body.vlan_id}", target_type="vlan", target_id_fn=lambda v: v.get("id"), target_name_fn=lambda _: body.name, msg="VLAN created")
+    def _op(conn):
+        _enforce_cmdb_site_scope(conn, user, payload.get("site_id") or "", "update", allow_empty=True)
+        return cmdb_service.create_vlan(conn, **payload)
+    return _crud_mut(user, _op, event="vlan.create", severity="info", summary=f"Created VLAN {body.vlan_id}", target_type="vlan", target_id_fn=lambda v: v.get("id"), target_name_fn=lambda _: body.name, msg="VLAN created")
 @router.put("/cmdb/vlans/{vlan_pk}")
 def api_update_vlan(vlan_pk: str, body: VlanUpdate, user=require_role("Operator")):
     payload = _site_payload(body, user, create=False)
-    return _crud_mut(user, lambda conn: cmdb_service.update_vlan(conn, vlan_pk, **payload), event="vlan.update", severity="info", summary=f"Updated VLAN {vlan_pk}", target_type="vlan", target_id_fn=lambda _: vlan_pk, msg="VLAN updated")
+    def _op(conn):
+        _enforce_cmdb_vlan_scope(conn, user, vlan_pk, "update")
+        if "site_id" in payload and payload["site_id"]:
+            _enforce_cmdb_site_scope(conn, user, payload["site_id"], "update")
+        return cmdb_service.update_vlan(conn, vlan_pk, **payload)
+    return _crud_mut(user, _op, event="vlan.update", severity="info", summary=f"Updated VLAN {vlan_pk}", target_type="vlan", target_id_fn=lambda _: vlan_pk, msg="VLAN updated")
 @router.delete("/cmdb/vlans/{vlan_pk}")
 def api_delete_vlan(vlan_pk: str, user=require_role("Administrator")):
-    return _crud_mut(user, lambda conn: cmdb_service.delete_vlan(conn, vlan_pk), event="vlan.delete", severity="warning", summary=f"Deleted VLAN {vlan_pk}", target_type="vlan", target_id_fn=lambda _: vlan_pk, msg="VLAN deleted")
+    def _op(conn):
+        _enforce_cmdb_vlan_scope(conn, user, vlan_pk, "delete")
+        return cmdb_service.delete_vlan(conn, vlan_pk)
+    return _crud_mut(user, _op, event="vlan.delete", severity="warning", summary=f"Deleted VLAN {vlan_pk}", target_type="vlan", target_id_fn=lambda _: vlan_pk, msg="VLAN deleted")
 @router.get("/cmdb/vlans/export")
 def api_export_vlans(site_id: str = Query('', description="Filter by site"), tenant_id: str = Query('', description="Filter by tenant"), _user=require_role("Viewer")):
     with _db_conn() as conn:
-        return _csv_response("vlan_inventory.csv", _VLAN_EXPORT_COLUMNS, cmdb_service.export_vlans(conn, site_id=site_id, tenant_id=tenant_id))
+        eff_tenant, eff_site_ids, eff_site = _resolve_cmdb_filter_scope(conn, _user, action="view", requested_tenant_id=tenant_id, requested_site_id=site_id)
+        return _csv_response("vlan_inventory.csv", _VLAN_EXPORT_COLUMNS, cmdb_service.export_vlans(conn, site_id=eff_site, tenant_id=eff_tenant, site_ids=eff_site_ids))
 # ─── VLAN Business Bindings ─────────────────────────────
 @router.get("/cmdb/vlan-business-bindings")
 def api_list_vlan_business_bindings(
@@ -716,18 +881,34 @@ def api_list_vlan_business_bindings(
     if status and status not in {'active', 'planned', 'retired'}:
         raise HTTPException(status_code=422, detail="status must be active, planned, retired, or empty")
     with _db_conn() as conn:
+        _begin_cmdb_read_snapshot(conn)
+        eff_tenant, eff_site_ids, eff_site = _resolve_cmdb_filter_scope(conn, user, action="view", requested_site_id=site_id)
         return _run_cached(
-            conn, 'bindings', ('bindings',), {'role': str(user.get('role') or '')},
-            {'site_id': site_id, 'vrf_id': vrf_id, 'vlan_id': vlan_id, 'q': q.strip(), 'status': status, 'page': page, 'page_size': page_size},
-            lambda: cmdb_service.list_vlan_business_bindings(conn, site_id=site_id, vrf_id=vrf_id, vlan_id=vlan_id, q=q, status=status, page=page, page_size=page_size),
-            response=response, meta_domains=(),
+            conn, 'bindings', ('bindings',),
+            {'role': str(user.get('role') or ''), 'tenant_id': eff_tenant, 'site_ids': sorted(eff_site_ids) if eff_site_ids is not None else None},
+            {'site_id': eff_site, 'vrf_id': vrf_id, 'vlan_id': vlan_id, 'q': q.strip(), 'status': status, 'page': page, 'page_size': page_size},
+            lambda: cmdb_service.list_vlan_business_bindings(conn, site_id=eff_site, vrf_id=vrf_id, vlan_id=vlan_id, q=q, status=status, tenant_id=eff_tenant or None, site_ids=eff_site_ids, page=page, page_size=page_size),
+            response=response, meta_domains=(), begin_snapshot=False,
         )
 @router.post("/cmdb/vlan-business-bindings", status_code=201)
 def api_create_vlan_business_binding(body: VlanBusinessBindingCreate, user=require_role("Operator")):
-    return _crud_mut(user, lambda conn: cmdb_service.create_vlan_business_binding(conn, **body.model_dump()), event="vlan_business_binding.create", severity="info", summary=f"Created VLAN business binding for VLAN {body.vlan_id}", target_type="vlan_business_binding", target_id_fn=lambda d: d.get("id"), target_name_fn=lambda _: body.business_system, msg="VLAN business binding created")
+    payload = body.model_dump()
+    def _op(conn):
+        _enforce_cmdb_site_scope(conn, user, payload.get("site_id") or "", "update", allow_empty=True)
+        return cmdb_service.create_vlan_business_binding(conn, **payload)
+    return _crud_mut(user, _op, event="vlan_business_binding.create", severity="info", summary=f"Created VLAN business binding for VLAN {body.vlan_id}", target_type="vlan_business_binding", target_id_fn=lambda d: d.get("id"), target_name_fn=lambda _: body.business_system, msg="VLAN business binding created")
 @router.put("/cmdb/vlan-business-bindings/{binding_id}")
 def api_update_vlan_business_binding(binding_id: str, body: VlanBusinessBindingUpdate, user=require_role("Operator")):
-    return _crud_mut(user, lambda conn: cmdb_service.update_vlan_business_binding(conn, binding_id, **body.model_dump(exclude_unset=True)), event="vlan_business_binding.update", severity="info", summary=f"Updated VLAN business binding {binding_id}", target_type="vlan_business_binding", target_id_fn=lambda _: binding_id, msg="VLAN business binding updated")
+    payload = body.model_dump(exclude_unset=True)
+    def _op(conn):
+        _enforce_cmdb_binding_scope(conn, user, binding_id, "update")
+        if "site_id" in payload and payload["site_id"]:
+            _enforce_cmdb_site_scope(conn, user, payload["site_id"], "update")
+        return cmdb_service.update_vlan_business_binding(conn, binding_id, **payload)
+    return _crud_mut(user, _op, event="vlan_business_binding.update", severity="info", summary=f"Updated VLAN business binding {binding_id}", target_type="vlan_business_binding", target_id_fn=lambda _: binding_id, msg="VLAN business binding updated")
 @router.delete("/cmdb/vlan-business-bindings/{binding_id}")
 def api_delete_vlan_business_binding(binding_id: str, user=require_role("Administrator")):
-    return _crud_mut(user, lambda conn: cmdb_service.delete_vlan_business_binding(conn, binding_id), event="vlan_business_binding.delete", severity="warning", summary=f"Deleted VLAN business binding {binding_id}", target_type="vlan_business_binding", target_id_fn=lambda _: binding_id, msg="VLAN business binding deleted")
+    def _op(conn):
+        _enforce_cmdb_binding_scope(conn, user, binding_id, "delete")
+        return cmdb_service.delete_vlan_business_binding(conn, binding_id)
+    return _crud_mut(user, _op, event="vlan_business_binding.delete", severity="warning", summary=f"Deleted VLAN business binding {binding_id}", target_type="vlan_business_binding", target_id_fn=lambda _: binding_id, msg="VLAN business binding deleted")

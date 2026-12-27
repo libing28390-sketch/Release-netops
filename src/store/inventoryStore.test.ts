@@ -103,5 +103,32 @@ describe('network device inventory pagination', () => {
     await oldRequest;
     expect(useInventoryStore.getState().assetsTotal).toBe(21);
   });
+
+  it('aborts in-flight fetchInventory request when superseded and clears selectedDeviceIds on page/filter changes', async () => {
+    let firstSignal: AbortSignal | undefined;
+    const oldResp = deferred<{ ok: boolean; json: () => Promise<unknown> }>();
+    const newResp = deferred<{ ok: boolean; json: () => Promise<unknown> }>();
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (!firstSignal) {
+        firstSignal = init?.signal as AbortSignal | undefined;
+        return oldResp.promise;
+      }
+      return newResp.promise;
+    }));
+    useInventoryStore.setState({ selectedDeviceIds: ['dev-1'] });
+    useInventoryStore.getState().setInventoryPage(2);
+    expect(useInventoryStore.getState().selectedDeviceIds).toEqual([]);
+    useInventoryStore.setState({ selectedDeviceIds: ['dev-2'] });
+    useInventoryStore.getState().setInventorySiteIdFilter('site-b');
+    expect(useInventoryStore.getState().selectedDeviceIds).toEqual([]);
+    const p1 = useInventoryStore.getState().fetchInventory();
+    const p2 = useInventoryStore.getState().fetchInventory();
+    expect(firstSignal?.aborted).toBe(true);
+    newResp.resolve({ ok: true, json: async () => ({ items: [{ id: 'fresh', hostname: 'fresh-dev' }], total: 1 }) });
+    await p2;
+    oldResp.resolve({ ok: true, json: async () => ({ items: [{ id: 'stale', hostname: 'stale-dev' }], total: 1 }) });
+    await p1;
+    expect(useInventoryStore.getState().inventoryRows.map((r) => r.hostname)).toEqual(['fresh-dev']);
+  });
 });
 

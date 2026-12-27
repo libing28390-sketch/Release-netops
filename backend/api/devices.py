@@ -6,8 +6,9 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 import asyncio, json, logging, re, socket, time, uuid
 from typing import Any, Literal, Optional
-from database import get_db_connection
+from database import _USE_PG, get_db_connection
 from services.audit_service import log_audit_event
+from services.cmdb_version_service import bump_read_versions
 from services.device_health_service import annotate_devices_with_health, normalize_hardware_status
 from services.site_identity_service import canonical_site_name
 from services.operational_data_service import collect_operational_data
@@ -17,7 +18,7 @@ from services import tag_service
 from core.crypto import encrypt_credential, decrypt_credential
 from core.rbac import authorize_resource, is_global_administrator, require_role
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write
-from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope, enforce_loaded_resource
 from services.vault_service import resolve_device_credentials, resolve_collector_credentials, write_credentials as vault_write, vault_available
 from services.snmp_mib_service import (
     list_mibs_page, get_mib_repository_stats, count_mib_nodes, list_mib_node_vendors,
@@ -88,6 +89,37 @@ def _rollback_quiet(conn) -> None:
         conn.rollback()
     except Exception:
         pass
+@contextmanager
+def _savepoint(conn, name: str):
+    sp_active = False
+    if _USE_PG and not getattr(conn, "autocommit", False):
+        conn.execute(f"SAVEPOINT {name}")
+        sp_active = True
+    try:
+        yield
+        if sp_active:
+            conn.execute(f"RELEASE SAVEPOINT {name}")
+    except Exception:
+        if sp_active:
+            try:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+                conn.execute(f"RELEASE SAVEPOINT {name}")
+            except Exception:
+                pass
+        raise
+def _require_auth_user(user) -> dict:
+    if not isinstance(user, dict):
+        raise HTTPException(status_code=401, detail='Authentication required')
+    return user
+def _enforce_device_row_scope(conn, user, row: dict, action: str) -> dict:
+    auth_user = _require_auth_user(user)
+    scoped = {
+        **row,
+        'device_id': row.get('device_id') or row.get('id'),
+        'site_id': row.get('resolved_site_id') if 'resolved_site_id' in row else (row.get('site_id') or ''),
+        'site_tenant_id': row.get('site_tenant_id') or row.get('tenant_id') or 'tenant-default',
+    }
+    return enforce_loaded_resource(auth_user, scoped, 'asset', action, conn=conn)
 def _gone(code: str, message: str):
     raise HTTPException(status_code=410, detail={"code": code, "message": message})
 def _trigger_monitoring_sync() -> None:
@@ -244,12 +276,13 @@ def _create_linked_asset_for_device(conn, device_id: str, device: dict) -> str |
     vendor = device.get('vendor') or _vendor_from_platform(device.get('platform', ''))
     enc = lambda k: encrypt_credential(v) if (v := device.get(k) or '') else ''
     try:
-        conn.execute(
-            'INSERT INTO physical_assets (id, asset_type, asset_tag, serial_number, vendor, model, hostname, site_id, rack, rack_unit, u_height, planned_start_u, management_ip, business_ip, device_role, vlan, uplink_switch, uplink_port, status, lifecycle_status, purchase_date, warranty_expiry, department, notes, created_at, updated_at, platform, connection_method, device_category, function, zone, username, normal_username, normal_password, admin_username, admin_password, auth_model, enable_password, management_port) VALUES (' + ', '.join('?' * 39) + ')',
-            (asset_id, 'network_device', '', device.get('sn', ''), vendor, device.get('model', ''), device.get('hostname', ''), device.get('site_id') or device.get('site', ''), '', '', 1, None, device.get('ip_address', ''), '', device.get('role', ''), '', '', '', 'active', device.get('lifecycle_status') or 'staging', '', '', '', '', now, now, device.get('platform', ''), device.get('connection_method', 'ssh'), device.get('device_category', ''), device.get('function', ''), device.get('zone', 'Unknown') or 'Unknown', device.get('username', ''), device.get('normal_username', ''), enc('normal_password'), device.get('admin_username', ''), enc('admin_password'), device.get('auth_model', 'single'), enc('enable_password'), int(device.get('management_port') or 22)),
-        )
-        conn.execute('UPDATE physical_assets SET ssh_algorithm_profile = ? WHERE id = ?', (normalize_ssh_algorithm_profile(device.get('ssh_algorithm_profile')), asset_id))
-        conn.execute('UPDATE devices SET asset_id = ?, vendor = ? WHERE id = ?', (asset_id, vendor, device_id))
+        with _savepoint(conn, "_nexora_dev_asset"):
+            conn.execute(
+                'INSERT INTO physical_assets (id, asset_type, asset_tag, serial_number, vendor, model, hostname, site_id, rack, rack_unit, u_height, planned_start_u, management_ip, business_ip, device_role, vlan, uplink_switch, uplink_port, status, lifecycle_status, purchase_date, warranty_expiry, department, notes, created_at, updated_at, platform, connection_method, device_category, function, zone, username, normal_username, normal_password, admin_username, admin_password, auth_model, enable_password, management_port) VALUES (' + ', '.join('?' * 39) + ')',
+                (asset_id, 'network_device', '', device.get('sn', ''), vendor, device.get('model', ''), device.get('hostname', ''), device.get('site_id') or device.get('site', ''), '', '', 1, None, device.get('ip_address', ''), '', device.get('role', ''), '', '', '', 'active', device.get('lifecycle_status') or 'staging', '', '', '', '', now, now, device.get('platform', ''), device.get('connection_method', 'ssh'), device.get('device_category', ''), device.get('function', ''), device.get('zone', 'Unknown') or 'Unknown', device.get('username', ''), device.get('normal_username', ''), enc('normal_password'), device.get('admin_username', ''), enc('admin_password'), device.get('auth_model', 'single'), enc('enable_password'), int(device.get('management_port') or 22)),
+            )
+            conn.execute('UPDATE physical_assets SET ssh_algorithm_profile = ? WHERE id = ?', (normalize_ssh_algorithm_profile(device.get('ssh_algorithm_profile')), asset_id))
+            conn.execute('UPDATE devices SET asset_id = ?, vendor = ? WHERE id = ?', (asset_id, vendor, device_id))
         return asset_id
     except Exception as exc:
         _logger.warning('Failed to create linked asset for device %s: %s', device_id, exc)
@@ -366,16 +399,25 @@ def _build_device_operation_ssh_failure_response(device_info: dict, error_text: 
     return JSONResponse(status_code=400, content={'detail': _SSH_OP_ERR_MSGS[err_code].format(lbl=lbl) if err_code in _SSH_OP_ERR_MSGS else f'{operation} failed: {friendly}', 'error_code': err_code, 'guidance': build_ssh_error_guidance(error_text), 'raw_error': friendly, 'operation': operation, 'device': {'id': device_info.get('id') or '', 'hostname': hn, 'ip_address': ip}})
 def _resolve_payload_password(value) -> str:
     return '' if value in (None, '') else ((decrypt_credential(pwd) or '') if (pwd := str(value)).startswith(('enc:v1:', 'enc:v2:')) else pwd)
-def _resolve_connection_target(payload: dict) -> dict:
+def _resolve_connection_target(payload: dict, *, user=None) -> dict:
     resolved = {k: payload.get(k) for k in ('hostname', 'ip_address', 'username', 'password', 'ssh_algorithm_profile')}
     resolved.update({'method': payload.get('method', 'ssh'), 'platform': payload.get('platform', 'cisco_ios'), 'check_mode': str(payload.get('check_mode') or 'quick').lower(), 'port': payload.get('port') or payload.get('management_port')})
     if not (did := payload.get('device_id')):
         resolved['password'] = _resolve_payload_password(resolved.get('password')); return resolved
     with _db() as conn:
-        row = conn.execute('SELECT d.*, pa.hostname AS asset_hostname FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE d.id = ?', (did,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail='Device not found')
-    stored, creds = dict(row), resolve_device_credentials(dict(row))
+        row = conn.execute(
+            "SELECT d.*, pa.hostname AS asset_hostname, "
+            "COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS resolved_site_id, "
+            "COALESCE(NULLIF(s.tenant_id, ''), NULLIF(d.tenant_id, ''), 'tenant-default') AS site_tenant_id "
+            "FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+            "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) WHERE d.id = ?",
+            (did,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail='Device not found')
+        stored = dict(row)
+        _enforce_device_row_scope(conn, user, stored, 'update')
+    creds = resolve_device_credentials(stored)
     resolved.update({
         'hostname': stored.get('asset_hostname') or resolved['hostname'] or stored.get('hostname'),
         'ip_address': resolved['ip_address'] or stored.get('ip_address'),
@@ -395,11 +437,12 @@ def _fetch_interface_data_by_device_ids(conn, device_ids: list[str]) -> dict[str
         return {}
     ph = ','.join('?' for _ in unique_ids)
     try:
-        rows = conn.execute(
-            f"WITH latest_telemetry AS (SELECT DISTINCT ON (device_id, interface_name) device_id, interface_name, status, speed_mbps, in_bps, out_bps, bw_in_pct, bw_out_pct, in_pkts, out_pkts, in_errors, out_errors, in_discards, out_discards, fcs_errors, frame_too_long_errors, mac_rx_errors, symbol_errors, packet_counter_source, fcs_source FROM interface_telemetry_raw WHERE device_id IN ({ph}) ORDER BY device_id, interface_name, ts DESC) "
-            f"SELECT i.device_id, i.interface_name as name, i.description, COALESCE(t.status, i.oper_status) as status, COALESCE(t.speed_mbps, i.speed / 1000000.0) as speed_mbps, COALESCE(t.in_bps, 0.0) as in_bps, COALESCE(t.out_bps, 0.0) as out_bps, COALESCE(t.bw_in_pct, 0.0) as bw_in_pct, COALESCE(t.bw_out_pct, 0.0) as bw_out_pct, COALESCE(t.in_pkts, 0) as in_packets_total, COALESCE(t.out_pkts, 0) as out_packets_total, COALESCE(t.in_pkts, 0) as in_ucast_pkts, COALESCE(t.out_pkts, 0) as out_ucast_pkts, COALESCE(t.in_errors, 0) as in_errors, COALESCE(t.out_errors, 0) as out_errors, COALESCE(t.in_discards, 0) as in_discards, COALESCE(t.out_discards, 0) as out_discards, COALESCE(t.fcs_errors, 0) as fcs_errors, COALESCE(t.frame_too_long_errors, 0) as frame_too_long_errors, COALESCE(t.mac_rx_errors, 0) as mac_rx_errors, COALESCE(t.symbol_errors, 0) as symbol_errors, COALESCE(t.packet_counter_source, '') as packet_counter_source, COALESCE(t.fcs_source, '') as fcs_source FROM interfaces i LEFT JOIN latest_telemetry t ON i.device_id = t.device_id AND i.interface_name = t.interface_name WHERE i.device_id IN ({ph}) ORDER BY i.device_id, i.interface_name",
-            tuple(unique_ids) * 2,
-        ).fetchall()
+        with _savepoint(conn, "_nexora_dev_intfs"):
+            rows = conn.execute(
+                f"WITH latest_telemetry AS (SELECT DISTINCT ON (device_id, interface_name) device_id, interface_name, status, speed_mbps, in_bps, out_bps, bw_in_pct, bw_out_pct, in_pkts, out_pkts, in_errors, out_errors, in_discards, out_discards, fcs_errors, frame_too_long_errors, mac_rx_errors, symbol_errors, packet_counter_source, fcs_source FROM interface_telemetry_raw WHERE device_id IN ({ph}) ORDER BY device_id, interface_name, ts DESC) "
+                f"SELECT i.device_id, i.interface_name as name, i.description, COALESCE(t.status, i.oper_status) as status, COALESCE(t.speed_mbps, i.speed / 1000000.0) as speed_mbps, COALESCE(t.in_bps, 0.0) as in_bps, COALESCE(t.out_bps, 0.0) as out_bps, COALESCE(t.bw_in_pct, 0.0) as bw_in_pct, COALESCE(t.bw_out_pct, 0.0) as bw_out_pct, COALESCE(t.in_pkts, 0) as in_packets_total, COALESCE(t.out_pkts, 0) as out_packets_total, COALESCE(t.in_pkts, 0) as in_ucast_pkts, COALESCE(t.out_pkts, 0) as out_ucast_pkts, COALESCE(t.in_errors, 0) as in_errors, COALESCE(t.out_errors, 0) as out_errors, COALESCE(t.in_discards, 0) as in_discards, COALESCE(t.out_discards, 0) as out_discards, COALESCE(t.fcs_errors, 0) as fcs_errors, COALESCE(t.frame_too_long_errors, 0) as frame_too_long_errors, COALESCE(t.mac_rx_errors, 0) as mac_rx_errors, COALESCE(t.symbol_errors, 0) as symbol_errors, COALESCE(t.packet_counter_source, '') as packet_counter_source, COALESCE(t.fcs_source, '') as fcs_source FROM interfaces i LEFT JOIN latest_telemetry t ON i.device_id = t.device_id AND i.interface_name = t.interface_name WHERE i.device_id IN ({ph}) ORDER BY i.device_id, i.interface_name",
+                tuple(unique_ids) * 2,
+            ).fetchall()
     except Exception as exc:
         _logger.warning("Failed to fetch interfaces for device batch: %s", exc)
         return {}
@@ -461,9 +504,10 @@ def _annotate_devices_with_platform_binding(conn, items: list) -> list:
     pmap: dict[str, dict[str, Any]] = {}
     if pids:
         try:
-            for r in conn.execute(f"SELECT id, platform_code, name_zh, name_en, vendor, parser_platform, source, status FROM platform_profiles WHERE id IN ({','.join('?' for _ in pids)})", tuple(pids)).fetchall():
-                p, meta = dict(r), PLATFORM_CATALOG_METADATA.get(str(r['platform_code'] or '').strip().lower()) or {}
-                pmap[str(p.get('id') or '')] = {**{k: p.get(k) for k in ('id', 'platform_code', 'name_zh', 'name_en', 'vendor', 'parser_platform', 'source')}, 'adaptation_version': meta.get('version', 'common')}
+            with _savepoint(conn, "_nexora_dev_platbind"):
+                for r in conn.execute(f"SELECT id, platform_code, name_zh, name_en, vendor, parser_platform, source, status FROM platform_profiles WHERE id IN ({','.join('?' for _ in pids)})", tuple(pids)).fetchall():
+                    p, meta = dict(r), PLATFORM_CATALOG_METADATA.get(str(r['platform_code'] or '').strip().lower()) or {}
+                    pmap[str(p.get('id') or '')] = {**{k: p.get(k) for k in ('id', 'platform_code', 'name_zh', 'name_en', 'vendor', 'parser_platform', 'source')}, 'adaptation_version': meta.get('version', 'common')}
         except Exception as exc:
             _logger.warning('Failed to annotate platform binding metadata: %s', exc)
     for item in items:
@@ -532,7 +576,7 @@ def read_devices(
         if asset_type and asset_type != 'all':
             base_clauses.append(f"{_ASSET_TYPE_EXPR} = ?"); base_params.append(asset_type)
         if search and search.strip():
-            base_clauses.append("(COALESCE(NULLIF(pa.hostname, ''), d.hostname) LIKE ? OR d.ip_address LIKE ? OR d.sn LIKE ? OR pa.asset_tag LIKE ? OR pa.management_ip LIKE ? OR pa.business_ip LIKE ? OR pa.site_id LIKE ? OR pa.vendor LIKE ? OR pa.model LIKE ?)"); base_params.extend([f"%{search.strip()}%"] * 9)
+            base_clauses.append("(COALESCE(NULLIF(pa.hostname, ''), d.hostname) ILIKE ? OR d.ip_address ILIKE ? OR d.sn ILIKE ? OR pa.asset_tag ILIKE ? OR pa.management_ip ILIKE ? OR pa.business_ip ILIKE ? OR pa.site_id ILIKE ? OR pa.vendor ILIKE ? OR pa.model ILIKE ?)"); base_params.extend([f"%{search.strip()}%"] * 9)
         clauses, params = list(base_clauses), list(base_params)
         if platform and platform != 'all':
             clauses.append('d.platform = ?'); params.append(platform)
@@ -713,7 +757,8 @@ def create_device(device: dict = Body(...), user=require_role("Operator")):
         platform, ppid, psrc, plock = _resolve_platform_binding(conn, device.get('platform_profile_id'), device.get('platform'), device_vendor=device.get('vendor'))
         try:
             try:
-                cred_source, vault_path, cred_id = _upsert_device_credentials(conn, device_id, device)
+                with _savepoint(conn, "_nexora_dev_cred"):
+                    cred_source, vault_path, cred_id = _upsert_device_credentials(conn, device_id, device)
             except Exception as exc:
                 _logger.error("Failed to create credential row: %s", exc)
                 cred_source, vault_path, cred_id = (device.get('credential_source') or 'local').lower(), device.get('vault_path', ''), ''
@@ -736,6 +781,7 @@ def create_device(device: dict = Body(...), user=require_role("Operator")):
             conn.execute('UPDATE devices SET site_id = ?, ssh_algorithm_profile = ? WHERE id = ?', (_resolve_device_site_id(conn, device.get('site_id'), device.get('site')), ssh_prof, device_id))
             tag_service.sync_device_status_tag(conn, device_id, device.get('status', 'pending'))
             _create_linked_asset_for_device(conn, device_id, device)
+            bump_read_versions(conn, ('interfaces', 'vlans', 'bindings'))
             conn.commit(); _trigger_monitoring_sync()
             new_dev = conn.execute('SELECT * FROM devices WHERE id = ?', (device_id,)).fetchone()
             _audit('DEVICE_CREATE', f"Created device {device.get('hostname')}", actor_username=user.get('username') or 'system', actor_role=user.get('role') or 'Operator', target_id=device_id, target_name=device.get('hostname'), device_id=device_id, details={'ip_address': device.get('ip_address'), 'platform': platform, 'platform_profile_id': ppid or None, 'ssh_algorithm_profile': ssh_prof})
@@ -744,11 +790,24 @@ def create_device(device: dict = Body(...), user=require_role("Operator")):
             _rollback_quiet(conn)
             return JSONResponse(status_code=500, content={"status": "error", "error": str(e)})
 @router.delete("/devices/{device_id}")
-def delete_device(device_id: str):
+def delete_device(device_id: str, user=require_role("Administrator")):
+    auth_user = _require_auth_user(user)
     with _db() as conn:
         try:
-            row = conn.execute("SELECT d.hostname, d.asset_id, COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, ''), '') AS vlan_site_scope FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE d.id = ?", (device_id,)).fetchone()
-            asset_id = str(row['asset_id'] or '').strip() if row else ''
+            row = conn.execute(
+                "SELECT d.id AS device_id, d.hostname, d.asset_id, d.device_group_id, d.tenant_id, "
+                "COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS resolved_site_id, "
+                "COALESCE(NULLIF(s.tenant_id, ''), NULLIF(d.tenant_id, ''), 'tenant-default') AS site_tenant_id, "
+                "COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, ''), '') AS vlan_site_scope "
+                "FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) WHERE d.id = ?",
+                (device_id,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail='Device not found')
+            drow = dict(row)
+            _enforce_device_row_scope(conn, auth_user, drow, 'delete')
+            asset_id = str(drow['asset_id'] or '').strip()
             from api.assets import _invalidate_deleted_device_snmp_result_cache, cleanup_device_fk_references, _cleanup_telemetry_fk_references
             cleanup_device_fk_references(conn, device_id, asset_id=asset_id or None)
             conn.execute('DELETE FROM devices WHERE id = ?', (device_id,))
@@ -763,23 +822,37 @@ def delete_device(device_id: str):
                     for r in rd_rows:
                         rack_service.delete_rack_device(conn, r['id'], commit=False)
                 conn.execute('DELETE FROM physical_assets WHERE id = ?', (asset_id,))
-            if row:
-                from services.vlan_discovery_service import sync_observed_vlans
-                sync_observed_vlans(conn=conn, site_scope=str(row['vlan_site_scope'] or ''))
+            from services.vlan_discovery_service import sync_observed_vlans
+            sync_observed_vlans(conn=conn, site_scope=str(drow['vlan_site_scope'] or ''))
+            bump_read_versions(conn, ('interfaces', 'vlans', 'bindings'))
             conn.commit(); _invalidate_deleted_device_snmp_result_cache([device_id]); _trigger_monitoring_sync()
-            _audit('DEVICE_DELETE', f"Deleted device {row['hostname'] if row else device_id}", severity='high', target_id=device_id, target_name=row['hostname'] if row else device_id, device_id=device_id)
+            _audit('DEVICE_DELETE', f"Deleted device {drow['hostname'] or device_id}", severity='high', actor_username=auth_user.get('username') or 'system', actor_role=auth_user.get('role') or 'Administrator', target_id=device_id, target_name=drow['hostname'] or device_id, device_id=device_id)
             return {"status": "success"}
+        except HTTPException:
+            _rollback_quiet(conn); raise
         except Exception as e:
             _rollback_quiet(conn)
             return JSONResponse(status_code=500, content={"status": "error", "error": str(e)})
 @router.put("/devices/{device_id}")
-def update_device(device_id: str, device: dict = Body(...)):
+def update_device(device_id: str, device: dict = Body(...), user=require_role("Operator")):
+    auth_user = _require_auth_user(user)
     with _db() as conn:
         try:
-            erow = conn.execute('SELECT d.*, pa.hostname AS asset_hostname FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE d.id = ?', (device_id,)).fetchone()
+            erow = conn.execute(
+                "SELECT d.*, pa.hostname AS asset_hostname, "
+                "COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS resolved_site_id, "
+                "COALESCE(NULLIF(s.tenant_id, ''), NULLIF(d.tenant_id, ''), 'tenant-default') AS site_tenant_id "
+                "FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) WHERE d.id = ?",
+                (device_id,),
+            ).fetchone()
             if not erow:
                 raise HTTPException(status_code=404, detail='Device not found')
             edev = dict(erow)
+            _enforce_device_row_scope(conn, auth_user, edev, 'update')
+            target_site_id = _resolve_device_site_id(conn, device.get('site_id'), device.get('site'))
+            if target_site_id and target_site_id != str(edev.get('resolved_site_id') or ''):
+                enforce_device_site_scope(conn, auth_user, target_site_id, action='update', resource_type='asset')
             clear_pb = 'platform_profile_id' in device and device.get('platform_profile_id') in (None, '') and str(device.get('platform_source') or '').upper() == 'LEGACY'
             platform, ppid, psrc, plock = _resolve_platform_binding(conn, device.get('platform_profile_id'), device.get('platform', erow['platform']), existing=edev, clear_existing=clear_pb, device_vendor=device.get('vendor') or edev.get('vendor'))
             cred_source, vault_path, cred_id = _upsert_device_credentials(conn, device_id, device, existing_row=edev, existing_cred_id=erow['credential_id'] or '')
@@ -797,7 +870,7 @@ def update_device(device_id: str, device: dict = Body(...)):
                 'admin_password': '', 'auth_model': device.get('auth_model', 'single'), 'device_category': device.get('device_category', ''),
                 'function': device.get('function', ''), 'zone': device.get('zone', 'Unknown') or 'Unknown',
                 'power_watts': int(device.get('power_watts') or 0), 'credential_id': cred_id, 'platform_profile_id': ppid or None,
-                'platform_source': psrc, 'platform_locked': plock, 'site_id': _resolve_device_site_id(conn, device.get('site_id'), device.get('site')),
+                'platform_source': psrc, 'platform_locked': plock, 'site_id': target_site_id,
             }
             conn.execute(f"UPDATE devices SET {', '.join(f'{k} = ?' for k in upd)} WHERE id = ?", (*upd.values(), device_id))
             if 'ssh_algorithm_profile' in device:
@@ -807,23 +880,35 @@ def update_device(device_id: str, device: dict = Body(...)):
                     conn.execute('UPDATE physical_assets SET ssh_algorithm_profile = ? WHERE id = ?', (prof, edev['asset_id']))
             if erow['asset_id']:
                 conn.execute('UPDATE physical_assets SET lifecycle_status = ?, device_category = ?, function = ?, zone = ?, updated_at = ? WHERE id = ?', (new_lc, device.get('device_category', ''), device.get('function', ''), device.get('zone', 'Unknown') or 'Unknown', _utc_now(), erow['asset_id']))
+            bump_read_versions(conn, ('interfaces', 'vlans', 'bindings'))
             conn.commit(); _trigger_monitoring_sync()
             adetails = {'ip_address': device.get('ip_address'), 'platform': platform, 'platform_profile_id': ppid or None, 'ssh_algorithm_profile': normalize_ssh_algorithm_profile(device.get('ssh_algorithm_profile') if 'ssh_algorithm_profile' in device else edev.get('ssh_algorithm_profile')), **({'lifecycle_transition': f"{old_lc} → {new_lc}"} if old_lc != new_lc else {})}
-            _audit('DEVICE_UPDATE', f"Updated device {eff_hn or device_id}" + (f" [lifecycle: {old_lc} → {new_lc}]" if old_lc != new_lc else ''), severity='high' if new_lc == 'production' and old_lc != 'production' else 'medium', actor_username=device.get('actor_username') or 'admin', actor_role=device.get('actor_role') or 'Administrator', target_id=device_id, target_name=eff_hn or device_id, device_id=device_id, details=adetails)
+            _audit('DEVICE_UPDATE', f"Updated device {eff_hn or device_id}" + (f" [lifecycle: {old_lc} → {new_lc}]" if old_lc != new_lc else ''), severity='high' if new_lc == 'production' and old_lc != 'production' else 'medium', actor_username=auth_user.get('username') or 'system', actor_role=auth_user.get('role') or 'Operator', target_id=device_id, target_name=eff_hn or device_id, device_id=device_id, details=adetails)
             return {"status": "success"}
         except HTTPException:
-            raise
+            _rollback_quiet(conn); raise
         except Exception as e:
+            _rollback_quiet(conn)
             raise HTTPException(status_code=500, detail=str(e))
 @router.post("/devices/{device_id}/onboard")
-def device_onboard(device_id: str, payload: dict = Body(...)):
+def device_onboard(device_id: str, payload: dict = Body(...), user=require_role("Operator")):
+    auth_user = _require_auth_user(user)
     action, target_map = payload.get('action', ''), {'set_credentials': 'credentials_set', 'verify': 'verified', 'activate': 'active', 'reset': 'pending_credentials'}
     with _db() as conn:
         try:
-            row = conn.execute('SELECT id, hostname, ip_address, platform, onboarding_status, credential_source, vault_path FROM devices WHERE id = ?', (device_id,)).fetchone()
+            row = conn.execute(
+                "SELECT d.id, d.id AS device_id, d.hostname, d.ip_address, d.platform, d.onboarding_status, "
+                "d.credential_source, d.vault_path, d.credential_id, d.asset_id, d.device_group_id, d.tenant_id, "
+                "COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), '') AS resolved_site_id, "
+                "COALESCE(NULLIF(s.tenant_id, ''), NULLIF(d.tenant_id, ''), 'tenant-default') AS site_tenant_id "
+                "FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+                "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) WHERE d.id = ?",
+                (device_id,),
+            ).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail='Device not found')
             device, current = dict(row), dict(row).get('onboarding_status') or 'active'
+            _enforce_device_row_scope(conn, auth_user, device, 'update')
             if action not in target_map:
                 raise HTTPException(status_code=400, detail=f'Unknown onboarding action: {action}')
             target, allowed = target_map[action], _ONBOARDING_TRANSITIONS.get(current, set())
@@ -850,11 +935,12 @@ def device_onboard(device_id: str, payload: dict = Body(...)):
             else:
                 conn.execute('UPDATE devices SET onboarding_status = ?, onboarding_updated_at = ? WHERE id = ?', (target, now, device_id))
             conn.commit()
-            _audit('DEVICE_ONBOARD', f"Onboard {device.get('hostname', device_id)}: {current} → {target}", actor_username=payload.get('actor_username') or 'admin', actor_role=payload.get('actor_role') or 'Administrator', target_id=device_id, target_name=device.get('hostname', device_id), device_id=device_id)
+            _audit('DEVICE_ONBOARD', f"Onboard {device.get('hostname', device_id)}: {current} → {target}", actor_username=auth_user.get('username') or 'system', actor_role=auth_user.get('role') or 'Operator', target_id=device_id, target_name=device.get('hostname', device_id), device_id=device_id)
             return {"status": "success", "onboarding_status": target}
         except HTTPException:
-            raise
+            _rollback_quiet(conn); raise
         except Exception:
+            _rollback_quiet(conn)
             _logger.exception("Onboard action failed")
             raise HTTPException(status_code=500, detail="服务内部异常，请联系管理员查看后端日志")
 # Password Rotation Endpoints
@@ -941,10 +1027,11 @@ def audit_device_password_copy(device_id: str, role: str = Query(default='admin'
         return {"success": True, "message": "已记录设备本地密码复制审计"}
 # Connectivity, Import, SNMP Diagnostics, Operational Data
 @router.post("/devices/connect")
-def test_device_connection(payload: dict = Body(...)):
+def test_device_connection(payload: dict = Body(...), user=require_role("Operator")):
+    auth_user = _require_auth_user(user)
     from services.automation_service import AutomationService
     from ping3 import ping
-    resolved = _resolve_connection_target(payload)
+    resolved = _resolve_connection_target(payload, user=auth_user)
     hostname, ip_address, username, password = resolved.get('hostname'), resolved.get('ip_address'), resolved.get('username'), resolved.get('password')
     method, platform, check_mode = resolved.get('method', 'ssh'), resolved.get('platform', 'cisco_ios'), resolved.get('check_mode', 'quick')
     if not ip_address:
@@ -1006,6 +1093,7 @@ def import_devices(payload: dict = Body(...), user=require_role("Operator")):
                         conn.execute(f"INSERT INTO devices {cols} VALUES ({', '.join('?' * 14)})", rv)
                 for rv in rows:
                     tag_service.sync_device_status_tag(conn, rv[0], rv[5])
+            bump_read_versions(conn, ('interfaces', 'vlans', 'bindings'))
             conn.commit(); _trigger_monitoring_sync()
             _audit('DEVICE_IMPORT', f"Imported {len(devices)} device(s)", actor_username=user.get('username') or 'system', actor_role=user.get('role') or 'Operator', target_type='device_batch', target_name=f"{len(devices)} devices", details={'count': len(devices)})
             return {"status": "success"}
@@ -1023,10 +1111,13 @@ async def _run_librenms_rule_probe(device: dict) -> tuple[dict, Mapping, Mapping
     if not probe.get("rule_verified") and not verify_bundled_rule(rule or {}):
         rule = None
     return probe, identity, rule, [s for s in (probe.get("sensors") or []) if isinstance(s, Mapping) and is_trusted_hardware_sensor(s)]
+def _load_device_with_scope(device_id: str, user) -> dict:
+    with _db() as conn:
+        return _load_device(conn, device_id, user, scope_fn=_assert_snmp_diagnostic_device_scope)
+
 @router.post("/devices/{device_id}/snmp-test")
 async def snmp_test(device_id: str, user=require_role("Operator")):
-    with _db() as conn:
-        device = _load_device(conn, device_id, user, scope_fn=_assert_snmp_diagnostic_device_scope)
+    device = await asyncio.to_thread(_load_device_with_scope, device_id, user)
     probe, identity, rule, sensors = await _run_librenms_rule_probe(device)
     reachable = any(str(identity.get(k) or "").strip() for k in ("sys_name", "sys_descr", "sys_object_id"))
     return {
@@ -1076,26 +1167,28 @@ def resolve_snmp_walk_target(ip: str = Query(..., min_length=1, max_length=128),
     return {"success": True, "data": {"ip": str(t.get("ip_address") or ip).strip(), "device_id": str(t.get("id") or ""), "hostname": str(t.get("hostname") or "")}}
 @router.post("/platform-registry/snmp-librenms-rule-test")
 async def test_librenms_rule_probe(payload: dict = Body(...), user=require_role("Operator")):
-    device = _require_snmp_device_target(payload, user, err_code="MANUAL_OID_PROBE_DISABLED", err_msg="Only a managed device_id is accepted; custom OIDs and target credentials are disabled.")
+    device = await asyncio.to_thread(_require_snmp_device_target, payload, user, err_code="MANUAL_OID_PROBE_DISABLED", err_msg="Only a managed device_id is accepted; custom OIDs and target credentials are disabled.")
     probe, identity, rule, sensors = await _run_librenms_rule_probe(device)
     return {"success": bool(rule), "data": {"status": str(probe.get("status") or "unknown"), "message": str(probe.get("reason") or probe.get("message") or ""), "identity": dict(identity), "rule": dict(rule) if rule else None, "rule_source_path": str((rule or {}).get("source_path") or ""), "rule_source_commit": str((rule or {}).get("source_commit") or ""), "sensor_count": len(sensors), "sensors": sensors, "category_results": probe.get("category_results") or []}}
 @router.post("/platform-registry/snmp-hardware-discovery-test")
 async def test_snmp_hardware_discovery(payload: dict = Body(...), user=require_role("Operator")):
     from services.librenms_diagnostic_service import diagnose_librenms_hardware
-    return {"success": True, "data": await diagnose_librenms_hardware(_require_snmp_device_target(payload, user, err_code="DEVICE_ID_REQUIRED", err_msg="A managed device_id is required"))}
+    device = await asyncio.to_thread(_require_snmp_device_target, payload, user, err_code="DEVICE_ID_REQUIRED", err_msg="A managed device_id is required")
+    return {"success": True, "data": await diagnose_librenms_hardware(device)}
 @router.post("/platform-registry/snmp-scrape-health-diagnostic")
 async def test_snmp_scrape_health_diagnostic(payload: dict = Body(...), user=require_role("Operator")):
     from services.snmp_scrape_health_service import diagnose_device_scrape_health
-    return {"success": True, "data": await asyncio.to_thread(diagnose_device_scrape_health, _require_snmp_device_target(payload, user, err_code="DEVICE_ID_REQUIRED", err_msg="Only a managed device_id is accepted for this diagnostic.", require_str=True))}
+    device = await asyncio.to_thread(_require_snmp_device_target, payload, user, err_code="DEVICE_ID_REQUIRED", err_msg="Only a managed device_id is accepted for this diagnostic.", require_str=True)
+    return {"success": True, "data": await asyncio.to_thread(diagnose_device_scrape_health, device)}
 @router.post("/platform-registry/snmp-system-lldp-test")
 async def test_snmp_system_lldp(payload: dict = Body(...), user=require_role("Operator")):
-    device = _require_snmp_device_target(payload, user, err_code="DEVICE_ID_REQUIRED", err_msg="Only a managed device_id is accepted for this diagnostic.", require_str=True)
+    device = await asyncio.to_thread(_require_snmp_device_target, payload, user, err_code="DEVICE_ID_REQUIRED", err_msg="Only a managed device_id is accepted for this diagnostic.", require_str=True)
     from services.snmp_service import SYS_CONTACT, SYS_DESCR, SYS_LOCATION, SYS_NAME, SYS_OBJECT_ID, SYS_UPTIME, _snmp_get_versioned, collect_snmp_lldp_neighbors, parse_snmp_uptime_seconds
     system_info: dict[str, Any] = dict.fromkeys(("sys_name", "sys_descr", "sys_object_id", "sys_uptime", "uptime", "uptime_seconds", "sys_location", "sys_contact"))
     lldp: dict[str, Any] = {"status": "unsupported", "neighbors": [], "truncated_oids": [], "max_rows": None, "message": "Bound SNMP credentials are unavailable."}
     data: dict[str, Any] = {"device_id": str(device.get("id") or payload["device_id"].strip()), "hostname": str(device.get("hostname") or "").strip(), "host": str(device.get("ip_address") or "").strip(), "version": None, "status": "unsupported", "system_info": system_info, "lldp": lldp}
     try:
-        creds = resolve_collector_credentials(device)
+        creds = await asyncio.to_thread(resolve_collector_credentials, device)
         sc = creds.get("snmp") if isinstance(creds, Mapping) else None
         if not isinstance(sc, Mapping):
             raise ValueError("SNMP credential profile is unavailable")

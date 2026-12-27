@@ -145,17 +145,52 @@ def seed_builtin_tags(conn, *, commit: bool = True) -> int:
         conn.commit()
     return inserted
 
-def _ensure_status_tag_ids(conn, *, commit: bool = True) -> dict[str, str]:
-    seed_builtin_tags(conn, commit=commit)
-    rows = conn.execute( "SELECT id, code FROM tag_definitions WHERE code IN ('system.status.online', 'system.status.offline')").fetchall()
+def _insert_history_batch(conn, entries: list[tuple[str, str, str, str, str, str, str]]) -> None:
+    """Batch-insert tag_assignment_history tuples: (resource_type, resource_id, tag_id, action, source_type, operator, reason)."""
+    if not entries:
+        return
+    now = _now()
+    chunk_size = 500
+    for idx in range(0, len(entries), chunk_size):
+        chunk = entries[idx:idx + chunk_size]
+        values_sql = ",".join("(?, ?, ?, ?, ?, ?, '', ?, ?, ?)" for _ in chunk)
+        params: list = []
+        for resource_type, resource_id, tag_id, action, source_type, operator, reason in chunk:
+            params.extend((str(uuid.uuid4()), resource_type, resource_id, tag_id, action, source_type, operator, reason, now))
+        conn.execute(
+            f'''INSERT INTO tag_assignment_history
+               (id, resource_type, resource_id, tag_id, action, source_type, rule_id, operator, reason, occurred_at)
+               VALUES {values_sql}''',
+            params,
+        )
+
+def _query_status_tag_ids(conn) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT id, code FROM tag_definitions WHERE code IN ('system.status.online', 'system.status.offline')"
+    ).fetchall()
     return {str(row["code"]).rsplit(".", 1)[-1]: str(row["id"]) for row in rows}
+
+def _ensure_status_tag_ids(conn, *, commit: bool = True) -> dict[str, str]:
+    tag_ids = _query_status_tag_ids(conn)
+    if "online" in tag_ids and "offline" in tag_ids:
+        return tag_ids
+    seed_builtin_tags(conn, commit=commit)
+    return _query_status_tag_ids(conn)
 
 def _system_status_value(device_status: str | None) -> str | None:
     status = str(device_status or "").strip().lower()
     return status if status in {"online", "offline"} else None
 
-def sync_device_status_tag( conn,  device_id: str,  device_status: str | None,  created_by: str = "system",  *,  commit: bool = True,) -> bool:
-    tag_ids = _ensure_status_tag_ids(conn, commit=commit)
+def sync_device_status_tag(
+    conn,
+    device_id: str,
+    device_status: str | None,
+    created_by: str = "system",
+    *,
+    commit: bool = True,
+    _status_tag_ids: dict[str, str] | None = None,
+) -> bool:
+    tag_ids = _status_tag_ids if _status_tag_ids is not None else _ensure_status_tag_ids(conn, commit=commit)
     status_value = _system_status_value(device_status)
     target_id = tag_ids.get(status_value) if status_value else None
     current = conn.execute(
@@ -198,8 +233,70 @@ def sync_device_status_tag( conn,  device_id: str,  device_status: str | None,  
     return True
 
 def sync_all_device_status_tags(conn) -> int:
+    tag_ids = _ensure_status_tag_ids(conn, commit=False)
+    system_tag_rows = conn.execute(
+        "SELECT id FROM tag_definitions WHERE category='system_auto' AND is_system=1"
+    ).fetchall()
+    system_tag_ids = [str(row["id"]) for row in system_tag_rows]
     rows = conn.execute("SELECT id, status FROM devices").fetchall()
-    changed = sum( sync_device_status_tag(conn, str(row["id"]), row["status"], commit=False)  for row in rows)
+    if not rows:
+        conn.commit()
+        return 0
+    current_by_device: dict[str, set[str]] = {}
+    if system_tag_ids:
+        existing_rows = conn.execute(
+            "SELECT resource_id, tag_id FROM tag_assignments WHERE resource_type='device' AND tag_id = ANY(?)",
+            (system_tag_ids,),
+        ).fetchall()
+        for existing in existing_rows:
+            current_by_device.setdefault(str(existing["resource_id"]), set()).add(str(existing["tag_id"]))
+    delete_device_ids: list[str] = []
+    insert_pairs: list[tuple[str, str]] = []
+    history_entries: list[tuple[str, str, str, str, str, str, str]] = []
+    changed = 0
+    for row in rows:
+        device_id = str(row["id"])
+        device_status = row["status"]
+        status_value = _system_status_value(device_status)
+        target_id = tag_ids.get(status_value) if status_value else None
+        current_ids = current_by_device.get(device_id, set())
+        if (target_id and current_ids == {target_id}) or (not target_id and not current_ids):
+            continue
+        changed += 1
+        if current_ids:
+            delete_device_ids.append(device_id)
+        if target_id:
+            insert_pairs.append((device_id, target_id))
+            history_entries.append(("device", device_id, target_id, "replace", "system", "system", "device status"))
+        else:
+            reason = f"device status {str(device_status or 'unknown').strip() or 'unknown'}"
+            for current_id in current_ids:
+                history_entries.append(("device", device_id, current_id, "remove", "system", "system", reason))
+    if delete_device_ids and system_tag_ids:
+        chunk_size = 500
+        for idx in range(0, len(delete_device_ids), chunk_size):
+            chunk = delete_device_ids[idx:idx + chunk_size]
+            conn.execute(
+                "DELETE FROM tag_assignments WHERE resource_type='device' AND resource_id = ANY(?) AND tag_id = ANY(?)",
+                (chunk, system_tag_ids),
+            )
+    if insert_pairs:
+        now = _now()
+        chunk_size = 500
+        for idx in range(0, len(insert_pairs), chunk_size):
+            chunk = insert_pairs[idx:idx + chunk_size]
+            values_sql = ",".join("('device', ?, ?, 'system', ?, 'system')" for _ in chunk)
+            params: list = []
+            for device_id, tag_id in chunk:
+                params.extend((device_id, tag_id, now))
+            conn.execute(
+                f'''INSERT INTO tag_assignments
+                   (resource_type, resource_id, tag_id, source_type, created_at, created_by)
+                   VALUES {values_sql}
+                   ON CONFLICT (resource_type, resource_id, tag_id) DO NOTHING''',
+                params,
+            )
+    _insert_history_batch(conn, history_entries)
     conn.commit()
     return changed
 
@@ -213,13 +310,16 @@ def list_tag_definitions(conn, category: str | None = None, include_inactive: bo
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = conn.execute(
         f'''SELECT td.*, tc.label AS category_label, tc.label_zh AS category_label_zh,
-                   COALESCE((
-                       SELECT COUNT(DISTINCT d.id)
-                       FROM tag_assignments ta
-                       JOIN devices d ON d.id = ta.resource_id
-                       WHERE ta.tag_id = td.id AND ta.resource_type = 'device'
-                   ), 0) AS assignment_count
-            FROM tag_definitions td LEFT JOIN tag_categories tc ON tc.code=td.category
+                   COALESCE(ac.assignment_count, 0) AS assignment_count
+            FROM tag_definitions td
+            LEFT JOIN tag_categories tc ON tc.code = td.category
+            LEFT JOIN (
+                SELECT ta.tag_id, COUNT(DISTINCT d.id) AS assignment_count
+                FROM tag_assignments ta
+                JOIN devices d ON d.id = ta.resource_id
+                WHERE ta.resource_type = 'device'
+                GROUP BY ta.tag_id
+            ) ac ON ac.tag_id = td.id
             {where} ORDER BY td.category, td.sort_order, td.code''',
         params,
     ).fetchall()
@@ -328,7 +428,26 @@ def get_resource_tags(conn, resource_type: str, resource_id: str) -> list[dict]:
     ).fetchall()
     return [dict(row) for row in rows]
 
-def get_device_tags(conn, device_id: str) -> list[dict]:
+def _append_device_scope(where_parts: list[str], params: list, scope) -> None:
+    if scope is None:
+        return
+    from services.rack_scope_service import device_scope_predicate
+    scope_sql, scope_params = device_scope_predicate(scope, device_alias="d")
+    if scope_sql:
+        where_parts.append(scope_sql)
+        params.extend(scope_params)
+    tenant_id = getattr(scope, "tenant_id", None)
+    if tenant_id:
+        where_parts.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+        params.append(tenant_id)
+
+def get_device_tags(conn, device_id: str, *, scope=None) -> list[dict]:
+    if scope is not None:
+        where_parts = ["d.id = ?"]
+        params: list = [device_id]
+        _append_device_scope(where_parts, params, scope)
+        if not conn.execute(f"SELECT 1 FROM devices d WHERE {' AND '.join(where_parts)} LIMIT 1", tuple(params)).fetchone():
+            return []
     return get_resource_tags(conn, "device", device_id)
 
 def set_resource_tags( conn,  resource_type: str,  resource_id: str,  tag_ids: list[str],  created_by: str = "",  *,  commit: bool = True,) -> list[dict]:
@@ -417,49 +536,142 @@ def remove_device_tag(conn, device_id: str, tag_id: str) -> bool:
     return remove_resource_tag(conn, "device", device_id, tag_id)
 
 def batch_set_device_tags(conn, device_ids: list[str], tag_ids: list[str], created_by: str = "") -> int:
-    _load_assignable_tags(conn, tag_ids)
-    count = 0
-    for device_id in device_ids:
-        for tag_id in tag_ids:
-            if add_device_tag(conn, device_id, tag_id, created_by):
-                count += 1
-    return count
+    unique_devices = list(dict.fromkeys(str(d).strip() for d in device_ids if str(d).strip()))
+    unique_tags = list(dict.fromkeys(str(t).strip() for t in tag_ids if str(t).strip()))
+    if not unique_devices or not unique_tags:
+        return 0
+    tags = _load_assignable_tags(conn, unique_tags)
+    group_to_tag_id = {
+        str(tag["exclusive_group"]): str(tag["id"])
+        for tag in tags
+        if tag.get("exclusive_group")
+    }
+    try:
+        if group_to_tag_id:
+            groups = list(group_to_tag_id.keys())
+            conflicts = conn.execute(
+                '''SELECT ta.resource_id, td.exclusive_group, td.code, ta.tag_id
+                   FROM tag_assignments ta
+                   JOIN tag_definitions td ON td.id = ta.tag_id
+                   WHERE ta.resource_type = 'device'
+                     AND ta.resource_id = ANY(?)
+                     AND td.exclusive_group = ANY(?)''',
+                (unique_devices, groups),
+            ).fetchall()
+            for row in conflicts:
+                group = str(row["exclusive_group"])
+                if str(row["tag_id"]) != group_to_tag_id.get(group):
+                    raise ValueError(f"Exclusive tag conflict with {row['code']}")
+        now = _now()
+        pairs = [(device_id, str(tag["id"])) for device_id in unique_devices for tag in tags]
+        inserted_pairs: list[tuple[str, str]] = []
+        chunk_size = 500
+        for idx in range(0, len(pairs), chunk_size):
+            chunk = pairs[idx:idx + chunk_size]
+            values_sql = ",".join("('device', ?, ?, 'manual', ?, ?)" for _ in chunk)
+            params: list = []
+            for device_id, tag_id in chunk:
+                params.extend((device_id, tag_id, now, created_by))
+            rows = conn.execute(
+                f'''INSERT INTO tag_assignments
+                   (resource_type, resource_id, tag_id, source_type, created_at, created_by)
+                   VALUES {values_sql}
+                   ON CONFLICT (resource_type, resource_id, tag_id) DO NOTHING
+                   RETURNING resource_id, tag_id''',
+                params,
+            ).fetchall()
+            inserted_pairs.extend((str(r["resource_id"]), str(r["tag_id"])) for r in rows)
+        _insert_history_batch(
+            conn,
+            [("device", device_id, tag_id, "add", "manual", created_by, "") for device_id, tag_id in inserted_pairs],
+        )
+        conn.commit()
+        return len(inserted_pairs)
+    except Exception:
+        conn.rollback()
+        raise
 
-def resolve_device_ids_by_expression(conn, expression: dict | None) -> list[str]:
-    """Resolve a recursively nested AND/OR/NOT tag expression."""
-    if not isinstance(expression, dict):
-        return []
-    device_rows = conn.execute("SELECT id FROM devices").fetchall()
-    device_ids = [str(row["id"]) for row in device_rows]
-    assignments = conn.execute( "SELECT resource_id, tag_id FROM tag_assignments WHERE resource_type='device'").fetchall()
-    tags_by_device: dict[str, set[str]] = {device_id: set() for device_id in device_ids}
-    for row in assignments:
-        resource_id = str(row["resource_id"])
-        if resource_id in tags_by_device:
-            tags_by_device[resource_id].add(str(row["tag_id"]))
+def _compile_tag_expression_sql(expression: dict, params: list) -> str:
     evaluated_nodes = 0
-    def matches(group: object, device_tags: set[str], depth: int = 0) -> bool:
+
+    def compile_node(group: object, depth: int = 0) -> str:
         nonlocal evaluated_nodes
         evaluated_nodes += 1
         if evaluated_nodes > 4096 or depth > 16 or not isinstance(group, dict):
-            return False
-        tag_ids = [ str(tag_id).strip()  for tag_id in (group.get("tag_ids") or [])  if str(tag_id).strip()]
+            return "1 = 0"
+        operator = "OR" if str(group.get("operator") or "and").lower() == "or" else "AND"
+        negated = group.get("negated") is True
+        tag_ids = list(dict.fromkeys(
+            str(tag_id).strip()
+            for tag_id in (group.get("tag_ids") or [])
+            if str(tag_id).strip()
+        ))
         child_groups = group.get("groups") or []
-        values = [tag_id in device_tags for tag_id in tag_ids]
-        if isinstance(child_groups, list):
-            values.extend(matches(child, device_tags, depth + 1) for child in child_groups)
-        if not values:
-            return False
-        result = any(values) if str(group.get("operator") or "and").lower() == "or" else all(values)
-        return not result if group.get("negated") is True else result
-    result: list[str] = []
-    for device_id in device_ids:
-        evaluated_nodes = 0
-        if matches(expression, tags_by_device[device_id]):
-            result.append(device_id)
-    return sorted(result)
+        valid_children = child_groups if isinstance(child_groups, list) else []
+        clauses: list[str] = []
+        if tag_ids:
+            if operator == "OR":
+                if len(tag_ids) == 1:
+                    exists_kw = "NOT EXISTS" if (negated and not valid_children) else "EXISTS"
+                    params.append(tag_ids[0])
+                    clause = (
+                        f"{exists_kw} (SELECT 1 FROM tag_assignments ta "
+                        "WHERE ta.resource_type = 'device' AND ta.resource_id = d.id AND ta.tag_id = ?)"
+                    )
+                    if negated and not valid_children:
+                        return clause
+                    clauses.append(clause)
+                else:
+                    exists_kw = "NOT EXISTS" if (negated and not valid_children) else "EXISTS"
+                    marks = ",".join("?" for _ in tag_ids)
+                    params.extend(tag_ids)
+                    clause = (
+                        f"{exists_kw} (SELECT 1 FROM tag_assignments ta "
+                        f"WHERE ta.resource_type = 'device' AND ta.resource_id = d.id AND ta.tag_id IN ({marks}))"
+                    )
+                    if negated and not valid_children:
+                        return clause
+                    clauses.append(clause)
+            else:
+                for tag_id in tag_ids:
+                    params.append(tag_id)
+                    clauses.append(
+                        "EXISTS (SELECT 1 FROM tag_assignments ta "
+                        "WHERE ta.resource_type = 'device' AND ta.resource_id = d.id AND ta.tag_id = ?)"
+                    )
+        for child in valid_children:
+            clauses.append(compile_node(child, depth + 1))
+        if not clauses:
+            return "1 = 0"
+        combined = clauses[0] if len(clauses) == 1 else f"({(' ' + operator + ' ').join(clauses)})"
+        return f"(NOT ({combined}))" if negated else combined
 
-def resolve_device_ids_by_condition_groups( conn,  condition_groups: list[dict] | None = None,  exclude_tag_ids: list[str] | None = None,) -> list[str]:
+    return compile_node(expression, 0)
+
+def resolve_device_ids_by_expression(conn, expression: dict | None, *, scope=None) -> list[str]:
+    """Resolve a recursively nested AND/OR/NOT tag expression in SQL."""
+    if not isinstance(expression, dict):
+        return []
+    expr_params: list = []
+    expr_sql = _compile_tag_expression_sql(expression, expr_params)
+    if expr_sql == "1 = 0" and not expr_params:
+        return []
+    where_parts = [expr_sql]
+    params: list = list(expr_params)
+    _append_device_scope(where_parts, params, scope)
+    rows = conn.execute(
+        f"SELECT d.id FROM devices d WHERE {' AND '.join(where_parts)}",
+        tuple(params),
+    ).fetchall()
+    return sorted(str(row["id"]) for row in rows)
+
+def resolve_device_ids_by_condition_groups(
+    conn,
+    condition_groups: list[dict] | None = None,
+    exclude_tag_ids: list[str] | None = None,
+    *,
+    scope=None,
+) -> list[str]:
     """Resolve automation tag groups using the shared AND/OR/NOT semantics.
 
     Tags inside one group are ORed. Every ``and`` group must match, at least
@@ -490,18 +702,24 @@ def resolve_device_ids_by_condition_groups( conn,  condition_groups: list[dict] 
         root["groups"].append({  "operator": "or",  "negated": operator == "not",  "tag_ids": tag_ids,  "groups": [], })
     if or_tag_ids:
         root["groups"].append({  "operator": "or",  "negated": False,  "tag_ids": list(dict.fromkeys(or_tag_ids)),  "groups": [], })
-    return resolve_device_ids_by_expression(conn, root)
+    return resolve_device_ids_by_expression(conn, root, scope=scope)
 
-def resolve_device_ids_by_filter(conn, include_groups: list[list[str]] | None = None,  exclude_tag_ids: list[str] | None = None) -> list[str]:
+def resolve_device_ids_by_filter(
+    conn,
+    include_groups: list[list[str]] | None = None,
+    exclude_tag_ids: list[str] | None = None,
+    *,
+    scope=None,
+) -> list[str]:
     """Backward-compatible AND-of-OR tag group resolver."""
     conditions = [ {"operator": "and", "tag_ids": list(group)}  for group in (include_groups or [])  if group]
-    return resolve_device_ids_by_condition_groups(conn, conditions, exclude_tag_ids)
+    return resolve_device_ids_by_condition_groups(conn, conditions, exclude_tag_ids, scope=scope)
 
-def find_devices_by_tags(conn, tag_ids: list[str], match_all: bool = True) -> list[str]:
+def find_devices_by_tags(conn, tag_ids: list[str], match_all: bool = True, *, scope=None) -> list[str]:
     if not tag_ids:
         return []
     groups = [[tag_id] for tag_id in tag_ids] if match_all else [tag_ids]
-    return resolve_device_ids_by_filter(conn, groups)
+    return resolve_device_ids_by_filter(conn, groups, scope=scope)
 
 def get_tag_statistics(conn) -> dict:
     category_counts = conn.execute("SELECT category, COUNT(*) AS count FROM tag_definitions WHERE is_active=1 GROUP BY category ORDER BY category").fetchall()
@@ -515,6 +733,8 @@ def get_tag_statistics(conn) -> dict:
            FROM tag_definitions td
            WHERE td.is_active=1'''
     ).fetchone()
+    total_definitions = int(definition_counts["total_definitions"]) if definition_counts else 0
+    used_definitions = int(definition_counts["used_definitions"]) if definition_counts else 0
     usage_counts = conn.execute(
         '''SELECT td.id, td.category, td.code, td.label, td.label_zh, COUNT(DISTINCT d.id) AS device_count
            FROM tag_definitions td JOIN tag_assignments ta ON ta.tag_id=td.id
@@ -524,9 +744,9 @@ def get_tag_statistics(conn) -> dict:
            ORDER BY COUNT(DISTINCT d.id) DESC LIMIT 20'''
     ).fetchall()
     return {
-        "total_definitions": conn.execute("SELECT COUNT(*) FROM tag_definitions WHERE is_active=1").fetchone()[0],
-        "used_definitions": definition_counts["used_definitions"] if definition_counts else 0,
-        "unused_definitions": ( definition_counts["total_definitions"] - definition_counts["used_definitions"]  if definition_counts  else 0),
+        "total_definitions": total_definitions,
+        "used_definitions": used_definitions,
+        "unused_definitions": total_definitions - used_definitions,
         "total_assignments": conn.execute("SELECT COUNT(*) FROM tag_assignments").fetchone()[0],
         "tagged_devices": conn.execute(
             "SELECT COUNT(DISTINCT d.id) FROM tag_assignments ta "

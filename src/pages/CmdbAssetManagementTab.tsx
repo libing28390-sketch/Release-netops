@@ -189,7 +189,9 @@ function filterBusinessTags(row: AssetRow): AssetTag[] {
 
 const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser, defaultView, defaultAdvanced }) => {
   const zh = language !== "en";
-  const canManageTags = currentUser?.role === "Administrator";
+  const role = currentUser?.role;
+  const canWrite = !role || role === "Operator" || role === "Administrator";
+  const canManageTags = !role || role === "Administrator";
   const [searchParams] = useSearchParams();
   const isDeviceView = defaultView === "devices" || searchParams.get("view") === "devices";
   const initialAdvancedOpen = Boolean(defaultAdvanced || searchParams.get("advanced") === "1");
@@ -204,6 +206,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [filterTagIds, setFilterTagIds] = useState<string[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(initialAdvancedOpen);
@@ -211,6 +214,8 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
     ...INITIAL_ADVANCED,
     ...(isDeviceView ? { asset_type: "network_device" } : {}),
   }));
+  const [debouncedVendor, setDebouncedVendor] = useState("");
+  const [debouncedPlatform, setDebouncedPlatform] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [total, setTotal] = useState(0);
@@ -219,11 +224,61 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [tagModalOpen, setTagModalOpen] = useState(false);
+  const [batchTagSaving, setBatchTagSaving] = useState(false);
   const [interfaceSyncing, setInterfaceSyncing] = useState(false);
   const [interfaceJobStatus, setInterfaceJobStatus] = useState<any | null>(null);
   const [interfaceJobSummary, setInterfaceJobSummary] = useState<any | null>(null);
   const assetTableRef = useRef<HTMLTableElement>(null);
   const assetRequestIdRef = useRef(0);
+  const batchTagSavingRef = useRef(false);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery("");
+      setPage(1);
+      setSelectedIds([]);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+      setPage(1);
+      setSelectedIds([]);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    const trimmed = advanced.vendor.trim();
+    if (!trimmed) {
+      setDebouncedVendor("");
+      setPage(1);
+      setSelectedIds([]);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedVendor(trimmed);
+      setPage(1);
+      setSelectedIds([]);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [advanced.vendor]);
+
+  useEffect(() => {
+    const trimmed = advanced.platform.trim();
+    if (!trimmed) {
+      setDebouncedPlatform("");
+      setPage(1);
+      setSelectedIds([]);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedPlatform(trimmed);
+      setPage(1);
+      setSelectedIds([]);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [advanced.platform]);
 
   const [visibleColumns, setVisibleColumns] = useState<ColumnVisibility>(() => {
     const base = isDeviceView ? { ...DEFAULT_COLUMNS, platform: true, interface_count: true } : DEFAULT_COLUMNS;
@@ -248,11 +303,11 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
     let count = 0;
     if (advanced.search_field !== "all" || advanced.search_mode !== "fuzzy") count += 1;
     if (advanced.asset_type !== "all" || advanced.device_category) count += 1;
-    if (advanced.vendor.trim() || advanced.platform.trim()) count += 1;
+    if (debouncedVendor || debouncedPlatform) count += 1;
     if (advanced.lifecycle_status !== "all") count += 1;
     if (!advanced.tag_match_all) count += 1;
     return count;
-  }, [advanced]);
+  }, [advanced.asset_type, advanced.device_category, advanced.lifecycle_status, advanced.search_field, advanced.search_mode, advanced.tag_match_all, debouncedPlatform, debouncedVendor]);
 
   const useResourceEndpoint = Boolean(
     isDeviceView
@@ -289,10 +344,12 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
     const params = new URLSearchParams({
       page: String(requestedPage),
       page_size: String(requestedPageSize),
-      q: query.trim(),
+      q: debouncedQuery,
       status,
     });
-    Object.entries(selectedBranch).forEach(([key, value]) => { if (value) params.set(key, value); });
+    Object.entries(selectedBranch).forEach(([key, value]) => {
+      if (value) params.set(key, value);
+    });
     if (filterTagIds.length) params.set("tag_ids", filterTagIds.join(","));
     if (useResourceEndpoint) {
       params.set("search_field", advanced.search_field);
@@ -301,11 +358,12 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
       params.set("tag_match_all", String(advanced.tag_match_all));
       if (!params.get("asset_type") && advanced.asset_type !== "all") params.set("asset_type", advanced.asset_type);
       if (!params.get("device_category") && advanced.device_category) params.set("device_category", advanced.device_category);
-      if (advanced.vendor.trim()) params.set("vendor", advanced.vendor.trim());
-      if (advanced.platform.trim()) params.set("platform", advanced.platform.trim());
+      if (selectedBranch.device_role) params.set("device_role", selectedBranch.device_role);
+      if (debouncedVendor) params.set("vendor", debouncedVendor);
+      if (debouncedPlatform) params.set("platform", debouncedPlatform);
     }
     return params;
-  }, [advanced, filterTagIds, query, selectedBranch, status, useResourceEndpoint]);
+  }, [advanced.asset_type, advanced.device_category, advanced.lifecycle_status, advanced.search_field, advanced.search_mode, advanced.tag_match_all, debouncedPlatform, debouncedQuery, debouncedVendor, filterTagIds, selectedBranch, status, useResourceEndpoint]);
 
   const loadAssets = useCallback(async (signal?: AbortSignal) => {
     const requestId = ++assetRequestIdRef.current;
@@ -358,6 +416,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
   });
 
   const triggerDeviceInterfaceSync = async (asset: AssetRow) => {
+    if (!canWrite) return;
     const deviceId = String(asset.device_id || "").trim();
     if (!deviceId || interfaceSyncing) return;
     setInterfaceSyncing(true);
@@ -384,21 +443,51 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
   const selectBranch = (node: TreeNode) => { setSelectedBranch(node.branch || {}); setSelectedLabel(node.label); setPage(1); setSelectedIds([]); };
   const toggleNode = (node: TreeNode) => setExpanded((cur) => { const next = new Set(cur); if (next.has(node.id)) next.delete(node.id); else next.add(node.id); return next; });
   const resetFilters = () => {
-    setQuery(""); setStatus("all"); setFilterTagIds([]); setAdvanced(INITIAL_ADVANCED); setSelectedBranch({}); setSelectedLabel(zh ? "全部资产" : "All assets"); setPage(1);
+    setQuery("");
+    setDebouncedQuery("");
+    setStatus("all");
+    setFilterTagIds([]);
+    setAdvanced({
+      ...INITIAL_ADVANCED,
+      ...(isDeviceView ? { asset_type: "network_device" } : {}),
+    });
+    setDebouncedVendor("");
+    setDebouncedPlatform("");
+    setSelectedBranch({});
+    setSelectedLabel(zh ? "全部资产" : "All assets");
+    setPage(1);
+    setSelectedIds([]);
   };
 
   const batchTag = async () => {
+    if (!canManageTags || batchTagSavingRef.current) return;
     const deviceIds = assets.filter((asset) => selectedIds.includes(rowKeyOf(asset)) && asset.device_id).map((asset) => asset.device_id as string);
     if (!deviceIds.length || !selectedTagIds.length) return;
-    const response = await fetch("/api/tags/devices/batch", {
-      method: "POST",
-      headers: { ...authHeaders(), "Content-Type": "application/json" },
-      body: JSON.stringify({ device_ids: deviceIds, tag_ids: selectedTagIds }),
-    });
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json.success === false) { setError(json.detail || json.message || (zh ? "标签更新失败" : "Tag update failed")); return; }
-    setTagModalOpen(false); setSelectedTagIds([]); setSelectedIds([]);
-    await loadAssets(); await loadTree();
+    batchTagSavingRef.current = true;
+    setBatchTagSaving(true);
+    setError("");
+    try {
+      const response = await fetch("/api/tags/devices/batch", {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ device_ids: deviceIds, tag_ids: selectedTagIds }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok || json.success === false) {
+        setError(json.detail || json.message || (zh ? "标签更新失败" : "Tag update failed"));
+        return;
+      }
+      setTagModalOpen(false);
+      setSelectedTagIds([]);
+      setSelectedIds([]);
+      await loadAssets();
+      await loadTree();
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : (zh ? "网络错误，标签更新失败" : "Network error while updating tags"));
+    } finally {
+      batchTagSavingRef.current = false;
+      setBatchTagSaving(false);
+    }
   };
 
   const renderNode = (node: TreeNode, depth = 0): React.ReactNode => {
@@ -549,17 +638,17 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                 language={language}
                 className="min-w-[210px]"
                 value={query}
-                onChange={(event) => { setQuery(event.target.value); setPage(1); }}
+                onChange={(event) => { setQuery(event.target.value); }}
                 placeholder={zh ? "搜索设备名、编号、SN、IP、厂商…" : "Search hostname, tag, SN, IP, vendor…"}
-                onClear={() => { setQuery(""); setPage(1); }}
+                onClear={() => { setQuery(""); setDebouncedQuery(""); setPage(1); setSelectedIds([]); }}
               />
-              <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+              <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); setSelectedIds([]); }} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
                 <option value="all">{zh ? "全部状态" : "All statuses"}</option>
                 <option value="online">{zh ? "在线" : "Online"}</option>
                 <option value="offline">{zh ? "离线" : "Offline"}</option>
                 <option value="pending">{zh ? "待确认" : "Pending"}</option>
               </select>
-              <TagFilterDropdown allTags={allTags} selectedTagIds={filterTagIds} onChange={(ids) => { setFilterTagIds(ids); setPage(1); }} language={language} />
+              <TagFilterDropdown allTags={allTags} selectedTagIds={filterTagIds} onChange={(ids) => { setFilterTagIds(ids); setPage(1); setSelectedIds([]); }} language={language} />
               <button
                 type="button"
                 onClick={() => setAdvancedOpen((cur) => !cur)}
@@ -601,33 +690,33 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
             {advancedOpen && (
               <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-3">
                 <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
-                  <select value={advanced.search_field} onChange={(e) => { setAdvanced((c) => ({ ...c, search_field: e.target.value })); setPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <select value={advanced.search_field} onChange={(e) => { setAdvanced((c) => ({ ...c, search_field: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
                     {FIELD_OPTIONS.map(([value, zhL, enL]) => <option key={value} value={value}>{zh ? zhL : enL}</option>)}
                   </select>
                   <div className="flex rounded-lg border border-slate-200 bg-white p-0.5">
                     {(["fuzzy", "exact"] as const).map((mode) => (
-                      <button key={mode} type="button" onClick={() => { setAdvanced((c) => ({ ...c, search_mode: mode })); setPage(1); }} className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold ${advanced.search_mode === mode ? "bg-slate-800 text-white" : "text-slate-500"}`}>
+                      <button key={mode} type="button" onClick={() => { setAdvanced((c) => ({ ...c, search_mode: mode })); setPage(1); setSelectedIds([]); }} className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold ${advanced.search_mode === mode ? "bg-slate-800 text-white" : "text-slate-500"}`}>
                         {mode === "fuzzy" ? (zh ? "模糊" : "Fuzzy") : (zh ? "精确" : "Exact")}
                       </button>
                     ))}
                   </div>
-                  <select value={advanced.asset_type} onChange={(e) => { setAdvanced((c) => ({ ...c, asset_type: e.target.value })); setPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <select value={advanced.asset_type} onChange={(e) => { setAdvanced((c) => ({ ...c, asset_type: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
                     {TYPE_OPTIONS.map(([value, zhL, enL]) => <option key={value} value={value}>{zh ? zhL : enL}</option>)}
                   </select>
-                  <select value={advanced.device_category} onChange={(e) => { setAdvanced((c) => ({ ...c, device_category: e.target.value })); setPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <select value={advanced.device_category} onChange={(e) => { setAdvanced((c) => ({ ...c, device_category: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
                     {CATEGORY_OPTIONS.map(([value, zhL, enL]) => <option key={value} value={value}>{zh ? zhL : enL}</option>)}
                   </select>
-                  <input value={advanced.vendor} onChange={(e) => { setAdvanced((c) => ({ ...c, vendor: e.target.value })); setPage(1); }} placeholder={zh ? "厂商" : "Vendor"} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400" />
-                  <input value={advanced.platform} onChange={(e) => { setAdvanced((c) => ({ ...c, platform: e.target.value })); setPage(1); }} placeholder={zh ? "平台" : "Platform"} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400" />
-                  <select value={advanced.lifecycle_status} onChange={(e) => { setAdvanced((c) => ({ ...c, lifecycle_status: e.target.value })); setPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <input value={advanced.vendor} onChange={(e) => { setAdvanced((c) => ({ ...c, vendor: e.target.value })); }} placeholder={zh ? "厂商" : "Vendor"} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400" />
+                  <input value={advanced.platform} onChange={(e) => { setAdvanced((c) => ({ ...c, platform: e.target.value })); }} placeholder={zh ? "平台" : "Platform"} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400" />
+                  <select value={advanced.lifecycle_status} onChange={(e) => { setAdvanced((c) => ({ ...c, lifecycle_status: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
                     <option value="all">{zh ? "全部生命周期" : "All lifecycle"}</option>
                     {Object.entries(LIFECYCLE_LABELS).map(([k, v]) => <option key={k} value={k}>{zh ? v[0] : v[1]}</option>)}
                   </select>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5">
-                    <button type="button" onClick={() => { setAdvanced((c) => ({ ...c, tag_match_all: true })); setPage(1); }} className={`rounded px-2 py-1 text-[10px] font-semibold ${advanced.tag_match_all ? "bg-cyan-50 text-cyan-700" : "text-slate-400"}`}>{zh ? "标签全部匹配" : "All tags"}</button>
-                    <button type="button" onClick={() => { setAdvanced((c) => ({ ...c, tag_match_all: false })); setPage(1); }} className={`rounded px-2 py-1 text-[10px] font-semibold ${!advanced.tag_match_all ? "bg-cyan-50 text-cyan-700" : "text-slate-400"}`}>{zh ? "标签任一匹配" : "Any tag"}</button>
+                    <button type="button" onClick={() => { setAdvanced((c) => ({ ...c, tag_match_all: true })); setPage(1); setSelectedIds([]); }} className={`rounded px-2 py-1 text-[10px] font-semibold ${advanced.tag_match_all ? "bg-cyan-50 text-cyan-700" : "text-slate-400"}`}>{zh ? "标签全部匹配" : "All tags"}</button>
+                    <button type="button" onClick={() => { setAdvanced((c) => ({ ...c, tag_match_all: false })); setPage(1); setSelectedIds([]); }} className={`rounded px-2 py-1 text-[10px] font-semibold ${!advanced.tag_match_all ? "bg-cyan-50 text-cyan-700" : "text-slate-400"}`}>{zh ? "标签任一匹配" : "Any tag"}</button>
                   </div>
                   <button type="button" onClick={resetFilters} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-cyan-300 hover:text-cyan-700">{zh ? "重置条件" : "Reset"}</button>
                 </div>
@@ -664,7 +753,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                         </td>
                         {activeColumns.map((column) => <td key={column.key} className="px-3.5 py-2.5 align-middle">{renderCell(asset, column.key)}</td>)}
                         <td className="sticky right-0 z-[1] bg-white px-3.5 py-2.5 text-right shadow-[-1px_0_0_rgba(148,163,184,0.2)]">
-                          {asset.device_id ? (
+                          {canWrite && asset.device_id ? (
                             <ActionIconButton
                               icon={RefreshCw}
                               label={zh ? "采集接口" : "Collect interfaces"}
@@ -684,9 +773,9 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
             <Pagination
               currentPage={page}
               totalItems={total}
-              onPageChange={setPage}
+              onPageChange={(nextPage) => { setPage(nextPage); setSelectedIds([]); }}
               itemsPerPage={pageSize}
-              onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }}
+              onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); setSelectedIds([]); }}
               language={language}
               alwaysVisible
               compactWhenSinglePage
@@ -696,7 +785,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
       </div>
       <BatchTagModal
         isOpen={tagModalOpen}
-        onClose={() => setTagModalOpen(false)}
+        onClose={() => { if (!batchTagSaving) setTagModalOpen(false); }}
         selectedCount={selectedIds.length}
         allTags={allTags}
         selectedTagIds={selectedTagIds}

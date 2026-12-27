@@ -249,14 +249,24 @@ def list_locations(
              ORDER BY s.site_code, l.name, l.code""",
         tuple(params),
     ).fetchall()
-    rack_counts = {
-        str(_row_to_dict(r)["location_id"]): int(_row_to_dict(r)["cnt"])
-        for r in conn.execute( "SELECT location_id, COUNT(*) AS cnt FROM racks WHERE location_id IS NOT NULL GROUP BY location_id").fetchall()
-    }
-    child_counts = {
-        str(_row_to_dict(r)["parent_id"]): int(_row_to_dict(r)["cnt"])
-        for r in conn.execute( "SELECT parent_id, COUNT(*) AS cnt FROM locations WHERE parent_id IS NOT NULL GROUP BY parent_id").fetchall()
-    }
+    matched_ids = [str(_row_to_dict(r)["id"]) for r in rows]
+    rack_counts: dict[str, int] = {}
+    child_counts: dict[str, int] = {}
+    if matched_ids:
+        rack_counts = {
+            str(_row_to_dict(r)["location_id"]): int(_row_to_dict(r)["cnt"])
+            for r in conn.execute(
+                "SELECT location_id, COUNT(*) AS cnt FROM racks WHERE location_id = ANY(?) GROUP BY location_id",
+                (matched_ids,),
+            ).fetchall()
+        }
+        child_counts = {
+            str(_row_to_dict(r)["parent_id"]): int(_row_to_dict(r)["cnt"])
+            for r in conn.execute(
+                "SELECT parent_id, COUNT(*) AS cnt FROM locations WHERE parent_id = ANY(?) GROUP BY parent_id",
+                (matched_ids,),
+            ).fetchall()
+        }
     items: list[dict[str, Any]] = []
     for raw in rows:
         item = _enrich_location(_row_to_dict(raw))

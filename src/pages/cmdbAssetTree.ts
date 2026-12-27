@@ -41,11 +41,11 @@ export function buildCmdbAssetTree(rows: TreeRow[], zh: boolean): TreeNode[] {
   };
   rows.forEach((row) => {
     root.count += row.asset_count;
-    const siteId = row.site_id === 'unassigned' ? '' : row.site_id;
+    const siteId = !row.site_id || row.site_id === 'unassigned' ? 'unassigned' : row.site_id;
     const site = findOrCreate(
       root,
-      `site:${row.site_id}`,
-      row.site_name || (zh ? '未分配站点' : 'Unassigned site'),
+      `site:${siteId}`,
+      siteId === 'unassigned' && !row.site_name ? (zh ? '未分配站点' : 'Unassigned site') : (row.site_name || (zh ? '未分配站点' : 'Unassigned site')),
       'site',
       { site_id: siteId },
       row.asset_count,
@@ -66,11 +66,11 @@ export function buildCmdbAssetTree(rows: TreeRow[], zh: boolean): TreeNode[] {
       {site_id: siteId, asset_type: row.asset_type, device_category: row.device_category,},
       row.asset_count,
     );
-    const role = row.device_role === 'unassigned' ? '' : row.device_role;
+    const role = !row.device_role || row.device_role === 'unassigned' ? 'unassigned' : row.device_role;
     findOrCreate(
       category,
-      `${category.id}:role:${row.device_role}`,
-      role || (zh ? '未分配角色' : 'Unassigned role'),
+      `${category.id}:role:${role}`,
+      role === 'unassigned' ? (zh ? '未分配角色' : 'Unassigned role') : role,
       'role',
       {site_id: siteId, asset_type: row.asset_type, device_category: row.device_category, device_role: role,},
       row.asset_count,

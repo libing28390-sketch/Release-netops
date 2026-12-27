@@ -99,6 +99,7 @@ const normalizeDeviceRecord = (raw: any): Device => {
 };
 
 let latestInventoryRequestId = 0;
+let activeInventoryAbortController: AbortController | null = null;
 let latestAssetSummaryRequestId = 0;
 
 // ─── Store ────────────────────────────────────────────────────────────────────
@@ -181,18 +182,18 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
   deviceToDelete: null,
   isDeletingSelected: false,
   showDeleteModal: false,
-  setInventoryPage: (page) => set({ inventoryPage: page }),
-  setInventoryPageSize: (size) => set({ inventoryPageSize: size, inventoryPage: 1 }),
-  setInventorySearch: (search) => set({ inventorySearch: search, inventoryPage: 1 }),
-  setInventorySiteIdFilter: (siteId) => set({ inventorySiteIdFilter: siteId || 'all', inventoryPage: 1 }),
+  setInventoryPage: (page) => set({ inventoryPage: page, selectedDeviceIds: [] }),
+  setInventoryPageSize: (size) => set({ inventoryPageSize: size, inventoryPage: 1, selectedDeviceIds: [] }),
+  setInventorySearch: (search) => set({ inventorySearch: search, inventoryPage: 1, selectedDeviceIds: [] }),
+  setInventorySiteIdFilter: (siteId) => set({ inventorySiteIdFilter: siteId || 'all', inventoryPage: 1, selectedDeviceIds: [] }),
   setInventoryPlatformFilter: (filter) =>
-    set({ inventoryPlatformFilter: filter, inventoryPage: 1 }),
+    set({ inventoryPlatformFilter: filter, inventoryPage: 1, selectedDeviceIds: [] }),
   setInventoryRoleFilter: (filter) =>
-    set({ inventoryRoleFilter: filter, inventoryPage: 1 }),
+    set({ inventoryRoleFilter: filter, inventoryPage: 1, selectedDeviceIds: [] }),
   setInventoryStatusFilter: (filter) =>
-    set({ inventoryStatusFilter: filter, inventoryPage: 1 }),
+    set({ inventoryStatusFilter: filter, inventoryPage: 1, selectedDeviceIds: [] }),
   setInventoryLifecycleFilter: (filter) =>
-    set({ inventoryLifecycleFilter: filter, inventoryPage: 1 }),
+    set({ inventoryLifecycleFilter: filter, inventoryPage: 1, selectedDeviceIds: [] }),
   setInventorySortConfig: (config) => set({ inventorySortConfig: config }),
   setSelectedDeviceIds: (ids) =>
     set((state) => ({ selectedDeviceIds: typeof ids === 'function' ? ids(state.selectedDeviceIds) : ids, })),
@@ -210,6 +211,9 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
   setIsDeletingSelected: (v) => set({ isDeletingSelected: v }),
   setShowDeleteModal: (v) => set({ showDeleteModal: v }),
   fetchInventory: async () => {
+    activeInventoryAbortController?.abort();
+    const controller = new AbortController();
+    activeInventoryAbortController = controller;
     const state = get();
     const requestId = ++latestInventoryRequestId;
     set({ inventoryLoading: true, inventoryError: null });
@@ -227,8 +231,8 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
         sort_direction: state.inventorySortConfig?.direction || 'asc',
         asset_type: 'network_device',
       });
-      const resp = await fetch(`/api/devices?${params.toString()}`, { headers: authHeaders() });
-      if (requestId !== latestInventoryRequestId) return;
+      const resp = await fetch(`/api/devices?${params.toString()}`, { headers: authHeaders(), signal: controller.signal });
+      if (requestId !== latestInventoryRequestId || controller.signal.aborted) return;
       if (!resp.ok) {
         const errorBody = await resp.json().catch(() => null);
         const detail = typeof errorBody?.detail === 'string' ? errorBody.detail : '';
@@ -239,7 +243,7 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
             : `加载网络设备失败（${resp.status}）`));
       }
       const data = await resp.json();
-      if (requestId !== latestInventoryRequestId) return;
+      if (requestId !== latestInventoryRequestId || controller.signal.aborted) return;
       if (Array.isArray(data)) {
         set({
           inventoryRows: data.map(normalizeDeviceRecord),
@@ -276,7 +280,7 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
         });
       }
     } catch (error) {
-      if (requestId !== latestInventoryRequestId) return;
+      if (requestId !== latestInventoryRequestId || controller.signal.aborted || (error as Error)?.name === 'AbortError') return;
       set({
         inventoryRows: [],
         inventoryTotal: 0,
@@ -285,6 +289,10 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
         inventoryError: error instanceof Error ? error.message : '加载网络设备失败',
         inventoryLoading: false,
       });
+    } finally {
+      if (activeInventoryAbortController === controller) {
+        activeInventoryAbortController = null;
+      }
     }
   },
   fetchAssetsTotal: async (signal) => {

@@ -84,21 +84,24 @@ def list_requests(user: dict, *, kind: str = "", scope: str = "all", state: str 
         q = f"%{search.strip()[:100]}%"
         clauses.append("(r.request_number ILIKE ? OR r.title ILIKE ? OR COALESCE(r.details_json->>'customer_name', '') ILIKE ?)")
         params += [q, q, q]
-    base = (
-        "FROM service_requests r "
+    cs_join = (
         "LEFT JOIN LATERAL (SELECT s.id, s.step_key, s.state, s.group_id, s.assignee_id, s.activated_at "
         "FROM service_request_steps s WHERE s.request_id = r.id AND s.state IN ('ready', 'in_progress') "
         "ORDER BY s.ordinal LIMIT 1) cs ON TRUE "
+    )
+    display_joins = (
         "LEFT JOIN ticket_assignment_groups g ON g.id = cs.group_id "
         "LEFT JOIN users au ON au.id = cs.assignee_id "
         "LEFT JOIN resource_check_results res ON res.request_id = r.id AND res.validity <> 'superseded' "
         "LEFT JOIN service_request_relations rel ON rel.child_request_id = r.id AND rel.relation_type = 'activation_from_check' "
         "LEFT JOIN service_requests parent ON parent.id = rel.parent_request_id "
     )
+    count_base = "FROM service_requests r " + (cs_join if scope == "todo" else "")
+    row_base = "FROM service_requests r " + cs_join + display_joins
     where = " AND ".join(clauses)
     conn = get_db_connection()
     try:
-        total = conn.execute(f"SELECT COUNT(*) AS n {base} WHERE {where}", tuple(params)).fetchone()["n"]
+        total = conn.execute(f"SELECT COUNT(*) AS n {count_base} WHERE {where}", tuple(params)).fetchone()["n"]
         rows = conn.execute(
             "SELECT r.id, r.request_number, r.title, r.business_kind, r.workflow_state, r.status, r.row_version, "
             "r.requester_username, r.created_at, r.updated_at, "
@@ -110,7 +113,7 @@ def list_requests(user: dict, *, kind: str = "", scope: str = "all", state: str 
             "g.name AS current_group_name, COALESCE(NULLIF(au.display_name, ''), au.username) AS assignee_name, "
             "res.decision, res.validity, res.valid_until, "
             "parent.id AS source_check_id, parent.request_number AS source_check_number "
-            f"{base} WHERE {where} ORDER BY r.updated_at DESC, r.id DESC LIMIT ? OFFSET ?",
+            f"{row_base} WHERE {where} ORDER BY r.updated_at DESC, r.id DESC LIMIT ? OFFSET ?",
             tuple(params + [page_size, (page - 1) * page_size]),
         ).fetchall()
     finally:
@@ -233,17 +236,32 @@ def list_templates(user: dict) -> list[dict]:
             "v.published_by, v.published_at FROM workflow_templates t "
             "LEFT JOIN workflow_template_versions v ON v.template_id = t.id AND v.version = t.current_version "
             "WHERE t.tenant_id = ? AND t.active ORDER BY t.business_kind DESC, t.template_key", (tenant_id,)).fetchall()]
+        version_ids = [t["version_id"] for t in templates if t.get("version_id")]
+        steps_by_version: dict[str, list[dict]] = {vid: [] for vid in version_ids}
+        if version_ids:
+            step_rows = conn.execute(
+                "SELECT s.version_id, s.step_key, s.ordinal, s.action_kind, s.group_id, g.name AS group_name, "
+                "s.required_fields_json, s.allowed_return_step, s.due_minutes, "
+                "COALESCE(mc.member_count, 0) AS member_count "
+                "FROM workflow_template_steps s "
+                "LEFT JOIN ticket_assignment_groups g ON g.id = s.group_id "
+                "LEFT JOIN ("
+                "SELECT group_id, COUNT(*) AS member_count "
+                "FROM ticket_assignment_group_members GROUP BY group_id"
+                ") mc ON mc.group_id = s.group_id "
+                "WHERE s.version_id = ANY(?) "
+                "ORDER BY s.version_id, s.ordinal",
+                (version_ids,),
+            ).fetchall()
+            for r in step_rows:
+                vid = r["version_id"]
+                step = _row(r) | {"required_fields": _json(r["required_fields_json"], [])}
+                step.pop("required_fields_json", None)
+                step.pop("version_id", None)
+                steps_by_version.setdefault(vid, []).append(step)
         for template in templates:
             template["published_at"] = _iso(template.get("published_at"))
-            template["steps"] = [_row(r) | {"required_fields": _json(r["required_fields_json"], [])} for r in conn.execute(
-                "SELECT s.step_key, s.ordinal, s.action_kind, s.group_id, g.name AS group_name, s.required_fields_json, "
-                "s.allowed_return_step, s.due_minutes, "
-                "(SELECT COUNT(*) FROM ticket_assignment_group_members m WHERE m.group_id = s.group_id) AS member_count "
-                "FROM workflow_template_steps s LEFT JOIN ticket_assignment_groups g ON g.id = s.group_id "
-                "WHERE s.version_id = ? ORDER BY s.ordinal", (template["version_id"],)).fetchall()] \
-                if template.get("version_id") else []
-            for step in template["steps"]:
-                step.pop("required_fields_json", None)
+            template["steps"] = steps_by_version.get(template.get("version_id"), []) if template.get("version_id") else []
     finally:
         conn.close()
     return templates

@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Iterable
 from database import get_db_connection
+from database.core import execute_values_batch
 from services.cmdb_version_service import bump_read_versions
 _VALID_DOMAINS = frozenset({"interface_inventory", "vlan_inventory", "svi_carrier_capacity"})
 _SAFE_CODE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -140,8 +141,13 @@ def replace_device_vlan_observations( conn,  attempt: dict[str, Any],  observati
     ).fetchone()
     if not current or int(current["attempt_generation"] or 0) != generation:
         raise RuntimeError("CMDB VLAN snapshot was superseded")
-    for vlan_id, item in normalized.items():
-        conn.execute(
+    if normalized:
+        batch_rows = [
+            (device_id, vlan_id, item["site_id"], item["vlan_name"], item["vlan_status"], generation, observed_at or None, run_id)
+            for vlan_id, item in normalized.items()
+        ]
+        execute_values_batch(
+            conn,
             """INSERT INTO cmdb_device_vlan_observations
                    (device_id, vlan_id, site_id, vlan_name, vlan_status,
                     generation, observed_at, run_id)
@@ -153,7 +159,7 @@ def replace_device_vlan_observations( conn,  attempt: dict[str, Any],  observati
                    generation = excluded.generation,
                    observed_at = excluded.observed_at,
                    run_id = excluded.run_id""",
-            ( device_id, vlan_id, item["site_id"], item["vlan_name"],  item["vlan_status"], generation, observed_at or None, run_id,),
+            batch_rows,
         )
     conn.execute(
         """DELETE FROM cmdb_device_vlan_observations

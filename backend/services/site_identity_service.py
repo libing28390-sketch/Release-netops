@@ -18,7 +18,7 @@ def is_reserved_system_site(value: Any) -> bool:
     """Return whether a site value is the legacy system fallback site."""
     return str(value or '').strip().lower() in _RESERVED_SYSTEM_SITE_VALUES
 
-def resolve_canonical_site_id(conn: Any, value: str | None) -> str:
+def resolve_canonical_site_id(conn: Any, value: str | None, tenant_id: str | None = None) -> str:
     """Resolve a site ID, code, or name to the canonical ``sites.id`` value.
 
     Asset imports historically accepted a free-text site field, so callers may
@@ -28,18 +28,24 @@ def resolve_canonical_site_id(conn: Any, value: str | None) -> str:
     requested = str(value or '').strip()
     if not requested:
         return ''
-    row = conn.execute( "SELECT id FROM sites WHERE id = ? LIMIT 1",  (requested,),).fetchone()
+    clean_tenant = str(tenant_id or '').strip()
+    tenant_clause = " AND COALESCE(tenant_id, 'tenant-default') = ?" if clean_tenant else ""
+    tenant_params: tuple[Any, ...] = (clean_tenant,) if clean_tenant else ()
+    row = conn.execute(
+        f"SELECT id FROM sites WHERE id = ?{tenant_clause} LIMIT 1",
+        (requested, *tenant_params),
+    ).fetchone()
     if not row:
         row = conn.execute(
-            """SELECT id FROM sites
-               WHERE LOWER(TRIM(site_code)) = LOWER(TRIM(?))
-                  OR LOWER(TRIM(site_name)) = LOWER(TRIM(?))
+            f"""SELECT id FROM sites
+               WHERE (LOWER(TRIM(site_code)) = LOWER(TRIM(?))
+                  OR LOWER(TRIM(site_name)) = LOWER(TRIM(?))){tenant_clause}
                ORDER BY CASE
                    WHEN LOWER(TRIM(site_code)) = LOWER(TRIM(?)) THEN 0
                    ELSE 1
                END, id
                LIMIT 1""",
-            (requested, requested, requested),
+            (requested, requested, *tenant_params, requested),
         ).fetchone()
     if not row:
         raise ValueError(f'Unknown CMDB site: {requested}')

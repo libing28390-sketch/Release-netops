@@ -283,7 +283,7 @@ const json = (method: string, body: unknown, headers: Record<string, string> = {
 export const businessApi = {
   listRequests: (params: { kind?: BusinessKind | ''; scope?: RequestScope; state?: string; search?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
     apiRequest<Paged<BusinessRequestRow>>(`/api/business/requests${qs(params)}`, { signal }),
-  getRequest: (id: string) => apiRequest<BusinessRequestDetail>(`/api/business/requests/${encodeURIComponent(id)}`),
+  getRequest: (id: string, signal?: AbortSignal) => apiRequest<BusinessRequestDetail>(`/api/business/requests/${encodeURIComponent(id)}`, { signal }),
   act: (id: string, body: { action: string; expected_version: number; reason?: string; result?: Record<string, unknown> }) =>
     apiRequest(`/api/business/requests/${encodeURIComponent(id)}/actions`, json('POST', body, { 'Idempotency-Key': newIdempotencyKey() })),
   createCheck: (body: ResourceCheckInput, idempotencyKey: string) =>
@@ -303,10 +303,10 @@ export const businessApi = {
     apiRequest<Paged<MyServiceItem>>(`/api/business/my-services${qs(params)}`, { signal }),
   myServiceQuality: (id: string, range: string) =>
     apiRequest<{ points: QualityPoint[] }>(`/api/business/my-services/${encodeURIComponent(id)}/quality${qs({ range })}`),
-  myServiceChanges: (id: string) =>
-    apiRequest<{ items: ServiceChangeRow[] }>(`/api/business/my-services/${encodeURIComponent(id)}/changes`),
+  myServiceChanges: (id: string, signal?: AbortSignal) =>
+    apiRequest<{ items: ServiceChangeRow[] }>(`/api/business/my-services/${encodeURIComponent(id)}/changes`, { signal }),
   // administrators
-  settings: () => apiRequest<{ enabled: boolean }>('/api/business/settings'),
+  settings: (signal?: AbortSignal) => apiRequest<{ enabled: boolean }>('/api/business/settings', { signal }),
   setEnabled: (enabled: boolean) => apiRequest<{ enabled: boolean }>('/api/business/settings', json('PUT', { enabled })),
   customers: (params: { search?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
     apiRequest<Paged<Customer>>(`/api/business/customers${qs(params)}`, { signal }),
@@ -316,21 +316,21 @@ export const businessApi = {
     apiRequest<Customer>(`/api/business/customers/${encodeURIComponent(id)}`, json('PUT', body)),
   services: (params: { search?: string; owner?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
     apiRequest<Paged<ServiceOwnerRow>>(`/api/business/services${qs(params)}`, { signal }),
-  salesOptions: () => apiRequest<{ items: SalesOption[] }>('/api/business/sales-options'),
+  salesOptions: (signal?: AbortSignal) => apiRequest<{ items: SalesOption[] }>('/api/business/sales-options', { signal }),
   assign: (serviceId: string, body: { sales_user_id: string | null; expected_assignment_id: string | null; reason: string }) =>
     apiRequest(`/api/business/services/${encodeURIComponent(serviceId)}/sales-assignment`, json('PUT', body)),
-  assignmentHistory: (serviceId: string) =>
-    apiRequest<{ items: AssignmentHistoryRow[] }>(`/api/business/services/${encodeURIComponent(serviceId)}/sales-assignment-history`),
-  evidenceSources: (serviceId: string) =>
-    apiRequest<{ items: EvidenceSourceRow[] }>(`/api/business/services/${encodeURIComponent(serviceId)}/evidence-sources`),
+  assignmentHistory: (serviceId: string, signal?: AbortSignal) =>
+    apiRequest<{ items: AssignmentHistoryRow[] }>(`/api/business/services/${encodeURIComponent(serviceId)}/sales-assignment-history`, { signal }),
+  evidenceSources: (serviceId: string, signal?: AbortSignal) =>
+    apiRequest<{ items: EvidenceSourceRow[] }>(`/api/business/services/${encodeURIComponent(serviceId)}/evidence-sources`, { signal }),
   addEvidenceSource: (serviceId: string, body: { source_kind: string; source_ref: string; path_scope: string; direction: string; freshness_window_sec: number }) =>
     apiRequest(`/api/business/services/${encodeURIComponent(serviceId)}/evidence-sources`, json('POST', body)),
-  serviceChanges: (serviceId: string) =>
-    apiRequest<{ items: ServiceChangeRow[] }>(`/api/business/services/${encodeURIComponent(serviceId)}/changes`),
+  serviceChanges: (serviceId: string, signal?: AbortSignal) =>
+    apiRequest<{ items: ServiceChangeRow[] }>(`/api/business/services/${encodeURIComponent(serviceId)}/changes`, { signal }),
   addServiceChange: (serviceId: string, body: { change_type: string; after_down_bps?: number | null; after_up_bps?: number | null; effective_date?: string; reason: string; ticket_ref?: string }) =>
     apiRequest<ServiceChangeRow>(`/api/business/services/${encodeURIComponent(serviceId)}/changes`, json('POST', body)),
-  templates: () => apiRequest<{ items: WorkflowTemplateRow[] }>('/api/business/workflow-templates'),
-  groups: () => apiRequest<{ items: AssignmentGroup[] }>('/api/business/assignment-groups'),
+  templates: (signal?: AbortSignal) => apiRequest<{ items: WorkflowTemplateRow[] }>('/api/business/workflow-templates', { signal }),
+  groups: (signal?: AbortSignal) => apiRequest<{ items: AssignmentGroup[] }>('/api/business/assignment-groups', { signal }),
   publishTemplate: (body: { template_key: string; name: string; business_kind: BusinessKind; steps: Omit<TemplateStepRow, 'group_name' | 'member_count'>[] }) =>
     apiRequest<{ version: number }>('/api/business/workflow-templates', json('POST', body)),
 };

@@ -275,7 +275,11 @@ def api_quick_create_room(body: QuickRoomCreate, user=require_role("Operator")):
                     room_tasks.append((target_fl, (f"{fl_label}-{base_room_name}" if len(target_floors) > 1 else base_room_name)[:128]))
         room_type = (body.location_type or "server_room").strip().lower()
         if room_type not in {"server_room", "telecom_closet", "workshop", "zone"}:
-            room_type = "server_room"
+            raise location_service.LocationError(
+                "INVALID_LOCATION_TYPE",
+                "location_type must be one of ('server_room', 'telecom_closet', 'workshop', 'zone')",
+                status_code=422,
+            )
         created_rooms, created_plans, created_racks = [], [], []
         primary_room, primary_plan = None, None
         for task_idx, (target_fl, requested_room_name) in enumerate(room_tasks):
@@ -304,7 +308,7 @@ def api_quick_create_room(body: QuickRoomCreate, user=require_role("Operator")):
 def api_audit_rack_location_migration(site_id: str = Query("", max_length=128), user=require_role("Operator")):
     with _location_db() as conn:
         resolved_site_id, allowed_sites = _resolve_migration_scope(conn, user, site_id)
-        report = location_service.audit_rack_location_readiness(conn, site_id=site_id or resolved_site_id, allowed_site_ids=allowed_sites)
+        report = location_service.audit_rack_location_readiness(conn, site_id=resolved_site_id, allowed_site_ids=allowed_sites)
         return {"success": True, "data": report, "message": ""}
 @router.post("/locations/migration/backfill")
 def api_backfill_rack_locations(body: RackBackfillRequest, user=require_role("Administrator")):
@@ -325,7 +329,7 @@ def api_update_location(location_id: str, body: LocationUpdate, user=require_rol
     fields_set = getattr(body, "model_fields_set", set())
     if "parent_id" in fields_set or "site_id" in fields_set:
         raise HTTPException(status_code=422, detail={"code": "LOCATION_MOVE_REQUIRED", "message": "parent_id and site_id cannot be edited via PATCH; use /move within a site"})
-    with _location_db() as conn:
+    with _location_db(transactional=True) as conn:
         existing = location_service.get_location(conn, location_id)
         rack_scope_service.enforce_loaded_resource(user, existing, "rack", "update", conn=conn)
         updated = location_service.update_location( conn, location_id, expected_revision=body.expected_revision, name=body.name, code=body.code, location_type=body.location_type, status=body.status, metadata=body.metadata, actor_id=_actor_id(user), )
@@ -357,7 +361,7 @@ def api_atomic_edit_location(location_id: str, body: LocationAtomicEdit, user=re
         return {"success": True, "data": current, "message": "Location updated"}
 @router.post("/locations/{location_id}/move")
 def api_move_location(location_id: str, body: LocationMove, user=require_role("Operator")):
-    with _location_db() as conn:
+    with _location_db(transactional=True) as conn:
         existing = location_service.get_location(conn, location_id)
         rack_scope_service.enforce_loaded_resource(user, existing, "rack", "update", conn=conn)
         target_site_id = str(body.new_site_id or "").strip() or None
@@ -372,7 +376,7 @@ def api_move_location(location_id: str, body: LocationMove, user=require_role("O
         return {"success": True, "data": moved, "message": "Location moved"}
 @router.delete("/locations/{location_id}")
 def api_delete_location(location_id: str, cascade_empty: bool = Query(False), user=require_role("Operator")):
-    with _location_db() as conn:
+    with _location_db(transactional=True) as conn:
         existing = location_service.get_location(conn, location_id)
         rack_scope_service.enforce_loaded_resource(user, existing, "rack", "delete", conn=conn)
         location_service.delete_location(conn, location_id, actor_id=_actor_id(user), cascade_empty=cascade_empty)

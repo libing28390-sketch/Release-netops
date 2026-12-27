@@ -1,5 +1,5 @@
 /** Administrator: open the sales entry and publish the resource-check / activation workflows. */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, CheckCircle2, GitBranch, Plus, Power, RefreshCw, Settings2, Sparkles, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../../api/http';
 import { ActionButton, ActionIconButton } from '../../components/ui/ActionIconButton';
@@ -59,9 +59,20 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
   const [toggling, setToggling] = useState(false);
   const [quickGroupId, setQuickGroupId] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
+  const loadSeq = useRef(0);
+  const loadAbort = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    loadAbort.current?.abort();
+    const controller = new AbortController();
+    loadAbort.current = controller;
     try {
-      const [settings, tpl, grp] = await Promise.all([businessApi.settings(), businessApi.templates(), businessApi.groups()]);
+      const [settings, tpl, grp] = await Promise.all([
+        businessApi.settings(controller.signal),
+        businessApi.templates(controller.signal),
+        businessApi.groups(controller.signal),
+      ]);
+      if (seq !== loadSeq.current || controller.signal.aborted) return;
       setEnabled(settings.enabled);
       setTemplates(tpl.items);
       setGroups(grp.items);
@@ -69,10 +80,17 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
       setQuickGroupId((prev) => prev || firstUsable?.id || '');
       setFailure(null);
     } catch (error) {
+      if (seq !== loadSeq.current || controller.signal.aborted || (error as { name?: string })?.name === 'AbortError') return;
       setFailure(classifyFailure(error));
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      loadSeq.current += 1;
+      loadAbort.current?.abort();
+    };
+  }, [load]);
   const toggle = async () => {
     if (enabled === null) return;
     setToggling(true);
@@ -110,10 +128,10 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
         await businessApi.setEnabled(true);
       }
       showToast(zh ? '已一键发布流程并开放销售入口' : 'Workflows published and sales entry enabled', 'success');
-      await load();
     } catch (error) {
       showToast(error instanceof ApiError ? error.message : String(error), 'error');
     } finally {
+      await load();
       setQuickBusy(false);
     }
   };
@@ -379,17 +397,29 @@ const BusinessGroupManagerDialog: React.FC<{
   const [members, setMembers] = useState<TicketAssignmentMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [users, setUsers] = useState<ActiveUserOption[]>([]);
+  const [usersError, setUsersError] = useState('');
+  const [usersAttempt, setUsersAttempt] = useState(0);
   const [addUserId, setAddUserId] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
-    void apiRequest<ActiveUserOption[]>('/api/users')
-      .then((list) => { if (active && Array.isArray(list)) setUsers(list); })
-      .catch(() => { if (active) setUsers([]); });
-    return () => { active = false; };
-  }, []);
+    setUsersError('');
+    void apiRequest<ActiveUserOption[]>('/api/users', { signal: controller.signal })
+      .then((list) => {
+        if (!active || controller.signal.aborted) return;
+        setUsers(Array.isArray(list) ? list : []);
+      })
+      .catch((err: unknown) => {
+        if (!active || controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return;
+        setUsers([]);
+        setUsersError(err instanceof Error ? err.message : (zh ? '用户列表加载失败' : 'Failed to load users'));
+      });
+    return () => { active = false; controller.abort(); };
+  }, [usersAttempt, zh]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -430,11 +460,13 @@ const BusinessGroupManagerDialog: React.FC<{
   };
 
   const saveGroup = async () => {
+    if (busy || busyRef.current) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setError(zh ? '请填写责任组名称。' : 'Group name is required.');
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError('');
     try {
@@ -449,12 +481,14 @@ const BusinessGroupManagerDialog: React.FC<{
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const deleteGroup = async () => {
-    if (!selectedId) return;
+    if (!selectedId || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError('');
     try {
@@ -467,6 +501,7 @@ const BusinessGroupManagerDialog: React.FC<{
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -506,9 +541,10 @@ const BusinessGroupManagerDialog: React.FC<{
     }
   };
 
-  const candidateUsers = users.filter(
-    (u) => (!u.status || u.status.toLowerCase() === 'active') && !members.some((m) => memberUserId(m) === u.id),
-  );
+  const candidateUsers = useMemo(() => {
+    const memberIds = new Set(members.map(memberUserId));
+    return users.filter((u) => (!u.status || u.status.toLowerCase() === 'active') && !memberIds.has(u.id));
+  }, [members, users]);
 
   return (
     <TicketDialog
@@ -610,6 +646,12 @@ const BusinessGroupManagerDialog: React.FC<{
                   {zh ? '添加' : 'Add'}
                 </ActionButton>
               </div>
+              {usersError && (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ui-danger)] bg-[var(--ui-danger-subtle)] px-3 py-2 text-xs text-[var(--ui-danger)]">
+                  <span>{zh ? `可选人员加载失败：${usersError}` : `Failed to load users: ${usersError}`}</span>
+                  <ActionButton size="sm" onClick={() => setUsersAttempt((v) => v + 1)}>{zh ? '重试' : 'Retry'}</ActionButton>
+                </div>
+              )}
               {membersLoading ? (
                 <p className="py-4 text-center text-xs text-[var(--ui-fg-muted)]">{zh ? '正在加载成员…' : 'Loading members…'}</p>
               ) : members.length === 0 ? (

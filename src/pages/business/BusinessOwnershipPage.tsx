@@ -1,5 +1,5 @@
 /** Administrator: sales ownership of WAN services, assignment history and monitoring evidence sources. */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Gauge, History, Pencil, Plus, Radar, RefreshCw, UserCheck } from 'lucide-react';
 import { DataTable } from '../../components/DataTable';
 import Pagination from '../../components/Pagination';
@@ -31,14 +31,41 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [options, setOptions] = useState<SalesOption[]>([]);
+  const [optionsError, setOptionsError] = useState<string>('');
   const [editing, setEditing] = useState<ServiceOwnerRow | null>(null);
   const [viewing, setViewing] = useState<ServiceOwnerRow | null>(null);
+  const optionsSeq = useRef(0);
+  const optionsAbort = useRef<AbortController | null>(null);
   const { data, phase, stale, reload } = usePagedList<ServiceOwnerRow>(
     (signal) => businessApi.services({ search, owner, page, page_size: pageSize }, signal),
     [search, owner, page, pageSize],
   );
-  useEffect(() => { businessApi.salesOptions().then((body) => setOptions(body.items)).catch(() => setOptions([])); }, []);
+  const loadSalesOptions = useCallback(async () => {
+    const seq = ++optionsSeq.current;
+    optionsAbort.current?.abort();
+    const controller = new AbortController();
+    optionsAbort.current = controller;
+    setOptionsError('');
+    try {
+      const body = await businessApi.salesOptions(controller.signal);
+      if (seq !== optionsSeq.current || controller.signal.aborted) return;
+      setOptions(body.items);
+    } catch (error) {
+      if (seq !== optionsSeq.current || controller.signal.aborted || (error as { name?: string })?.name === 'AbortError') return;
+      setOptions([]);
+      setOptionsError(error instanceof Error ? error.message : (zh ? '销售人员列表加载失败' : 'Failed to load sales accounts'));
+    }
+  }, [zh]);
+  useEffect(() => {
+    void loadSalesOptions();
+    return () => { optionsSeq.current += 1; optionsAbort.current?.abort(); };
+  }, [loadSalesOptions]);
   const rows = data?.items || [];
+  useEffect(() => {
+    if (phase === 'ready' && !stale && data && rows.length === 0 && page > 1) {
+      setPage(Math.min(page - 1, Math.max(1, Math.ceil((data.total || 0) / pageSize))));
+    }
+  }, [data, page, pageSize, phase, rows.length, stale]);
   return (
     <PageShell label={zh ? '业务归属' : 'Business ownership'}>
       <PageHeader
@@ -60,6 +87,12 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
           </select>
           <span className="text-xs text-[var(--ui-fg-muted)]">{zh ? `共 ${data?.total ?? 0} 条` : `${data?.total ?? 0} total`}</span>
         </ListToolbar>
+        {optionsError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-danger)] bg-[var(--ui-danger-subtle)] px-4 py-2 text-xs text-[var(--ui-danger)]">
+            <span>{zh ? `销售账号列表加载失败：${optionsError}` : `Failed to load sales accounts: ${optionsError}`}</span>
+            <ActionButton size="sm" onClick={() => void loadSalesOptions()}>{zh ? '重试' : 'Retry'}</ActionButton>
+          </div>
+        )}
         {stale && <StaleNotice zh={zh} onRetry={() => void reload()} />}
         {phase === 'loading' && <LoadingState zh={zh} />}
         {phase !== 'loading' && phase !== 'ready' && <FailureState failure={phase} zh={zh} onRetry={() => void reload()} />}
@@ -104,13 +137,15 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
             </DataTable>
           </div>
         )}
-        <div className="border-t border-[var(--ui-border)]">
-          <Pagination currentPage={page} itemsPerPage={pageSize} totalItems={data?.total || 0} onPageChange={setPage}
-            onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }} language={language} alwaysVisible />
-        </div>
+        {phase === 'ready' && data && (rows.length > 0 || page > 1) && (
+          <div className="border-t border-[var(--ui-border)]">
+            <Pagination currentPage={page} itemsPerPage={pageSize} totalItems={data.total} onPageChange={setPage}
+              onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }} language={language} alwaysVisible />
+          </div>
+        )}
       </div>
       {editing && (
-        <AssignDialog row={editing} options={options} language={language} onClose={() => setEditing(null)}
+        <AssignDialog row={editing} options={options} optionsError={optionsError} onRetryOptions={() => void loadSalesOptions()} language={language} onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); showToast(zh ? '负责人已更新' : 'Owner updated', 'success'); void reload(); }}
           onConflict={() => void reload()} />
       )}
@@ -120,8 +155,8 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
 };
 
 const AssignDialog: React.FC<{
-  row: ServiceOwnerRow; options: SalesOption[]; language: string; onClose: () => void; onSaved: () => void; onConflict: () => void;
-}> = ({ row, options, language, onClose, onSaved, onConflict }) => {
+  row: ServiceOwnerRow; options: SalesOption[]; optionsError?: string; onRetryOptions?: () => void; language: string; onClose: () => void; onSaved: () => void; onConflict: () => void;
+}> = ({ row, options, optionsError, onRetryOptions, language, onClose, onSaved, onConflict }) => {
   const zh = language === 'zh';
   const [target, setTarget] = useState(row.sales_user_id || '');
   const [reason, setReason] = useState('');
@@ -140,8 +175,14 @@ const AssignDialog: React.FC<{
       actions={<><ActionButton onClick={onClose} disabled={busy}>{zh ? '取消' : 'Cancel'}</ActionButton><ActionButton variant="primary" disabled={busy || unchanged || !reason.trim()} onClick={() => void save()}>{zh ? '保存' : 'Save'}</ActionButton></>}>
       <SelectField label={zh ? '负责销售' : 'Sales owner'} value={target} onChange={setTarget} language={zh ? 'zh' : 'en'} disabled={busy}
         placeholder={zh ? '（解除，不分配）' : '(clear)'} options={options.map((o) => ({ value: o.id, label: o.display_name }))}
-        helperText={options.length === 0 ? (zh ? '还没有可用的销售账号：请在用户管理中新建账号类型为“销售人员”的用户。' : 'No sales accounts yet; create one in Users.') : undefined}
-        helperTone={options.length === 0 ? 'warning' : 'neutral'} />
+        helperText={!optionsError && options.length === 0 ? (zh ? '还没有可用的销售账号：请在用户管理中新建账号类型为“销售人员”的用户。' : 'No sales accounts yet; create one in Users.') : undefined}
+        helperTone={!optionsError && options.length === 0 ? 'warning' : 'neutral'} />
+      {optionsError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ui-danger)] bg-[var(--ui-danger-subtle)] px-3 py-2 text-xs text-[var(--ui-danger)]">
+          <span>{zh ? `销售账号加载失败：${optionsError}` : `Failed to load sales accounts: ${optionsError}`}</span>
+          {onRetryOptions && <ActionButton size="sm" onClick={onRetryOptions}>{zh ? '重试' : 'Retry'}</ActionButton>}
+        </div>
+      )}
       <TextField label={zh ? '原因（必填）' : 'Reason (required)'} value={reason} onChange={setReason} multiline rows={2} disabled={busy} />
       {error && <InlineError message={error} />}
     </TicketDialog>
@@ -166,22 +207,51 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
   const [history, setHistory] = useState<AssignmentHistoryRow[] | null>(null);
   const [sources, setSources] = useState<EvidenceSourceRow[] | null>(null);
   const [changes, setChanges] = useState<ServiceChangeRow[]>([]);
+  const [changesError, setChangesError] = useState('');
   const [showChangeForm, setShowChangeForm] = useState(false);
   const [changeForm, setChangeForm] = useState({ change_type: 'upgrade', down: '200', up: '200', effective_date: new Date().toISOString().slice(0, 10), ticket_ref: '', reason: '' });
   const [failed, setFailed] = useState(false);
   const [form, setForm] = useState({ source_kind: 'line_probe', source_ref: '', path_scope: 'ce_pe', direction: 'round_trip', freshness: '300' });
+  const loadSeq = useRef(0);
+  const loadAbort = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    loadAbort.current?.abort();
+    const controller = new AbortController();
+    loadAbort.current = controller;
     try {
-      const [h, s] = await Promise.all([businessApi.assignmentHistory(row.id), businessApi.evidenceSources(row.id)]);
+      const [h, s] = await Promise.all([
+        businessApi.assignmentHistory(row.id, controller.signal),
+        businessApi.evidenceSources(row.id, controller.signal),
+      ]);
+      if (seq !== loadSeq.current || controller.signal.aborted) return;
       setHistory(h.items);
       setSources(s.items);
       setFailed(false);
-      businessApi.serviceChanges(row.id).then((c) => setChanges(c.items || [])).catch(() => setChanges([]));
-    } catch {
+      setChangesError('');
+      businessApi.serviceChanges(row.id, controller.signal)
+        .then((c) => {
+          if (seq !== loadSeq.current || controller.signal.aborted) return;
+          setChanges(c.items || []);
+          setChangesError('');
+        })
+        .catch((err: unknown) => {
+          if (seq !== loadSeq.current || controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return;
+          setChanges([]);
+          setChangesError(err instanceof Error ? err.message : (zh ? '变更履历加载失败' : 'Failed to load change history'));
+        });
+    } catch (err) {
+      if (seq !== loadSeq.current || controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return;
       setFailed(true);
     }
-  }, [row.id]);
-  useEffect(() => { void load(); }, [load]);
+  }, [row.id, zh]);
+  useEffect(() => {
+    void load();
+    return () => {
+      loadSeq.current += 1;
+      loadAbort.current?.abort();
+    };
+  }, [load]);
   const { busy: changeBusy, error: changeError, submit: submitChange } = useAdminSubmit(
     !changeForm.reason.trim() && (zh ? '请填写变更原因。' : 'Reason is required.'),
     async () => {
@@ -263,7 +333,12 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
               </div>
             </div>
           )}
-          {changes.length > 0 ? (
+          {changesError ? (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ui-danger)] bg-[var(--ui-danger-subtle)] px-3 py-2 text-xs text-[var(--ui-danger)]">
+              <span>{zh ? `变更履历加载失败：${changesError}` : `Failed to load change history: ${changesError}`}</span>
+              <ActionButton size="sm" onClick={() => void load()}>{zh ? '重试' : 'Retry'}</ActionButton>
+            </div>
+          ) : changes.length > 0 ? (
             <ol className="space-y-0" aria-label={zh ? '专线变更时间线' : 'Service change timeline'}>
               {changes.map((c) => {
                 const [zhL, enL, tone] = CHANGE_TYPE_LABELS[c.change_type] || CHANGE_TYPE_LABELS.other;

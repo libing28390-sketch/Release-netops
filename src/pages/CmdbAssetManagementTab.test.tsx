@@ -89,4 +89,46 @@ describe('Unified CmdbAssetManagementTab', () => {
     fireEvent.click(screen.getByRole('button', { name: '精确' }));
     await waitFor(() => expect(resourceUrls.some((u) => u.searchParams.get('search_mode') === 'exact')).toBe(true));
   });
+
+  it('forwards unassigned site/role sentinels, hides Collect interfaces for Viewer, and preserves asset_type on reset', async () => {
+    const resourceUrls: URL[] = [];
+    stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/cmdb/assets/tree') {
+        return ok({
+          items: [{ site_id: 'unassigned', site_name: 'Unassigned site', asset_type: 'network_device', device_category: 'switch', device_role: 'unassigned', online_status: 'online', asset_count: 1 }],
+        });
+      }
+      if (parsed.pathname === '/api/cmdb/resources') {
+        resourceUrls.push(parsed);
+        return ok({
+          total: 1,
+          items: [{
+            id: 'a1', device_id: 'd1', hostname: 'SW-UNASSIGNED', management_ip: '10.0.0.9',
+            asset_tag: 'AT-9', serial_number: 'SN-9', asset_type: 'network_device',
+            device_category: 'switch', device_role: '', vendor: 'Cisco', model: 'C9300',
+            online_status: 'online', lifecycle_status: 'production',
+          }],
+        });
+      }
+      if (parsed.pathname === '/api/tags/definitions') return ok([]);
+      return ok({ items: [], total: 0 });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/cmdb/assets?view=devices&advanced=1']}>
+        <CmdbAssetManagementTab language="zh" currentUser={{ role: 'Viewer' }} />
+      </MemoryRouter>,
+    );
+
+    const row = within(await screen.findByRole('row', { name: /SW-UNASSIGNED/ }));
+    expect(row.queryByRole('button', { name: '采集接口' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Unassigned site/ }));
+    await waitFor(() => expect(resourceUrls.some((u) => u.searchParams.get('site_id') === 'unassigned')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: '重置条件' }));
+    await waitFor(() => {
+      const last = resourceUrls[resourceUrls.length - 1];
+      expect(last.searchParams.get('asset_type')).toBe('network_device');
+      expect(last.searchParams.get('site_id')).toBeNull();
+    });
+  });
 });

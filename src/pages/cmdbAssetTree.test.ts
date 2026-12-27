@@ -13,5 +13,23 @@ describe('buildCmdbAssetTree', () => {
     expect(root.children.map((site) => site.count)).toEqual([5, 4]);
     expect(root.children[0].children.map((type) => type.count)).toEqual([3, 2]);
   });
+
+  it('preserves explicit unassigned sentinels for site_id and device_role', () => {
+    const rows: TreeRow[] = [
+      { site_id: 'unassigned', site_name: '', asset_type: 'server', device_category: 'server', device_role: 'unassigned', online_status: 'online', asset_count: 2 },
+    ];
+    const [root] = buildCmdbAssetTree(rows, true);
+    const site = root.children[0];
+    const role = site.children[0].children[0].children[0];
+    expect(site.branch).toEqual({ site_id: 'unassigned' });
+    expect(site.label).toBe('未分配站点');
+    expect(role.branch).toEqual({
+      site_id: 'unassigned',
+      asset_type: 'server',
+      device_category: 'server',
+      device_role: 'unassigned',
+    });
+    expect(role.label).toBe('未分配角色');
+  });
 });
 

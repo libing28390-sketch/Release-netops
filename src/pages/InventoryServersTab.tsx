@@ -1,6 +1,6 @@
 import { DataTable } from '../components/DataTable';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Server, Cpu, ChevronDown, ChevronUp, CheckCircle2, XCircle, AlertTriangle, Activity, RefreshCw, Settings2 } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Server, Cpu, ChevronDown, ChevronUp, CheckCircle2, XCircle, AlertTriangle, Activity, RefreshCw, Settings2, X } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import PageHero from '../components/PageHero';
 import { ActionIconButton } from '../components/ui/ActionIconButton';
@@ -8,7 +8,12 @@ import { CrudModal } from '../components/ui/CrudModal';
 import { ColumnSettingsButton, ListSearchInput, ListToolbar } from '../components/ui/TableListControls';
 import { authHeaders } from '../api/http';
 import { fetchAllPaginatedItems } from '../utils/pagination';
-import { buildInventoryServersExportData, filterInventoryServers } from './inventoryServersExport';
+import {
+  buildInventoryServersExportData,
+  filterInventoryServers,
+  resolveServerSiteName,
+  type ServerExportColumnKey,
+} from './inventoryServersExport';
 import { deviceRoleLabel } from '../domain/deviceLabels';
 
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
@@ -18,7 +23,7 @@ import { TableActionCell, TableActionHeader } from '../components/ui/TableAction
 
 interface ServerAsset {
   id: string; asset_type: string; asset_tag: string; serial_number: string;
-  vendor: string; model: string; hostname: string; datacenter: string;
+  vendor: string; model: string; hostname: string; site_id: string; site_name: string;
   rack: string; rack_unit: string; management_ip: string; business_ip: string;
   device_role: string; vlan: string; uplink_switch: string; uplink_port: string;
   status: string; purchase_date: string;
@@ -26,10 +31,9 @@ interface ServerAsset {
   created_at: string; updated_at: string;
 }
 
-type ServerColumnKey =
-  | 'hostname' | 'management_ip' | 'device_role' | 'vendor' | 'model'
-  | 'datacenter' | 'rack' | 'rack_unit' | 'status' | 'ping' | 'ssh' | 'department';
+interface SiteOption { id: string; site_code?: string; site_name?: string; }
 
+type ServerColumnKey = ServerExportColumnKey;
 type ServerColumnVisibility = Record<ServerColumnKey, boolean>;
 
 const SERVER_COLUMN_DEFS: Array<{ key: ServerColumnKey; zh: string; en: string }> = [
@@ -38,7 +42,7 @@ const SERVER_COLUMN_DEFS: Array<{ key: ServerColumnKey; zh: string; en: string }
   { key: 'device_role', zh: '设备角色', en: 'Device role' },
   { key: 'vendor', zh: '厂商', en: 'Vendor' },
   { key: 'model', zh: '型号', en: 'Model' },
-  { key: 'datacenter', zh: '数据中心', en: 'Datacenter' },
+  { key: 'site_name', zh: '站点', en: 'Site' },
   { key: 'rack', zh: '机柜', en: 'Rack' },
   { key: 'rack_unit', zh: 'U 位', en: 'Rack unit' },
   { key: 'status', zh: '状态', en: 'Status' },
@@ -47,7 +51,7 @@ const SERVER_COLUMN_DEFS: Array<{ key: ServerColumnKey; zh: string; en: string }
   { key: 'department', zh: '部门', en: 'Department' },
 ];
 
-const LEGACY_DEFAULT_SERVER_COLUMNS: ServerColumnVisibility = {
+const LEGACY_DEFAULT_SERVER_COLUMNS: Record<string, boolean> = {
   hostname: true,
   management_ip: true,
   device_role: false,
@@ -68,7 +72,7 @@ const DEFAULT_SERVER_COLUMNS: ServerColumnVisibility = {
   device_role: true,
   vendor: true,
   model: true,
-  datacenter: true,
+  site_name: true,
   rack: true,
   rack_unit: true,
   status: true,
@@ -83,15 +87,38 @@ const loadServerColumnVisibility = (): ServerColumnVisibility => {
   try {
     const stored = window.localStorage.getItem(SERVER_COLUMN_STORAGE_KEY);
     const saved = stored ? JSON.parse(stored) as Record<string, unknown> : {};
-    const isLegacyDefault = stored && SERVER_COLUMN_DEFS.every(({ key }) => saved[key] === LEGACY_DEFAULT_SERVER_COLUMNS[key]);
+    const isLegacyDefault = stored && Object.entries(LEGACY_DEFAULT_SERVER_COLUMNS)
+      .every(([key, value]) => saved[key] === value);
     if (isLegacyDefault) return { ...DEFAULT_SERVER_COLUMNS };
-    return Object.fromEntries(SERVER_COLUMN_DEFS.map(({ key }) => [ key, typeof saved[key] === 'boolean' ? saved[key] : DEFAULT_SERVER_COLUMNS[key], ])) as ServerColumnVisibility;
+    return Object.fromEntries(SERVER_COLUMN_DEFS.map(({ key }) => {
+      const raw = key === 'site_name' && typeof saved.site_name !== 'boolean' ? saved.datacenter : saved[key];
+      return [key, typeof raw === 'boolean' ? raw : DEFAULT_SERVER_COLUMNS[key]];
+    })) as ServerColumnVisibility;
   } catch {
     return { ...DEFAULT_SERVER_COLUMNS };
   }
 };
 
-interface Props { language: string; t: (key: string) => string; setActiveTab?: (tab: string) => void; setSelectedDevice?: (device: any) => void; assetType?: 'server' | 'dumb_device'; }
+const extractResponseError = async (resp: Response, fallback: string): Promise<string> => {
+  const body = await resp.json().catch(() => null);
+  const detail = typeof body?.detail === 'string'
+    ? body.detail
+    : typeof body?.message === 'string'
+      ? body.message
+      : '';
+  return detail || fallback;
+};
+
+const SEARCH_DEBOUNCE_MS = 250;
+
+interface Props {
+  language: string;
+  t: (key: string) => string;
+  setActiveTab?: (tab: string) => void;
+  setSelectedDevice?: (device: any) => void;
+  assetType?: 'server' | 'dumb_device';
+  currentUserRole?: string;
+}
 
 /* ═══════════════════════════════════════════════════════
    Constants
@@ -169,30 +196,55 @@ const ReadonlyField: React.FC<{ label: string; value: string }> = ({ label, valu
    Main Component
    ═══════════════════════════════════════════════════════ */
 
-const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSelectedDevice, assetType = 'server' }) => {
+const InventoryServersTab: React.FC<Props> = ({
+  language,
+  t: _t,
+  setActiveTab,
+  setSelectedDevice,
+  assetType = 'server',
+  currentUserRole,
+}) => {
   const zh = language === 'zh';
   const isDumb = assetType === 'dumb_device';
+  const canWrite = !currentUserRole || currentUserRole === 'Operator' || currentUserRole === 'Administrator';
+  const canDelete = !currentUserRole || currentUserRole === 'Administrator';
   /* ─── State ─── */
   const [servers, setServers]           = useState<ServerAsset[]>([]);
   const [total, setTotal]               = useState(0);
   const [page, setPage]                 = useState(1);
   const [pageSize, setPageSize]         = useState(PAGE_SIZE);
   const [loading, setLoading]           = useState(true);
+  const [error, setError]               = useState('');
   const [search, setSearch]             = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [vendorFilter, setVendorFilter] = useState('');
-  const [dcFilter, setDcFilter]         = useState('');
+  const [siteIdFilter, setSiteIdFilter] = useState('');
+  const [siteOptions, setSiteOptions]   = useState<SiteOption[]>([]);
   const [columns, setColumns]           = useState<ServerColumnVisibility>(() => loadServerColumnVisibility());
   const [sortConfig, setSortConfig]     = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
   const [selectedIds, setSelectedIds]   = useState<Set<string>>(new Set());
   const [quickFilter, setQuickFilter]   = useState<'all' | 'offline' | 'warning' | 'healthy'>('all');
   const [detailServer, setDetailServer] = useState<ServerAsset | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ServerAsset | null>(null);
+  const [deleteError, setDeleteError]   = useState('');
   const [deleting, setDeleting]         = useState(false);
   const [verifyingIds, setVerifyingIds] = useState<Set<string>>(new Set());
   const [verifyResults, setVerifyResults] = useState<Record<string, any>>({});
-  const visibleServerColumns = SERVER_COLUMN_DEFS.filter(column => columns[column.key]);
-  const visibleServerKeys = visibleServerColumns.map(({ key }) => key);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const deletingRef = useRef(false);
+
+  const visibleServerColumns = useMemo(
+    () => SERVER_COLUMN_DEFS.filter((column) => columns[column.key] && (!isDumb || column.key !== 'ssh')),
+    [columns, isDumb],
+  );
+  const visibleServerKeys = useMemo(() => visibleServerColumns.map(({ key }) => key), [visibleServerColumns]);
+  const siteNameById = useMemo(
+    () => new Map(siteOptions.map((site) => [String(site.id), String(site.site_name || site.site_code || site.id)])),
+    [siteOptions],
+  );
+
   useEffect(() => {
     try {
       window.localStorage.setItem(SERVER_COLUMN_STORAGE_KEY, JSON.stringify(columns));
@@ -200,50 +252,138 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
       // Browser storage may be disabled; the in-memory selection still works.
     }
   }, [columns]);
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      setPage(1);
+      setSelectedIds(new Set());
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+      setPage(1);
+      setSelectedIds(new Set());
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
   useEffect(() => {
     setPage(1);
     setSelectedIds(new Set());
     setDetailServer(null);
+    setDeleteTarget(null);
+    setDeleteError('');
     setQuickFilter('all');
     setVerifyResults({});
+    setError('');
   }, [assetType]);
+
+  /* ─── Site filter catalog ─── */
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/cmdb/sites', { headers: authHeaders(), signal: controller.signal })
+      .then(async (resp) => {
+        if (!resp.ok) throw new Error(await extractResponseError(resp, `HTTP ${resp.status}`));
+        const json = await resp.json();
+        if (controller.signal.aborted) return;
+        const payload = json?.data ?? json;
+        const items = Array.isArray(payload) ? payload : (Array.isArray(payload?.items) ? payload.items : []);
+        const normalized = items
+          .filter((item: any) => item && item.id)
+          .map((item: any) => ({
+            id: String(item.id),
+            site_code: typeof item.site_code === 'string' ? item.site_code : '',
+            site_name: typeof item.site_name === 'string' ? item.site_name : '',
+          }))
+          .sort((a: SiteOption, b: SiteOption) => (a.site_name || a.site_code || a.id).localeCompare(b.site_name || b.site_code || b.id));
+        setSiteOptions(normalized);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setSiteOptions([]);
+      });
+    return () => controller.abort();
+  }, []);
+
   /* ─── Data Fetching ─── */
   const fetchServers = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
     setLoading(true);
+    setError('');
     try {
       const p = new URLSearchParams({
         asset_type: assetType,
         status: statusFilter,
         vendor: vendorFilter,
-        datacenter: dcFilter,
-        q: search,
+        site_id: siteIdFilter,
+        q: debouncedSearch,
         page: page.toString(),
         page_size: pageSize.toString(),
       });
-      const r = await fetch(`/api/assets?${p}`, { headers: authHeaders() });
-      if (r.ok) {
-        const data = await r.json();
-        setServers(data.items || []);
-        setTotal(data.total || 0);
+      const r = await fetch(`/api/assets?${p}`, { headers: authHeaders(), signal: controller.signal });
+      if (seq !== listSeqRef.current || controller.signal.aborted) return;
+      if (!r.ok) {
+        const msg = await extractResponseError(
+          r,
+          zh
+            ? `加载${isDumb ? '哑设备' : '服务器'}列表失败（HTTP ${r.status}）`
+            : `Failed to load ${isDumb ? 'dumb devices' : 'servers'} (HTTP ${r.status})`,
+        );
+        if (seq !== listSeqRef.current || controller.signal.aborted) return;
+        setServers([]);
+        setTotal(0);
+        setError(msg);
+        return;
       }
-    } catch { /* noop */ }
-    setLoading(false);
-  }, [assetType, page, pageSize, search, statusFilter, vendorFilter, dcFilter]);
-  useEffect(() => { fetchServers(); }, [fetchServers]);
+      const data = await r.json();
+      if (seq !== listSeqRef.current || controller.signal.aborted) return;
+      setServers(Array.isArray(data?.items) ? data.items : []);
+      setTotal(Number(data?.total || 0));
+    } catch (err) {
+      if (seq !== listSeqRef.current || controller.signal.aborted || (err as Error)?.name === 'AbortError') return;
+      setServers([]);
+      setTotal(0);
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : (zh ? '网络错误，无法加载列表' : 'Network error while loading assets'),
+      );
+    } finally {
+      if (seq === listSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
+    }
+  }, [assetType, debouncedSearch, isDumb, page, pageSize, siteIdFilter, statusFilter, vendorFilter, zh]);
+
+  useEffect(() => {
+    void fetchServers();
+    return () => {
+      listAbortRef.current?.abort();
+      listSeqRef.current += 1;
+    };
+  }, [fetchServers]);
+
   /* ─── Sorting (client-side on current page) ─── */
   const handleSort = useCallback((key: string) => {
     setSortConfig(prev => { if (prev?.key === key) return { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }; return { key, direction: 'asc' }; });
   }, []);
+
   const sortedServers = useMemo(() => {
     if (!sortConfig) return servers;
     const { key, direction } = sortConfig;
     return [...servers].sort((a, b) => {
-      const av = (a as any)[key] ?? '';
-      const bv = (b as any)[key] ?? '';
+      const av = key === 'site_name' ? resolveServerSiteName(a, siteNameById) : ((a as any)[key] ?? '');
+      const bv = key === 'site_name' ? resolveServerSiteName(b, siteNameById) : ((b as any)[key] ?? '');
       const cmp = String(av).localeCompare(String(bv));
       return direction === 'asc' ? cmp : -cmp;
     });
-  }, [servers, sortConfig]);
+  }, [servers, siteNameById, sortConfig]);
+
   /* ─── Quick filter ─── */
   const counts = useMemo(() => {
     const active = servers.filter(s => s.status === 'active').length;
@@ -251,55 +391,132 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
     const maint = servers.filter(s => s.status === 'maintenance').length;
     return { all: servers.length, healthy: active, offline: inactive, warning: maint };
   }, [servers]);
+
   const displayRows = useMemo(() => {
-    return filterInventoryServers(sortedServers, { quickFilter, statusFilter, vendorFilter, datacenterFilter: dcFilter, });
-  }, [sortedServers, quickFilter, statusFilter, vendorFilter, dcFilter]);
+    return filterInventoryServers(sortedServers, {
+      quickFilter,
+      statusFilter,
+      vendorFilter,
+      siteIdFilter,
+    });
+  }, [sortedServers, quickFilter, statusFilter, vendorFilter, siteIdFilter]);
+
   const exportData = useCallback(async () => {
-    const params = new URLSearchParams({ asset_type: assetType, status: statusFilter, vendor: vendorFilter, datacenter: dcFilter, q: search, });
+    const params = new URLSearchParams({
+      asset_type: assetType,
+      status: statusFilter,
+      vendor: vendorFilter,
+      site_id: siteIdFilter,
+      q: debouncedSearch,
+    });
     const allFilteredServers = await fetchAllPaginatedItems<ServerAsset>('/api/assets', params, 1000);
     return buildInventoryServersExportData(allFilteredServers, {
       language,
       quickFilter,
       statusFilter,
       vendorFilter,
-      datacenterFilter: dcFilter,
+      siteIdFilter,
+      assetType,
+      visibleColumns: visibleServerKeys,
+      siteNameById,
       sortConfig,
       verification: verifyResults,
     });
-  }, [assetType, statusFilter, vendorFilter, dcFilter, search, language, quickFilter, sortConfig, verifyResults]);
+  }, [assetType, debouncedSearch, language, quickFilter, siteIdFilter, siteNameById, sortConfig, statusFilter, vendorFilter, verifyResults, visibleServerKeys]);
+
   /* ─── Actions ─── */
   const handleDelete = async (server: ServerAsset) => {
+    if (!canDelete || deletingRef.current) return;
+    deletingRef.current = true;
     setDeleting(true);
+    setDeleteError('');
+    setError('');
     try {
-      const r = await fetch(`/api/assets/${server.id}`, { method: 'DELETE', headers: authHeaders() });
-      if (r.ok) {
-        fetchServers();
-        setDeleteTarget(null);
+      const r = await fetch(`/api/assets/${encodeURIComponent(server.id)}`, { method: 'DELETE', headers: authHeaders() });
+      if (!r.ok) {
+        const msg = await extractResponseError(r, zh ? `删除失败（HTTP ${r.status}）` : `Delete failed (HTTP ${r.status})`);
+        setDeleteError(msg);
+        setError(msg);
+        return;
       }
-    } catch { /* noop */ }
-    setDeleting(false);
-  };
-  const handleDeleteSelected = async () => {
-    for (const id of selectedIds) {
-      try {
-        await fetch(`/api/assets/${id}`, { method: 'DELETE', headers: authHeaders() });
-      } catch { /* noop */ }
+      setDeleteTarget(null);
+      setDeleteError('');
+      setSelectedIds(prev => {
+        if (!prev.has(server.id)) return prev;
+        const next = new Set(prev);
+        next.delete(server.id);
+        return next;
+      });
+      await fetchServers();
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : (zh ? '网络错误，删除失败' : 'Network error while deleting');
+      setDeleteError(msg);
+      setError(msg);
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
-    setSelectedIds(new Set());
-    fetchServers();
   };
+
+  // Batch delete action is removed from UI; keep handler fail-closed for safety if re-wired.
+  const handleDeleteSelected = async () => {
+    if (!canDelete || deletingRef.current || selectedIds.size === 0) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setError('');
+    const failures: string[] = [];
+    try {
+      for (const id of selectedIds) {
+        try {
+          const r = await fetch(`/api/assets/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() });
+          if (!r.ok) {
+            failures.push(await extractResponseError(r, `${id}: HTTP ${r.status}`));
+          }
+        } catch (err) {
+          failures.push(err instanceof Error && err.message ? `${id}: ${err.message}` : `${id}: network error`);
+        }
+      }
+      setSelectedIds(new Set());
+      if (failures.length > 0) {
+        setError(zh ? `部分记录删除失败（${failures.length}）：${failures[0]}` : `Failed to delete ${failures.length} item(s): ${failures[0]}`);
+      }
+      await fetchServers();
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  };
+  void handleDeleteSelected;
+
   const handleVerify = async (server: ServerAsset) => {
+    if (!canWrite) return;
+    setError('');
     setVerifyingIds(prev => new Set(prev).add(server.id));
     try {
-      const r = await fetch(`/api/assets/${server.id}/verify`, { headers: authHeaders() });
-      if (r.ok) {
-        const data = await r.json();
-        setVerifyResults(prev => ({ ...prev, [server.id]: data }));
+      const r = await fetch(`/api/assets/${encodeURIComponent(server.id)}/verify`, { headers: authHeaders() });
+      if (!r.ok) {
+        const msg = await extractResponseError(
+          r,
+          zh ? `连接测试失败（HTTP ${r.status}）` : `Connection test failed (HTTP ${r.status})`,
+        );
+        setError(msg);
+        return;
       }
-    } catch { /* noop */ }
-    setVerifyingIds(prev => { const next = new Set(prev); next.delete(server.id); return next; });
+      const data = await r.json();
+      setVerifyResults(prev => ({ ...prev, [server.id]: data }));
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : (zh ? '网络错误，连接测试失败' : 'Network error during connection test'),
+      );
+    } finally {
+      setVerifyingIds(prev => { const next = new Set(prev); next.delete(server.id); return next; });
+    }
   };
+
   const handleManage = (server: ServerAsset) => {
+    if (!canWrite) return;
     if (setSelectedDevice && setActiveTab) {
       setSelectedDevice({
         id: server.id,
@@ -313,13 +530,21 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
       setActiveTab('automation');
     }
   };
+
   /* ─── Selection ─── */
   const allChecked = displayRows.length > 0 && displayRows.every(s => selectedIds.has(s.id));
   const someChecked = selectedIds.size > 0 && !allChecked;
   const handleSelectAll = (checked: boolean) => { if (checked) { setSelectedIds(new Set(displayRows.map(s => s.id))); } else { setSelectedIds(new Set()); } };
+  const handlePageChange = (nextPage: number) => { setPage(nextPage); setSelectedIds(new Set()); };
+  const handleItemsPerPageChange = (nextSize: number) => { setPageSize(nextSize); setPage(1); setSelectedIds(new Set()); };
+
   /* ─── Unique filter options ─── */
-  const vendors = useMemo(() => [...new Set(servers.map(s => s.vendor).filter(Boolean))], [servers]);
-  const datacenters = useMemo(() => [...new Set(servers.map(s => s.datacenter).filter(Boolean))], [servers]);
+  const vendors = useMemo(() => {
+    const set = new Set(servers.map(s => s.vendor).filter(Boolean));
+    if (vendorFilter) set.add(vendorFilter);
+    return [...set];
+  }, [servers, vendorFilter]);
+
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <PageHero
@@ -328,6 +553,14 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
         subtitle={isDumb ? undefined : (zh ? '管理和查看数据中心服务器资产。' : 'Manage and view datacenter server assets.')}
       />
       <div className="flex-1 overflow-auto px-6 py-5 space-y-4">
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError('')} aria-label={zh ? '关闭错误提示' : 'Dismiss error'} className="shrink-0 cursor-pointer hover:opacity-75">
+            <X size={14} />
+          </button>
+        </div>
+      )}
       {/* ════ Toolbar: Search + Filters ════ */}
       <ListToolbar className="flex-col gap-3 p-3 rounded-xl border border-black/5 dark:border-white/8 bg-[var(--card-bg)] 2xl:flex-row 2xl:items-center">
         <ListSearchInput
@@ -336,11 +569,11 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
             aria-label={zh ? '搜索 IP、主机名或序列号' : 'Search IP, hostname, or serial number'}
             placeholder={zh ? '搜索 IP / 主机名 / SN …' : 'Search IP / hostname / SN …'}
             value={search}
-            onChange={e => { setSearch(e.target.value); setPage(1); }}
-            onClear={() => { setSearch(''); setPage(1); }}
+            onChange={e => setSearch(e.target.value)}
+            onClear={() => { setSearch(''); setDebouncedSearch(''); setPage(1); setSelectedIds(new Set()); }}
           />
         <div className="flex flex-wrap items-center gap-2 2xl:flex-nowrap">
-          <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1); }}
+          <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1); setSelectedIds(new Set()); }}
             title={zh ? '按状态筛选' : 'Filter by status'}
             className="shrink-0 px-2.5 py-1.5 text-[11px] border border-black/6 dark:border-white/8 rounded-lg bg-transparent
               outline-none text-black/55 dark:text-white/55 focus:border-[#00bceb]/40">
@@ -348,7 +581,7 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
             {STATUSES.map(s => ( <option key={s.value} value={s.value}>{zh ? s.zh : s.en}</option> ))}
           </select>
           {vendors.length > 0 && (
-            <select value={vendorFilter} onChange={e => { setVendorFilter(e.target.value); setPage(1); }}
+            <select value={vendorFilter} onChange={e => { setVendorFilter(e.target.value); setPage(1); setSelectedIds(new Set()); }}
               title={zh ? '按厂商筛选' : 'Filter by vendor'}
               className="shrink-0 px-2.5 py-1.5 text-[11px] border border-black/6 dark:border-white/8 rounded-lg bg-transparent
                 outline-none text-black/55 dark:text-white/55 focus:border-[#00bceb]/40">
@@ -356,32 +589,32 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
               {vendors.map(v => <option key={v} value={v}>{v}</option>)}
             </select>
           )}
-          {datacenters.length > 0 && (
-            <select value={dcFilter} onChange={e => { setDcFilter(e.target.value); setPage(1); }}
-              title={zh ? '按数据中心筛选' : 'Filter by datacenter'}
+          {siteOptions.length > 0 && (
+            <select value={siteIdFilter} onChange={e => { setSiteIdFilter(e.target.value); setPage(1); setSelectedIds(new Set()); }}
+              title={zh ? '按站点筛选' : 'Filter by site'}
               className="shrink-0 px-2.5 py-1.5 text-[11px] border border-black/6 dark:border-white/8 rounded-lg bg-transparent
                 outline-none text-black/55 dark:text-white/55 focus:border-[#00bceb]/40">
-              <option value="">{zh ? '全部数据中心' : 'All Datacenters'}</option>
-              {datacenters.map(d => <option key={d} value={d}>{d}</option>)}
+              <option value="">{zh ? '全部站点' : 'All Sites'}</option>
+              {siteOptions.map(site => <option key={site.id} value={site.id}>{site.site_name || site.site_code || site.id}</option>)}
             </select>
           )}
           <div className="flex flex-wrap items-center gap-1.5 2xl:flex-nowrap 2xl:shrink-0">
             <QuickTag icon={<Server size={11} />} label={zh ? '全部' : 'All'} count={total}
               active={quickFilter === 'all'}
               tone="bg-[#00bceb]/10 border-[#00bceb]/25 text-[#0096bd] dark:text-[#5dd8f0] dark:border-[#00bceb]/20"
-              onClick={() => setQuickFilter('all')} />
+              onClick={() => { setQuickFilter('all'); setSelectedIds(new Set()); }} />
             <QuickTag icon={<XCircle size={11} />} label={zh ? '离线' : 'Offline'} count={counts.offline}
               active={quickFilter === 'offline'}
               tone="bg-red-500/10 border-red-500/25 text-red-600 dark:text-red-400 dark:border-red-500/20"
-              onClick={() => setQuickFilter(quickFilter === 'offline' ? 'all' : 'offline')} />
+              onClick={() => { setQuickFilter(quickFilter === 'offline' ? 'all' : 'offline'); setSelectedIds(new Set()); }} />
             <QuickTag icon={<AlertTriangle size={11} />} label={zh ? '维护中' : 'Maintenance'} count={counts.warning}
               active={quickFilter === 'warning'}
               tone="bg-amber-500/10 border-amber-500/25 text-amber-600 dark:text-amber-400 dark:border-amber-500/20"
-              onClick={() => setQuickFilter(quickFilter === 'warning' ? 'all' : 'warning')} />
+              onClick={() => { setQuickFilter(quickFilter === 'warning' ? 'all' : 'warning'); setSelectedIds(new Set()); }} />
             <QuickTag icon={<CheckCircle2 size={11} />} label={zh ? '在线' : 'Online'} count={counts.healthy}
               active={quickFilter === 'healthy'}
               tone="bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400 dark:border-emerald-500/20"
-              onClick={() => setQuickFilter(quickFilter === 'healthy' ? 'all' : 'healthy')} />
+              onClick={() => { setQuickFilter(quickFilter === 'healthy' ? 'all' : 'healthy'); setSelectedIds(new Set()); }} />
           </div>
           <ColumnSettingsButton
             columns={[
@@ -390,17 +623,20 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
                 label: zh ? column.zh : column.en,
                 required: visibleServerKeys.length === 1 && visibleServerKeys[0] === column.key,
               })),
-              { key: 'actions', label: zh ? '操作' : 'Actions', required: true, isAction: true },
+              ...(canWrite ? [{ key: 'actions', label: zh ? '操作' : 'Actions', required: true, isAction: true }] : []),
             ]}
-            visibleKeys={[...visibleServerKeys.filter(k => !isDumb || k !== 'ssh'), 'actions']}
-            defaultVisibleKeys={[...SERVER_COLUMN_DEFS.filter(({ key }) => DEFAULT_SERVER_COLUMNS[key] && (!isDumb || key !== 'ssh')).map(({ key }) => key), 'actions']}
-            onApply={visibleKeys => setColumns(Object.fromEntries( SERVER_COLUMN_DEFS.map(({ key }) => [key, visibleKeys.includes(key)]), ) as ServerColumnVisibility)}
+            visibleKeys={[...visibleServerKeys, ...(canWrite ? ['actions'] : [])]}
+            defaultVisibleKeys={[
+              ...SERVER_COLUMN_DEFS.filter(({ key }) => DEFAULT_SERVER_COLUMNS[key] && (!isDumb || key !== 'ssh')).map(({ key }) => key),
+              ...(canWrite ? ['actions'] : []),
+            ]}
+            onApply={visibleKeys => setColumns(Object.fromEntries(SERVER_COLUMN_DEFS.map(({ key }) => [key, visibleKeys.includes(key)])) as ServerColumnVisibility)}
             language={language}
             label={zh ? '列设置' : 'Columns'}
           />
           <button
             type="button"
-            onClick={fetchServers}
+            onClick={() => void fetchServers()}
             disabled={loading}
             title={zh ? '刷新服务器列表' : 'Refresh server list'}
             aria-label={zh ? '刷新服务器列表' : 'Refresh server list'}
@@ -438,16 +674,18 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
                 <th hidden={!columns.device_role} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">{zh ? '设备角色' : 'Device role'}</th>
                 <SortHeader col="vendor" sortConfig={sortConfig} onSort={handleSort} className={columns.vendor ? '' : 'hidden'}>{zh ? '厂商' : 'Vendor'}</SortHeader>
                 <th hidden={!columns.model} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">{zh ? '型号' : 'Model'}</th>
-                <SortHeader col="datacenter" sortConfig={sortConfig} onSort={handleSort} className={columns.datacenter ? '' : 'hidden'}>{zh ? '数据中心' : 'Datacenter'}</SortHeader>
+                <SortHeader col="site_name" sortConfig={sortConfig} onSort={handleSort} className={columns.site_name ? '' : 'hidden'}>{zh ? '站点' : 'Site'}</SortHeader>
                 <th hidden={!columns.rack} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">{zh ? '机柜' : 'Rack'}</th>
                 <th hidden={!columns.rack_unit} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">{zh ? 'U 位' : 'Rack Unit'}</th>
                 <SortHeader col="status" sortConfig={sortConfig} onSort={handleSort} className={columns.status ? '' : 'hidden'}>{zh ? '状态' : 'Status'}</SortHeader>
                 <th hidden={!columns.ping} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">Ping</th>
                 <th hidden={isDumb || !columns.ssh} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">SSH</th>
                 <th hidden={!columns.department} className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30">{zh ? '部门' : 'Dept'}</th>
-                <TableActionHeader className="sticky right-0 z-20 bg-[var(--card-bg)] px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30 text-right pr-4">
-                  {zh ? '操作' : 'Actions'}
-                </TableActionHeader>
+                {canWrite && (
+                  <TableActionHeader className="sticky right-0 z-20 bg-[var(--card-bg)] px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-black/35 dark:text-white/30 text-right pr-4">
+                    {zh ? '操作' : 'Actions'}
+                  </TableActionHeader>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -455,6 +693,7 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
                 const selected = selectedIds.has(server.id);
                 const activeRow = selected || detailServer?.id === server.id;
                 const st = statusMeta(server.status);
+                const siteLabel = resolveServerSiteName(server, siteNameById);
                 const verifyResult = verifyResults[server.id];
                 const verificationSucceeded = isDumb ? Boolean(verifyResult?.ping) : Boolean(verifyResult?.ping && verifyResult?.ssh);
                 return (
@@ -496,7 +735,7 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
                     </td>
                     <td hidden={!columns.vendor} className="px-3 py-2"><span className="text-[11px] font-medium text-black/65 dark:text-white/65">{server.vendor || '—'}</span></td>
                     <td hidden={!columns.model} className="px-3 py-2 text-[10px] text-black/45 dark:text-white/45">{server.model || '—'}</td>
-                    <td hidden={!columns.datacenter} className="px-3 py-2 text-[11px] text-black/55 dark:text-white/55">{server.datacenter || '—'}</td>
+                    <td hidden={!columns.site_name} className="px-3 py-2 text-[11px] text-black/55 dark:text-white/55">{siteLabel || '—'}</td>
                     <td hidden={!columns.rack} className="px-3 py-2 text-[10px] text-black/45 dark:text-white/45">{server.rack || '—'}</td>
                     <td hidden={!columns.rack_unit} className="px-3 py-2 text-[10px] text-black/45 dark:text-white/45">{server.rack_unit ? `U${server.rack_unit}` : '—'}</td>
                     <td hidden={!columns.status} className="px-3 py-2">
@@ -515,34 +754,36 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
                     </td>
                     <td hidden={!columns.department} className="px-3 py-2"> <span className="text-[11px] text-black/55 dark:text-white/55">{server.department || '—'}</span> </td>
                     {/* Actions */}
-                    <TableActionCell className="sticky right-0 z-10 bg-[var(--card-bg)] px-3 py-2" onClick={e => e.stopPropagation()} label={isDumb ? (zh ? '哑设备操作' : 'Dumb device actions') : (zh ? '服务器操作' : 'Server actions')}>
-                      {!isDumb && (
+                    {canWrite && (
+                      <TableActionCell className="sticky right-0 z-10 bg-[var(--card-bg)] px-3 py-2" onClick={e => e.stopPropagation()} label={isDumb ? (zh ? '哑设备操作' : 'Dumb device actions') : (zh ? '服务器操作' : 'Server actions')}>
+                        {!isDumb && (
+                          <ActionIconButton
+                            icon={Settings2}
+                            label={zh ? '配置连接' : 'Configure connection'}
+                            variant="accent"
+                            onClick={(e) => { e.stopPropagation(); handleManage(server); }}
+                          />
+                        )}
                         <ActionIconButton
-                          icon={Settings2}
-                          label={zh ? '配置连接' : 'Configure connection'}
-                          variant="accent"
-                          onClick={(e) => { e.stopPropagation(); handleManage(server); }}
+                          icon={verifyingIds.has(server.id) ? RefreshCw : Activity}
+                          iconClassName={verifyingIds.has(server.id) ? 'animate-spin' : undefined}
+                          label={zh ? '测试连接' : 'Test connection'}
+                          tooltip={verifyResult
+                            ? (verificationSucceeded ? (zh ? '上次连接测试成功；点击重新测试' : 'Last connection test succeeded; click to retest') : (zh ? '上次连接测试失败；点击重新测试' : 'Last connection test failed; click to retest'))
+                            : (zh ? '测试连接' : 'Test connection')}
+                          variant={verifyResult ? (verificationSucceeded ? 'success' : 'danger') : 'accent'}
+                          disabled={verifyingIds.has(server.id)}
+                          onClick={(e) => { e.stopPropagation(); void handleVerify(server); }}
                         />
-                      )}
-                      <ActionIconButton
-                        icon={verifyingIds.has(server.id) ? RefreshCw : Activity}
-                        iconClassName={verifyingIds.has(server.id) ? 'animate-spin' : undefined}
-                        label={zh ? '测试连接' : 'Test connection'}
-                        tooltip={verifyResult
-                          ? (verificationSucceeded ? (zh ? '上次连接测试成功；点击重新测试' : 'Last connection test succeeded; click to retest') : (zh ? '上次连接测试失败；点击重新测试' : 'Last connection test failed; click to retest'))
-                          : (zh ? '测试连接' : 'Test connection')}
-                        variant={verifyResult ? (verificationSucceeded ? 'success' : 'danger') : 'accent'}
-                        disabled={verifyingIds.has(server.id)}
-                        onClick={(e) => { e.stopPropagation(); handleVerify(server); }}
-                      />
-                    </TableActionCell>
+                      </TableActionCell>
+                    )}
                   </tr>
                 );
               })}
               {/* Empty state */}
               {!loading && displayRows.length === 0 && (
                 <tr>
-                  <td colSpan={visibleServerColumns.length + 2} className="px-6 py-12 text-center">
+                  <td colSpan={visibleServerColumns.length + (canWrite ? 2 : 1)} className="px-6 py-12 text-center">
                     <Server size={28} className="mx-auto mb-2 text-black/15 dark:text-white/15" />
                     <p className="text-sm text-black/35 dark:text-white/30"> {isDumb ? (zh ? '没有匹配的哑设备' : 'No dumb devices found.') : (zh ? '没有匹配的服务器' : 'No servers found for current filters.')} </p>
                   </td>
@@ -551,7 +792,7 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
               {/* Loading state */}
               {loading && displayRows.length === 0 && (
                 <tr>
-                  <td colSpan={visibleServerColumns.length + 2} className="px-6 py-12 text-center">
+                  <td colSpan={visibleServerColumns.length + (canWrite ? 2 : 1)} className="px-6 py-12 text-center">
                     <div className="inline-block w-5 h-5 border-2 border-[#00bceb]/30 border-t-[#00bceb] rounded-full animate-spin mb-2" />
                     <p className="text-sm text-black/35 dark:text-white/30"> {zh ? '加载中…' : 'Loading servers...'} </p>
                   </td>
@@ -560,7 +801,14 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
             </tbody>
           </DataTable>
         </div>
-        <Pagination currentPage={page} totalItems={total} itemsPerPage={pageSize} onItemsPerPageChange={setPageSize} onPageChange={setPage} language={language} />
+        <Pagination
+          currentPage={page}
+          totalItems={total}
+          itemsPerPage={pageSize}
+          onItemsPerPageChange={handleItemsPerPageChange}
+          onPageChange={handlePageChange}
+          language={language}
+        />
       </div>
       <CrudModal
         open={Boolean(detailServer)}
@@ -583,7 +831,7 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
               [zh ? '厂商' : 'Vendor', detailServer.vendor],
               [zh ? '型号' : 'Model', detailServer.model],
               [zh ? '状态' : 'Status', zh ? statusMeta(detailServer.status).zh : statusMeta(detailServer.status).en],
-              [zh ? '数据中心' : 'Datacenter', detailServer.datacenter],
+              [zh ? '站点' : 'Site', resolveServerSiteName(detailServer, siteNameById)],
               [zh ? '机柜 / U位' : 'Rack / U', [detailServer.rack, detailServer.rack_unit].filter(Boolean).join(' / ') || '—'],
               [zh ? '设备角色' : 'Device role', deviceRoleLabel(detailServer.device_role, zh ? 'zh' : 'en')],
               [zh ? '部门' : 'Department', detailServer.department],
@@ -598,13 +846,14 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
         )}
       </CrudModal>
       <CrudModal
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        open={Boolean(deleteTarget) && canDelete}
+        onClose={() => { if (!deleting) { setDeleteTarget(null); setDeleteError(''); } }}
         title={zh ? '确认删除' : 'Confirm Delete'}
         description={zh ? '此操作不可撤销' : 'This action cannot be undone'}
         language={language}
         size="sm"
         submitting={deleting}
+        error={deleteError || null}
         submitLabel={deleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '确认删除' : 'Delete')}
         cancelLabel={zh ? '取消' : 'Cancel'}
         onSubmit={() => { if (deleteTarget) void handleDelete(deleteTarget); }}
@@ -623,4 +872,3 @@ const InventoryServersTab: React.FC<Props> = ({ language, t, setActiveTab, setSe
 };
 
 export default InventoryServersTab;
-

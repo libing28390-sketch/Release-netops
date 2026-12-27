@@ -200,8 +200,12 @@ export const RequestListPage: React.FC<Props> = ({ language, kind, canCreate = f
         <ResourceCheckDialog language={language} onClose={() => setCreating(false)}
           onCreated={(id, number) => {
             setCreating(false);
-            setScope('mine');
-            void reload();
+            if (scope === 'mine' && page === 1) {
+              void reload();
+            } else {
+              setScope('mine');
+              setPage(1);
+            }
             onToast?.(zh ? `已提交资源核查 ${number}` : `Resource check ${number} submitted`);
             setOpenId(id);
           }} />

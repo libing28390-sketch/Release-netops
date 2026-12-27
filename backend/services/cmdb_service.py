@@ -51,12 +51,31 @@ def _get_by_id(conn, table: str, pk: str, label: str) -> dict:
         raise ValueError(f"{label} not found: {pk}")
     return _row_to_dict(row)
 
-def _dynamic_update(conn, table: str, pk: str, cols: tuple[str, ...], fields: dict, extra: tuple[tuple[str, object], ...] = ()) -> bool:
-    pairs = [(k, fields[k]) for k in cols if fields.get(k) is not None]
+def _dynamic_update(conn, table: str, pk: str, cols: tuple[str, ...], fields: dict, extra: tuple[tuple[str, object], ...] = (), *, nullable_cols: frozenset[str] = frozenset()) -> bool:
+    pairs = [(k, fields[k]) for k in cols if (k in nullable_cols and k in fields) or fields.get(k) is not None]
     if not pairs: return False
     pairs.extend(extra)
     conn.execute(f"UPDATE {table} SET {', '.join(f'{k} = ?' for k, _ in pairs)} WHERE id = ?", [v for _, v in pairs] + [pk])
     return True
+
+def _run_optional_query(conn, sql: str, params=(), *, savepoint: str = "_nexora_cmdb_opt"):
+    sp_active = False
+    if _USE_PG and not getattr(conn, "autocommit", False):
+        conn.execute(f"SAVEPOINT {savepoint}")
+        sp_active = True
+    try:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        if sp_active:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return rows
+    except Exception:
+        if sp_active:
+            try:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except Exception:
+                pass
+        return None
 
 @lru_cache(maxsize=8192)
 def _normalize_interface_name_cached(value: str | None) -> str:
@@ -79,15 +98,20 @@ def _cmdb_snapshot_schema_available(conn) -> bool:
     row = conn.execute("SELECT to_regclass('cmdb_collection_snapshots') AS table_name").fetchone()
     return bool(row and _row_to_dict(row).get('table_name'))
 
-def _successful_collection_devices(conn, domains: tuple[str, ...], *, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_id: str | None = None, schema_available: bool | None = None) -> dict[tuple[str, str], dict]:
+def _successful_collection_devices(conn, domains: tuple[str, ...], *, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None, device_id: str | None = None, schema_available: bool | None = None) -> dict[tuple[str, str], dict]:
     if not domains or not (_cmdb_snapshot_schema_available(conn) if schema_available is None else schema_available):
         return {}
     clauses, params = [f"s.domain IN ({_ph(domains)})", "s.successful_generation > 0"], list(domains)
     if tenant_id is not None:
         clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?"); params.append(tenant_id)
-    if site_ids is not None:
-        clauses.append(f"{_device_site_expression('d')} IN ({_ph(site_ids)})" if site_ids else "1 = 0")
-        params.extend(site_ids)
+    if site_ids is not None or device_group_ids is not None:
+        obj_preds, obj_params = [], []
+        if site_ids:
+            obj_preds.append(f"{_device_site_expression('d', conn)} IN ({_ph(site_ids)})"); obj_params.extend(site_ids)
+        if device_group_ids:
+            obj_preds.append(f"d.device_group_id IN ({_ph(device_group_ids)})"); obj_params.extend(device_group_ids)
+        clauses.append("(" + " OR ".join(obj_preds) + ")" if obj_preds else "1 = 0")
+        params.extend(obj_params)
     if device_id:
         clauses.append("d.id = ?"); params.append(device_id)
     rows = conn.execute(f"SELECT s.device_id, s.domain, s.successful_generation, s.last_success_at, s.observed_at, d.hostname AS device_hostname, d.ip_address AS device_ip, d.platform AS device_platform, d.status AS device_status, {_device_site_expression('d')} AS resolved_site_id FROM cmdb_collection_snapshots s JOIN devices d ON d.id = s.device_id WHERE {' AND '.join(clauses)}", tuple(params)).fetchall()
@@ -98,8 +122,8 @@ def _current_interface_observations(conn, successful_devices: dict[tuple[str, st
     if not dids: return []
     return _fetch_dicts(conn, f"SELECT o.device_id, o.normalized_interface_name, o.interface_name, o.description, o.admin_status, o.oper_status, o.ip_address, o.ip_prefix_length, o.interface_type, o.generation, o.observed_at, d.hostname AS device_hostname, d.ip_address AS device_ip, d.platform AS device_platform, d.status AS device_status FROM cmdb_device_interface_observations o JOIN cmdb_collection_snapshots s ON s.device_id = o.device_id AND s.domain = 'interface_inventory' AND s.successful_generation = o.generation JOIN devices d ON d.id = o.device_id WHERE o.device_id IN ({_ph(dids)}) ORDER BY o.device_id, o.normalized_interface_name", dids)
 
-def _current_vlan_snapshot_projection(conn, *, tenant_id: str | None = None, site_id: str = '', schema_available: bool | None = None) -> dict:
-    resolved_site = ('',) if site_id == 'unassigned' else ((site_id,) if site_id else None)
+def _current_vlan_snapshot_projection(conn, *, tenant_id: str | None = None, site_id: str = '', site_ids: tuple[str, ...] | None = None, schema_available: bool | None = None) -> dict:
+    resolved_site = ('',) if site_id == 'unassigned' else ((site_id,) if site_id else site_ids)
     successful = _successful_collection_devices(conn, ('interface_inventory', 'vlan_inventory'), tenant_id=tenant_id, site_ids=resolved_site, schema_available=schema_available)
     vlan_dids = sorted({did for (dom, did) in successful if dom == 'vlan_inventory'})
     vlan_obs, vlan_ports = [], []
@@ -265,9 +289,9 @@ def _distinct_interface_counts(conn, *, device_ids: list[str] | set[str] | tuple
     if device_ids is not None:
         scoped = sorted({str(d or '').strip() for d in device_ids if str(d or '').strip()})
         if not scoped: return {}
-    try:
-        rows = conn.execute(f"SELECT DISTINCT device_id, interface_name FROM interfaces WHERE device_id IN ({_ph(scoped)})", tuple(scoped)).fetchall() if scoped is not None else conn.execute("SELECT DISTINCT device_id, interface_name FROM interfaces").fetchall()
-    except Exception:
+    sql = f"SELECT DISTINCT device_id, interface_name FROM interfaces WHERE device_id IN ({_ph(scoped)})" if scoped is not None else "SELECT DISTINCT device_id, interface_name FROM interfaces"
+    rows = _run_optional_query(conn, sql, tuple(scoped) if scoped is not None else (), savepoint="_nexora_cmdb_icnt")
+    if rows is None:
         return {}
     identities: dict[str, set[str]] = {}
     for row in rows:
@@ -298,7 +322,7 @@ def list_cmdb_devices(conn, *, tenant_id: str | None = None, site_ids: tuple[str
     scope_clauses, scope_params = _build_device_asset_scope_sql(tenant_id=tenant_id, site_ids=site_ids, device_group_ids=device_group_ids)
     where_sql = f"WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
     rows = conn.execute(
-        f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.role, d.site, d.vendor, d.lifecycle_status, d.asset_id, {asset_type_expr} AS _cmdb_asset_type, {first_ne(cat_srcs)} AS _cmdb_device_category, {first_ne(plat_srcs)} AS _cmdb_platform, {first_ne(role_srcs)} AS _cmdb_role, pa.asset_tag, pa.serial_number, COALESCE({_SITE_PA_D}, '') AS site_id, s.site_code, s.site_name, s.country AS site_country, s.state_province AS site_state_province, s.city AS site_city, s.district AS site_district, COALESCE(NULLIF(r.id, ''), NULLIF(r_legacy.id, ''), '') AS cmdb_rack_id, COALESCE(NULLIF(r.rack_code, ''), NULLIF(r_legacy.rack_code, ''), '') AS rack_code, COALESCE(NULLIF(r.rack_name, ''), NULLIF(r_legacy.rack_name, ''), NULLIF(r_legacy.name, ''), '') AS rack_name, COALESCE(NULLIF(r.floor, ''), NULLIF(r_legacy.floor, ''), '') AS rack_floor, COALESCE(NULLIF(r.room, ''), NULLIF(r_legacy.room, ''), '') AS rack_room, COALESCE(NULLIF(r.row, ''), NULLIF(r_legacy.row, ''), '') AS rack_row, pa.rack, pa.rack_unit, pa.management_ip, pa.business_ip, pa.lifecycle_status AS asset_lifecycle_status, 0 AS interface_count, (SELECT COUNT(*) FROM ip_addresses ip WHERE ip.device_id = d.id) AS ip_count, (SELECT COUNT(*) FROM topology_links tl WHERE tl.source_device_id = d.id OR tl.target_device_id = d.id) AS link_count FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON s.id = {_SITE_PA_D} LEFT JOIN rack_devices rd ON rd.asset_id = pa.id LEFT JOIN racks r ON r.id = COALESCE(NULLIF(d.rack_id, ''), NULLIF(rd.rack_id, '')) LEFT JOIN racks r_legacy ON NULLIF(pa.rack, '') IS NOT NULL AND r_legacy.site_id = {_SITE_PA_D} AND (r_legacy.rack_code = pa.rack OR r_legacy.rack_name = pa.rack OR r_legacy.name = pa.rack) {where_sql} ORDER BY COALESCE(d.hostname, ''), COALESCE(d.ip_address, '')",
+        f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.role, d.site, d.vendor, d.lifecycle_status, d.asset_id, {asset_type_expr} AS _cmdb_asset_type, {first_ne(cat_srcs)} AS _cmdb_device_category, {first_ne(plat_srcs)} AS _cmdb_platform, {first_ne(role_srcs)} AS _cmdb_role, pa.asset_tag, pa.serial_number, COALESCE({_SITE_PA_D}, '') AS site_id, s.site_code, s.site_name, s.country AS site_country, s.state_province AS site_state_province, s.city AS site_city, s.district AS site_district, COALESCE(NULLIF(r.id, ''), NULLIF(r_legacy.id, ''), '') AS cmdb_rack_id, COALESCE(NULLIF(r.rack_code, ''), NULLIF(r_legacy.rack_code, ''), '') AS rack_code, COALESCE(NULLIF(r.rack_name, ''), NULLIF(r_legacy.rack_name, ''), NULLIF(r_legacy.name, ''), '') AS rack_name, COALESCE(NULLIF(r.floor, ''), NULLIF(r_legacy.floor, ''), '') AS rack_floor, COALESCE(NULLIF(r.room, ''), NULLIF(r_legacy.room, ''), '') AS rack_room, COALESCE(NULLIF(r.row, ''), NULLIF(r_legacy.row, ''), '') AS rack_row, pa.rack, pa.rack_unit, pa.management_ip, pa.business_ip, pa.lifecycle_status AS asset_lifecycle_status, 0 AS interface_count, (SELECT COUNT(*) FROM ip_addresses ip WHERE ip.device_id = d.id) AS ip_count, (SELECT COUNT(*) FROM topology_links tl WHERE tl.source_device_id = d.id OR tl.target_device_id = d.id) AS link_count FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON s.id = {_SITE_PA_D} LEFT JOIN rack_devices rd ON rd.id = (SELECT MIN(rd_pick.id) FROM rack_devices rd_pick WHERE rd_pick.asset_id = pa.id AND COALESCE(NULLIF(TRIM(rd_pick.stack_member_id), ''), '') = '' HAVING COUNT(*) = 1) LEFT JOIN racks r ON r.id = COALESCE(NULLIF(d.rack_id, ''), NULLIF(rd.rack_id, '')) LEFT JOIN racks r_legacy ON r_legacy.id = (SELECT MIN(legacy_rack.id) FROM racks legacy_rack WHERE NULLIF(pa.rack, '') IS NOT NULL AND legacy_rack.site_id = {_SITE_PA_D} AND (legacy_rack.rack_code = pa.rack OR legacy_rack.rack_name = pa.rack OR legacy_rack.name = pa.rack) HAVING COUNT(*) = 1) {where_sql} ORDER BY COALESCE(d.hostname, ''), COALESCE(d.ip_address, '')",
         tuple(scope_params),
     ).fetchall()
     from services.device_classification_service import is_server_device
@@ -314,7 +338,7 @@ def list_cmdb_devices(conn, *, tenant_id: str | None = None, site_ids: tuple[str
         item['interface_count'] = counts.get(str(item.get('id') or ''), 0)
     return items
 
-def list_resource_search(conn, *, q: str = '', search_field: str = 'all', search_mode: str = 'fuzzy', site_id: str = '', asset_type: str = 'all', device_category: str = '', vendor: str = '', platform: str = '', status: str = 'all', lifecycle_status: str = 'all', tag_ids: list[str] | None = None, tag_match_all: bool = True, page: int = 1, page_size: int = 50, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None) -> dict:
+def list_resource_search(conn, *, q: str = '', search_field: str = 'all', search_mode: str = 'fuzzy', site_id: str = '', asset_type: str = 'all', device_category: str = '', device_role: str = '', vendor: str = '', platform: str = '', status: str = 'all', lifecycle_status: str = 'all', tag_ids: list[str] | None = None, tag_match_all: bool = True, page: int = 1, page_size: int = 50, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None) -> dict:
     q, search_mode = (q or '').strip(), 'exact' if search_mode == 'exact' else 'fuzzy'
     exprs = {
         'hostname': "COALESCE(NULLIF(pa.hostname, ''), NULLIF(d.hostname, ''), '')", 'asset_tag': "COALESCE(NULLIF(pa.asset_tag, ''), '')",
@@ -322,6 +346,7 @@ def list_resource_search(conn, *, q: str = '', search_field: str = 'all', search
         'business_ip': "COALESCE(NULLIF(pa.business_ip, ''), '')", 'vendor': "COALESCE(NULLIF(pa.vendor, ''), NULLIF(d.vendor, ''), '')",
         'model': "COALESCE(NULLIF(pa.model, ''), NULLIF(d.model, ''), '')", 'platform': "COALESCE(NULLIF(pa.platform, ''), NULLIF(d.platform, ''), '')",
         'site': f"COALESCE({_SITE_PA_D}, '')", 'category': "COALESCE(NULLIF(pa.device_category, ''), NULLIF(d.device_category, ''), '')",
+        'role': "COALESCE(NULLIF(BTRIM(pa.device_role), ''), NULLIF(BTRIM(d.role), ''), '')",
         'lifecycle': "COALESCE(NULLIF(pa.lifecycle_status, ''), NULLIF(d.lifecycle_status, ''), '')",
         'online': "COALESCE(NULLIF(d.status, ''), CASE WHEN pa.status = 'active' THEN 'online' WHEN pa.status IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' ELSE 'pending' END)",
     }
@@ -329,11 +354,21 @@ def list_resource_search(conn, *, q: str = '', search_field: str = 'all', search
     field_map['ip'] = [exprs['management_ip'], exprs['business_ip']]
     search_field = search_field if search_field in {'all', *field_map} else 'all'
     conditions, params = _build_device_asset_scope_sql(tenant_id=tenant_id, site_ids=site_ids, device_group_ids=device_group_ids, site_expr=exprs['site'])
-    for pred, val in ((f"{exprs['site']} = ?", site_id), ("COALESCE(NULLIF(pa.asset_type, ''), 'other') = ?", asset_type if asset_type != 'all' else ''), (f"{exprs['category']} = ?", device_category), (f"LOWER({exprs['vendor']}) = LOWER(?)", vendor.strip() if vendor else ''), (f"LOWER({exprs['platform']}) = LOWER(?)", platform.strip() if platform else ''), (f"{exprs['online']} = ?", status if status != 'all' else ''), (f"{exprs['lifecycle']} = ?", lifecycle_status if lifecycle_status != 'all' else '')):
+    if site_id:
+        if site_id == 'unassigned':
+            conditions.append(f"COALESCE(NULLIF(BTRIM({exprs['site']}), ''), 'unassigned') = 'unassigned'")
+        else:
+            conditions.append(f"{exprs['site']} = ?"); params.append(site_id)
+    if device_role:
+        if device_role == 'unassigned':
+            conditions.append(f"COALESCE(NULLIF(BTRIM({exprs['role']}), ''), 'unassigned') = 'unassigned'")
+        else:
+            conditions.append(f"{exprs['role']} = ?"); params.append(device_role)
+    for pred, val in (("COALESCE(NULLIF(pa.asset_type, ''), 'other') = ?", asset_type if asset_type != 'all' else ''), (f"{exprs['category']} = ?", device_category), (f"LOWER({exprs['vendor']}) = LOWER(?)", vendor.strip() if vendor else ''), (f"LOWER({exprs['platform']}) = LOWER(?)", platform.strip() if platform else ''), (f"{exprs['online']} = ?", status if status != 'all' else ''), (f"{exprs['lifecycle']} = ?", lifecycle_status if lifecycle_status != 'all' else '')):
         if val: conditions.append(pred); params.append(val)
     if q:
         targets = [v for vals in field_map.values() for v in vals] if search_field == 'all' else field_map.get(search_field, [exprs['hostname']])
-        fmt, val = ("LOWER({}) = LOWER(?)", q) if search_mode == 'exact' else ("{} LIKE ?", f'%{q}%')
+        fmt, val = ("LOWER({}) = LOWER(?)", q) if search_mode == 'exact' else ("{} ILIKE ?", f'%{q}%')
         conditions.append('(' + ' OR '.join(fmt.format(e) for e in targets) + ')'); params.extend([val] * len(targets))
     if req_tags := [str(v).strip() for v in (tag_ids or []) if str(v).strip()][:100]:
         tag_sql = "EXISTS (SELECT 1 FROM tag_assignments ta_filter WHERE ta_filter.resource_type='device' AND ta_filter.resource_id = d.id AND ta_filter.tag_id = ?)"
@@ -403,13 +438,18 @@ def _inventory_interface_item(inventory: dict, interface_fact: dict, did: str, i
         'ip_count': 1, 'link_count': 0, 'last_seen': inventory.get('last_seen'),
     }
 
-def _interface_read_scope(conn, tenant_id: str | None, site_ids: tuple[str, ...] | None) -> tuple[list[str], list]:
-    clauses, params = [], []
+def _interface_read_scope(conn, tenant_id: str | None, site_ids: tuple[str, ...] | None, device_group_ids: tuple[str, ...] | None = None) -> tuple[list[str], list]:
+    clauses, params, obj_preds, obj_params = [], [], [], []
+    if site_ids:
+        obj_preds.append(f"{_device_site_expression('d', conn)} IN ({_ph(site_ids)})"); obj_params.extend(site_ids)
+    if device_group_ids:
+        obj_preds.append(f"d.device_group_id IN ({_ph(device_group_ids)})"); obj_params.extend(device_group_ids)
+    if site_ids is not None or device_group_ids is not None:
+        if not obj_preds:
+            return ["1 = 0"], []
+        clauses.append("d.id IS NOT NULL AND (" + " OR ".join(obj_preds) + ")"); params.extend(obj_params)
     if tenant_id is not None:
         clauses.append("d.id IS NOT NULL AND COALESCE(d.tenant_id, 'tenant-default') = ?"); params.append(tenant_id)
-    if site_ids is not None:
-        clauses.append(f"{_device_site_expression('d', conn)} IN ({_ph(site_ids)})" if site_ids else "1 = 0")
-        params.extend(site_ids)
     return clauses, params
 
 def _build_interface_filter_clauses(scope: list[str], scope_params: list, *, has_ip: bool | None, device_id: str | None, search: str | None, snapshot_schema_available: bool) -> tuple[str, list]:
@@ -424,10 +464,10 @@ def _build_interface_filter_clauses(scope: list[str], scope_params: list, *, has
     if search:
         raw_s = search.strip()
         pat = f"%{raw_s}%"
-        sparts = ["i.interface_name LIKE ?", "d.hostname LIKE ?", "d.ip_address LIKE ?", "i.primary_ip LIKE ?", "i.ip_address LIKE ?", "i.description LIKE ?"]
+        sparts = ["i.interface_name ILIKE ?", "d.hostname ILIKE ?", "d.ip_address ILIKE ?", "i.primary_ip ILIKE ?", "i.ip_address ILIKE ?", "i.description ILIKE ?"]
         params.extend([pat] * 6)
         if any(ch in raw_s for ch in ('.', ':')):
-            sparts.extend(["EXISTS (SELECT 1 FROM ip_addresses ip WHERE ip.interface_id = i.id AND (ip.ip_address LIKE ? OR ip.address LIKE ?))", "EXISTS (SELECT 1 FROM ip_addresses ip WHERE ip.device_id = i.device_id AND ip.interface_name = i.interface_name AND (ip.ip_address LIKE ? OR ip.address LIKE ?))"])
+            sparts.extend(["EXISTS (SELECT 1 FROM ip_addresses ip WHERE ip.interface_id = i.id AND (ip.ip_address ILIKE ? OR ip.address ILIKE ?))", "EXISTS (SELECT 1 FROM ip_addresses ip WHERE ip.device_id = i.device_id AND ip.interface_name = i.interface_name AND (ip.ip_address ILIKE ? OR ip.address ILIKE ?))"])
             params.extend([pat] * 4)
         clauses.append("(" + " OR ".join(sparts) + ")")
     where_sql = f" AND {_no_intf_snap('i')}" if snapshot_schema_available else ''
@@ -447,10 +487,16 @@ def _load_inventory_facts(conn, device_ids: list[str], *, paged: bool) -> dict[t
     facts: dict[tuple[str, str], dict] = {}
     fields = ('interface_type', 'switchport_mode', 'access_vlan', 'native_vlan', 'allowed_vlans', 'admin_status', 'oper_status', 'mac_address', 'description', 'speed', 'bandwidth', 'vrf_id', 'ip_enabled', 'last_flapped', 'interface_role', 'utilization_warn_pct', 'utilization_high_pct', 'utilization_critical_pct')
     sql = f"SELECT device_id, interface_name, {', '.join(fields)} FROM interfaces WHERE device_id IN ({{placeholders}}){' ORDER BY device_id, interface_name, id' if paged else ''}"
-    try: rows = _chunked_rows(conn, sql, device_ids)
-    except Exception:
-        if paged: raise
-        return {}
+    if paged:
+        rows = _chunked_rows(conn, sql, device_ids)
+    else:
+        rows = []
+        for i in range(0, len(device_ids), 500):
+            batch = device_ids[i:i + 500]
+            part = _run_optional_query(conn, sql.format(placeholders=_ph(batch)), tuple(batch), savepoint="_nexora_cmdb_invfact")
+            if part is None:
+                return {}
+            rows.extend(part)
     for row in rows:
         fact = _row_to_dict(row)
         ident = _interface_alias_identity(fact) if paged else (str(fact.get('device_id') or ''), _normalize_interface_name_cached(fact.get('interface_name')).lower())
@@ -493,12 +539,12 @@ def _build_snapshot_interface_candidates(conn, successful_devices: dict, *, has_
 def _is_cleared_skeleton(inv: dict) -> bool:
     return bool(inv.get('skeleton_interface_id')) and inv.get('skeleton_ip_enabled') in (0, False, '0')
 
-def list_cmdb_interfaces(conn, has_ip: bool | None = None, device_id: str | None = None, search: str | None = None, page: int | None = None, page_size: int | None = None, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None) -> list[dict] | dict:
+def list_cmdb_interfaces(conn, has_ip: bool | None = None, device_id: str | None = None, search: str | None = None, page: int | None = None, page_size: int | None = None, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None) -> list[dict] | dict:
     snap_avail = _cmdb_snapshot_schema_available(conn)
-    succ_devs = _successful_collection_devices(conn, ('interface_inventory',), tenant_id=tenant_id, site_ids=site_ids, device_id=device_id, schema_available=snap_avail)
+    succ_devs = _successful_collection_devices(conn, ('interface_inventory',), tenant_id=tenant_id, site_ids=site_ids, device_group_ids=device_group_ids, device_id=device_id, schema_available=snap_avail)
     search_value = str(search or '').strip().lower()
     snapshot_by_identity, snapshot_candidates, snapshot_ids_by_identity = _build_snapshot_interface_candidates(conn, succ_devs, has_ip=has_ip, search_value=search_value)
-    scope, scope_params = _interface_read_scope(conn, tenant_id, site_ids)
+    scope, scope_params = _interface_read_scope(conn, tenant_id, site_ids, device_group_ids)
     cand_where, cand_params = _build_interface_filter_clauses(scope, scope_params, has_ip=has_ip, device_id=device_id, search=search, snapshot_schema_available=snap_avail)
     inv_where, inv_params = _build_inventory_scope(scope, scope_params, device_id=device_id, snapshot_schema_available=snap_avail) if has_ip is True else ('', [])
     if page is not None or page_size is not None:
@@ -537,8 +583,8 @@ def list_cmdb_interfaces(conn, has_ip: bool | None = None, device_id: str | None
         cand_items = [*cand_by_id.values(), *_merge_interface_aliases(snapshot_candidates).values()]
         eligible_inv: list[dict] = []
         if has_ip is True and not fast_proj:
-            try: inv_cands = _fetch_dicts(conn, f"SELECT inv.ip, inv.device_id, inv.interface, inv.type, inv.last_seen, d.hostname AS device_hostname, d.ip_address AS device_ip, i.id AS skeleton_interface_id, i.ip_enabled AS skeleton_ip_enabled, i.oper_status AS skeleton_oper_status FROM ip_inventory inv LEFT JOIN devices d ON d.id = inv.device_id LEFT JOIN interfaces i ON i.device_id = inv.device_id AND LOWER(TRIM(i.interface_name)) = LOWER(TRIM(inv.interface)) WHERE {inv_where}{_INVENTORY_ORDER}", inv_params)
-            except Exception: inv_cands = []
+            inv_cand_rows = _run_optional_query(conn, f"SELECT inv.ip, inv.device_id, inv.interface, inv.type, inv.last_seen, d.hostname AS device_hostname, d.ip_address AS device_ip, i.id AS skeleton_interface_id, i.ip_enabled AS skeleton_ip_enabled, i.oper_status AS skeleton_oper_status FROM ip_inventory inv LEFT JOIN devices d ON d.id = inv.device_id LEFT JOIN interfaces i ON i.device_id = inv.device_id AND LOWER(TRIM(i.interface_name)) = LOWER(TRIM(inv.interface)) WHERE {inv_where}{_INVENTORY_ORDER}", inv_params, savepoint="_nexora_cmdb_invcand")
+            inv_cands = [_row_to_dict(r) for r in inv_cand_rows] if inv_cand_rows is not None else []
             eligible_inv = [d for d in inv_cands if _inventory_matches(d, device_id, search_value)]
             exist_by_id = {_interface_alias_identity(i): i for i in cand_items}
             for inv in eligible_inv:
@@ -593,8 +639,8 @@ def list_cmdb_interfaces(conn, has_ip: bool | None = None, device_id: str | None
         return _page_envelope(disp_items, total, safe_page, safe_ps, summary=summary, device_options=dev_opts)
     items = list(_merge_interface_aliases(_fetch_dicts(conn, f"{_INTERFACE_DISPLAY_SQL} WHERE 1=1{cand_where} ORDER BY COALESCE(d.hostname, ''), COALESCE(i.interface_name, '')", cand_params), normalize_secondary_role=True).values())
     if has_ip is True:
-        try: inv_rows = _fetch_dicts(conn, f"{_INVENTORY_DISPLAY_SQL} WHERE {inv_where}{_INVENTORY_ORDER}", inv_params)
-        except Exception: inv_rows = []
+        inv_raw_rows = _run_optional_query(conn, f"{_INVENTORY_DISPLAY_SQL} WHERE {inv_where}{_INVENTORY_ORDER}", inv_params, savepoint="_nexora_cmdb_invrows")
+        inv_rows = [_row_to_dict(r) for r in inv_raw_rows] if inv_raw_rows is not None else []
         exist_by_id = {(str(i.get('device_id') or ''), _normalize_interface_name_cached(i.get('interface_name')).lower()): i for i in items}
         eligible, missing_dids = [], set()
         for inv in inv_rows:
@@ -624,21 +670,28 @@ def list_cmdb_interfaces(conn, has_ip: bool | None = None, device_id: str | None
         _normalize_interface_monitoring_profile(item)
     return items
 
-def update_interface_monitoring_profile(conn, interface_id: str, *, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, **updates) -> dict:
+def update_interface_monitoring_profile(conn, interface_id: str, *, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None, **updates) -> dict:
     if not (ikey := str(interface_id or '').strip()): raise ValueError('interface_id is required')
     requested = {k: v for k, v in updates.items() if k in {'interface_role', 'utilization_warn_pct', 'utilization_high_pct', 'utilization_critical_pct'} and v is not None}
     if not requested: raise ValueError('At least one monitoring profile field is required')
     where, qparams = ['i.id = ?'], [ikey]
     if tenant_id is not None: where.append("COALESCE(d.tenant_id, 'tenant-default') = ?"); qparams.append(tenant_id)
-    if site_ids is not None:
-        if not site_ids: raise ValueError(f'Interface {ikey} not found')
-        where.append(f'd.site_id IN ({_ph(site_ids)})'); qparams.extend(site_ids)
+    if site_ids is not None or device_group_ids is not None:
+        obj_preds, obj_params = [], []
+        if site_ids:
+            obj_preds.append(f"{_device_site_expression('d', conn)} IN ({_ph(site_ids)})"); obj_params.extend(site_ids)
+        if device_group_ids:
+            obj_preds.append(f"d.device_group_id IN ({_ph(device_group_ids)})"); obj_params.extend(device_group_ids)
+        if not obj_preds:
+            raise ValueError(f'Interface {ikey} not found')
+        where.append('(' + ' OR '.join(obj_preds) + ')'); qparams.extend(obj_params)
     try:
         row = conn.execute(f"SELECT i.id, i.device_id, i.interface_name, i.interface_role, i.utilization_warn_pct, i.utilization_high_pct, i.utilization_critical_pct FROM interfaces i JOIN devices d ON d.id = i.device_id WHERE {' AND '.join(where)}{' FOR UPDATE OF i, d' if _USE_PG else ''}", tuple(qparams)).fetchone()
         if row is None: raise ValueError(f'Interface {ikey} not found')
         curr = _row_to_dict(row)
         role, warn_pct, high_pct, critical_pct = _validate_interface_monitoring_profile(**{'interface_role': curr.get('interface_role') or DEFAULT_INTERFACE_ROLE, **{f: curr.get(f, d) for f, d in _INTERFACE_PROFILE_DEFAULTS}, **requested})
         conn.execute("UPDATE interfaces SET interface_role = ?, utilization_warn_pct = ?, utilization_high_pct = ?, utilization_critical_pct = ? WHERE id = ?", (role, warn_pct, high_pct, critical_pct, ikey))
+        _bump_versions(conn, ("interfaces",))
         conn.commit()
         return {'id': curr.get('id') or ikey, 'device_id': curr.get('device_id') or '', 'interface_name': curr.get('interface_name') or '', 'interface_role': role, 'utilization_warn_pct': warn_pct, 'utilization_high_pct': high_pct, 'utilization_critical_pct': critical_pct}
     except Exception:
@@ -662,8 +715,7 @@ _QUALITY_ISSUE_QUERIES: tuple[tuple[str, str], ...] = (
 
 def get_field_authority_quality(conn) -> dict:
     def count(sql: str) -> int:
-        try: return _row_count(conn.execute(sql).fetchone())
-        except Exception: return 0
+        return _row_count(conn.execute(sql).fetchone())
     issues = {k: count(sql) for k, sql in _QUALITY_ISSUE_QUERIES}
     return {
         'scope': 'cmdb_ipam_field_authority',
@@ -685,17 +737,49 @@ def backfill_field_authority(conn) -> dict:
             if link[f'{side}_interface_id'] or not link[f'{side}_device_id'] or not link[f'{side}_port']: continue
             if len(m := conn.execute("SELECT id FROM interfaces WHERE device_id = ? AND interface_name = ?", (link[f'{side}_device_id'], link[f'{side}_port'])).fetchall()) == 1:
                 conn.execute(f"UPDATE topology_links SET {side}_interface_id = ? WHERE id = ?", (m[0]['id'], link['id'])); counters[f'topology_{side}_interface_id'] += 1
+    _bump_versions(conn, ("interfaces", "vlans", "bindings", "sites"))
     conn.commit()
     return {'updated': counters, 'quality': get_field_authority_quality(conn)}
 # Tenants, Sites, VRFs
 def list_tenants(conn) -> list[dict]:
     return [_row_to_dict(row)] if (row := conn.execute("SELECT * FROM tenants WHERE id = ?", (_DEFAULT_TENANT,)).fetchone()) else []
 
-def list_sites(conn, tenant_id: str = '', q: str = '', page: int | None = None, page_size: int = 20) -> list[dict] | dict:
+def list_sites(conn, tenant_id: str = '', q: str = '', page: int | None = None, page_size: int = 20, site_ids: tuple[str, ...] | None = None) -> list[dict] | dict:
     pat = f"%{str(q or '').strip().lower()}%" if str(q or '').strip() else '%%'
-    sql = "SELECT * FROM sites WHERE " + ("tenant_id = ? AND (" if tenant_id else "") + "LOWER(COALESCE(site_code, '')) LIKE ? OR LOWER(COALESCE(site_name, '')) LIKE ?" + (")" if tenant_id else "") + " ORDER BY site_name"
+    clauses, params = ["(LOWER(COALESCE(site_code, '')) LIKE ? OR LOWER(COALESCE(site_name, '')) LIKE ?)"], [pat, pat]
+    if tenant_id:
+        clauses.append("tenant_id = ?"); params.append(tenant_id)
+    if site_ids is not None:
+        if not site_ids:
+            return _page_envelope([], 0, max(int(page or 1), 1), min(max(int(page_size or 20), 1), 100)) if page is not None else []
+        clauses.append(f"id IN ({_ph(site_ids)})"); params.extend(site_ids)
+    where_sql = f"WHERE {' AND '.join(clauses)}"
+    if page is not None:
+        np, nps = max(int(page or 1), 1), min(max(int(page_size or 20), 1), 100)
+        offset = (np - 1) * nps
+        key_expr = "COALESCE(NULLIF(LOWER(BTRIM(site_code)), ''), NULLIF(LOWER(BTRIM(site_name)), ''))"
+        dedup_sql = (
+            f"WITH dedup AS ("
+            f"  SELECT DISTINCT ON ({key_expr}) * FROM sites {where_sql} AND {key_expr} IS NOT NULL "
+            f"  ORDER BY {key_expr}, updated_at DESC NULLS LAST, id ASC"
+            f") "
+            f"SELECT *, COUNT(*) OVER() AS _total_count FROM dedup "
+            f"ORDER BY LOWER(COALESCE(NULLIF(site_name, ''), NULLIF(site_code, ''), '')), id "
+            f"LIMIT ? OFFSET ?"
+        )
+        rows = _fetch_dicts(conn, dedup_sql, (*params, nps, offset))
+        if rows:
+            total = int(rows[0].get('_total_count') or 0)
+            for r in rows:
+                r.pop('_total_count', None)
+        elif offset > 0:
+            total = _row_count(conn.execute(f"SELECT COUNT(DISTINCT {key_expr}) AS cnt FROM sites {where_sql} AND {key_expr} IS NOT NULL", tuple(params)).fetchone())
+        else:
+            total = 0
+        return _page_envelope(rows, total, np, nps)
+    sql = f"SELECT * FROM sites {where_sql} ORDER BY site_name"
     merged: dict[str, dict] = {}
-    for item in _fetch_dicts(conn, sql, (tenant_id, pat, pat) if tenant_id else (pat, pat)):
+    for item in _fetch_dicts(conn, sql, params):
         sc, sn = str(item.get('site_code') or '').strip().lower(), str(item.get('site_name') or '').strip().lower()
         if not (key := sc or sn): continue
         if (curr := merged.get(key)) is None:
@@ -704,7 +788,7 @@ def list_sites(conn, tenant_id: str = '', q: str = '', page: int | None = None, 
             if (curr.get(f) is None or str(curr.get(f) or '').strip() == '') and v not in (None, ''): curr[f] = v
         if sum(1 for v in item.values() if v not in (None, '')) > sum(1 for v in curr.values() if v not in (None, '')):
             merged[key] = {**curr, **item}
-    return _slice_page(sorted(merged.values(), key=lambda x: str(x.get('site_name') or x.get('site_code') or '').lower()), page, page_size)
+    return sorted(merged.values(), key=lambda x: str(x.get('site_name') or x.get('site_code') or '').lower())
 
 def get_site(conn, site_id: str) -> dict: return _get_by_id(conn, 'sites', site_id, 'Site')
 
@@ -730,7 +814,7 @@ def update_site(conn, site_id: str, **fields) -> dict:
     if fields.get('site_code') is not None and conn.execute("SELECT 1 FROM sites WHERE site_code = ? AND id != ?", (fields['site_code'], site_id)).fetchone():
         raise ValueError(f"Site code already exists: {fields['site_code']}")
     cols = ('site_code', 'site_name', 'country', 'state_province', 'city', 'district', 'contact_name', 'contact_phone', 'contact_email', 'timezone', 'address', 'status', 'tenant_id')
-    if _dynamic_update(conn, 'sites', site_id, cols, fields, (('updated_at', _utc_now()),)):
+    if _dynamic_update(conn, 'sites', site_id, cols, fields, (('updated_at', _utc_now()),), nullable_cols=frozenset({'country', 'state_province', 'city', 'district', 'contact_name', 'contact_phone', 'contact_email', 'address'})):
         _bump_cmdb_reference_versions(conn, reference_domain="sites"); conn.commit()
     return get_site(conn, site_id)
 
@@ -804,7 +888,20 @@ def list_vrfs(conn, tenant_id: str = '', q: str = '', page: int | None = None, p
     pat = f"%{str(q or '').strip().lower()}%" if str(q or '').strip() else '%%'
     where, params = "WHERE (LOWER(COALESCE(vrf_name, '')) LIKE ? OR LOWER(COALESCE(rd, '')) LIKE ? OR LOWER(COALESCE(description, '')) LIKE ?)", [pat, pat, pat]
     if tenant_id: where += " AND tenant_id = ?"; params.append(tenant_id)
-    return _slice_page(_fetch_dicts(conn, f"SELECT * FROM vrfs {where} ORDER BY vrf_name", params), page, page_size)
+    if page is None:
+        return _fetch_dicts(conn, f"SELECT * FROM vrfs {where} ORDER BY vrf_name", params)
+    np, nps = max(int(page or 1), 1), min(max(int(page_size or 20), 1), 100)
+    offset = (np - 1) * nps
+    rows = _fetch_dicts(conn, f"SELECT *, COUNT(*) OVER() AS _total_count FROM vrfs {where} ORDER BY vrf_name, id LIMIT ? OFFSET ?", (*params, nps, offset))
+    if rows:
+        total = int(rows[0].get('_total_count') or 0)
+        for r in rows:
+            r.pop('_total_count', None)
+    elif offset > 0:
+        total = _row_count(conn.execute(f"SELECT COUNT(*) AS cnt FROM vrfs {where}", tuple(params)).fetchone())
+    else:
+        total = 0
+    return _page_envelope(rows, total, np, nps)
 
 def get_vrf(conn, vrf_id: str) -> dict: return _get_by_id(conn, 'vrfs', vrf_id, 'VRF')
 
@@ -821,7 +918,8 @@ def create_vrf(conn, *, vrf_name: str, rd: str = '', description: str = '', tena
     return get_vrf(conn, vrf_id)
 
 def update_vrf(conn, vrf_id: str, **fields) -> dict:
-    if not (req := {k: fields[k] for k in ('vrf_name', 'rd', 'description', 'tenant_id') if fields.get(k) is not None}):
+    req = {k: fields[k] for k in ('vrf_name', 'rd', 'description', 'tenant_id') if (k in {'rd', 'description'} and k in fields) or fields.get(k) is not None}
+    if not req:
         return get_vrf(conn, vrf_id)
     try:
         _set_vrf_maintenance_lock_timeout(conn)
@@ -836,7 +934,7 @@ def update_vrf(conn, vrf_id: str, **fields) -> dict:
             raise ValueError(f"VRF name already exists in tenant: {target_name}")
         if mapping and 'vrf_name' in req and conn.execute("SELECT 1 FROM ipam_address_spaces WHERE security_tenant_id = ? AND lower(btrim(name)) = lower(btrim(?)) AND id != ? LIMIT 1", (mapping['security_tenant_id'], target_name, mapping['id'])).fetchone():
             raise ValueError('IPAM address-space name already exists in this security tenant')
-        _dynamic_update(conn, 'vrfs', vrf_id, ('vrf_name', 'rd', 'description', 'tenant_id'), {k: (_DEFAULT_TENANT if k == 'tenant_id' and not v else v) for k, v in req.items()})
+        _dynamic_update(conn, 'vrfs', vrf_id, ('vrf_name', 'rd', 'description', 'tenant_id'), {k: (_DEFAULT_TENANT if k == 'tenant_id' and not v else v) for k, v in req.items()}, nullable_cols=frozenset({'rd', 'description'}))
         if mapping and 'vrf_name' in req:
             conn.execute("UPDATE ipam_address_spaces SET name = ?, updated_at = ?, revision = revision + 1 WHERE id = ?", (target_name, _utc_now(), mapping['id']))
         _bump_cmdb_reference_versions(conn, reference_domain="vrfs"); conn.commit()
@@ -871,9 +969,9 @@ def delete_vrf(conn, vrf_id: str) -> None:
         if (lock_err := _vrf_lock_contention_error(exc)): raise lock_err from exc
         raise
 # VLAN helpers
-def _build_vlan_scope_tree(conn, rows: list[dict]) -> list[dict]:
+def _build_vlan_scope_tree(conn, rows: list[dict], *, dev_meta: dict[str, dict] | None = None) -> list[dict]:
     root = {"id": "root", "kind": "root", "label": "All assets", "count": 0, "branch": {}, "children": []}
-    metadata = {str(r['id']): dict(r) for r in conn.execute("SELECT d.id, d.hostname, d.ip_address, COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, ''), 'unassigned') AS site_id, COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), NULLIF(d.site, ''), 'Unassigned site') AS site_name, COALESCE(NULLIF(pa.asset_type, ''), 'network_device') AS asset_type, COALESCE(NULLIF(pa.device_category, ''), NULLIF(d.device_category, ''), 'other') AS device_category, COALESCE(NULLIF(pa.device_role, ''), NULLIF(d.role, ''), 'unassigned') AS device_role FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON (s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, '')) OR (COALESCE(d.site_id, '') = '' AND (s.site_code = d.site OR s.site_name = d.site)))").fetchall()}
+    metadata = dev_meta if dev_meta is not None else {str(r['id']): dict(r) for r in conn.execute("SELECT d.id, d.hostname, d.ip_address, COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, ''), 'unassigned') AS site_id, COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), NULLIF(d.site, ''), 'Unassigned site') AS site_name, COALESCE(NULLIF(pa.asset_type, ''), 'network_device') AS asset_type, COALESCE(NULLIF(pa.device_category, ''), NULLIF(d.device_category, ''), 'other') AS device_category, COALESCE(NULLIF(pa.device_role, ''), NULLIF(d.role, ''), 'unassigned') AS device_role FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON (s.id = COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, '')) OR (COALESCE(d.site_id, '') = '' AND (s.site_code = d.site OR s.site_name = d.site)))").fetchall()}
     def find_or_create(parent: dict, nid: str, kind: str, label: str, branch: dict) -> dict:
         if (node := next((i for i in parent['children'] if i['id'] == nid), None)) is None:
             node = {'id': nid, 'kind': kind, 'label': label or 'Unassigned', 'count': 0, 'branch': branch, 'children': []}
@@ -882,8 +980,11 @@ def _build_vlan_scope_tree(conn, rows: list[dict]) -> list[dict]:
         return node
     for row in rows:
         dev = metadata.get(str(row.get('device_id') or ''), {})
-        sid, sname = str(dev.get('site_id') or row.get('site_id') or 'unassigned'), str(dev.get('site_name') or row.get('site_name') or 'Unassigned site')
-        atype, cat, role = str(dev.get('asset_type') or 'network_device'), str(dev.get('device_category') or 'other'), str(dev.get('device_role') or 'unassigned')
+        sid = str(row.get('site_id') or dev.get('site_id') or dev.get('resolved_site_id') or 'unassigned')
+        sname = str(row.get('site_name') or dev.get('site_name') or 'Unassigned site')
+        atype = str(dev.get('asset_type') or row.get('asset_type') or 'network_device')
+        cat = str(dev.get('device_category') or row.get('device_category') or 'other')
+        role = str(dev.get('device_role') or row.get('device_role') or 'unassigned')
         root['count'] += 1
         sb = {'site_id': sid}
         snode = find_or_create(root, f'site:{sid}', 'site', sname, sb)
@@ -892,11 +993,14 @@ def _build_vlan_scope_tree(conn, rows: list[dict]) -> list[dict]:
         find_or_create(cnode, f"{cnode['id']}:role:{role}", 'role', role, {**sb, 'asset_type': atype, 'device_category': cat, 'device_role': '' if role == 'unassigned' else role})
     return [root]
 
-def _vlan_list_filter_sql(site_id: str, tenant_id: str, q: str, status: str, *, snapshot_search: bool = True) -> tuple[str, tuple]:
+def _vlan_list_filter_sql(site_id: str, tenant_id: str, q: str, status: str, *, site_ids: tuple[str, ...] | None = None, snapshot_search: bool = True) -> tuple[str, tuple]:
     clauses, params = [], []
     if site_id:
         if site_id == 'unassigned': clauses.append("COALESCE(v.site_id, '') = ''")
         else: clauses.append("v.site_id = ?"); params.append(site_id)
+    elif site_ids is not None:
+        clauses.append(f"v.site_id IN ({_ph(site_ids)})" if site_ids else "1 = 0")
+        params.extend(site_ids)
     if tenant_id: clauses.append("v.tenant_id = ?"); params.append(tenant_id)
     if status and status != 'all': clauses.append("v.status = ?"); params.append(status)
     if q and q.strip():
@@ -995,13 +1099,13 @@ def _port_detail_row(row: dict, *, device_id: str | None = None, device_hostname
         out.update({'port_mode': str(row.get('port_mode') or 'unknown'), 'tagging': str(row.get('tagging') or 'unknown'), 'source': 'cmdb_cli_snapshot'})
     return out
 
-def _list_vlans_page(conn, site_id: str, tenant_id: str, *, device_scoped: bool, q: str, status: str, asset_type: str, device_category: str, device_role: str, page: int, page_size: int, include_details: bool, all_rows: bool = False, detail_vlan_pk: str | None = None, detail_device_id: str = '', snapshot_projection: dict | None = None) -> dict:
+def _list_vlans_page(conn, site_id: str, tenant_id: str, *, site_ids: tuple[str, ...] | None = None, device_scoped: bool, q: str, status: str, asset_type: str, device_category: str, device_role: str, page: int, page_size: int, include_details: bool, all_rows: bool = False, detail_vlan_pk: str | None = None, detail_device_id: str = '', snapshot_projection: dict | None = None) -> dict:
     from services.vlan_discovery_service import is_system_default_vlan, parse_vlan_id_from_interface, parse_vlan_values
     snap_avail = _cmdb_snapshot_schema_available(conn)
-    where, filter_params = _vlan_list_filter_sql(site_id, tenant_id, q, status, snapshot_search=snap_avail)
+    where, filter_params = _vlan_list_filter_sql(site_id, tenant_id, q, status, site_ids=site_ids, snapshot_search=snap_avail)
     raw_vlans = _fetch_dicts(conn, f"SELECT v.id, v.vlan_id, v.name, v.site_id, v.tenant_id, v.status, v.discovery_source FROM vlans v{where} ORDER BY v.vlan_id", filter_params)
     if snapshot_projection is None:
-        snapshot_projection = _current_vlan_snapshot_projection(conn, tenant_id=tenant_id or None, site_id=site_id, schema_available=snap_avail)
+        snapshot_projection = _current_vlan_snapshot_projection(conn, tenant_id=tenant_id or None, site_id=site_id, site_ids=site_ids, schema_available=snap_avail)
     snap_vlans, snap_ports, snap_intfs = snapshot_projection['vlan_observations'], snapshot_projection['vlan_ports'], snapshot_projection['interface_observations']
     synthetic_vlans: dict[str, dict] = {}
     if snap_vlans:
@@ -1209,10 +1313,10 @@ def _list_vlans_page(conn, site_id: str, tenant_id: str, *, device_scoped: bool,
             if include_details:
                 item.update({'port_details': '; '.join(sorted(f"{r['device_hostname'] or r['device_id']}:{r['interface_name']} - {str(r['description'] or '').strip()}" for r in acc_rows)), 'port_detail_rows': [_port_detail_row(r, strip_desc=True) for r in acc_rows], 'endpoint_details': ep_details.get((sc_site, vnum, ''), [])})
         display_rows.append(item)
-    return {'items': display_rows, 'total': len(filt_cands), 'page': np, 'page_size': nps, 'site_summary': sorted(site_counts.values(), key=lambda x: str(x['label']).lower()), 'tree': _build_vlan_scope_tree(conn, full_cands), 'summary': summary}
+    return {'items': display_rows, 'total': len(filt_cands), 'page': np, 'page_size': nps, 'site_summary': sorted(site_counts.values(), key=lambda x: str(x['label']).lower()), 'tree': _build_vlan_scope_tree(conn, full_cands, dev_meta=dev_meta), 'summary': summary}
 
-def list_vlans(conn, site_id: str = '', tenant_id: str = '', *, device_scoped: bool = False, q: str = '', status: str = 'all', asset_type: str = '', device_category: str = '', device_role: str = '', page: int | None = None, page_size: int = 20, include_details: bool = True) -> list[dict] | dict:
-    res = _list_vlans_page(conn, site_id, tenant_id, device_scoped=device_scoped, q=q, status=status, asset_type=asset_type, device_category=device_category, device_role=device_role, page=1 if page is None else page, page_size=page_size, include_details=include_details, all_rows=page is None)
+def list_vlans(conn, site_id: str = '', tenant_id: str = '', *, site_ids: tuple[str, ...] | None = None, device_scoped: bool = False, q: str = '', status: str = 'all', asset_type: str = '', device_category: str = '', device_role: str = '', page: int | None = None, page_size: int = 20, include_details: bool = True) -> list[dict] | dict:
+    res = _list_vlans_page(conn, site_id, tenant_id, site_ids=site_ids, device_scoped=device_scoped, q=q, status=status, asset_type=asset_type, device_category=device_category, device_role=device_role, page=1 if page is None else page, page_size=page_size, include_details=include_details, all_rows=page is None)
     return res['items'] if page is None else res
 
 def get_vlan_details(conn, vlan_pk: str, *, site_id: str = '', device_id: str = '') -> dict:
@@ -1277,9 +1381,9 @@ def get_vlan_details(conn, vlan_pk: str, *, site_id: str = '', device_id: str = 
         'meta': {'port_count': len(port_rows), 'undocumented_port_count': sum(1 for r in port_rows if not r['description']), 'arp_count': len(arp_rows), 'mac_count': len(mac_rows), 'endpoint_last_seen_at': max(atimes + mtimes) if (atimes or mtimes) else '', 'interface_collected_at': max(itimes) if itimes else '', 'arp_collected_at': max(atimes) if atimes else '', 'mac_collected_at': max(mtimes) if mtimes else ''},
     }
 
-def export_vlans(conn, site_id: str = '', tenant_id: str = '') -> list[dict]:
+def export_vlans(conn, site_id: str = '', tenant_id: str = '', *, site_ids: tuple[str, ...] | None = None) -> list[dict]:
     export_rows: list[dict] = []
-    for vlan in list_vlans(conn, site_id=site_id, tenant_id=tenant_id, device_scoped=True):
+    for vlan in list_vlans(conn, site_id=site_id, tenant_id=tenant_id, site_ids=site_ids, device_scoped=True):
         acc_rows, ep_details = list(vlan.get('port_detail_rows') or []), vlan.get('endpoint_details') or []
         common = {'站点': str(vlan.get('site_name') or vlan.get('site_code') or vlan.get('site_id') or '未分配站点'), 'VLAN ID': int(vlan.get('vlan_id') or 0), 'VLAN描述': str(vlan.get('description') or vlan.get('name') or ''), '网关': str(vlan.get('gateway') or ''), '网段': str(vlan.get('prefixes') or ''), '业务系统': str(vlan.get('business_systems') or ''), '业务部门': str(vlan.get('business_departments') or vlan.get('department') or ''), '负责人': str(vlan.get('business_owners') or vlan.get('owner') or ''), '接口采集时间': str(vlan.get('interface_collected_at') or ''), 'ARP采集时间': str(vlan.get('arp_collected_at') or ''), 'MAC采集时间': str(vlan.get('mac_collected_at') or '')}
         def ep_text(dhn: str, iname: str) -> str:
@@ -1317,7 +1421,7 @@ def update_vlan(conn, vlan_pk: str, **fields) -> dict:
         if not (1 <= tvlan <= 4094): raise ValueError("vlan_id must be between 1 and 4094")
         if tsite and conn.execute("SELECT 1 FROM vlans WHERE site_id = ? AND vlan_id = ? AND id != ?", (tsite, tvlan, vlan_pk)).fetchone():
             raise ValueError(f"VLAN {tvlan} already exists in this site")
-    if _dynamic_update(conn, 'vlans', vlan_pk, ('vlan_id', 'name', 'site_id', 'status', 'tenant_id'), fields):
+    if _dynamic_update(conn, 'vlans', vlan_pk, ('vlan_id', 'name', 'site_id', 'status', 'tenant_id'), fields, nullable_cols=frozenset({'site_id'})):
         _bump_versions(conn, ("vlans", "bindings")); conn.commit()
     return get_vlan(conn, vlan_pk)
 
@@ -1342,10 +1446,15 @@ def delete_vlan(conn, vlan_pk: str) -> None:
     logger.info(f"[CmdbService] Deleted VLAN {vlan_pk}")
 
 # VLAN business ownership bindings
-def list_vlan_business_bindings(conn, *, site_id: str = '', vrf_id: str = '', vlan_id: int | None = None, q: str = '', status: str = '', page: int | None = None, page_size: int = 20) -> list[dict] | dict:
+def list_vlan_business_bindings(conn, *, site_id: str = '', vrf_id: str = '', vlan_id: int | None = None, q: str = '', status: str = '', tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, page: int | None = None, page_size: int = 20) -> list[dict] | dict:
     clauses, params = [], []
     for col, val in (('b.site_id = ?', site_id), ('b.vrf_id = ?', vrf_id), ('b.status = ?', status)):
         if val: clauses.append(col); params.append(val)
+    if tenant_id:
+        clauses.append('s.tenant_id = ?'); params.append(tenant_id)
+    if site_ids is not None:
+        clauses.append(f'b.site_id IN ({_ph(site_ids)})' if site_ids else '1 = 0')
+        params.extend(site_ids)
     if vlan_id is not None: clauses.append('b.vlan_id = ?'); params.append(int(vlan_id))
     if q and q.strip():
         pat = f"%{q.strip().lower()}%"
@@ -1384,7 +1493,8 @@ def create_vlan_business_binding(conn, **fields) -> dict:
 
 def update_vlan_business_binding(conn, binding_id: str, **fields) -> dict:
     existing = get_vlan_business_binding(conn, binding_id)
-    vals = _prepare_binding(conn, {**existing, **{k: v for k, v in fields.items() if v is not None}}, exclude_id=binding_id)
+    clearable = {'site_id', 'vrf_id', 'description', 'department', 'owner'}
+    vals = _prepare_binding(conn, {**existing, **{k: v for k, v in fields.items() if k in clearable or v is not None}}, exclude_id=binding_id)
     conn.execute('UPDATE vlan_business_bindings SET site_id = ?, vrf_id = ?, vlan_id = ?, business_system = ?, department = ?, owner = ?, business_level = ?, status = ?, description = ?, updated_at = ? WHERE id = ?', (*vals, _utc_now(), binding_id))
     _bump_versions(conn, ("bindings",)); conn.commit()
     return get_vlan_business_binding(conn, binding_id)

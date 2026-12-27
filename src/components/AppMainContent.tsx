@@ -335,7 +335,7 @@ const InventoryRouteView: React.FC = React.memo(() => {
   const { inventorySubPage, language, t, setActiveTab, currentUser, fetchDevicesData } = useCoreApp();
   const inv = useInventory();
   if (inventorySubPage === 'servers' || inventorySubPage === 'dumb-devices') {
-    return ( <InventoryServersTab language={language} t={t} setActiveTab={setActiveTab} setSelectedDevice={inv.setSelectedDevice} assetType={inventorySubPage === 'dumb-devices' ? 'dumb_device' : 'server'} /> );
+    return ( <InventoryServersTab language={language} t={t} setActiveTab={setActiveTab} setSelectedDevice={inv.setSelectedDevice} assetType={inventorySubPage === 'dumb-devices' ? 'dumb_device' : 'server'} currentUserRole={currentUser?.role} /> );
   }
   return (
     <InventoryDevicesTab

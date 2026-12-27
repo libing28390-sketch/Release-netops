@@ -69,3 +69,26 @@ it('does not show empty results on access failure; searches and resets within th
   expect(url.searchParams.has('search')).toBe(false);
 });
 
+it('switches directly to scope=mine without firing a wasted extra fetch for old scope on creation', async () => {
+  const fetcher = vi.fn((url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && url.includes('/resource-checks')) return reply({ id: 'rc-new', request_number: 'RC-NEW' });
+    if (url.includes('/customers')) return reply({ items: [], total: 0, page: 1, page_size: 100 });
+    if (url.endsWith('/requests/rc-new')) return reply({ ...row, id: 'rc-new', request_number: 'RC-NEW', details: {}, steps: [], timeline: [], reservations: [], allowed_actions: [], required_fields: [] });
+    return reply({ ...page, items: [], total: 0 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<RequestListPage language="en" kind="resource_check" canCreate defaultScope="todo" />);
+  await waitFor(() => expect(fetcher.mock.calls.filter(([u]) => String(u).includes('/api/business/requests?'))).toHaveLength(1));
+
+  fireEvent.click(screen.getByRole('button', { name: 'New check' }));
+  for (const [label, value] of [['Customer', 'Acme'], ['Expected date', '2026-12-28'], ['A end', 'Site A'], ['Z end', 'Site Z']]) {
+    fireEvent.change(screen.getByLabelText(label + ' (required)'), { target: { value } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+  await waitFor(() => {
+    const listCalls = fetcher.mock.calls.filter(([u]) => String(u).includes('/api/business/requests?'));
+    expect(listCalls).toHaveLength(2);
+    expect(new URL(String(listCalls[1][0]), 'https://example.invalid').searchParams.get('scope')).toBe('mine');
+  });
+});
+

@@ -34,6 +34,7 @@ const CATEGORY_META: Record<string, { icon: typeof Tags; color: string }> = {
 };
 
 const CATEGORIES: TagCategory[] = [ 'business', 'environment', 'network_zone', 'operations', 'security', 'project', 'lifecycle', 'technology', 'system_auto', ];
+const CREATABLE_CATEGORIES: TagCategory[] = CATEGORIES.filter((c) => c !== 'system_auto');
 
 const EMPTY_FORM: TagFormValues = { category: 'business', code: '', label: '', label_zh: '', color: '', icon: '', description: '', sort_order: 0, };
 
@@ -125,7 +126,7 @@ export default function TagManagementTab({ language, currentUser }: TagManagemen
       label: { zh: '分类', en: 'Category' },
       type: 'select',
       disabled: Boolean(editingTag),
-      options: CATEGORIES.map((c) => ({ value: c, label: zh ? TAG_CATEGORY_LABELS[c]?.zh : TAG_CATEGORY_LABELS[c]?.en })),
+      options: (editingTag ? CATEGORIES : CREATABLE_CATEGORIES).map((c) => ({ value: c, label: zh ? TAG_CATEGORY_LABELS[c]?.zh : TAG_CATEGORY_LABELS[c]?.en })),
     },
     {
       name: 'code',
@@ -245,7 +246,7 @@ export default function TagManagementTab({ language, currentUser }: TagManagemen
             <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} variant="accent" onClick={() => openEditModal(tag)} />
           )}
           {canManageTags && tag.built_in !== 1 && (
-            <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => setDeleteTarget(tag)} />
+            <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { deleteMutation.reset(); setDeleteTarget(tag); }} />
           )}
           {!canManageTags && <span className="text-black/25">—</span>}
         </ActionIconGroup>
@@ -405,7 +406,7 @@ export default function TagManagementTab({ language, currentUser }: TagManagemen
         </CrudModal>
         <CrudModal
           open={Boolean(deleteTarget)}
-          onClose={() => setDeleteTarget(null)}
+          onClose={() => { deleteMutation.reset(); setDeleteTarget(null); }}
           title={zh ? '删除标签' : 'Delete Tag'}
           language={language}
           size="sm"

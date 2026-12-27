@@ -209,14 +209,25 @@ const ServiceDialog: React.FC<{ item: MyServiceItem; language: string; onClose: 
   const zh = language === 'zh';
   const [range, setRange] = useState<QualityRange>('24h');
   const [points, setPoints] = useState<QualityPoint[] | null>(null);
-  const [changes, setChanges] = useState<ServiceChangeRow[]>([]);
+  const [changes, setChanges] = useState<ServiceChangeRow[] | null>(null);
+  const [changesFailure, setChangesFailure] = useState<LoadFailure | null>(null);
+  const [changesAttempt, setChangesAttempt] = useState(0);
   const [failure, setFailure] = useState<LoadFailure | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
-    businessApi.myServiceChanges(item.id).then((body) => { if (!cancelled) setChanges(body.items || []); }).catch(() => { if (!cancelled) setChanges([]); });
-    return () => { cancelled = true; };
-  }, [item.id]);
+    setChanges(null);
+    setChangesFailure(null);
+    businessApi.myServiceChanges(item.id, controller.signal)
+      .then((body) => { if (!cancelled && !controller.signal.aborted) setChanges(body.items || []); })
+      .catch((error) => {
+        if (!cancelled && !controller.signal.aborted && (error as { name?: string })?.name !== 'AbortError') {
+          setChangesFailure(classifyFailure(error));
+        }
+      });
+    return () => { cancelled = true; controller.abort(); };
+  }, [item.id, changesAttempt]);
   useEffect(() => {
     let cancelled = false;
     setPoints(null);
@@ -261,28 +272,32 @@ const ServiceDialog: React.FC<{ item: MyServiceItem; language: string; onClose: 
           ]} />
         )}
       </Section>
-      {changes.length > 0 && (
+      {(changesFailure || (changes && changes.length > 0)) && (
         <Section title={zh ? '带宽与生命周期变更履历' : 'Bandwidth & lifecycle history'}>
-          <ol className="space-y-0" aria-label={zh ? '专线变更履历' : 'Circuit change history'}>
-            {changes.map((c) => (
-              <li key={c.id} className="relative border-l border-[var(--ui-border)] pb-3 pl-4 last:border-l-transparent last:pb-0 text-xs">
-                <span className="absolute -left-[4.5px] top-1.5 h-2 w-2 rounded-full bg-[var(--ui-accent)]" aria-hidden="true" />
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge tone={c.change_type === 'upgrade' ? 'accent' : c.change_type === 'downgrade' ? 'warning' : 'success'} dot>
-                    {c.change_type === 'upgrade' ? (zh ? '升速扩容' : 'Upgrade') : c.change_type === 'downgrade' ? (zh ? '降速调整' : 'Downgrade') : c.change_type === 'activation' ? (zh ? '首次开通' : 'Activation') : c.change_type}
-                  </StatusBadge>
-                  {(c.before_down_bps || c.after_down_bps) && (
-                    <span className="font-mono font-semibold text-[var(--ui-fg)]">
-                      {c.before_down_bps ? formatBandwidth(c.before_down_bps, zh) : (zh ? '初始' : 'Initial')} → {c.after_down_bps ? formatBandwidth(c.after_down_bps, zh) : '—'}
-                    </span>
-                  )}
-                  {c.effective_date && <span className="text-[var(--ui-fg-muted)]">{zh ? `生效 ${c.effective_date}` : `Effective ${c.effective_date}`}</span>}
-                </div>
-                <p className="mt-1 text-[var(--ui-fg)]">{c.reason}</p>
-                <p className="mt-0.5 text-[11px] text-[var(--ui-fg-muted)]">{c.actor_username} · {formatDateTime(c.created_at)}</p>
-              </li>
-            ))}
-          </ol>
+          {changesFailure ? (
+            <FailureState failure={changesFailure} zh={zh} className="m-0" onRetry={() => setChangesAttempt((value) => value + 1)} />
+          ) : (
+            <ol className="space-y-0" aria-label={zh ? '专线变更履历' : 'Circuit change history'}>
+              {(changes || []).map((c) => (
+                <li key={c.id} className="relative border-l border-[var(--ui-border)] pb-3 pl-4 last:border-l-transparent last:pb-0 text-xs">
+                  <span className="absolute -left-[4.5px] top-1.5 h-2 w-2 rounded-full bg-[var(--ui-accent)]" aria-hidden="true" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge tone={c.change_type === 'upgrade' ? 'accent' : c.change_type === 'downgrade' ? 'warning' : 'success'} dot>
+                      {c.change_type === 'upgrade' ? (zh ? '升速扩容' : 'Upgrade') : c.change_type === 'downgrade' ? (zh ? '降速调整' : 'Downgrade') : c.change_type === 'activation' ? (zh ? '首次开通' : 'Activation') : c.change_type}
+                    </StatusBadge>
+                    {(c.before_down_bps || c.after_down_bps) && (
+                      <span className="font-mono font-semibold text-[var(--ui-fg)]">
+                        {c.before_down_bps ? formatBandwidth(c.before_down_bps, zh) : (zh ? '初始' : 'Initial')} → {c.after_down_bps ? formatBandwidth(c.after_down_bps, zh) : '—'}
+                      </span>
+                    )}
+                    {c.effective_date && <span className="text-[var(--ui-fg-muted)]">{zh ? `生效 ${c.effective_date}` : `Effective ${c.effective_date}`}</span>}
+                  </div>
+                  <p className="mt-1 text-[var(--ui-fg)]">{c.reason}</p>
+                  <p className="mt-0.5 text-[11px] text-[var(--ui-fg-muted)]">{c.actor_username} · {formatDateTime(c.created_at)}</p>
+                </li>
+              ))}
+            </ol>
+          )}
         </Section>
       )}
     </TicketDialog>

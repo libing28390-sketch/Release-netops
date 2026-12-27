@@ -136,14 +136,25 @@ def _public_device_refs(devices: list[dict], credential_id: str | None = None) -
         for d in devices
     ]
 
+def _bound_device_where(op: str) -> str:
+    """Index-sargable predicate where physical_assets overrides devices when non-empty."""
+    return (
+        f"(pa.credential_id {op} OR (d.credential_id {op} AND COALESCE(pa.credential_id, '') = ''))\n"
+        f"                  OR (pa.admin_credential_id {op} OR (d.admin_credential_id {op} AND COALESCE(pa.admin_credential_id, '') = ''))\n"
+        f"                  OR (pa.snmp_credential_id {op} OR (d.snmp_credential_id {op} AND COALESCE(pa.snmp_credential_id, '') = ''))"
+    )
+
+
 def _list_devices_using_rows_for_credentials(conn, credential_ids: list[str]) -> dict[str, list[dict]]:
     """Fetch the minimal device metadata for a credential list in one query."""
+    clean_ids = [cid for cid in credential_ids if str(cid or "").strip()]
     devices_by_credential = {credential_id: [] for credential_id in credential_ids}
-    if not devices_by_credential:
+    if not clean_ids:
         return devices_by_credential
+    bound_where = _bound_device_where("= ANY(?)")
     try:
         rows = conn.execute(
-            """SELECT d.id,
+            f"""SELECT d.id,
                       COALESCE(NULLIF(pa.hostname, ''), d.hostname, '') AS hostname,
                       COALESCE(NULLIF(d.ip_address, ''), pa.management_ip, '') AS ip_address,
                       COALESCE(NULLIF(pa.platform, ''), d.platform, '') AS platform,
@@ -156,9 +167,7 @@ def _list_devices_using_rows_for_credentials(conn, credential_ids: list[str]) ->
                       COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') AS snmp_credential_id
                FROM devices d
                LEFT JOIN physical_assets pa ON pa.id = d.asset_id
-               WHERE COALESCE(NULLIF(pa.credential_id, ''), NULLIF(d.credential_id, ''), '') = ANY(?)
-                  OR COALESCE(NULLIF(pa.admin_credential_id, ''), NULLIF(d.admin_credential_id, ''), '') = ANY(?)
-                  OR COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') = ANY(?)
+               WHERE {bound_where}
                UNION ALL
                SELECT pa.id, pa.hostname, pa.management_ip, pa.platform, pa.username,
                       pa.normal_username, pa.admin_username, pa.auth_model, pa.credential_id,
@@ -167,11 +176,16 @@ def _list_devices_using_rows_for_credentials(conn, credential_ids: list[str]) ->
                WHERE (pa.credential_id = ANY(?) OR pa.admin_credential_id = ANY(?) OR pa.snmp_credential_id = ANY(?))
                  AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.asset_id = pa.id)
                ORDER BY hostname""",
-            (credential_ids, credential_ids, credential_ids, credential_ids, credential_ids, credential_ids),
+            tuple([clean_ids] * 9),
         ).fetchall()
     except Exception:
         # Keep the existing list helper's failure contract: missing/unavailable
-        # device metadata yields empty associations without exposing DB errors.
+        # device metadata yields empty associations without poisoning PG tx state.
+        logger.warning("[CredentialService] Failed to batch-load credential device associations", exc_info=True)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         return devices_by_credential
     for row in rows:
         device = _row_to_dict(row)
@@ -223,7 +237,8 @@ def list_credential_devices_page(conn, cred_id: str, *, q: str = "", page: int =
     safe_page_size = min(100, max(1, int(page_size or 20)))
     offset = (safe_page - 1) * safe_page_size
     keyword = str(q or "").strip().lower()
-    cte_sql = """WITH bound AS (
+    bound_where = _bound_device_where("= ?")
+    cte_sql = f"""WITH bound AS (
         SELECT d.id,
                COALESCE(NULLIF(pa.hostname, ''), d.hostname, '') AS hostname,
                COALESCE(NULLIF(d.ip_address, ''), pa.management_ip, '') AS ip_address,
@@ -232,9 +247,7 @@ def list_credential_devices_page(conn, cred_id: str, *, q: str = "", page: int =
                COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') AS snmp_credential_id
         FROM devices d
         LEFT JOIN physical_assets pa ON pa.id = d.asset_id
-        WHERE COALESCE(NULLIF(pa.credential_id, ''), NULLIF(d.credential_id, ''), '') = ?
-           OR COALESCE(NULLIF(pa.admin_credential_id, ''), NULLIF(d.admin_credential_id, ''), '') = ?
-           OR COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') = ?
+        WHERE {bound_where}
         UNION ALL
         SELECT pa.id, pa.hostname, pa.management_ip AS ip_address,
                pa.credential_id, pa.admin_credential_id, pa.snmp_credential_id
@@ -242,7 +255,7 @@ def list_credential_devices_page(conn, cred_id: str, *, q: str = "", page: int =
         WHERE (pa.credential_id = ? OR pa.admin_credential_id = ? OR pa.snmp_credential_id = ?)
           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.asset_id = pa.id)
     )"""
-    base_params: list = [cred_id] * 6
+    base_params: list = [cred_id] * 9
     where_sql = ""
     filter_params: list = []
     if keyword:
@@ -412,26 +425,24 @@ def validate_secret_change_confirmation(
     return dict(row)
 
 def count_devices_using(conn, cred_id: str) -> int:
-    try:
-        row = conn.execute(
-            """SELECT COUNT(*) AS cnt
-               FROM (
-                   SELECT d.id
-                   FROM devices d
-                   LEFT JOIN physical_assets pa ON pa.id = d.asset_id
-                   WHERE COALESCE(NULLIF(pa.credential_id, ''), NULLIF(d.credential_id, ''), '') = ?
-                      OR COALESCE(NULLIF(pa.admin_credential_id, ''), NULLIF(d.admin_credential_id, ''), '') = ?
-                      OR COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') = ?
-                   UNION ALL
-                   SELECT pa.id
-                   FROM physical_assets pa
-                   WHERE (pa.credential_id = ? OR pa.admin_credential_id = ? OR pa.snmp_credential_id = ?)
-                     AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.asset_id = pa.id)
-               ) AS credential_refs""",
-            (cred_id, cred_id, cred_id, cred_id, cred_id, cred_id),
-        ).fetchone()
-    except Exception:
+    if not str(cred_id or '').strip():
         return 0
+    bound_where = _bound_device_where("= ?")
+    row = conn.execute(
+        f"""SELECT COUNT(*) AS cnt
+           FROM (
+               SELECT d.id
+               FROM devices d
+               LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+               WHERE {bound_where}
+               UNION ALL
+               SELECT pa.id
+               FROM physical_assets pa
+               WHERE (pa.credential_id = ? OR pa.admin_credential_id = ? OR pa.snmp_credential_id = ?)
+                 AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.asset_id = pa.id)
+           ) AS credential_refs""",
+        tuple([cred_id] * 9),
+    ).fetchone()
     if row is None:
         return 0
     if hasattr(row, 'keys') and 'cnt' in row.keys():
@@ -451,9 +462,12 @@ def delete_credential(conn, cred_id: str) -> None:
 
 def _list_devices_using_rows(conn, cred_id: str) -> list[dict]:
     """Return device info needed for safe credential metadata inference."""
+    if not str(cred_id or '').strip():
+        return []
+    bound_where = _bound_device_where("= ?")
     try:
         rows = conn.execute(
-            """SELECT d.id,
+            f"""SELECT d.id,
                       COALESCE(NULLIF(pa.hostname, ''), d.hostname, '') AS hostname,
                       COALESCE(NULLIF(d.ip_address, ''), pa.management_ip, '') AS ip_address,
                       COALESCE(NULLIF(pa.platform, ''), d.platform, '') AS platform,
@@ -466,9 +480,7 @@ def _list_devices_using_rows(conn, cred_id: str) -> list[dict]:
                       COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') AS snmp_credential_id
                FROM devices d
                LEFT JOIN physical_assets pa ON pa.id = d.asset_id
-               WHERE COALESCE(NULLIF(pa.credential_id, ''), NULLIF(d.credential_id, ''), '') = ?
-                  OR COALESCE(NULLIF(pa.admin_credential_id, ''), NULLIF(d.admin_credential_id, ''), '') = ?
-                  OR COALESCE(NULLIF(pa.snmp_credential_id, ''), NULLIF(d.snmp_credential_id, ''), '') = ?
+               WHERE {bound_where}
                UNION ALL
                SELECT pa.id, pa.hostname, pa.management_ip, pa.platform, pa.username,
                       pa.normal_username, pa.admin_username, pa.auth_model, pa.credential_id,
@@ -477,9 +489,14 @@ def _list_devices_using_rows(conn, cred_id: str) -> list[dict]:
                WHERE (pa.credential_id = ? OR pa.admin_credential_id = ? OR pa.snmp_credential_id = ?)
                  AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.asset_id = pa.id)
                ORDER BY hostname""",
-            (cred_id, cred_id, cred_id, cred_id, cred_id, cred_id),
+            tuple([cred_id] * 9),
         ).fetchall()
     except Exception:
+        logger.warning("[CredentialService] Failed to load devices for credential %s", cred_id, exc_info=True)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         return []
     return [_row_to_dict(r) for r in rows]
 

@@ -69,3 +69,15 @@ it('keeps both endpoints and reuses the idempotency key after a failed submissio
   expect(submit.mock.calls[0][0]).toMatchObject({ endpoint_a: { name: 'Site A' }, endpoint_z: { name: 'Site Z' } });
 });
 
+it('shows truncation hint when total > loaded customers and aborts customer lookup on unmount', async () => {
+  let capturedSignal: AbortSignal | undefined;
+  vi.spyOn(businessApi, 'customers').mockImplementation(async (_params, signal) => {
+    capturedSignal = signal;
+    return { items: [{ id: 'c1', customer_code: 'C1', name: 'Corp One', status: 'active' }], page: 1, page_size: 100, total: 150 };
+  });
+  const view = render(<ResourceCheckDialog language="en" onClose={vi.fn()} onCreated={vi.fn()} />);
+  expect(await screen.findByText(/Loaded first 1 of 150 customers/)).toBeTruthy();
+  view.unmount();
+  expect(capturedSignal?.aborted).toBe(true);
+});
+

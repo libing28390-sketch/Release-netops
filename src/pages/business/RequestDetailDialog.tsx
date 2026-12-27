@@ -99,20 +99,35 @@ const RequestDetail: React.FC<Props> = ({ requestId, language, onClose, onChange
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [values, setValues] = useState<Record<string, string | boolean>>({});
+  const loadSeq = useRef(0);
+  const loadAbort = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    loadAbort.current?.abort();
+    const controller = new AbortController();
+    loadAbort.current = controller;
     setLoading(true);
     try {
-      setDetail(await businessApi.getRequest(requestId));
+      const next = await businessApi.getRequest(requestId, controller.signal);
+      if (seq !== loadSeq.current || controller.signal.aborted) return;
+      setDetail(next);
       setFailure(null);
     } catch (error) {
+      if (seq !== loadSeq.current || controller.signal.aborted || (error as { name?: string })?.name === 'AbortError') return;
       const kind = classifyFailure(error);
       if (kind !== 'error') setDetail(null);
       setFailure(kind);
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current && !controller.signal.aborted) setLoading(false);
     }
   }, [requestId]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      loadSeq.current += 1;
+      loadAbort.current?.abort();
+    };
+  }, [load]);
   const activeStep = useMemo(() => detail?.steps.find((s) => s.state === 'ready' || s.state === 'in_progress'), [detail]);
   const specs = useMemo(() => (detail ? passFields(detail, activeStep, zh) : []), [detail, activeStep, zh]);
   const describeError = (error: unknown) => {

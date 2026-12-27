@@ -70,6 +70,7 @@ it('retains assignment version and reason, refreshes the list once on conflict a
 it('preserves source details on failure and resets only the reference after a successful registration', async () => {
   mockOwnership();
   vi.spyOn(businessApi, 'assignmentHistory').mockResolvedValue({ items: [] });
+  vi.spyOn(businessApi, 'serviceChanges').mockResolvedValue({ items: [] });
   const sources = vi.spyOn(businessApi, 'evidenceSources').mockResolvedValue({ items: [] });
   const register = vi.spyOn(businessApi, 'addEvidenceSource').mockRejectedValueOnce(new ApiError(400, 'Invalid source')).mockResolvedValueOnce({});
   render(<BusinessOwnershipPage language="en" showToast={vi.fn()} />);
@@ -133,5 +134,83 @@ it('blocks same-turn reentry before the disabled button renders, then unlocks af
   await act(() => result.current.submit());
   expect(save).toHaveBeenCalledTimes(2);
   expect(result.current.error).toBe('');
+});
+
+it('surfaces salesOptions and serviceChanges errors and hides pagination during errors', async () => {
+  vi.spyOn(businessApi, 'salesOptions').mockRejectedValue(new Error('sales down'));
+  const svcList = vi.spyOn(businessApi, 'services').mockRejectedValueOnce(new Error('list down')).mockResolvedValueOnce({ ...page, items: [service] });
+  vi.spyOn(businessApi, 'assignmentHistory').mockResolvedValue({ items: [] });
+  vi.spyOn(businessApi, 'evidenceSources').mockResolvedValue({ items: [] });
+  const changesSpy = vi.spyOn(businessApi, 'serviceChanges').mockRejectedValueOnce(new Error('changes down')).mockResolvedValueOnce({ items: [] });
+
+  render(<BusinessOwnershipPage language="en" showToast={vi.fn()} />);
+  expect(await screen.findByText(/Failed to load sales accounts: sales down/)).toBeTruthy();
+  expect(screen.queryByRole('navigation')).toBeNull();
+  fireEvent.click(within(screen.getByText('Could not load').closest('[role="alert"]')!).getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(svcList).toHaveBeenCalledTimes(2));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'History & sources' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(await dialog.findByText(/Failed to load change history: changes down/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(changesSpy).toHaveBeenCalledTimes(2));
+  expect(dialog.queryByText(/Failed to load change history/)).toBeNull();
+});
+
+it('steps back from an empty page > 1 after assigning the last row', async () => {
+  vi.spyOn(businessApi, 'salesOptions').mockResolvedValue({ items: [{ id: 'sales1', display_name: 'Alice' }] });
+  const servicesSpy = vi.spyOn(businessApi, 'services').mockImplementation(async ({ page: reqPage = 1 }) => {
+    if (reqPage === 1 && servicesSpy.mock.calls.length === 1) {
+      return { items: [service], total: 21, page: 1, page_size: 20 };
+    }
+    if (reqPage === 2 && servicesSpy.mock.calls.length === 2) {
+      return { items: [{ ...service, id: 's2', service_code: 'WAN02' }], total: 21, page: 2, page_size: 20 };
+    }
+    if (reqPage === 2) {
+      return { items: [], total: 20, page: 2, page_size: 20 };
+    }
+    return { items: [service], total: 20, page: 1, page_size: 20 };
+  });
+  vi.spyOn(businessApi, 'assign').mockResolvedValue({});
+
+  render(<BusinessOwnershipPage language="en" showToast={vi.fn()} />);
+  await screen.findByText('WAN01');
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByText('WAN02');
+  fireEvent.click(screen.getByRole('button', { name: 'Transfer / clear' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  change(dialog.getByLabelText('Sales owner'), '');
+  change(dialog.getByLabelText('Reason (required)'), 'Clear last row');
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('WAN01')).toBeTruthy();
+  expect(servicesSpy.mock.calls.some(([args]) => args.page === 1)).toBe(true);
+});
+
+it('reloads settings in finally on partial quickPublishAndEnable failure and surfaces /api/users errors in group manager', async () => {
+  const settingsSpy = vi.spyOn(businessApi, 'settings').mockResolvedValue({ enabled: false });
+  const tplSpy = vi.spyOn(businessApi, 'templates').mockResolvedValue({ items: [] });
+  vi.spyOn(businessApi, 'groups').mockResolvedValue({ items: [{ id: 'g1', name: 'Group A', member_count: 1 }] });
+  vi.spyOn(businessApi, 'publishTemplate')
+    .mockResolvedValueOnce({ version: 1 })
+    .mockRejectedValueOnce(new ApiError(500, 'second failed'));
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/users') return new Response(JSON.stringify({ detail: 'users down' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    if (url.includes('/members')) return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    render(<BusinessSettingsPage language="en" showToast={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Quick publish & enable' }));
+    await waitFor(() => expect(settingsSpy.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(tplSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage groups' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(await dialog.findByText(/Failed to load users: users down/)).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 

@@ -465,3 +465,80 @@ describe('CMDB observed-only row actions', () => {
     expect(screen.getByText('Permission denied')).toBeTruthy();
   }, 15000);
 });
+
+describe('CMDB RBAC, error visibility, lazy loading, and export regressions', () => {
+  beforeEach(() => { resetFetch(); });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it('shows errors on credentials, omits snmp from role dropdown, and skips sites/vrfs fetches', async () => {
+    const requestedPaths: string[] = [];
+    stubFetchRoutes((_url, _init, parsed) => {
+      requestedPaths.push(parsed.pathname);
+      if (parsed.pathname === '/api/credentials') return jsonResponse({ success: false, detail: 'Credential list denied' }, 403);
+      return ok([]);
+    });
+    renderCmdb(undefined, 'Administrator');
+    expect((await screen.findByRole('alert')).textContent).toContain('Credential list denied');
+    expect(requestedPaths).not.toContain('/api/cmdb/sites');
+    expect(requestedPaths).not.toContain('/api/cmdb/vrfs');
+    fireEvent.click(screen.getByRole('button', { name: 'New Credential' }));
+    const dialog = await screen.findByRole('dialog', { name: /New/ });
+    const roleSelect = within(dialog).getByDisplayValue('Normal account') as HTMLSelectElement;
+    expect(Array.from(roleSelect.options).map(o => o.value)).not.toContain('snmp');
+  });
+
+  it('keeps confirmDelete open with deleteError when deletion fails and enforces Operator/Viewer RBAC', async () => {
+    stubFetchRoutes((_url, init, parsed) => {
+      if (parsed.pathname === '/api/cmdb/vrfs' && (!init?.method || init.method === 'GET')) {
+        return pagedResponse([{ id: 'vrf-1', vrf_name: 'corp', rd: '65000:1' }], 1, 1);
+      }
+      if (parsed.pathname === '/api/cmdb/vrfs/vrf-1' && init?.method === 'DELETE') {
+        return jsonResponse({ success: false, detail: 'VRF is still referenced' }, 409);
+      }
+      return ok([]);
+    });
+    renderCmdb('interfaces', 'Administrator');
+    fireEvent.click(await screen.findByRole('tab', { name: 'VRFs' }));
+    await screen.findByText('corp');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Delete' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    expect(await within(dialog).findByText('VRF is still referenced')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Confirm Delete' })).toBeTruthy();
+    cleanup();
+
+    renderCmdb('interfaces', 'Operator');
+    fireEvent.click(await screen.findByRole('tab', { name: 'VRFs' }));
+    await screen.findByText('corp');
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    cleanup();
+
+    renderCmdb('interfaces', 'Viewer');
+    fireEvent.click(await screen.findByRole('tab', { name: 'VRFs' }));
+    await screen.findByText('corp');
+    expect(screen.queryByRole('button', { name: 'New' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Auto-Discover VRFs' })).toBeNull();
+  });
+
+  it('exports VLANs using applied vlanSearchQuery rather than unsubmitted input', async () => {
+    const vlanRequests: URL[] = [];
+    stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/cmdb/vlans') {
+        vlanRequests.push(parsed);
+        return pagedResponse([vlanRow('vlan-1', 10, 'VLAN 10')], 1, 1);
+      }
+      return ok([]);
+    });
+    renderCmdb('vlans', 'Administrator');
+    await screen.findByText('VLAN 10');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search VLAN ID or name' }), { target: { value: 'draft-not-submitted' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Export table' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Export CSV (.csv)' }));
+    await waitFor(() => expect(vlanRequests.some(url => url.searchParams.get('include_details') === 'true')).toBe(true));
+    const exportReq = vlanRequests.find(url => url.searchParams.get('include_details') === 'true');
+    expect(exportReq?.searchParams.get('q')).toBe('');
+  });
+});

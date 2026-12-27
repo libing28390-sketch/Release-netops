@@ -464,6 +464,11 @@ def _persist_interface_snapshot( device: dict[str, Any],  rows: list[dict[str, A
         if not complete_snapshot( conn,  attempt,  observed_at=observed_at,  transport="ssh",  record_count=updated,  metadata=metadata,):
             raise RuntimeError("CMDB interface snapshot was superseded")
         conn.commit()
+        try:
+            from services.ipam_radix_index_service import invalidate_ipam_radix_index
+            invalidate_ipam_radix_index()
+        except Exception:
+            pass
         return updated
     except Exception:
         conn.rollback()

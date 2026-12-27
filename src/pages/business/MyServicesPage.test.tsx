@@ -57,5 +57,22 @@ describe('Sales service handover', () => {
     expect(screen.queryByText('100%')).toBeNull();
     expect(tries).toBe(2);
   });
+  it('surfaces myServiceChanges failure with retry UI instead of silently hiding it', async () => {
+    let changeTries = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (String(url).includes('/changes')) {
+        if (++changeTries === 1) return response({}, 500);
+        return response({ items: [{ id: 'ch1', service_id: 'A', change_type: 'upgrade', before_down_bps: 100_000_000, after_down_bps: 200_000_000, effective_date: '2026-12-01', reason: '扩容', ticket_ref: '', actor_username: 'ops', created_at: '2026-12-01T00:00:00Z' }] });
+      }
+      if (String(url).includes('/quality')) return response({ points: [] });
+      return list(line('A', 'normal'));
+    }));
+    render(<MyServicesPage language="zh" />);
+    fireEvent.click(await screen.findByText('线路-A'));
+    expect(await screen.findByText('带宽与生命周期变更履历')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
+    expect(await screen.findByText('扩容')).toBeTruthy();
+    expect(changeTries).toBe(2);
+  });
 });
 

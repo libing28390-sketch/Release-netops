@@ -126,7 +126,7 @@ const CRED_TYPE_OPTS = [
 const VLAN_STATUS_OPTS = ['active', 'reserved', 'deprecated'].map(v => ({ value: v, label: v }));
 const CRED_ROLE_OPTS = [
   { value: 'normal', label: '普通账号', labelEn: 'Normal account' }, { value: 'admin', label: '特权账号', labelEn: 'Privileged account' },
-  { value: 'snmp', label: 'SNMP 采集', labelEn: 'SNMP collection' }, { value: 'shared', label: '通用账号', labelEn: 'Shared account' },
+  { value: 'shared', label: '通用账号', labelEn: 'Shared account' },
   { value: 'unbound', label: '未指定', labelEn: 'Unassigned' },
 ];
 const STATUS_STYLE_MAP: Record<string, string> = {
@@ -480,9 +480,23 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     return isEntityKey(pageKey) ? pageKey : 'credentials';
   };
   const [tab, setTab] = useState<EntityKey>(() => resolveTabFromRoute(cmdbPage, searchParams.get('tab')));
-  useEffect(() => { setTab(resolveTabFromRoute(cmdbPage, searchParams.get('tab'))); }, [cmdbPage, searchParams]);
+  useEffect(() => {
+    const resolved = resolveTabFromRoute(cmdbPage, searchParams.get('tab'));
+    setTab(prev => {
+      if (prev === resolved) return prev;
+      setPage(1);
+      setInterfacePage(1);
+      return resolved;
+    });
+  }, [cmdbPage, searchParams]);
   const switchSubTab = (next: EntityKey) => {
-    setTab(next);
+    if (next !== tab) {
+      setPage(1);
+      setInterfacePage(1);
+      setRows([]);
+      setError('');
+      setTab(next);
+    }
     const nextParams = new URLSearchParams(searchParams);
     if (next === 'vlan-business') nextParams.set('tab', 'business');
     else if (next === 'vrfs') nextParams.set('tab', 'vrfs');
@@ -531,7 +545,15 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const [visiblePasswordFields, setVisiblePasswordFields] = useState<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null);
   const [siteReplacementId, setSiteReplacementId] = useState('');
-  const [siteDeleteError, setSiteDeleteError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const savingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const sitesLoadedRef = useRef(false);
+  const vrfsLoadedRef = useRef(false);
+  const sitesAbortRef = useRef<AbortController | null>(null);
+  const vrfsAbortRef = useRef<AbortController | null>(null);
   const [credentialDeviceDetails, setCredentialDeviceDetails] = useState<Record<string, any[]>>({});
   const [openDevicePopover, setOpenDevicePopover] = useState<{ id: string; rect: { top: number; bottom: number; left: number; right: number } } | null>(null);
   const openDevicePopoverId = openDevicePopover?.id ?? null;
@@ -581,6 +603,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const [bindingAction, setBindingAction] = useState<'replace' | 'unbind'>('replace');
   const [replacementCredentialId, setReplacementCredentialId] = useState('');
   const [bindingSaving, setBindingSaving] = useState(false);
+  const [bindingError, setBindingError] = useState('');
   const [interfaceProfileModal, setInterfaceProfileModal] = useState<{ row: any; profile: InterfaceMonitoringProfile } | null>(null);
   const [interfaceProfileForm, setInterfaceProfileForm] = useState<InterfaceMonitoringProfileForm>({
     interface_role: 'unclassified', utilization_warn_pct: String(INTERFACE_MONITORING_DEFAULTS.utilization_warn_pct),
@@ -607,8 +630,11 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const [geoDistrictCache, setGeoDistrictCache] = useState<Record<string, GeoDistrict[]>>({});
   const [geoState, setGeoState] = useState({ loading: false, cityLoading: false, error: '', cityError: '' });
   const isReadOnlyTab = tab === 'devices' || tab === 'interfaces';
-  const isAdministrator = currentUser?.role === 'Administrator';
-  const canEditInterfaceProfile = isAdministrator || currentUser?.role === 'Operator';
+  const role = currentUser?.role;
+  const isAdministrator = role === 'Administrator';
+  const canWrite = !role || role === 'Operator' || role === 'Administrator';
+  const canDelete = !role || role === 'Administrator';
+  const canEditInterfaceProfile = canWrite;
   const serverPaginatedTab = tab === 'sites' || tab === 'vrfs' || tab === 'vlans' || tab === 'vlan-business';
   const appliedSearch = tab === 'interfaces' ? interfaceSearchQuery : tab === 'vlans' ? vlanSearchQuery : serverPaginatedTab ? serverSearchQuery : '';
   const showCiscoEnablePasswordField = tab === 'credentials' && shouldShowEnablePasswordField(form.credential_type, form.enable_password_enabled === true, editing);
@@ -622,6 +648,27 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     onTerminal: useCallback((job: any) => setNotice(zh ? `密码同步任务 ${job.job_id}：${job.status}，成功 ${job.success_count || 0} 台，失败 ${job.failed_count || 0} 台。${job.status === 'succeeded' ? '凭据中心已更新。' : '凭据中心仍保持原值。'}` : `Password sync job ${job.job_id}: ${job.status}; ${job.success_count || 0} succeeded, ${job.failed_count || 0} failed.`), [zh]),
     onUnauthorized: useCallback(() => setNotice(zh ? '登录状态已失效，请重新登录以查看任务进度。' : 'Your session expired. Sign in again to view job progress.'), [zh]),
   });
+  const siteById = useMemo(() => new Map(sites.map(s => [String(s.id), s])), [sites]);
+  const vrfById = useMemo(() => new Map(vrfs.map(v => [String(v.id), v])), [vrfs]);
+  const geoLookupMaps = useMemo(() => {
+    const countryMap = new Map<string, GeoCountry>();
+    const cnStateMap = new Map<string, GeoState>();
+    const register = <T,>(map: Map<string, T>, item: T, values: string[]) => {
+      for (const raw of values) {
+        const lower = raw.trim().toLowerCase();
+        if (lower && !map.has(lower)) map.set(lower, item);
+        const norm = normalizeAdminGeoName(raw);
+        if (norm && !map.has(norm)) map.set(norm, item);
+      }
+    };
+    for (const c of geoCatalog?.countries || []) {
+      register(countryMap, c, [c.name, c.isoCode, countryDisplayName(c)]);
+    }
+    for (const s of geoCatalog?.states || []) {
+      if (s.countryCode === 'CN') register(cnStateMap, s, [s.name, s.isoCode, stateDisplayName(s)]);
+    }
+    return { countryMap, cnStateMap };
+  }, [geoCatalog]);
   const vrfOptions = useMemo(() => [{ value: '', label: 'Default', labelEn: '(default)' }, ...vrfs.map(v => ({ value: v.id, label: v.vrf_name, labelEn: v.vrf_name }))], [vrfs]);
   const siteOptions = useMemo(() => [{ value: '', label: '（无）', labelEn: '(none)' }, ...sites.map(s => ({ value: s.id, label: `${s.site_code} · ${s.site_name}`, labelEn: `${s.site_code} · ${s.site_name}` }))], [sites]);
   const vlanBusinessOptions = useMemo(() => {
@@ -694,6 +741,28 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     if (vlanSiteFilter) p.set('site_id', vlanSiteFilter);
     return p;
   }, [vlanSiteFilter, vlanStatusFilter]);
+  const refreshSites = useCallback((force = false) => {
+    if (!force && sitesLoadedRef.current) return;
+    sitesAbortRef.current?.abort();
+    const controller = new AbortController();
+    sitesAbortRef.current = controller;
+    sitesLoadedRef.current = true;
+    apiList<any>('/api/cmdb/sites', controller.signal)
+      .then(d => { if (!controller.signal.aborted) setSites(dedupeSiteRows(d)); })
+      .catch(() => { if (!controller.signal.aborted) sitesLoadedRef.current = false; });
+  }, []);
+  const refreshVrfs = useCallback((force = false) => {
+    if (!force && vrfsLoadedRef.current) return;
+    vrfsAbortRef.current?.abort();
+    const controller = new AbortController();
+    vrfsAbortRef.current = controller;
+    vrfsLoadedRef.current = true;
+    apiList<any>('/api/cmdb/vrfs', controller.signal)
+      .then(d => { if (!controller.signal.aborted) setVrfs(d); })
+      .catch(() => { if (!controller.signal.aborted) vrfsLoadedRef.current = false; });
+  }, []);
+  const needsSites = tab === 'devices' || tab === 'vlans' || tab === 'vlan-business' || (tab === 'sites' && Boolean(confirmDelete));
+  const needsVrfs = tab === 'vlan-business';
   const load = useCallback(async () => {
     listControllerRef.current?.abort();
     const controller = new AbortController();
@@ -714,7 +783,6 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
         if (reqId !== loadRequestRef.current) return;
         setRows(pd.items);
         setVlanListMeta({ total: pd.total, page: pd.page, page_size: pd.page_size, summary: { total: Number(pd.summary.total || pd.total || 0), gateways: Number(pd.summary.gateways || 0), arp: Number(pd.summary.arp || 0), mac: Number(pd.summary.mac || 0), unbound: Number(pd.summary.unbound || 0) } });
-        if (!sites.length) { const sr = dedupeSiteRows(await apiList<any>('/api/cmdb/sites', controller.signal).catch(() => [])); if (reqId === loadRequestRef.current) setSites(sr); }
       } else if (serverPaginatedTab) {
         const p = new URLSearchParams({ page: String(page), page_size: String(pageSize), q: appliedSearch.trim() });
         if (tab === 'vlan-business' && vlanBusinessStatusFilter) p.set('status', vlanBusinessStatusFilter);
@@ -732,13 +800,17 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
       if (reqId !== loadRequestRef.current || controller.signal.aborted || e?.name === 'AbortError') return;
       setError(e.message || String(e)); setRows([]);
     } finally { if (reqId === loadRequestRef.current) setLoading(false); }
-  }, [tab, appliedSearch, buildVlanQueryParams, interfacePage, interfacePageSize, page, pageSize, serverPaginatedTab, vlanBusinessStatusFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, appliedSearch, buildVlanQueryParams, interfacePage, interfacePageSize, page, pageSize, serverPaginatedTab, vlanBusinessStatusFilter]);
   useEffect(() => { void load(); return () => listControllerRef.current?.abort(); }, [load]);
   useEffect(() => {
-    const c = new AbortController();
-    apiList<any>('/api/cmdb/sites', c.signal).then(d => setSites(dedupeSiteRows(d))).catch(() => {});
-    apiList<any>('/api/cmdb/vrfs', c.signal).then(setVrfs).catch(() => {});
-    return () => c.abort();
+    if (needsSites) refreshSites(false);
+  }, [needsSites, refreshSites]);
+  useEffect(() => {
+    if (needsVrfs) refreshVrfs(false);
+  }, [needsVrfs, refreshVrfs]);
+  useEffect(() => () => {
+    sitesAbortRef.current?.abort();
+    vrfsAbortRef.current?.abort();
   }, []);
   useEffect(() => {
     if (!modalOpen || tab !== 'vlan-business') return undefined;
@@ -753,10 +825,10 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   }, [form.site_id, modalOpen, tab, vlanCatalogState.page, vlanCatalogState.retryKey, vlanCatalogState.query, zh]);
   const vlanCatalogTotalPages = calculatePageCount(vlanCatalogState.total, VLAN_FORM_PAGE_SIZE);
   useEffect(() => { if (modalOpen && tab === 'vlan-business' && vlanCatalogState.page > vlanCatalogTotalPages) setVlanCatalogState(s => ({ ...s, page: vlanCatalogTotalPages })); }, [modalOpen, tab, vlanCatalogState.page, vlanCatalogTotalPages]);
-  useEffect(() => { setPage(1); if (tab === 'interfaces') setInterfacePage(1); }, [tab, appliedSearch]);
+  useEffect(() => { setPage(1); if (tab === 'interfaces') setInterfacePage(1); }, [appliedSearch]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setRows([]); setError(''); }, [tab]);
   const triggerInterfaceSync = useCallback(async (deviceIds?: string[], deviceLabel?: string) => {
-    if (tab !== 'interfaces' && tab !== 'devices') return;
+    if (!canWrite || (tab !== 'interfaces' && tab !== 'devices')) return;
     setInterfaceSyncing(true); setError('');
     try {
       const payload = Array.isArray(deviceIds) && deviceIds.length > 0 ? { device_ids: deviceIds } : undefined;
@@ -770,8 +842,9 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           : (zh ? `接口采集任务已启动，共 ${job.total_targets || job.targets?.length || 0} 台设备；进度和失败原因会显示在本页。` : `Interface collection started for ${job.total_targets || job.targets?.length || 0} device(s); progress and failures will appear here.`),
       );
     } catch (e: any) { setError(e.message || String(e)); setInterfaceSyncing(false); }
-  }, [tab, zh]);
+  }, [canWrite, tab, zh]);
   const triggerVrfSync = useCallback(async () => {
+    if (!canWrite) return;
     setVrfSyncing(true); setError(''); setNotice('');
     try {
       const p = await apiRequest<any>('/api/cmdb/vrfs/sync', { method: 'POST' });
@@ -781,10 +854,11 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           ? `VRF 自动采集完成：扫描 ${d.scanned_devices || 0} 台设备，发现 ${d.discovered_vrfs || 0} 个 VRF（新增 ${d.created || 0}，补全 RD ${d.updated || 0}）。`
           : `VRF sync completed: scanned ${d.scanned_devices || 0} device(s), found ${d.discovered_vrfs || 0} VRF(s) (${d.created || 0} created, ${d.updated || 0} updated).`,
       );
+      if (vrfsLoadedRef.current) refreshVrfs(true);
       await load();
     } catch (e: any) { setError(e.message || String(e)); }
     finally { setVrfSyncing(false); }
-  }, [load, zh]);
+  }, [canWrite, load, refreshVrfs, zh]);
   const loadInterfaceJob = useCallback(async (jobId: string, signal: AbortSignal) => { const p = await apiRequest<any>(`/api/cmdb/interfaces/sync/${encodeURIComponent(jobId)}`, { signal }); return { ...(p.data || p), job_id: jobId }; }, []);
   useJobPolling({
     jobId: interfaceJobStatus?.job_id, enabled: tab === 'interfaces' || tab === 'devices', loadJob: loadInterfaceJob, onJob: setInterfaceJobStatus, intervalMs: 2000,
@@ -896,21 +970,22 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     finally { if (siteImportInputRef.current) siteImportInputRef.current.value = ''; }
   }, []);
   const importSiteRows = useCallback(async () => {
-    if (siteImport.importing || !siteImport.rows.length || siteImport.errors.length) return;
+    if (!canWrite || siteImport.importing || !siteImport.rows.length || siteImport.errors.length) return;
     setSiteImport(s => ({ ...s, importing: true })); setError('');
     try {
       const res = (await apiSend('/api/cmdb/sites/import', 'POST', { rows: siteImport.rows })).data || {};
       if (Number(res.failed || 0) > 0) {
         setSiteImport(s => ({ ...s, errors: (res.errors || []).map((i: any) => ({ row: Number(i.row || 0), message: String(i.message || '导入失败') })) }));
-        if (Number(res.imported || 0) > 0) await load();
+        if (Number(res.imported || 0) > 0) { if (sitesLoadedRef.current) refreshSites(true); await load(); }
         return;
       }
       setSiteImport({ open: false, fileName: '', rows: [], errors: [], importing: false }); restoreFocus(siteImportTriggerRef);
       setNotice(zh ? `已成功导入 ${res.imported || siteImport.rows.length} 个站点` : `Imported ${res.imported || siteImport.rows.length} site(s)`);
+      if (sitesLoadedRef.current) refreshSites(true);
       await load();
     } catch (e: any) { setError(e.message || String(e)); }
     finally { setSiteImport(s => ({ ...s, importing: false })); }
-  }, [load, siteImport.errors.length, siteImport.importing, siteImport.rows, zh]);
+  }, [canWrite, load, refreshSites, siteImport.errors.length, siteImport.importing, siteImport.rows, zh]);
   const downloadCredentialImportTemplate = useCallback(async () => {
     if (credTransferBusy.template) return;
     setCredTransferBusy(s => ({ ...s, template: true })); setError(''); setNotice('');
@@ -983,7 +1058,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     finally { if (credentialImportInputRef.current) credentialImportInputRef.current.value = ''; }
   }, [rows]);
   const importCredentialRows = useCallback(async () => {
-    if (credImport.importing || !credImport.rows.length || credImport.errors.length) return;
+    if (!canWrite || credImport.importing || !credImport.rows.length || credImport.errors.length) return;
     setCredImport(s => ({ ...s, importing: true })); setError('');
     const failed: CredentialImportError[] = []; let imported = 0;
     try {
@@ -997,14 +1072,14 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
       setNotice(zh ? `已成功导入 ${imported} 条凭据` : `Imported ${imported} credential(s)`);
     } catch (e: any) { setError(e.message || String(e)); }
     finally { setCredImport(s => ({ ...s, importing: false })); }
-  }, [credImport.errors.length, credImport.importing, credImport.rows, load, zh]);
+  }, [canWrite, credImport.errors.length, credImport.importing, credImport.rows, load, zh]);
   const visibleFormFields = useMemo(() => FIELD_DEFS[tab].filter(fd => !fd.hideInForm
     && (!fd.hideInCreate || Boolean(editing))
     && !(tab === 'credentials' && fd.ciscoOnly && !showCiscoEnablePasswordField)
     && !(tab === 'credentials' && form.credential_type === 'snmpv2' && ['username', 'account_role', 'old_password', 'old_enable_password', 'password', 'enable_password'].includes(fd.key))
     && !(tab === 'credentials' && !String(form.credential_type || '').startsWith('snmp') && ['snmp_community', 'snmp_server'].includes(fd.key))), [editing, form.credential_type, showCiscoEnablePasswordField, tab]);
   const openCreate = () => {
-    if (isReadOnlyTab) return;
+    if (isReadOnlyTab || !canWrite) return;
     const defaults: Record<string, any> = {};
     FIELD_DEFS[tab].forEach(f => { if (!f.hideInForm && !f.hideInCreate) defaults[f.key] = f.type === 'select' && f.options?.length ? f.options[0].value : f.key === 'timezone' ? 'Asia/Shanghai' : ''; });
     setForm(tab === 'credentials' ? { ...defaults, enable_password_enabled: false } : defaults);
@@ -1013,7 +1088,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     setModalOpen(true);
   };
   const openEdit = (row: any) => {
-    if (isReadOnlyTab) return;
+    if (isReadOnlyTab || !canWrite) return;
     const f: Record<string, any> = {};
     FIELD_DEFS[tab].forEach(fd => {
       if (!fd.hideInForm) f[fd.key] = fd.secretFlag ? '' : (tab === 'sites' && fd.key === 'country' && CHINA_LEGACY_COUNTRY_VALUES.has(String(row[fd.key] ?? '').trim()) ? '中国' : (row[fd.key] ?? ''));
@@ -1023,7 +1098,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     setForm(f); setEditing(row); setError(''); setNotice(''); setFieldErrors({}); setVisiblePasswordFields({}); setModalOpen(true);
   };
   const submit = async () => {
-    if (isReadOnlyTab) return;
+    if (isReadOnlyTab || !canWrite || savingRef.current) return;
     setError(''); setNotice(''); setFieldErrors({});
     for (const fd of visibleFormFields) {
       if (tab === 'sites' && SITE_CONTACT_FIELDS.includes(fd.key as SiteContactField)) continue;
@@ -1048,6 +1123,8 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
       if (fd.key === 'vrf_id' && v === '') { payload[fd.key] = ''; return; }
       if (v !== undefined) payload[fd.key] = v;
     });
+    savingRef.current = true;
+    setSaving(true);
     try {
       const res = editing ? await apiSend(endpointFor(tab, editing.id), 'PUT', payload) : await apiSend(endpointFor(tab), 'POST', payload);
       setModalOpen(false);
@@ -1056,6 +1133,8 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
         setCredentialJobDetailsOpen(true);
         setNotice(zh ? `密码同步任务已创建：${res.job_id}，正在处理 ${res.device_count || 0} 台设备。凭据中心将在全部设备验证成功后更新。` : `Password sync job ${res.job_id} started for ${res.device_count || 0} devices. The vault updates after all devices verify successfully.`);
       }
+      if (tab === 'sites' && sitesLoadedRef.current) refreshSites(true);
+      if (tab === 'vrfs' && vrfsLoadedRef.current) refreshVrfs(true);
       await load();
     } catch (e: any) {
       const msg = e.message || String(e), display = tab === 'credentials' ? humanizeCredentialError(msg, zh) : msg;
@@ -1065,35 +1144,54 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
         if (tab === 'credentials') { const k = /old_enable_password/i.test(msg) ? 'old_enable_password' : /old_password/i.test(msg) ? 'old_password' : ''; if (k) setFieldErrors(p => ({ ...p, [k]: display })); }
         setError(display);
       }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
   const doDelete = async () => {
-    if (isReadOnlyTab || !confirmDelete) return;
+    if (isReadOnlyTab || !canDelete || !confirmDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
     setError('');
+    setDeleteError('');
     try {
       let url = endpointFor(tab, confirmDelete.id);
       if (tab === 'sites' && siteReplacementId) url += `?replacement_site_id=${encodeURIComponent(siteReplacementId)}`;
       await apiSend(url, 'DELETE');
-      setConfirmDelete(null); setSiteReplacementId(''); setSiteDeleteError(''); await load();
+      setConfirmDelete(null); setSiteReplacementId(''); setDeleteError('');
+      if (tab === 'sites' && sitesLoadedRef.current) refreshSites(true);
+      if (tab === 'vrfs' && vrfsLoadedRef.current) refreshVrfs(true);
+      await load();
     } catch (e: any) {
       const msg = e.message || String(e);
-      if (tab === 'sites' && msg.includes('still referenced')) setSiteDeleteError(msg);
-      else { setError(msg); setConfirmDelete(null); }
+      setDeleteError(msg);
+      setError(msg);
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
   };
   const submitBindingChange = async () => {
-    if (!bindingModal || bindingSaving) return;
-    if (bindingAction === 'replace' && !replacementCredentialId) { setError(zh ? '请选择替换凭据' : 'Select a replacement credential'); return; }
-    setBindingSaving(true); setError('');
+    if (!bindingModal || bindingSaving || !isAdministrator) return;
+    if (bindingAction === 'replace' && !replacementCredentialId) {
+      setBindingError(zh ? '请选择替换凭据' : 'Select a replacement credential');
+      return;
+    }
+    setBindingSaving(true); setBindingError(''); setError('');
     try {
       await apiSend(`/api/credentials/${encodeURIComponent(bindingModal.credentialId)}/bindings/${encodeURIComponent(bindingModal.deviceId)}`, 'POST', { action: bindingAction, replacement_credential_id: bindingAction === 'replace' ? replacementCredentialId : undefined });
-      setBindingModal(null);
+      setBindingModal(null); setBindingError('');
       setNotice(bindingAction === 'replace' ? (zh ? '设备凭据已替换，原凭据已保留。' : 'Device credential binding replaced; the original credential was kept.') : (zh ? '设备已解除绑定，将按独立设备凭据管理。' : 'Device unbound; it will use independent device credential management.'));
       setOpenDevicePopoverId(null);
       setCredentialDeviceDetails(p => { const n = { ...p }; delete n[bindingModal.credentialId]; return n; });
       if (deviceListModal?.credentialId === bindingModal.credentialId) setDeviceListState(s => ({ ...s, reloadKey: s.reloadKey + 1 }));
       await load();
-    } catch (e: any) { setError(e.message || String(e)); }
+    } catch (e: any) {
+      const msg = e.message || String(e);
+      setBindingError(msg);
+      setError(msg);
+    }
     finally { setBindingSaving(false); }
   };
   const { revealedSecret, loadingKey: secretLoadingKey, copied: secretCopied, revealSecret, copySecret } = useCredentialSecretReveal({
@@ -1136,10 +1234,19 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
   const formatSiteGeoCell = (row: any, key: string): string => {
     const val = String(row[key] || '').trim();
     if (!val) return '';
-    if (key === 'country') { const c = geoCatalog?.countries.find(i => matchesGeoValue(val, i.name, i.isoCode, countryDisplayName(i))); return c ? countryDisplayName(c) : val; }
+    const lookupGeo = <T,>(map: Map<string, T>, raw: string): T | undefined => (
+      map.get(raw.trim().toLowerCase()) || map.get(normalizeAdminGeoName(raw))
+    );
+    if (key === 'country') {
+      const c = lookupGeo(geoLookupMaps.countryMap, val);
+      return c ? countryDisplayName(c) : val;
+    }
     if (!CHINA_LEGACY_COUNTRY_VALUES.has(String(row.country || '').trim())) return val;
-    if (key === 'state_province') { const s = geoCatalog?.states.find(i => i.countryCode === 'CN' && matchesGeoValue(val, i.name, i.isoCode, stateDisplayName(i))); return s ? stateDisplayName(s) : val; }
-    const s = geoCatalog?.states.find(i => i.countryCode === 'CN' && matchesGeoValue(String(row.state_province || ''), i.name, i.isoCode, stateDisplayName(i)));
+    if (key === 'state_province') {
+      const s = lookupGeo(geoLookupMaps.cnStateMap, val);
+      return s ? stateDisplayName(s) : val;
+    }
+    const s = lookupGeo(geoLookupMaps.cnStateMap, String(row.state_province || ''));
     return cityDisplayName({ name: val, stateCode: s?.isoCode || '', countryCode: 'CN' });
   };
   const renderCell = (row: any, fd: FieldDef): React.ReactNode => {
@@ -1225,6 +1332,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                       if (canManage) {
                         setBindingModal({ credentialId: cid, credentialName: String(row.credential_name || cid), deviceId: String(d.id || ''), deviceName: String(d.hostname || d.ip_address || d.id || ''), bindingRole: isPriv ? 'admin' : 'normal' });
                         setBindingAction('replace');
+                        setBindingError('');
                         setReplacementCredentialId('');
                       } else {
                         navigate('/assets/network-devices');
@@ -1261,8 +1369,8 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
         </div>
       );
     }
-    if (fd.key === 'vrf_id') { const vrf = vrfs.find(x => x.id === row.vrf_id); return <span>{vrf?.vrf_name || (row.vrf_id ? <span data-export-ignore>{row.vrf_id}</span> : '-')}</span>; }
-    if (fd.key === 'site_id') { const s = sites.find(x => x.id === row.site_id); return s ? <span className="inline-flex items-center gap-1 rounded border border-cyan-100 bg-cyan-50 px-2 py-0.5 text-xs font-semibold text-cyan-700"><Building2 size={12} />{s.site_name}</span> : <span className="text-black/30">—</span>; }
+    if (fd.key === 'vrf_id') { const vrf = vrfById.get(String(row.vrf_id)); return <span>{vrf?.vrf_name || (row.vrf_id ? <span data-export-ignore>{row.vrf_id}</span> : '-')}</span>; }
+    if (fd.key === 'site_id') { const s = siteById.get(String(row.site_id)); return s ? <span className="inline-flex items-center gap-1 rounded border border-cyan-100 bg-cyan-50 px-2 py-0.5 text-xs font-semibold text-cyan-700"><Building2 size={12} />{s.site_name}</span> : <span className="text-black/30">—</span>; }
     if (fd.key === 'status') { const val = row.status || 'active', opt = SITE_STATUS_OPTS.find(o => o.value === val); return <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${STATUS_STYLE_MAP[val] || STATUS_STYLE_MAP.default}`}>{opt ? (zh ? opt.label : opt.labelEn) : val}</span>; }
     if (tab === 'interfaces' && ['interface_role', 'utilization_warn_pct', 'utilization_high_pct', 'utilization_critical_pct'].includes(fd.key)) {
       const p = interfaceMonitoringProfile(row);
@@ -1311,24 +1419,25 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
       : <span className="text-sm font-medium text-black/75 dark:text-white/85">{display}</span>;
   };
   const tableColumns = FIELD_DEFS[tab].filter(f => !f.hideInTable);
-  const hasTableActions = !isReadOnlyTab || tab === 'devices' || (tab === 'interfaces' && canEditInterfaceProfile);
+  const hasTableActions = (!isReadOnlyTab && (canWrite || canDelete)) || (tab === 'devices' && canWrite) || (tab === 'interfaces' && canEditInterfaceProfile);
   const buildManagementExport = async () => {
     let exportRows = filteredRows;
     if (tab === 'interfaces') {
       const p = new URLSearchParams({ has_ip: 'true' }); if (appliedSearch.trim()) p.set('search', appliedSearch.trim());
       exportRows = await fetchAllPaginatedItems<any>('/api/cmdb/interfaces', p, 100);
     } else if (tab === 'sites' || tab === 'vrfs') {
-      const all = await fetchAllPaginatedItems<any>(endpointFor(tab), new URLSearchParams({ q: search.trim() }), 100);
+      const query = appliedSearch.trim();
+      const all = await fetchAllPaginatedItems<any>(endpointFor(tab), new URLSearchParams({ q: query }), 100);
       exportRows = tab === 'sites' ? dedupeSiteRows(all) : all;
-      const q = search.trim().toLowerCase();
+      const q = query.toLowerCase();
       if (q) exportRows = exportRows.filter(r => FIELD_DEFS[tab].some(f => String(r[f.key] ?? '').toLowerCase().includes(q)));
     }
     return buildCmdbExportData(exportRows, tableColumns.map(field => ({
       key: field.key, header: zh ? field.label : field.labelEn, marker: field.secretFlag ? 'sensitive' as const : undefined,
       value: (row: any) => {
         if (field.secretFlag || ['password', 'old_password', 'old_enable_password', 'enable_password', 'snmp_community', 'snmpv3_auth_password', 'snmpv3_priv_password'].includes(field.key)) return '';
-        if (field.key === 'site_id') return sites.find(s => String(s.id) === String(row.site_id))?.site_name || '';
-        if (field.key === 'vrf_id') return vrfs.find(v => String(v.id) === String(row.vrf_id))?.vrf_name || '';
+        if (field.key === 'site_id') return siteById.get(String(row.site_id))?.site_name || '';
+        if (field.key === 'vrf_id') return vrfById.get(String(row.vrf_id))?.vrf_name || '';
         if (field.key === 'devices') return (Array.isArray(row.devices) ? row.devices : []).map((d: any) => d.hostname || d.ip_address).filter(Boolean).join(' · ') || '—';
         if (tab === 'interfaces' && field.key === 'device_hostname') return row.device_hostname || row.device_ip || '—';
         if (tab === 'interfaces' && field.key === 'interface_ip') {
@@ -1368,11 +1477,16 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
       renderCell: r => (
         <div className="inline-flex items-center justify-end gap-1">
           <ActionIconButton icon={Eye} label={zh ? '查看明细' : 'View details'} variant="accent" onClick={() => void loadVlanDetails(r)} />
-          {!isReadOnlyTab && !r.cmdb_observed_only && (<><ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(r)} size="sm" /><ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setConfirmDelete(r); setSiteReplacementId(''); setSiteDeleteError(''); }} size="sm" /></>)}
+          {!isReadOnlyTab && !r.cmdb_observed_only && (
+            <>
+              {canWrite && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(r)} size="sm" />}
+              {canDelete && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setConfirmDelete(r); setSiteReplacementId(''); setDeleteError(''); }} size="sm" />}
+            </>
+          )}
         </div>
       ),
     },
-  ], [isReadOnlyTab, loadVlanDetails, zh]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [canDelete, canWrite, isReadOnlyTab, loadVlanDetails, zh]); // eslint-disable-line react-hooks/exhaustive-deps
   const genericColumns = useMemo<VirtualColumnDef<any>[]>(() => {
     const cols: VirtualColumnDef<any>[] = tableColumns.map((c, idx) => ({
       key: c.key, className: tab === 'interfaces' ? 'whitespace-nowrap' : undefined, renderCell: r => renderCell(r, c),
@@ -1397,14 +1511,19 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                   onClick={() => void triggerInterfaceSync([String(r.id || '')], String(r.hostname || r.ip_address || r.id || ''))}
                 />
               ) : tab === 'interfaces' ? (canEditProf ? <ActionIconButton icon={Pencil} label={zh ? '编辑监控配置' : 'Edit monitoring profile'} variant="accent" onClick={() => openInterfaceProfile(r)} /> : null)
-                : (<><ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(r)} /><ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setConfirmDelete(r); setSiteReplacementId(''); setSiteDeleteError(''); }} /></>)}
+                : (
+                  <>
+                    {canWrite && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(r)} />}
+                    {canDelete && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setConfirmDelete(r); setSiteReplacementId(''); setDeleteError(''); }} />}
+                  </>
+                )}
             </ActionIconGroup>
           );
         },
       });
     }
     return cols;
-  }, [canEditInterfaceProfile, hasTableActions, lang, loading, tab, tableColumns, zh, rows, sites, vrfs, revealedSecret, secretLoadingKey, secretCopied, openDevicePopover, credentialDeviceDetails, credentialDeviceLoading, geoCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [canDelete, canEditInterfaceProfile, canWrite, hasTableActions, lang, loading, tab, tableColumns, zh, siteById, vrfById, revealedSecret, secretLoadingKey, secretCopied, openDevicePopover, credentialDeviceDetails, credentialDeviceLoading, geoLookupMaps]); // eslint-disable-line react-hooks/exhaustive-deps
   const vlanDetailColumns = useMemo<VirtualColumnDef<any>[]>(() => [
     { key: 'source', header: zh ? '来源' : 'Source', renderCell: i => <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{String(i.source || '—').toUpperCase()}</span> },
     { key: 'device_hostname', header: zh ? '设备名称' : 'Device', renderCell: i => <span className="font-semibold text-slate-700">{i.device_hostname || '—'}</span> },
@@ -1452,11 +1571,15 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           <div className="flex flex-wrap items-center justify-end gap-2">
             <input ref={credentialImportInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e => void handleCredentialImportFile(e.target.files?.[0])} />
             <div className="inline-flex items-center gap-1.5" role="group" aria-label={zh ? '凭据导入导出' : 'Credential import and export'}>
-              <button type="button" disabled={credTransferBusy.template} onClick={downloadCredentialImportTemplate} title={zh ? '下载凭据导入模板' : 'Download credential import template'} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700 disabled:opacity-50"><FileSpreadsheet size={13} className="text-slate-400" />{zh ? '模板' : 'Template'}</button>
-              <button ref={credentialImportTriggerRef} type="button" onClick={() => credentialImportInputRef.current?.click()} title={zh ? '批量上传凭据' : 'Upload credentials'} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"><Upload size={13} className="text-slate-400" />{zh ? '导入' : 'Import'}</button>
+              {canWrite && (
+                <>
+                  <button type="button" disabled={credTransferBusy.template} onClick={downloadCredentialImportTemplate} title={zh ? '下载凭据导入模板' : 'Download credential import template'} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700 disabled:opacity-50"><FileSpreadsheet size={13} className="text-slate-400" />{zh ? '模板' : 'Template'}</button>
+                  <button ref={credentialImportTriggerRef} type="button" onClick={() => credentialImportInputRef.current?.click()} title={zh ? '批量上传凭据' : 'Upload credentials'} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"><Upload size={13} className="text-slate-400" />{zh ? '导入' : 'Import'}</button>
+                </>
+              )}
               <button type="button" disabled={credTransferBusy.exporting} onClick={exportCredentialInventory} title={zh ? '导出凭据清单（密码为空）' : 'Export credentials (passwords blank)'} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700 disabled:opacity-50"><Download size={13} className="text-slate-400" />{zh ? '导出' : 'Export'}</button>
             </div>
-            {!isReadOnlyTab && <button onClick={openCreate} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 px-4 text-xs font-bold text-white shadow-sm hover:from-cyan-600 hover:to-blue-700"><Plus size={14} />{zh ? '新建凭据' : 'New Credential'}</button>}
+            {!isReadOnlyTab && canWrite && <button onClick={openCreate} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 px-4 text-xs font-bold text-white shadow-sm hover:from-cyan-600 hover:to-blue-700"><Plus size={14} />{zh ? '新建凭据' : 'New Credential'}</button>}
           </div>
         ) : undefined}
         extras={tab === 'credentials' ? undefined : (
@@ -1476,12 +1599,12 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                   ))}
                 </div>
               )}
-              {!isReadOnlyTab && <button onClick={openCreate} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"><Plus size={14} />{zh ? '新建' : 'New'}</button>}
+              {!isReadOnlyTab && canWrite && <button onClick={openCreate} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"><Plus size={14} />{zh ? '新建' : 'New'}</button>}
             </div>
             <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-              {tab === 'interfaces' && <button onClick={() => void triggerInterfaceSync()} disabled={interfaceSyncing} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"><RefreshCw size={14} className={interfaceSyncing ? 'animate-spin' : ''} />{zh ? '立即采集接口' : 'Collect Interfaces'}</button>}
-              {tab === 'vrfs' && !isReadOnlyTab && <button onClick={() => void triggerVrfSync()} disabled={vrfSyncing} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"><RefreshCw size={14} className={vrfSyncing ? 'animate-spin' : ''} />{zh ? '自动采集 VRF' : 'Auto-Discover VRFs'}</button>}
-              {tab === 'sites' && (
+              {tab === 'interfaces' && canWrite && <button onClick={() => void triggerInterfaceSync()} disabled={interfaceSyncing} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"><RefreshCw size={14} className={interfaceSyncing ? 'animate-spin' : ''} />{zh ? '立即采集接口' : 'Collect Interfaces'}</button>}
+              {tab === 'vrfs' && !isReadOnlyTab && canWrite && <button onClick={() => void triggerVrfSync()} disabled={vrfSyncing} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"><RefreshCw size={14} className={vrfSyncing ? 'animate-spin' : ''} />{zh ? '自动采集 VRF' : 'Auto-Discover VRFs'}</button>}
+              {tab === 'sites' && canWrite && (
                 <>
                   <input ref={siteImportInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e => void handleSiteImportFile(e.target.files?.[0])} />
                   <ActionIconGroup label={zh ? '站点导入导出' : 'Site import and export'}>
@@ -1519,7 +1642,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
         )}
       />
       <div className="min-h-0 min-w-0 flex-1 overflow-auto px-6 py-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
-        {error && tab !== 'credentials' && <div className="mb-4 flex items-center gap-2 rounded-2xl border border-rose-200/30 bg-rose-50/10 px-4 py-3 text-sm text-rose-500"><ShieldAlert size={16} />{error}</div>}
+        {error && <div role="alert" className="mb-4 flex items-center gap-2 rounded-2xl border border-rose-200/60 bg-rose-50/70 px-4 py-3 text-sm text-rose-600"><ShieldAlert size={16} /><span className="flex-1">{error}</span><button type="button" onClick={() => setError('')} aria-label={zh ? '关闭错误' : 'Dismiss error'}><X size={15} /></button></div>}
         {notice && <div className="mb-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"><Check size={16} /><span className="flex-1">{notice}</span><button type="button" onClick={() => setNotice('')} aria-label={zh ? '关闭提示' : 'Dismiss notification'}><X size={16} /></button></div>}
         {(tab === 'interfaces' || tab === 'devices') && (interfaceJobStatus?.job_id || interfaceJobSummary?.job_id || interfaceSyncing) && (
           <div>
@@ -1575,7 +1698,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-400">{vlanListMeta.total} {zh ? '条' : 'records'}</span>
                 <ActionIconButton icon={RefreshCw} label={zh ? '刷新 VLAN 列表' : 'Refresh VLAN list'} variant="accent" disabled={loading} iconClassName={loading ? 'animate-spin' : undefined} onClick={() => void load()} />
-                <TableExportMenu tableRef={exportTableRef} filename="cmdb-vlan-inventory" language={lang} disabled={loading} exportData={async () => buildCmdbVlanExportData(await fetchAllPaginatedItems<any>('/api/cmdb/vlans', buildVlanQueryParams(search.trim(), { include_details: 'true' }), 100), zh)} />
+                <TableExportMenu tableRef={exportTableRef} filename="cmdb-vlan-inventory" language={lang} disabled={loading} exportData={async () => buildCmdbVlanExportData(await fetchAllPaginatedItems<any>('/api/cmdb/vlans', buildVlanQueryParams(vlanSearchQuery.trim(), { include_details: 'true' }), 100), zh)} />
               </div>
             </div>
             <VirtualDataTable rows={vlanFilteredRows} columns={vlanColumns} getRowKey={(r, i) => `${r.device_id || r.device_hostname || r.site_id || 'd'}-${r.vlan_id}-${r.id || i}`} language={lang} loading={false} emptyTitle={loading ? (zh ? '正在加载 VLAN 资产数据...' : 'Loading VLAN data...') : (zh ? '没有匹配的 VLAN 记录' : 'No matching VLAN records found')} pagination={{ currentPage: page, totalItems: vlanListMeta.total, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: s => { setPageSize(s); setPage(1); }, alwaysVisible: true, compactWhenSinglePage: true }} />
@@ -1595,8 +1718,8 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                 <div className="flex items-center justify-between gap-3">
                   <div className="relative w-72 max-w-full">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder={zh ? '搜索凭据名称、用户名或角色…' : 'Search credential name, username or role…'} aria-label={zh ? '搜索凭据名称、用户名或角色' : 'Search credential name, username or role'} className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-700 outline-none focus:border-blue-500" />
-                    {search && <button type="button" onClick={() => setSearch('')} aria-label={zh ? '清除搜索' : 'Clear search'} className="search-clear-button absolute right-2.5 top-1/2 -translate-y-1/2"><X size={13} /></button>}
+                    <input type="text" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder={zh ? '搜索凭据名称、用户名或角色…' : 'Search credential name, username or role…'} aria-label={zh ? '搜索凭据名称、用户名或角色' : 'Search credential name, username or role'} className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-700 outline-none focus:border-blue-500" />
+                    {search && <button type="button" onClick={() => { setSearch(''); setPage(1); }} aria-label={zh ? '清除搜索' : 'Clear search'} className="search-clear-button absolute right-2.5 top-1/2 -translate-y-1/2"><X size={13} /></button>}
                   </div>
                 </div>
               </>
@@ -1633,7 +1756,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           {siteImport.rows.length > 0 && <VirtualDataTable rows={siteImport.rows} getRowKey={(_, i) => i} language={lang} density="compact" maxHeight={260} columns={SITE_IMPORT_COLUMNS.map(c => ({ key: c.key, header: c.header, renderCell: (r: SiteImportRow) => r[c.key] || '-' }))} />}
         </div>
       </CrudModal>
-      <CrudModal open={modalOpen} onClose={() => setModalOpen(false)} title={zh ? `${editing ? '编辑' : '新建'}${TAB_LABELS[tab][0].replace(/(中心|管理)$/, '')}` : `${editing ? 'Edit Record' : 'New Record'} · ${TAB_LABELS[tab][1]}`} size="md" language={lang} error={error} onSubmit={submit}>
+      <CrudModal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title={zh ? `${editing ? '编辑' : '新建'}${TAB_LABELS[tab][0].replace(/(中心|管理)$/, '')}` : `${editing ? 'Edit Record' : 'New Record'} · ${TAB_LABELS[tab][1]}`} size="md" language={lang} submitting={saving} error={error} onSubmit={submit}>
         <div className={tab === 'credentials' ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : 'space-y-4'}>
           {tab === 'credentials' && !editing && isCliCredentialType(form.credential_type) && (
             <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-700 sm:col-span-2">
@@ -1793,6 +1916,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                           if (canManage) {
                             setBindingModal({ credentialId: deviceListModal.credentialId, credentialName: deviceListModal.credentialName, deviceId: String(d.id || ''), deviceName: String(d.hostname || d.ip_address || d.id || ''), bindingRole: isPriv ? 'admin' : 'normal' });
                             setBindingAction('replace');
+                            setBindingError('');
                             setReplacementCredentialId('');
                           } else {
                             setDeviceListModal(null);
@@ -1819,12 +1943,12 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           </div>
         )}
       </CrudModal>
-      <CrudModal open={Boolean(bindingModal)} onClose={() => setBindingModal(null)} title={zh ? '管理设备凭据绑定' : 'Manage device credential binding'} description={bindingModal ? `${bindingModal.deviceName} · ${bindingModal.bindingRole === 'admin' ? (zh ? '特权账号' : 'Privileged account') : (zh ? '普通账号' : 'Normal account')}` : undefined} size="md" language={lang} submitting={bindingSaving} submitDisabled={bindingAction === 'replace' && !replacementCredentialId} submitLabel={bindingAction === 'replace' ? (zh ? '确认替换' : 'Confirm replace') : (zh ? '确认解除' : 'Confirm unbind')} onSubmit={submitBindingChange}>
+      <CrudModal open={Boolean(bindingModal)} onClose={() => { if (!bindingSaving) { setBindingModal(null); setBindingError(''); } }} title={zh ? '管理设备凭据绑定' : 'Manage device credential binding'} description={bindingModal ? `${bindingModal.deviceName} · ${bindingModal.bindingRole === 'admin' ? (zh ? '特权账号' : 'Privileged account') : (zh ? '普通账号' : 'Normal account')}` : undefined} size="md" language={lang} submitting={bindingSaving} error={bindingError || null} submitDisabled={bindingAction === 'replace' && !replacementCredentialId} submitLabel={bindingAction === 'replace' ? (zh ? '确认替换' : 'Confirm replace') : (zh ? '确认解除' : 'Confirm unbind')} onSubmit={submitBindingChange}>
         {bindingModal && (
           <div className="space-y-4">
             <div className="grid gap-2 sm:grid-cols-2">
               {(['replace', 'unbind'] as const).map(mode => (
-                <button key={mode} type="button" onClick={() => setBindingAction(mode)} className={`rounded-2xl border p-3 text-left text-sm font-semibold ${bindingAction === mode ? 'border-cyan-400 bg-cyan-50 text-cyan-800' : 'border-slate-200 bg-white text-slate-600'}`}>
+                <button key={mode} type="button" onClick={() => { setBindingAction(mode); setBindingError(''); }} className={`rounded-2xl border p-3 text-left text-sm font-semibold ${bindingAction === mode ? 'border-cyan-400 bg-cyan-50 text-cyan-800' : 'border-slate-200 bg-white text-slate-600'}`}>
                   {mode === 'replace' ? (zh ? '替换为新凭据' : 'Replace credential') : (zh ? '解除绑定' : 'Unbind credential')}
                 </button>
               ))}
@@ -1841,7 +1965,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           </div>
         )}
       </CrudModal>
-      <CrudModal open={Boolean(confirmDelete)} onClose={() => setConfirmDelete(null)} title={zh ? '确认删除' : 'Confirm Delete'} size="sm" language={lang} submitLabel={zh ? '删除' : 'Delete'} error={siteDeleteError || null} onSubmit={doDelete}>
+      <CrudModal open={Boolean(confirmDelete)} onClose={() => { if (!deleting) { setConfirmDelete(null); setDeleteError(''); } }} title={zh ? '确认删除' : 'Confirm Delete'} size="sm" language={lang} submitting={deleting} submitLabel={deleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '删除' : 'Delete')} error={deleteError || null} onSubmit={doDelete}>
         <div className="space-y-4">
           <p className="text-sm text-slate-600">{zh ? '此操作不可撤销，确定要删除该记录吗？' : 'This action cannot be undone. Are you sure you want to delete this record?'}</p>
           {tab === 'sites' && confirmDelete && (
