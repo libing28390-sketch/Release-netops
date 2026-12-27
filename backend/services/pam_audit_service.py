@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -10,6 +11,8 @@ from typing import Any
 from database import get_db_connection
 from ai.security.sanitizer import sanitize_text
 from core.tenant_policy import TENANT_ISOLATION_ENABLED, tenant_id_for_write
+
+logger = logging.getLogger(__name__)
 
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -449,9 +452,14 @@ def persist_command_submission(submission: dict[str, dict[str, Any]]) -> None:
                 ( operation["event_hash"], command["command_index"], command["command_index"],  operation["created_at"], command["session_id"],),
             )
             conn.commit()
-    except Exception:
+    except Exception as exc:
         # Audit persistence must not make the interactive terminal unusable.
-        pass
+        logger.warning(
+            "[PAM Audit] Failed to persist command submission for session %s: %s",
+            command.get("session_id"),
+            exc,
+            exc_info=True,
+        )
 
 def record_command_submission(
     *,

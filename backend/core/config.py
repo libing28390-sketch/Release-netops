@@ -79,7 +79,8 @@ class Settings(BaseSettings):
     S3_VERIFY_TLS: bool = True
     S3_CONNECT_TIMEOUT_SECONDS: float = 5.0
     S3_READ_TIMEOUT_SECONDS: float = 60.0
-    SESSION_TTL_SECONDS: int = 7200
+    SESSION_TTL_SECONDS: int = 86400
+    SESSION_IDLE_TIMEOUT_SECONDS: int = 1800
     # 0 means unlimited concurrent sessions per user (default for demo sharing).
     MAX_CONCURRENT_SESSIONS_PER_USER: int = 0
     TELEMETRY_RAW_RETENTION_HOURS: int = 48

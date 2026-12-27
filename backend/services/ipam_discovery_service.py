@@ -313,11 +313,19 @@ def run_ipam_discovery_projection() -> dict[str, Any]:
             )
             if not created:
                 continue
-            arp_items = [
-                {"ip": ip or None, "mac": mac or None, "interface_name": str(row.get("interface_name") or "").strip(), "vlan": str(row.get("vlan_id") or "").strip(), "raw_timestamp": row.get("last_updated")}
-                for row in rows
-                if (ip := _normalized_ip(row.get("ip_address"))) or (mac := _normalized_mac(row.get("mac_address")))
-            ]
+            arp_items = []
+            for row in rows:
+                ip = _normalized_ip(row.get("ip_address"))
+                mac = _normalized_mac(row.get("mac_address"))
+                if not ip and not mac:
+                    continue
+                arp_items.append({
+                    "ip": ip or None,
+                    "mac": mac or None,
+                    "interface_name": str(row.get("interface_name") or "").strip(),
+                    "vlan": str(row.get("vlan_id") or "").strip(),
+                    "raw_timestamp": row.get("last_updated"),
+                })
             result["observations_created"] += _insert_observations_batch(conn, arp_items, snapshot_id=snapshot_id, source_type="arp", device_id=device_id, source_device_name=dev_name, scope=scope, projected_at=projected_at)
         for device_id, rows in sorted(macs_by_device.items()):
             norm_rows = [{"mac": mac, "interface_name": str(r.get("interface_name") or "").strip(), "vlan": str(r.get("vlan_id") or "").strip(), "entry_type": str(r.get("entry_type") or "").strip(), "last_updated": str(r.get("last_updated") or "")} for r in rows if (mac := _normalized_mac(r.get("mac_address")))]

@@ -534,7 +534,17 @@ export default function AccessCenterTab({
       if (result.session_token) {
         sshSessionRequestIdsRef.current.delete(requestKey);
         const terminalUrl = `/terminal?session=${result.session_token}&hostname=${encodeURIComponent(dev.hostname || 'Terminal')}`;
-        if (autoLoginModeRef.current || !window.open(terminalUrl, '_blank')) window.location.assign(terminalUrl);
+        let opened = false;
+        if (!autoLoginModeRef.current) {
+          try {
+            const popup = window.open(terminalUrl, '_blank');
+            opened = Boolean(popup && !popup.closed);
+            if (popup) popup.opener = null;
+          } catch {
+            opened = false;
+          }
+        }
+        if (!opened) window.location.assign(terminalUrl);
       } else {
         stopAutoLogin();
       }

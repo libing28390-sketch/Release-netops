@@ -231,6 +231,7 @@ export default function CastPlayer({sessionId, totalDuration, sessionMeta, onClo
   const [commandsLoading, setCommandsLoading] = useState(false);
   const [commandsError, setCommandsError] = useState('');
   const [showCommands, setShowCommands] = useState(false);
+  const autoOpenedCommandsRef = useRef<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     setCommandsLoading(true);
@@ -246,7 +247,13 @@ export default function CastPlayer({sessionId, totalDuration, sessionMeta, onClo
         return response.json();
       })
       .then(data => {
-        if (!cancelled) setCommands(Array.isArray(data?.commands) ? data.commands : []);
+        if (cancelled) return;
+        const nextCommands = Array.isArray(data?.commands) ? data.commands : [];
+        setCommands(nextCommands);
+        if (nextCommands.length > 0 && autoOpenedCommandsRef.current !== sessionId) {
+          autoOpenedCommandsRef.current = sessionId;
+          setShowCommands(true);
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled) {

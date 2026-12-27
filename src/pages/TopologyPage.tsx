@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowRight, Download, EyeOff, GitMerge, Globe, LayoutGrid, MapPin, Network, RefreshCw, RotateCcw, Search, SlidersHorizontal, Tag } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Download, EyeOff, GitMerge, Globe, LayoutGrid, MapPin, Network, RefreshCw, RotateCcw, Search, SlidersHorizontal, Tag, X } from 'lucide-react';
 import type { Device, TagDefinition } from '../types';
 import { pickLang } from '../i18n.tsx';
 import { ActionButton } from '../components/ui/ActionIconButton';
@@ -248,6 +248,7 @@ const TopologyPage: React.FC<TopologyPageProps> = ({
   const [deviceOrder, setDeviceOrder] = React.useState<string[]>([]);
   const [tagPickerOpen, setTagPickerOpen] = React.useState(false);
   const [moreFiltersOpen, setMoreFiltersOpen] = React.useState(false);
+  const [dismissedDiscoveryKey, setDismissedDiscoveryKey] = React.useState<string | null>(null);
   const moreFiltersRef = React.useRef<HTMLDivElement>(null);
   const [draftTagFilter, setDraftTagFilter] = React.useState<TagFilterConfig>(topologyTagFilter);
   React.useEffect(() => {
@@ -353,33 +354,52 @@ const TopologyPage: React.FC<TopologyPageProps> = ({
           </div>
         }
       />
-      <div className="ops-page-scroll flex-1 min-h-0 overflow-hidden flex flex-col gap-2.5 p-3.5">
+      <div className="ops-page-scroll flex-1 min-h-0 overflow-hidden flex flex-col gap-2 p-2.5">
         {topologyDataError && (
-          <div className="shrink-0 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+          <div className="shrink-0 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
             {L('拓扑数据刷新异常：', 'Topology data refresh warning: ')}{topologyDataError}
           </div>
         )}
-        {topologyDiscoveryProgress && (
-          <div className={`shrink-0 bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 rounded-2xl p-4 shadow-2xs border-l-4 ${topologyDiscoveryProgress.status === 'failed' ? 'border-l-rose-500' : topologyDiscoveryProgress.status === 'partial' ? 'border-l-amber-500' : 'border-l-blue-500'}`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-gray-900 dark:text-white">{discoveryTitle}</h3>
-                <p className="mt-0.5 text-xs text-gray-400 font-mono">
-                  {topologyDiscoveryProgress.status} · {topologyDiscoveryProgress.processed_devices}/{topologyDiscoveryProgress.total_devices}
+        {topologyDiscoveryProgress && !(discoveryIsTerminal && !discoveryAnomalies.length && topologyDiscoveryProgress.status === 'completed' && dismissedDiscoveryKey === terminalStatus) && (
+          discoveryIsTerminal && !discoveryAnomalies.length && topologyDiscoveryProgress.status === 'completed' ? (
+            <div data-testid="topology-discovery-compact-banner" className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 border-l-4 border-l-emerald-500 bg-emerald-50/70 px-3 py-1.5 text-xs shadow-2xs dark:border-emerald-900/60 dark:border-l-emerald-500 dark:bg-emerald-950/30">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <CheckCircle2 size={14} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="font-bold text-gray-900 dark:text-white">{discoveryTitle}</span>
+                <span className="font-mono text-[11px] text-gray-500 dark:text-zinc-400">
+                  {topologyDiscoveryProgress.processed_devices}/{topologyDiscoveryProgress.total_devices}
                   {' · '}{L('成功', 'Succeeded')} {topologyDiscoveryProgress.success_devices || 0}
                   {' · '}{L('部分', 'Partial')} {topologyDiscoveryProgress.partial_devices || 0}
                   {' · '}{L('失败', 'Failed')} {topologyDiscoveryProgress.failed_devices || 0}
-                </p>
+                </span>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400">{L('本轮没有采集异常。', 'No collection anomalies in this run.')}</span>
               </div>
-              <span className="text-lg font-extrabold tabular-nums text-blue-600 font-mono">{discoveryPct}%</span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-mono text-xs font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">{discoveryPct}%</span>
+                <button type="button" onClick={() => setDismissedDiscoveryKey(terminalStatus ?? null)} aria-label={L('收起发现完成提示', 'Dismiss discovery summary')} className="rounded-md p-0.5 text-gray-400 hover:bg-emerald-100 hover:text-gray-700 dark:hover:bg-emerald-900/50 dark:hover:text-zinc-200 cursor-pointer">
+                  <X size={14} />
+                </button>
+              </div>
             </div>
-            <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
-              <div className="h-full rounded-full bg-blue-600 transition-all duration-300" style={{ width: `${discoveryPct}%` }} />
+          ) : (
+            <div className={`shrink-0 bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 rounded-2xl p-4 shadow-2xs border-l-4 ${topologyDiscoveryProgress.status === 'failed' ? 'border-l-rose-500' : topologyDiscoveryProgress.status === 'partial' ? 'border-l-amber-500' : 'border-l-blue-500'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-white">{discoveryTitle}</h3>
+                  <p className="mt-0.5 text-xs text-gray-400 font-mono">
+                    {topologyDiscoveryProgress.status} · {topologyDiscoveryProgress.processed_devices}/{topologyDiscoveryProgress.total_devices}
+                    {' · '}{L('成功', 'Succeeded')} {topologyDiscoveryProgress.success_devices || 0}
+                    {' · '}{L('部分', 'Partial')} {topologyDiscoveryProgress.partial_devices || 0}
+                    {' · '}{L('失败', 'Failed')} {topologyDiscoveryProgress.failed_devices || 0}
+                  </p>
+                </div>
+                <span className="text-lg font-extrabold tabular-nums text-blue-600 font-mono">{discoveryPct}%</span>
+              </div>
+              <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800">
+                <div className="h-full rounded-full bg-blue-600 transition-all duration-300" style={{ width: `${discoveryPct}%` }} />
+              </div>
             </div>
-            {discoveryIsTerminal && !discoveryAnomalies.length && topologyDiscoveryProgress.status === 'completed' && (
-              <p className="mt-2 text-[11px] text-emerald-700 dark:text-emerald-400">{L('本轮没有采集异常。', 'No collection anomalies in this run.')}</p>
-            )}
-          </div>
+          )
         )}
         {/* Filters Toolbar (single fixed h-9 row) */}
         <div className="shrink-0 flex flex-wrap items-center gap-2 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 px-3 py-2 shadow-2xs">
@@ -534,7 +554,7 @@ const TopologyPage: React.FC<TopologyPageProps> = ({
         <div className="flex min-h-0 flex-1 flex-col">
           <div ref={topologyCanvasRef}
             className="group bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 relative flex flex-1 min-h-0 flex-col overflow-hidden rounded-2xl shadow-2xs [&:fullscreen]:h-full [&:fullscreen]:w-full [&:fullscreen]:min-h-0 [&:fullscreen]:rounded-none">
-            <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 dark:border-zinc-800 px-4 py-2 text-[11px]">
+            <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 dark:border-zinc-800 px-3 py-1.5 text-[11px]">
               <div className="flex flex-wrap items-center gap-2 font-mono text-gray-500">
                 <span className="font-sans text-xs font-bold text-gray-900 dark:text-white">{L('拓扑画布', 'Topology Canvas')}</span>
                 <span className="h-3 w-px bg-gray-200 dark:bg-zinc-700" />

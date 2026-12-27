@@ -62,5 +62,38 @@ describe('useAuth reconnect', () => {
     expect(result.current.isAuthenticated).toBe(false);
     expect(sessionStorage.getItem('netops_session_snapshot')).toBeNull();
   });
+  it('sends X-Nexora-Activity only after real user interaction and not on idle polls', async () => {
+    const user = { username: 'admin', role: 'Administrator' };
+    const sessionCalls: Array<Record<string, string>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/session') {
+        sessionCalls.push({ ...(init?.headers as Record<string, string> | undefined) });
+        return reply(200, { user });
+      }
+      return reply(200, { setup_completed: true });
+    }));
+    renderHook(() => useAuth(callbacks));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(sessionCalls.length).toBe(1);
+    expect(sessionCalls[0]['X-Nexora-Activity']).toBeUndefined();
+
+    // Idle poll must NOT refresh session activity.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(sessionCalls.length).toBe(2);
+    expect(sessionCalls[1]['X-Nexora-Activity']).toBeUndefined();
+
+    // Real interaction triggers X-Nexora-Activity on the next poll, then stops when idle again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+      window.dispatchEvent(new Event('pointerdown'));
+      await vi.advanceTimersByTimeAsync(50000);
+    });
+    expect(sessionCalls.length).toBe(3);
+    expect(sessionCalls[2]['X-Nexora-Activity']).toBe('1');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(sessionCalls.length).toBe(4);
+    expect(sessionCalls[3]['X-Nexora-Activity']).toBeUndefined();
+  });
 });
 

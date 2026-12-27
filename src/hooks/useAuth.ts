@@ -5,6 +5,27 @@ import { resetInventoryDeviceCache } from './useInventory';
 import { enterBusinessPortalIfNeeded } from '../domain/businessProfile';
 
 const SESSION_SNAPSHOT_KEY = 'netops_session_snapshot';
+const LAST_ACTIVITY_KEY = 'netops_last_activity_at';
+const ACTIVITY_WRITE_THROTTLE_MS = 5000;
+
+const readLastActivityAt = (): number => {
+  try {
+    if (typeof localStorage === 'undefined') return 0;
+    const raw = Number(localStorage.getItem(LAST_ACTIVITY_KEY) || 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const writeLastActivityAt = (ts: number) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LAST_ACTIVITY_KEY, String(ts));
+  } catch {
+    // ignore storage quota errors
+  }
+};
 
 const readSessionSnapshot = (): SessionUser | null => {
   try {
@@ -55,6 +76,7 @@ interface UseAuthProps {
 export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, setShowUserMenu, setShowNotifications,}: UseAuthProps) => {
   const expireLocalSession = useCallback(() => {
     localStorage.removeItem('netops_token');
+    try { localStorage.removeItem(LAST_ACTIVITY_KEY); } catch { /* ignore */ }
     writeSessionSnapshot(null);
     resetSystemInfoCache();
     resetInventoryDeviceCache();
@@ -133,6 +155,17 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
     let retryIndex = 0;
     let checkedToken: string | null = null;
     let verifiedToken: string | null = null;
+    let lastRecordedActivity = readLastActivityAt();
+    let lastReportedActivity = lastRecordedActivity;
+    const recordUserActivity = () => {
+      if (!localStorage.getItem('netops_token')) return;
+      const now = Date.now();
+      if (now - lastRecordedActivity < ACTIVITY_WRITE_THROTTLE_MS) return;
+      lastRecordedActivity = now;
+      writeLastActivityAt(now);
+    };
+    const activityEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'] as const;
+    activityEvents.forEach((evt) => window.addEventListener(evt, recordUserActivity, { passive: true, capture: true }));
     async function validateSession() {
       const token = localStorage.getItem('netops_token');
       if (token !== checkedToken) {
@@ -144,9 +177,13 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
         return pollInterval;
       }
       const isCurrent = () => active && localStorage.getItem('netops_token') === token;
+      const latestActivity = Math.max(lastRecordedActivity, readLastActivityAt());
+      const hasNewActivity = verifiedToken === token && latestActivity > lastReportedActivity;
+      const sessionHeaders: Record<string, string> = { Authorization: `Bearer ${token}` };
+      if (hasNewActivity) sessionHeaders['X-Nexora-Activity'] = '1';
       try {
         const response = await fetchWithTimeout('/api/session', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: sessionHeaders,
         }, verifiedToken === token ? 6000 : 10000);
         if (!isCurrent()) return pollInterval;
         if (response.status === 401) {
@@ -159,6 +196,12 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
           if (typeof user?.username === 'string' && user.username.trim()) {
             const firstVerification = verifiedToken !== token;
             verifiedToken = token;
+            if (hasNewActivity) {
+              lastReportedActivity = latestActivity;
+            } else if (firstVerification) {
+              lastRecordedActivity = latestActivity;
+              lastReportedActivity = latestActivity;
+            }
             retryIndex = 0;
             setCurrentUser(user);
             writeSessionSnapshot(user);
@@ -190,7 +233,12 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
     }
     window.addEventListener('netops:auth-expired', expireLocalSession);
     void checkAndSchedule();
-    return () => { active = false; window.clearTimeout(timer); window.removeEventListener('netops:auth-expired', expireLocalSession); };
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      activityEvents.forEach((evt) => window.removeEventListener(evt, recordUserActivity, { capture: true }));
+      window.removeEventListener('netops:auth-expired', expireLocalSession);
+    };
   }, [checkSetupStatusInBackground, expireLocalSession, fetchWithTimeout, setLanguage]);
   const handleLogout = useCallback(() => {
     const token = localStorage.getItem('netops_token');

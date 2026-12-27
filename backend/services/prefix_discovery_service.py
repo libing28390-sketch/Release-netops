@@ -12,7 +12,7 @@ from database import get_db_connection
 from database.core import execute_values_batch
 from services.collection_plan_service import should_collect
 from services.ipam_address_space_service import ensure_vrf_address_space
-from services.ipam_service import ( _allowed_prefix_filter,  _cross_site_reuse_condition,  _pending_cross_site_duplicate_condition,  build_prefix_filter_clause,)
+from services.ipam_service import ( _allowed_prefix_filter,  _cross_site_reuse_condition,  _pending_cross_site_duplicate_condition,  build_prefix_filter_clause,  is_non_routable_ipam_network,)
 from services.read_only_collection_adapter import collect_read_only_evidence
 from services.vlan_discovery_service import is_svi_interface
 CLASSIFICATION_RULE_VERSION = "prefix-classification-v1"
@@ -139,6 +139,8 @@ def build_prefix_candidates( payload: dict[str, Any], *, tenant_id: str = "tenan
             item["observed_vrfs"].add(vrf)
     def add(raw: dict[str, Any], prefix: str, src: str, iface: str = "") -> None:
         net = ipaddress.ip_network(prefix, strict=False)
+        if is_non_routable_ipam_network(net):
+            return
         key = (tenant_id, site_id, vrf_id, str(net.version), str(net))
         item = grouped.setdefault(key, {
             "candidate_id": f"candidate-{uuid.uuid4().hex[:12]}",

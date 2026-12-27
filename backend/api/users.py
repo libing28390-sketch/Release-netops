@@ -31,6 +31,8 @@ limiter = Limiter(key_func=client_ip_for_rate_limit)
 ALLOWED_CHANGE_GROUPS = {'requester', 'initial_reviewer', 'final_approver', 'implementer'}
 _sessions: dict[str, dict] = {}
 _SESSION_TTL = max(300, int(settings.SESSION_TTL_SECONDS))
+_SESSION_IDLE_TIMEOUT = max(60, int(getattr(settings, 'SESSION_IDLE_TIMEOUT_SECONDS', 1800)))
+_SESSION_TOUCH_THROTTLE_SECONDS = 30.0
 _login_failures: dict[str, dict] = {}
 _MAX_LOGIN_ATTEMPTS, _LOCKOUT_SECONDS = 10, 900
 GRAFANA_SESSION_COOKIE = 'nexora_grafana_session'
@@ -304,6 +306,8 @@ def invalidate_session_cache(*, token: str | None = None, user_id: str | None = 
             uid, uname = str(user_id or '').strip(), str(username or '').strip().lower()
             for k in [k for k, (_, _, p) in _SESSION_CACHE.items() if k[0] == ns and ((uid and str(p.get('user_id') or '') == uid) or (uname and str(p.get('username') or '').lower() == uname))]:
                 _SESSION_CACHE.pop(k, None)
+def _session_is_expired(created_at: float, last_active_at: float, now_wall: float) -> bool:
+    return (now_wall - created_at) > _SESSION_TTL or (now_wall - last_active_at) > _SESSION_IDLE_TIMEOUT
 def get_cached_session_fast(token: str) -> dict | None:
     ttl = _session_cache_ttl_seconds()
     if not token or ttl <= 0:
@@ -312,12 +316,14 @@ def get_cached_session_fast(token: str) -> dict | None:
     with _SESSION_CACHE_LOCK:
         if not (entry := _SESSION_CACHE.get(key)):
             return None
-        if (now_mono - entry[0]) > ttl or (now_wall - entry[1]) > _SESSION_TTL:
+        last_active_at = float(entry[2].get('last_active_at', entry[1]))
+        if (now_mono - entry[0]) > ttl or _session_is_expired(entry[1], last_active_at, now_wall):
             _SESSION_CACHE.pop(key, None)
             return None
         return dict(entry[2])
 def _clean_sessions():
-    _db_exec('DELETE FROM sessions WHERE created_at < ?', (time.time() - _SESSION_TTL,))
+    now_ts = time.time()
+    _db_exec('DELETE FROM sessions WHERE created_at < ? OR COALESCE(last_active_at, created_at) < ?', (now_ts - _SESSION_TTL, now_ts - _SESSION_IDLE_TIMEOUT))
     invalidate_session_cache(clear_all=True)
 def _store_session(token: str, user_dict: dict):
     now_ts, user_id = time.time(), user_dict['id']
@@ -327,21 +333,23 @@ def _store_session(token: str, user_dict: dict):
         if max_sessions > 0:
             # Serialize concurrent logins for the same user so the cap cannot be exceeded.
             conn.execute('SELECT id FROM users WHERE id = ? FOR UPDATE', (user_id,))
-        conn.execute('DELETE FROM sessions WHERE user_id = ? AND created_at < ?', (user_id, now_ts - _SESSION_TTL))
+        conn.execute('DELETE FROM sessions WHERE user_id = ? AND (created_at < ? OR COALESCE(last_active_at, created_at) < ?)', (user_id, now_ts - _SESSION_TTL, now_ts - _SESSION_IDLE_TIMEOUT))
         if max_sessions > 0:
             rows = conn.execute('SELECT token FROM sessions WHERE user_id = ? ORDER BY created_at ASC, token ASC', (user_id,)).fetchall()
             if (excess := len(rows) - max_sessions + 1) > 0:
                 evicted = [str(r['token']) for r in rows[:excess]]
                 conn.execute(f"DELETE FROM sessions WHERE token IN ({','.join('?' for _ in evicted)})", tuple(evicted))
-        conn.execute('INSERT INTO sessions (token, user_id, username, role, created_at) VALUES (?, ?, ?, ?, ?)', (token, user_id, user_dict['username'], user_dict['role'], now_ts))
+        conn.execute('INSERT INTO sessions (token, user_id, username, role, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?)', (token, user_id, user_dict['username'], user_dict['role'], now_ts, now_ts))
         conn.commit()
     for t in (*evicted, token):
         invalidate_session_cache(token=t)
-def _get_session(token: str, *, use_cache: bool = True) -> dict | None:
+def _get_session(token: str, *, use_cache: bool = True, touch: bool = False) -> dict | None:
+    now_wall = time.time()
     if use_cache and (cached := get_cached_session_fast(token)) is not None:
-        return cached
+        if not touch or (now_wall - float(cached.get('last_active_at', cached.get('created_at', 0.0)))) < _SESSION_TOUCH_THROTTLE_SECONDS:
+            return cached
     with _db() as conn:
-        row = conn.execute("SELECT s.token, s.user_id, s.created_at, u.username, u.role, COALESCE(u.role_profile, '') AS role_profile, COALESCE(u.tenant_id, '') AS tenant_id, COALESCE(u.scope_mode, 'legacy') AS scope_mode, COALESCE(u.ai_copilot_enabled, 0) AS ai_copilot_enabled FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.status = 'active'", (token,)).fetchone()
+        row = conn.execute("SELECT s.token, s.user_id, s.created_at, COALESCE(s.last_active_at, s.created_at) AS last_active_at, u.username, u.role, COALESCE(u.role_profile, '') AS role_profile, COALESCE(u.tenant_id, '') AS tenant_id, COALESCE(u.scope_mode, 'legacy') AS scope_mode, COALESCE(u.ai_copilot_enabled, 0) AS ai_copilot_enabled FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.status = 'active'", (token,)).fetchone()
         if not row:
             return None
         try:
@@ -349,12 +357,21 @@ def _get_session(token: str, *, use_cache: bool = True) -> dict | None:
         except (ValueError, TypeError):
             created_at = 0.0
             logger.error(f"[Auth Session Debug] Failed to convert created_at '{row['created_at']}' to float")
-        if (time.time() - created_at) > _SESSION_TTL:
+        try:
+            last_active_at = float(row['last_active_at']) if row['last_active_at'] is not None else created_at
+        except (ValueError, TypeError):
+            last_active_at = created_at
+        if _session_is_expired(created_at, last_active_at, now_wall):
             conn.execute('DELETE FROM sessions WHERE token = ?', (token,))
             conn.commit()
             invalidate_session_cache(token=token)
             return None
+        if touch and (now_wall - last_active_at) >= _SESSION_TOUCH_THROTTLE_SECONDS:
+            conn.execute('UPDATE sessions SET last_active_at = ? WHERE token = ?', (now_wall, token))
+            conn.commit()
+            last_active_at = now_wall
     payload = dict(row)
+    payload['last_active_at'] = last_active_at
     payload['ai_copilot_enabled'] = str(payload.get('role') or '') == 'Viewer' and bool(payload.get('ai_copilot_enabled', 0))
     if use_cache and _session_cache_ttl_seconds() > 0:
         with _SESSION_CACHE_LOCK:
@@ -371,12 +388,14 @@ def _set_grafana_session_cookie(response: Response, request: Request, token: str
     response.set_cookie(key=GRAFANA_SESSION_COOKIE, value=token, max_age=_SESSION_TTL, httponly=True, secure=_request_is_https(request), samesite='lax', path='/grafana')
 def _clear_grafana_session_cookie(response: Response, request: Request) -> None:
     response.delete_cookie(key=GRAFANA_SESSION_COOKIE, path='/grafana', httponly=True, secure=_request_is_https(request), samesite='lax')
-def validate_session_token(token: str) -> dict | None:
-    return _get_session(token) if token else None
+def validate_session_token(token: str, *, touch: bool = False) -> dict | None:
+    return _get_session(token, touch=touch) if token else None
 def validate_session_token_fresh(token: str) -> dict | None:
     return _get_session(token, use_cache=False) if token else None
-def _get_session_user(request: Request) -> dict:
-    if not (sess := validate_session_token(_bearer_token(request))):
+def _get_session_user(request: Request, *, touch: bool = False) -> dict:
+    token = _bearer_token(request)
+    sess = _get_session(token, touch=True) if (touch and token) else validate_session_token(token)
+    if not sess:
         raise HTTPException(status_code=401, detail="Not authenticated")
     return sess
 def _require_user_administrator(request: Request) -> dict:
@@ -824,7 +843,8 @@ def delete_user(user_id: str, request: Request, actor=require_role("Administrato
     return {'success': True, 'deleted_id': str(user_id)}
 @router.get("/session")
 def check_session(request: Request):
-    sess = _get_session_user(request)
+    touch = str(request.headers.get('X-Nexora-Activity') or '').strip() == '1'
+    sess = _get_session_user(request, touch=touch)
     with _db() as conn:
         if not (user := conn.execute(f'SELECT {_USER_SESSION_COLS} FROM users WHERE id = ?', (sess['user_id'],)).fetchone()):
             raise HTTPException(status_code=401, detail="Session user not found")

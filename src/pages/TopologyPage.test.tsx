@@ -185,4 +185,29 @@ describe('TopologyPage', () => {
     rerender(<TopologyPage {...props} topologySiteFilter="site-b" topologyVisibleDevices={smallSiteDevices} />);
     expect(screen.getByRole('button', { name: '完整拓扑' }).getAttribute('aria-pressed')).toBe('true');
   });
+
+  it('renders a compact dismissible bar when discovery completes cleanly and keeps full bar while running or partial', () => {
+    const baseRun = {
+      id: 'run-1',
+      status: 'completed',
+      progress_percent: 100,
+      processed_devices: 9,
+      total_devices: 9,
+      success_devices: 9,
+      partial_devices: 0,
+      failed_devices: 0,
+    };
+    const { rerender } = render(<TopologyPage {...createBaseProps({ topologyDiscoveryProgress: baseRun })} />);
+    expect(screen.getByTestId('topology-discovery-compact-banner')).toBeTruthy();
+    expect(screen.getByText('拓扑发现已完成')).toBeTruthy();
+    expect(screen.getByText('本轮没有采集异常。')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '收起发现完成提示' }));
+    expect(screen.queryByTestId('topology-discovery-compact-banner')).toBeNull();
+
+    // New run ID or non-clean status shows again
+    rerender(<TopologyPage {...createBaseProps({ topologyDiscoveryProgress: { ...baseRun, id: 'run-2', status: 'running', progress_percent: 50 } })} />);
+    expect(screen.queryByTestId('topology-discovery-compact-banner')).toBeNull();
+    expect(screen.getByText('拓扑发现任务执行中')).toBeTruthy();
+  });
 });

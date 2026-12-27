@@ -174,6 +174,10 @@ def finalize_pam_recording( session_id: str,  spool_path: str | os.PathLike[str]
         conn.close()
     if not row:
         return False
+    session_kind = str(_row_value(row, "session_kind") or "").strip().lower()
+    session_status = str(_row_value(row, "status") or "").strip().lower()
+    if session_kind not in {"remote_desktop", "device_web"} and session_status in {"active", "pending"}:
+        return False
     suffix = path.suffix.lower() or ".cast"
     if suffix == ".guac":
         if ( str(_row_value(row, "session_kind") or "") != "remote_desktop"  or not bool(_row_value(row, "remote_desktop_recording_closed", False))):
@@ -280,8 +284,10 @@ def retry_pending_pam_recordings(limit: int = 50, *, ignore_backoff: bool = Fals
                FROM pam_sessions
                WHERE recording_spool_path <> ''
                  AND storage_status IN ('PENDING', 'ERROR')
-                 AND (session_kind <> 'remote_desktop'
-                      OR (remote_desktop_protocol <> '' AND remote_desktop_recording_closed = TRUE))
+                 AND (
+                   (session_kind = 'remote_desktop' AND remote_desktop_protocol <> '' AND remote_desktop_recording_closed = TRUE)
+                   OR (session_kind <> 'remote_desktop' AND LOWER(COALESCE(status, '')) NOT IN ('active', 'pending'))
+                 )
                ORDER BY storage_updated_at ASC NULLS FIRST, created_at ASC LIMIT ?""",
             (max(1, min(int(limit), 500)),),
         ).fetchall()

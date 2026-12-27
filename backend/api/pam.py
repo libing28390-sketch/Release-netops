@@ -919,44 +919,112 @@ async def _session_heartbeat(session_id: str):
         pass
 def _strip_ansi(text: str) -> str:
     return _ANSI_ESCAPE_RE.sub('', text)
+_MAX_CAST_FALLBACK_BYTES = 16 * 1024 * 1024
+
+def _iter_cast_stream(lines):
+    """Yield (timestamp, clean_line) tuples reconstructed from asciinema .cast lines."""
+    buf, last_time = "", 0
+    for line in lines:
+        if not line or not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+            if not isinstance(event, list) or len(event) < 3 or event[1] != 'o':
+                continue
+            t_val, data = event[0], event[2]
+            for ch in data:
+                if ch in ('\r', '\n'):
+                    yield last_time, _strip_ansi(buf).strip()
+                    buf, last_time = "", t_val
+                elif ord(ch) >= 32:
+                    buf += ch
+                elif ord(ch) in (8, 127):
+                    buf = buf[:-1]
+        except Exception:
+            continue
+    if buf:
+        yield last_time, _strip_ansi(buf).strip()
+
 def _iter_cast_lines(recording_path: str):
     """Yield (timestamp, clean_line) tuples reconstructed from an asciinema .cast file."""
-    buf, last_time = "", 0
     with open(recording_path, 'r', encoding='utf-8', errors='ignore') as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                event = json.loads(line)
-                if not isinstance(event, list) or event[1] != 'o':
-                    continue
-                t_val, data = event[0], event[2]
-                for ch in data:
-                    if ch in ('\r', '\n'):
-                        yield last_time, _strip_ansi(buf).strip()
-                        buf, last_time = "", t_val
-                    elif ord(ch) >= 32:
-                        buf += ch
-                    elif ord(ch) in (8, 127):
-                        buf = buf[:-1]
-            except Exception:
-                continue
+        yield from _iter_cast_stream(f)
+
+def _extract_cast_commands(lines) -> list[dict]:
+    filtered = []
+    for ts, clean in _iter_cast_stream(lines):
+        if len(clean) <= 2:
+            continue
+        text = clean
+        for p in ('#', '>', '$'):
+            if p in text and len(parts := text.split(p)) > 1 and parts[-1].strip():
+                text = parts[-1].strip()
+        if 1 < len(text) < 120 and not text.startswith('[') and (not filtered or filtered[-1]['text'] != text):
+            filtered.append({"time": ts, "text": text, "risk_level": _cmd_risk_level(text)})
+    return filtered
+
+def _read_cast_lines_from_storage(row_dict: dict) -> list[str]:
+    object_key = str(row_dict.get('object_key') or '').strip()
+    if not object_key or str(row_dict.get('storage_status') or 'LEGACY').upper() != 'READY':
+        return []
+    try:
+        pid = str(row_dict.get('storage_config_id') or '').strip()
+        service = build_storage_service(
+            storage_config_id=pid or None,
+            backend_name=(str(row_dict.get('storage_backend') or '').strip().lower() or None) if not pid else None,
+            bucket=str(row_dict.get('storage_bucket') or '').strip() or None,
+        )
+        stream = service.get_stream(object_key)
+    except (StorageNotFound, StorageError) as exc:
+        logger.warning("[PAM] Recording fallback unavailable for session %s (%s): %s", row_dict.get('id'), object_key, exc)
+        return []
+    chunks = bytearray()
+    for chunk in iter_stream(stream):
+        if not chunk:
+            continue
+        remaining = _MAX_CAST_FALLBACK_BYTES - len(chunks)
+        if remaining <= 0:
+            break
+        chunks.extend(chunk[:remaining])
+    return chunks.decode('utf-8', errors='ignore').splitlines()
+
 def _cmd_risk_level(text: str) -> int:
     low = text.lower()
     return 2 if any(r in low for r in _HIGH_RISK) else (1 if any(r in low for r in _MED_RISK) else 0)
 def _scan_session_for_risk(session_id: str, recording_path: str):
-    if not recording_path or not os.path.exists(recording_path):
-        return
     try:
         found_high, found_med = set(), set()
-        for _, line in _iter_cast_lines(recording_path):
-            if len(cmd := line.lower()) <= 1:
-                continue
-            found_high.update(r for r in _HIGH_RISK if r in cmd)
-            found_med.update(r for r in _MED_RISK if r in cmd)
-        risk_level, summary = (2, f"检测到极高风险指令: {', '.join(sorted(found_high))}") if found_high else ((1, f"检测到中等风险指令: {', '.join(sorted(found_med))}") if found_med else (0, ""))
-        logger.info(f"[PAM RISK] Scanning session {session_id} complete. Risk Level: {risk_level}")
+        if recording_path and os.path.exists(recording_path):
+            for _, line in _iter_cast_lines(recording_path):
+                if len(cmd := line.lower()) <= 1:
+                    continue
+                found_high.update(r for r in _HIGH_RISK if r in cmd)
+                found_med.update(r for r in _MED_RISK if r in cmd)
         with _db_conn() as conn:
+            try:
+                structured = conn.execute(
+                    "SELECT command_safe, risk_level FROM pam_command_events WHERE session_id = ? ORDER BY command_index ASC",
+                    (session_id,),
+                ).fetchall()
+            except Exception:
+                structured = []
+            for item in structured:
+                text = str(item['command_safe'] or '').strip()
+                rc = str(item['risk_level'] or '').strip().upper()
+                matched_high = [r for r in _HIGH_RISK if r in text.lower()] if text else []
+                matched_med = [r for r in _MED_RISK if r in text.lower()] if text else []
+                found_high.update(matched_high)
+                found_med.update(matched_med)
+                if rc in {'L3', 'L4', 'HIGH', 'CRITICAL'} and text and not matched_high:
+                    found_high.add(text)
+                elif rc in {'L2', 'MEDIUM'} and text and not matched_med:
+                    found_med.add(text)
+            risk_level, summary = (
+                (2, f"检测到极高风险指令: {', '.join(sorted(found_high))}")
+                if found_high
+                else ((1, f"检测到中等风险指令: {', '.join(sorted(found_med))}") if found_med else (0, ""))
+            )
+            logger.info(f"[PAM RISK] Scanning session {session_id} complete. Risk Level: {risk_level}")
             conn.execute("UPDATE pam_sessions SET risk_level = ?, risk_summary = ? WHERE id = ?", (risk_level, summary, session_id))
             conn.commit()
     except Exception as exc:
@@ -987,22 +1055,20 @@ def get_session_commands(session_id: str, user=require_permission('pam', 'view')
             conn.execute("UPDATE pam_sessions SET command_count = CASE WHEN COALESCE(command_count, 0) < ? THEN ? ELSE command_count END WHERE id = ?", (len(commands), len(commands), session_id))
             conn.commit()
             return {"commands": commands, "risk_level": row['risk_level'], "risk_summary": row['risk_summary']}
-    path = str(row['recording_spool_path'] or row['recording_path'] or '') if 'recording_spool_path' in row.keys() else str(row['recording_path'] or '')
-    if not path or not os.path.exists(path):
-        return {"commands": [], "risk_level": 0, "risk_summary": ""}
-    if row['risk_level'] == 0:
-        threading.Thread(target=_scan_session_for_risk, args=(session_id, path), daemon=True).start()
-    filtered = []
-    for ts, clean in _iter_cast_lines(path):
-        if len(clean) <= 2:
-            continue
-        text = clean
-        for p in ('#', '>', '$'):
-            if p in text and len(parts := text.split(p)) > 1 and parts[-1].strip():
-                text = parts[-1].strip()
-        if 1 < len(text) < 120 and not text.startswith('[') and (not filtered or filtered[-1]['text'] != text):
-            filtered.append({"time": ts, "text": text, "risk_level": _cmd_risk_level(text)})
-    return {"commands": filtered, "risk_level": row['risk_level'], "risk_summary": row['risk_summary']}
+    row_dict = dict(row)
+    path = str(row_dict.get('recording_spool_path') or row_dict.get('recording_path') or '').strip()
+    is_low_risk = str(row_dict.get('risk_level') or '').strip().lower() in ('', '0', 'low', 'safe')
+    if path and os.path.exists(path):
+        if is_low_risk:
+            threading.Thread(target=_scan_session_for_risk, args=(session_id, path), daemon=True).start()
+        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+            filtered = _extract_cast_commands(f)
+    else:
+        lines = _read_cast_lines_from_storage(row_dict)
+        if not lines:
+            return {"commands": [], "risk_level": row_dict.get('risk_level', 0), "risk_summary": row_dict.get('risk_summary', '')}
+        filtered = _extract_cast_commands(lines)
+    return {"commands": filtered, "risk_level": row_dict.get('risk_level', 0), "risk_summary": row_dict.get('risk_summary', '')}
 
 @router.get('/pam/sessions/{session_id}/command-events')
 def get_session_command_events(session_id: str, limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0), user=require_permission('pam', 'view')):
@@ -1138,6 +1204,8 @@ def _update_session_status(session_id: str, status: str, close_reason: str = Non
                 threading.Thread(target=_scan_and_finalize_recording, args=(session_id, spool), daemon=True, name=f'pam-recording-finalize-{session_id[:12]}').start()
             elif legacy:
                 threading.Thread(target=_scan_session_for_risk, args=(session_id, legacy), daemon=True).start()
+            else:
+                threading.Thread(target=_scan_session_for_risk, args=(session_id, ''), daemon=True).start()
             threading.Thread(target=_cleanup_old_sessions, daemon=True).start()
             return
         if recording_spool_path:

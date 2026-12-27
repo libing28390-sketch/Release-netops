@@ -488,7 +488,7 @@ const createDefaultTransform = (width: number, height: number, nodes?: { x: numb
   const dx = Math.max(1, maxX - minX);
   const dy = Math.max(1, maxY - minY);
   const minScale = fitAll ? 0 : nodes.length <= 12 ? 0.78 : nodes.length <= 25 ? 0.62 : 0.42;
-  const scale = Math.max(minScale, Math.min(Math.min((width * 0.85) / dx, Math.max(120, height * 0.85) / dy), 1.35));
+  const scale = Math.max(minScale, Math.min(Math.min((width * 0.92) / dx, Math.max(120, height * 0.92) / dy), 1.35));
   return d3.zoomIdentity.translate(width / 2 - ((minX + maxX) / 2) * scale, height / 2 - ((minY + maxY) / 2) * scale).scale(scale);
 };
 
@@ -577,7 +577,7 @@ const TopologyGraph: React.FC<TopologyGraphProps> = ({
   const deviceLabelBoundsRef = useRef<TopologyLabelRect[]>([]), siteFrameBoundsRef = useRef<TopologyLabelRect[]>([]);
   const zoomBehaviorRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
   const svgSelectionRef = useRef<d3.Selection<SVGSVGElement, unknown, null, undefined> | null>(null);
-  const zoomTransformRef = useRef<d3.ZoomTransform | null>(null), refitOnRenderRef = useRef(false);
+  const zoomTransformRef = useRef<d3.ZoomTransform | null>(null), refitOnRenderRef = useRef(false), userInteractedZoomRef = useRef(false);
   const persistTimerRef = useRef<number | null>(null), suppressPersistRef = useRef(false);
   const dragStateRef = useRef<{ id: string | null; moved: boolean }>({ id: null, moved: false });
   const spacePressedRef = useRef(false), shiftPressedRef = useRef(false), boxSelectModeRef = useRef(false), gridSnapRef = useRef(true);
@@ -981,6 +981,7 @@ const TopologyGraph: React.FC<TopologyGraphProps> = ({
       .on('end', () => {
         svg.style('cursor', 'grab');
         if (suppressPersistRef.current) { suppressPersistRef.current = false; return; }
+        userInteractedZoomRef.current = true;
         persistCurrentLayout();
       });
     zoomBehaviorRef.current = zoom;
@@ -1080,7 +1081,7 @@ const TopologyGraph: React.FC<TopologyGraphProps> = ({
         if (wired.length) left = Math.min(left, Math.min(...wired.map((n) => n.x)) - roleHeadingColW - TOPOLOGY_SITE_SIDE_PADDING);
         const bodyTop = Math.min(...site.nodes.map((n) => isTopologyWirelessController(n) ? n.y - 72 : Math.min(n.y, structuredPositions[n.id]?.y ?? n.y) - roleBandTopInset));
         const top = bodyTop - siteHeaderH;
-        const bottom = Math.max(...site.nodes.map((n) => n.y)) + 118;
+        const bottom = Math.max(...site.nodes.map((n) => Math.max(n.y, structuredPositions[n.id]?.y ?? n.y))) + 118;
         siteFrameBounds.push({ x: (left + right) / 2, y: (top + bottom) / 2, width: right - left, height: bottom - top });
         const frameW = Math.max(right - left, 1), frameH = Math.max(bottom - top, 1);
         registerBackdrop(
@@ -1637,7 +1638,18 @@ const TopologyGraph: React.FC<TopologyGraphProps> = ({
     const fitAll = Boolean(structuredPositions) || denseTopology || Math.min(devicesPerRow, devices.length) > COMPACT_DEVICES_PER_ROW || nodes.some((n) => n.positionedManually);
     const fitTransform = createDefaultTransform(width, height, nodes, fitAll, [...deviceLabelBoundsRef.current, ...siteFrameBounds]);
     zoom.scaleExtent([Math.min(0.35, fitTransform.k), 3.2]);
-    const initialTransform = refitOnRenderRef.current ? fitTransform : zoomTransformRef.current || fitTransform;
+    const savedClipsSiteFrame = (() => {
+      const saved = zoomTransformRef.current;
+      if (!saved || userInteractedZoomRef.current || !siteFrameBounds.length) return false;
+      return siteFrameBounds.some((b) => {
+        const l = (b.x - b.width / 2) * saved.k + saved.x;
+        const r = (b.x + b.width / 2) * saved.k + saved.x;
+        const t = (b.y - b.height / 2) * saved.k + saved.y;
+        const bt = (b.y + b.height / 2) * saved.k + saved.y;
+        return l < -4 || r > width + 4 || t < -4 || bt > height + 4;
+      });
+    })();
+    const initialTransform = refitOnRenderRef.current || savedClipsSiteFrame ? fitTransform : zoomTransformRef.current || fitTransform;
     refitOnRenderRef.current = false; suppressPersistRef.current = true;
     svg.call(zoom.transform as any, initialTransform);
     function dragstarted(event: any) {
@@ -1710,7 +1722,7 @@ const TopologyGraph: React.FC<TopologyGraphProps> = ({
         {layoutSaveStatus && <span className={`inline-block rounded-lg border px-3 py-2 text-xs font-semibold shadow-sm ${layoutSaveStatus === 'failed' || layoutSaveStatus === 'sync-failed' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>{saveStatusLabels[layoutSaveStatus]}</span>}
       </div>
       <div className="z-10 w-full shrink-0 border-b border-slate-200 bg-white/95 shadow-sm">
-        <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1 px-2.5 py-1">
           <button type="button" onClick={() => setShowAllLinksOverride(!showAllLinks)} aria-label="显示全部链路" aria-pressed={showAllLinks} title={showAllLinks ? '切换到主干视图' : '当前仅显示主干链路，悬停或点击节点可查看该设备下联。点击显示全部链路。'} className={TB_BTN}>{showAllLinks ? '链路 · 全部' : hiddenBackboneLinkCount > 0 ? '链路 · 仅主干' : '链路 · 主干'}</button>
           {!showAllLinks && hiddenBackboneLinkCount > 0 && (
             <span className="hidden lg:inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-800 whitespace-nowrap" title={graphZh ? '点击或悬停节点可高亮该设备的全部关联链路；点击左侧按钮可显示全部链路（节点过多时较密集）。' : 'Click or hover a node to highlight its links, or toggle the button to show all links.'}>

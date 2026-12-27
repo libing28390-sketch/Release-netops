@@ -2850,7 +2850,7 @@ CREATE TABLE IF NOT EXISTS service_requests (
     CONSTRAINT service_requests_request_number_key UNIQUE (request_number)
 );
 CREATE TABLE IF NOT EXISTS sessions (
-    token text NOT NULL, user_id text NOT NULL, username text NOT NULL, role text NOT NULL, created_at real NOT NULL,
+    token text NOT NULL, user_id text NOT NULL, username text NOT NULL, role text NOT NULL, created_at real NOT NULL, last_active_at double precision,
     CONSTRAINT sessions_pkey PRIMARY KEY (token)
 );
 CREATE TABLE IF NOT EXISTS sites (
