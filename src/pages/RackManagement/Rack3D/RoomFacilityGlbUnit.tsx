@@ -142,7 +142,7 @@ export function resolveRoomFacilityGlbUrl(assetKey: string, assetVersion?: strin
   return appendAssetVersion(`/assets/3d/${cleanKey}.glb`, assetVersion);
 }
 
-class FacilityGlbErrorBoundary extends React.Component<
+export class FacilityGlbErrorBoundary extends React.Component<
   { fallback: React.ReactNode; resetKey?: string; children: React.ReactNode },
   { hasError: boolean }
 > {

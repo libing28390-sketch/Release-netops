@@ -1,6 +1,8 @@
+import { createRoofFan } from './roofFan';
+import { ParkedVehicle } from './ParkedVehicle';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Html, useGLTF } from '@react-three/drei';
+import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { AlertTriangle, CheckCircle2, HelpCircle, Wrench } from 'lucide-react';
@@ -34,11 +36,6 @@ export interface CampusOverviewSceneProps {
 const CAMERA_FOV = 28;
 const PLINTH_HEIGHT = 0.28;
 const ROAD_DASH_COLOR = '#f2b824';
-const CAMPUS_VEHICLE_URLS = {
-  bmwX5: '/assets/campus-vehicles/bmw_x5_g05.glb?v=2',
-  teslaModel3: '/assets/campus-vehicles/tesla_model_3.glb?v=2',
-} as const;
-
 class CampusVehicleErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean }
@@ -51,20 +48,6 @@ class CampusVehicleErrorBoundary extends React.Component<
     return this.state.hasError ? null : this.props.children;
   }
 }
-
-const CampusParkedVehicle: React.FC<{
-  url: string;
-  position: [number, number, number];
-  rotation?: [number, number, number];
-}> = ({ url, position, rotation = [0, 0, 0] }) => {
-  const { scene } = useGLTF(url);
-  const { invalidate } = useThree();
-  const cloned = useMemo(() => scene.clone(true), [scene]);
-  useEffect(() => {
-    invalidate();
-  }, [cloned, invalidate]);
-  return <primitive object={cloned} position={position} rotation={rotation} />;
-};
 
 const HEALTH_STYLE: Record<
   BuildingHealthStatus,
@@ -222,6 +205,7 @@ const StaticInstancedBoxes: React.FC<{
     return (
       <instancedMesh key={items.length} ref={meshRef} args={[geometry, undefined, items.length]} raycast={() => {}}>
         <meshStandardMaterial
+          vertexColors={geometry.hasAttribute('color')}
           color={useInstanceColor ? '#ffffff' : color}
           map={map ?? undefined}
           roughness={roughness}
@@ -472,17 +456,31 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
     g.rotateX(-Math.PI / 2);
     return g;
   }, []);
+  const fanGeo = useMemo(createRoofFan, []);
+  const glazing = useMemo(() => {
+    const geometry = unitBox.clone();
+    const positions = geometry.getAttribute('position');
+    const colors = new THREE.BufferAttribute(new Float32Array(positions.count * 3), 3);
+    for (let i = 0; i < positions.count; i++) {
+      const upper = positions.getY(i) > 0;
+      colors.setXYZ(i, upper ? 2.45 : .48, upper ? 2.1 : .54, upper ? 1.85 : .67);
+    }
+    geometry.setAttribute('color', colors);
+    return geometry;
+  }, [unitBox]);
+  useEffect(() => () => glazing.dispose(), [glazing]);
   const trunkGeo = useMemo(() => new THREE.CylinderGeometry(0.11, 0.17, 1.35, 6), []);
   const canopyGeo = useMemo(() => new THREE.IcosahedronGeometry(1.12, 0), []);
 
   useEffect(
     () => () => {
       contactPlaneGeo.dispose();
+      fanGeo.dispose();
       trunkGeo.dispose();
       canopyGeo.dispose();
       if (typeof document !== 'undefined') document.body.style.cursor = 'auto';
     },
-    [contactPlaneGeo, trunkGeo, canopyGeo],
+    [contactPlaneGeo, fanGeo, trunkGeo, canopyGeo],
   );
 
   // Reset hover if building list changes
@@ -791,6 +789,8 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
     const timberTransforms: BoxTransform[] = [];
     const solarTransforms: BoxTransform[] = [];
     const hvacTransforms: BoxTransform[] = [];
+    const trim: BoxTransform[] = [];
+    const fans: BoxTransform[] = [];
 
     for (const b of model.buildings) {
       const floors = Math.max(1, b.floorCount);
@@ -800,6 +800,65 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       const halfD = b.depth / 2;
       const roofTopY = PLINTH_HEIGHT + bodyH;
 
+      const detail = (x: number, y: number, z: number, sx: number, sy: number, sz: number, color: string, rx = 0) =>
+        trim.push({ x: b.x + x, y, z: b.z + z, sx, sy, sz, color, rx });
+      const steel = '#9bafbb', frame = '#203545';
+      const doorW = Math.min(2.54, b.width * .21);
+      const lintel = PLINTH_HEIGHT + Math.min(2.3, floorH * .78);
+      const opening = lintel - PLINTH_HEIGHT;
+      const canopyW = Math.min(3.4, b.width * .32);
+      // The glazed doorway sits forward of the structural core, under the canopy.
+      detail(0, lintel - opening / 2, halfD + .141, doorW, opening, .09, '#23495b');
+      detail(0, lintel - .1, halfD + .218, doorW + .17, .16, .19, steel);
+      detail(0, lintel, halfD + 1.35, canopyW, .13, .055, steel);
+      detail(0, PLINTH_HEIGHT + 1.17, halfD + .202, doorW, .038, .022, '#cfebea');
+      detail(0, PLINTH_HEIGHT + opening / 2, halfD + .221, .042, opening, .062, frame);
+      for (const sign of [-1, 1]) {
+        detail(sign * doorW / 2, lintel - opening / 2, halfD + .219, .094, opening, .105, steel);
+        detail(sign * .136, PLINTH_HEIGHT + 1, halfD + .253, .042, .72, .08, steel);
+        detail(sign * (canopyW / 2 - .125), (lintel + .15) / 2, halfD + 1.06, .102, lintel - .15, .102, frame);
+        detail(sign * (canopyW / 2 - .125), .17, halfD + 1.06, .205, .13, .205, steel);
+        detail(0, roofTopY + .51, sign * (halfD + .12), b.width + .47, .048, .24, frame);
+        detail(sign * (halfW + .12), roofTopY + .51, 0, .24, .048, b.depth, frame);
+      }
+      // Back-of-house service elevation and paired equipment doors.
+      const rearBays = 2 * Math.max(4, Math.round(b.width / 3));
+      const moduleW = (b.width - .38) / rearBays;
+      for (let level = 0; level < floors; level++) {
+        const y = PLINTH_HEIGHT + level * floorH;
+        for (let col = 0; col < rearBays; col++) {
+          const x = (col + .5 - rearBays / 2) * moduleW;
+          if (level === 0 && Math.abs(x) < moduleW) {
+            detail(x, y + 1.19, -halfD - .122, moduleW - .035, 2.38, .088, '#526473');
+            detail(Math.sign(x) * .11, y + 1.04, -halfD - .191, .049, .44, .07, steel);
+            detail(x, y + 2.42, -halfD - .41, moduleW, .096, .88, frame);
+          } else {
+            detail(x, y + floorH * .48, -halfD - .103, moduleW - .033, floorH - .41, .096, '#afbec5');
+          }
+        }
+        for (const side of [-1, 1]) {
+          detail(side * (halfW + .016), y + floorH * .48, -b.depth * .29,
+            .095, floorH - .42, b.depth * .4, '#a9bac3');
+        }
+      }
+      // Ventilation grilles and service risers on the rear side elevations.
+      const equipmentBay = Math.min(2.4, b.depth * .23);
+      for (const side of [-1, 1]) {
+        const pipeX = side * (halfW + .292);
+        detail(pipeX, PLINTH_HEIGHT + bodyH / 2, -halfD + .42, .105, bodyH, .105, steel);
+        for (let level = 0; level < floors; level++) {
+          const y = PLINTH_HEIGHT + (level + .5) * floorH;
+          detail(pipeX, y, -halfD + .42, .15, .086, .16, frame);
+          detail(side * (halfW + .073), y, -halfD + 1 + equipmentBay / 2, .095, floorH * .66, equipmentBay, frame);
+          for (let slat = -4; slat <= 4; slat++) {
+            detail(side * (halfW + .136), y + slat * floorH * .069, -halfD + 1 + equipmentBay / 2,
+              .083, .048, equipmentBay - .092, '#617789');
+          }
+        }
+      }
+      // Tread and sill lead up to the actual top of the plinth.
+      detail(0, .212, halfD + .45, canopyW, .133, .78, '#98a9b5');
+      detail(0, .272, halfD + .814, canopyW, .025, .065, '#cfdbdf');
       contactTransforms.push({
         x: b.x,
         y: 0.038,
@@ -842,6 +901,12 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
           sz: b.depth + (isRoof ? 0.62 : 0.48),
         });
         if (f > 0) {
+          for (const side of [-1, 1]) {
+            const transom = y - floorH * .28;
+            detail(0, transom, side * (halfD - .014), b.width, .056, .122, frame);
+            detail(side * (halfW - .014), transom, 0, .122, .056, b.depth, frame);
+            detail(0, y - .278, side * (halfD + .061), b.width, .042, .152, steel);
+          }
           graphiteTransforms.push({
             x: b.x,
             y: y - 0.19,
@@ -878,7 +943,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       }
 
       // Vertical curtain-wall mullions (front/back & left/right)
-      const frontCols = Math.max(3, Math.min(6, Math.round(b.width / 2.2)));
+      const frontCols = Math.max(3, Math.min(16, Math.round(b.width / 1.38)));
       for (let c = 1; c < frontCols; c++) {
         const mx = b.x - halfW + (c / frontCols) * b.width;
         graphiteTransforms.push(
@@ -886,7 +951,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
           { x: mx, y: PLINTH_HEIGHT + bodyH / 2, z: b.z - halfD + 0.02, sx: 0.11, sy: bodyH - 0.12, sz: 0.14 },
         );
       }
-      const sideCols = Math.max(2, Math.min(4, Math.round(b.depth / 2.6)));
+      const sideCols = Math.max(2, Math.min(12, Math.round(b.depth / 1.48)));
       for (let c = 1; c < sideCols; c++) {
         const mz = b.z - halfD + (c / sideCols) * b.depth;
         graphiteTransforms.push(
@@ -898,7 +963,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       // 1F front-left dark NEXORA fascia bay + front-center entrance canopy (matches single building)
       graphiteTransforms.push(
         {
-          x: b.x - halfW * 0.44,
+          x: b.x - halfW * 0.59,
           y: PLINTH_HEIGHT + floorH * 0.48,
           z: b.z + halfD + 0.03,
           sx: Math.max(1.8, b.width * 0.3),
@@ -915,13 +980,17 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
         },
       );
 
+      for (let i = -2; i <= 2; i++) {
+        detail(-b.width * .295 + i * b.width * .05, PLINTH_HEIGHT + floorH * .48,
+          halfD + .111, .023, floorH * .7, .023, '#516777');
+      }
       // Signature champagne/timber vertical louver screen wrapping front-right corner on all floors (matches BuildingArchitecture.tsx)
       const louverStartY = PLINTH_HEIGHT + 0.24;
       const louverH = Math.max(1.6, roofTopY - louverStartY - 0.18);
       const louverCenterY = louverStartY + louverH / 2;
       const louverSpanW = b.width * 0.28;
       const louverStartX = b.x + halfW - 0.42 - louverSpanW;
-      const bladeCount = 5;
+      const bladeCount = Math.max(6, Math.round(louverSpanW / .4));
       for (let k = 0; k < bladeCount; k++) {
         const lx = louverStartX + ((k + 0.5) / bladeCount) * louverSpanW;
         timberTransforms.push({
@@ -948,11 +1017,25 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       }
 
       // Rooftop tilted solar panel arrays on front half (matches RoofDeck)
-      const solarY = roofTopY + 0.44;
+      const tilt = .182;
       const solarZ = b.z + b.depth * 0.19;
       const arrayW = Math.max(1.6, b.width * 0.34);
       const arrayD = Math.max(1.3, b.depth * 0.28);
+      const solarY = roofTopY + .36 + Math.sin(tilt) * arrayD / 2;
+      const deckZ = b.depth * .19;
+      detail(0, roofTopY + .217, 0, b.width - .06, .012, b.depth - .06, '#99a8af');
+      detail(0, roofTopY + .245, deckZ, .71, .045, arrayD + .7, '#e1dfd7');
       for (const side of [-1, 1]) {
+        const center = side * (arrayW * .58 + .35);
+        const rail = (x: number, z: number, width: number, depth: number) =>
+          detail(center + x, solarY + .071 * Math.cos(tilt) - z * Math.sin(tilt),
+            deckZ + .071 * Math.sin(tilt) + z * Math.cos(tilt), width, .019, depth, steel, tilt);
+        for (let i = -3; i <= 3; i++) rail(i * arrayW / 6, 0, .034, arrayD);
+        for (let i = -2; i <= 2; i++) rail(0, i * arrayD / 4, arrayW, .027);
+        for (const z of [-arrayD * .37, arrayD * .37]) {
+          const height = solarY - z * Math.tan(tilt) - roofTopY - .225;
+          detail(center, roofTopY + .224 + height / 2, deckZ + z, arrayW * .88, height, .095, frame);
+        }
         solarTransforms.push({
           x: b.x + side * (arrayW * 0.58 + 0.35),
           y: solarY,
@@ -960,12 +1043,24 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
           sx: arrayW,
           sy: 0.12,
           sz: arrayD,
-          rx: 0.182,
+          rx: tilt,
         });
       }
 
       // Rooftop HVAC chiller bank on rear half (matches RoofDeck + rooftop_hvac)
       const hvacBaseY = roofTopY + 0.22;
+      const fanD = Math.min(b.width * .114, b.depth * .218);
+      for (const i of [-1, 0, 1]) {
+        const x = b.x + b.width * (i * .136 - .04);
+        fans.push({ x, y: hvacBaseY + .91, z: b.z - b.depth * .2, sx: fanD, sy: fanD, sz: fanD });
+        detail(x - b.x, hvacBaseY + .458, -b.depth * .06, b.width * .12, .59, .046, frame);
+      }
+      for (let j = 0; j < 5; j++) {
+        detail(-b.width * .04, hvacBaseY + .24 + j * .107, -b.depth * .06 + .031, b.width * .405, .022, .022, steel);
+        for (const factor of [-.34, .32]) {
+          detail(b.width * factor, hvacBaseY + .552, -b.depth * (.268 - j * .034), b.width * .124, .029, .066, frame);
+        }
+      }
       hvacTransforms.push(
         {
           x: b.x - b.width * 0.04,
@@ -1002,7 +1097,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       graphiteTransforms,
       timberTransforms,
       solarTransforms,
-      hvacTransforms,
+      hvacTransforms, trim, fans,
     };
   }, [model.buildings]);
 
@@ -1041,7 +1136,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       accentMesh.setColorAt(i * 2, _color);
 
       // 1F entrance cyan accent bar (index 2*i + 1)
-      _dummy.position.set(b.x - b.width * 0.22, PLINTH_HEIGHT + 0.22, b.z + b.depth / 2 + 0.12);
+      _dummy.position.set(b.x - b.width * 0.295, PLINTH_HEIGHT + 0.22, b.z + b.depth / 2 + 0.12);
       _dummy.scale.set(Math.max(1.6, b.width * 0.28), 0.1, 0.08);
       _dummy.updateMatrix();
       accentMesh.setMatrixAt(i * 2 + 1, _dummy.matrix);
@@ -1075,7 +1170,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
         height: plateH,
         x: b.x,
         y: 0.085,
-        z: b.z + b.depth / 2 + plateH * 0.52 + 0.92,
+        z: b.z + b.depth / 2 + plateH * 0.52 + 1.27,
         rotX: -Math.PI / 2,
         draw: (ctx, x, y, w, h) => {
           const grad = ctx.createLinearGradient(x, y, x + w, y + h);
@@ -1218,13 +1313,16 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.solarTransforms} color="#173c5c" roughness={0.24} metalness={0.52} />
       <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.hvacTransforms} color="#c2cdd6" roughness={0.42} metalness={0.34} />
 
+      <StaticInstancedBoxes geometry={unitBox} items={buildingGeometryData.trim} useInstanceColor roughness={.43} metalness={.25} />
+      <StaticInstancedBoxes geometry={fanGeo} items={buildingGeometryData.fans} roughness={.46} metalness={.29} />
+
       {/* Interactive glass curtain building cores (1 draw call) */}
       {model.buildings.length > 0 && (
         <instancedMesh
           key={`campus-cores-${model.buildings.length}`}
           ref={coreMeshRef}
           name="CAMPUS_BUILDING_CORES"
-          args={[unitBox, undefined, model.buildings.length]}
+          args={[glazing, undefined, model.buildings.length]}
           onPointerMove={(e) => {
             e.stopPropagation();
             if (typeof e.instanceId === 'number' && e.instanceId !== hoveredIndex) {
@@ -1243,7 +1341,7 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
             }
           }}
         >
-          <meshStandardMaterial color="#ffffff" roughness={0.18} metalness={0.46} envMapIntensity={0.55} />
+          <meshStandardMaterial vertexColors color="#ffffff" roughness={0.22} metalness={0.29} envMapIntensity={0.55} />
         </instancedMesh>
       )}
 
@@ -1267,36 +1365,8 @@ export const CampusOverviewScene: React.FC<CampusOverviewSceneProps> = ({
       {/* Unified campus visitor parking lot vehicles (1 BMW X5 + 1 Tesla Model 3 total for the entire campus) */}
       <CampusVehicleErrorBoundary>
         <React.Suspense fallback={null}>
-          {textures.contact && (
-            <>
-              <mesh
-                geometry={contactPlaneGeo}
-                position={[grounds.parkedVehicles.bmwPos[0], 0.041, grounds.parkedVehicles.bmwPos[2]]}
-                scale={[2.55, 1, 5.4]}
-                raycast={() => {}}
-              >
-                <meshBasicMaterial map={textures.contact} transparent opacity={0.5} depthWrite={false} />
-              </mesh>
-              <mesh
-                geometry={contactPlaneGeo}
-                position={[grounds.parkedVehicles.teslaPos[0], 0.041, grounds.parkedVehicles.teslaPos[2]]}
-                scale={[2.35, 1, 5.1]}
-                raycast={() => {}}
-              >
-                <meshBasicMaterial map={textures.contact} transparent opacity={0.48} depthWrite={false} />
-              </mesh>
-            </>
-          )}
-          <CampusParkedVehicle
-            url={CAMPUS_VEHICLE_URLS.bmwX5}
-            position={grounds.parkedVehicles.bmwPos}
-            rotation={[0, -Math.PI / 2, 0]}
-          />
-          <CampusParkedVehicle
-            url={CAMPUS_VEHICLE_URLS.teslaModel3}
-            position={grounds.parkedVehicles.teslaPos}
-            rotation={[0, -Math.PI / 2, 0]}
-          />
+          <ParkedVehicle kind="bmwX5" position={grounds.parkedVehicles.bmwPos} yaw={-Math.PI / 2} />
+          <ParkedVehicle kind="teslaModel3" position={grounds.parkedVehicles.teslaPos} yaw={-Math.PI / 2} />
         </React.Suspense>
       </CampusVehicleErrorBoundary>
 

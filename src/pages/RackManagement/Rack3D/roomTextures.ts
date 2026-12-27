@@ -14,16 +14,23 @@ export function disposeRoomTextureCaches(): void {
 export function getRaisedFloorPbrTextures(themeMode: 'light' | 'dark' = 'light'): {map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture;} {
   const isLight = themeMode === 'light';
   const map = createCachedCanvasTexture(`room_floor_map_${themeMode}`, 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = isLight ? '#e2e8f0' : '#182233';
+    ctx.fillStyle = isLight ? '#617787' : '#070e1a';
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = isLight ? '#eef2f7' : '#1e2b40';
-    ctx.fillRect(4, 4, w - 8, h - 8);
-    ctx.strokeStyle = isLight ? '#cbd5e1' : '#0f172a';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, w - 4, h - 4);
-    ctx.strokeStyle = isLight ? 'rgba(148,163,184,0.35)' : 'rgba(56,189,248,0.12)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(12, 12, w - 24, h - 24);
+    ctx.fillStyle = isLight ? '#ebf1f3' : '#435366';
+    ctx.fillRect(2, 2, w - 4, h - 4);
+    ctx.fillStyle = isLight ? '#c6d1d7' : '#243245';
+    ctx.fillRect(4, 4, w - 7, h - 7);
+    // Deterministic aggregate in the antistatic surface, generated once per theme.
+    for (let i = 0; i < 3200; i++) {
+      const x = 4 + (i * 167 % 251), y = 4 + (i * i * 13 + i * 43) % 247;
+      ctx.fillStyle = i % 3 ? 'rgba(255,255,255,.14)' : 'rgba(12,27,38,.14)';
+      ctx.fillRect(x, y, 1.6, 1.3);
+    }
+    for (const x of [10, w - 10]) for (const y of [10, h - 10]) {
+      ctx.fillStyle = isLight ? '#788b96' : '#51637a';
+      ctx.beginPath(); ctx.arc(x, y, 2.6, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = '#b9c7d1'; ctx.fillRect(x - 2, y, 4, 1);
+    }
   }, { repeat: true, anisotropy: 8 });
   const roughnessMap = createCachedCanvasTexture(`room_floor_rough_${themeMode}`, 256, 256, (ctx, w, h) => {
     ctx.fillStyle = isLight ? '#999999' : '#777777';
@@ -43,11 +50,14 @@ export function getPerforatedColdTileTexture(themeMode: 'light' | 'dark' = 'ligh
     ctx.fillStyle = isLight ? '#64748b' : '#0b1322';
     for (let y = 18; y < h - 14; y += 16) {
       for (let x = 18; x < w - 14; x += 16) {
-        ctx.fillRect(x, y, 8, 8);
+        ctx.fillStyle = isLight ? '#eff6fa' : '#47647c';
+        ctx.fillRect(x, y + 2, 9, 10);
+        ctx.fillStyle = isLight ? '#33465a' : '#07111d';
+        ctx.fillRect(x, y, 9, 10);
       }
     }
-    ctx.strokeStyle = isLight ? '#38bdf8' : '#0ea5e9';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = isLight ? '#758a9d' : '#526b7e';
+    ctx.lineWidth = 3;
     ctx.strokeRect(4, 4, w - 8, h - 8);
   }, { repeat: true, anisotropy: 8 });
 }
@@ -96,9 +106,16 @@ export function getRackDoorTextures(): {populatedMap: THREE.CanvasTexture; popul
       ctx.fillRect(18, y, w - 36, 24);
       ctx.strokeStyle = '#334155';
       ctx.strokeRect(18, y, w - 36, 24);
-      ctx.fillStyle = '#090f19';
-      for (let p = 0; p < 10; p++) ctx.fillRect(42 + p * 16, y + 6, 11, 12);
-      ctx.fillStyle = i % 4 === 0 ? '#38bdf8' : '#10b981';
+      for (let port = 0; port < 10; port++) {
+        const x = 42 + port * 16;
+        ctx.fillStyle = '#788791';
+        ctx.fillRect(x, y + 5, 13, 14);
+        ctx.fillStyle = '#090f19';
+        ctx.fillRect(x + 1, y + 6, 11, 12);
+        ctx.fillStyle = '#ae9467';
+        for (let pin = 0; pin < 4; pin++) ctx.fillRect(x + 3 + pin * 2, y + 7, 1, 3);
+      }
+      ctx.fillStyle = '#788b99';
       ctx.fillRect(24, y + 9, 6, 6);
     }
     ctx.strokeStyle = '#475569';
@@ -108,13 +125,7 @@ export function getRackDoorTextures(): {populatedMap: THREE.CanvasTexture; popul
   const populatedEmissive = createCachedCanvasTexture('room_rack_door_emissive', 256, 512, (ctx, w, h) => {
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 16; i++) {
-      const y = 18 + i * 30;
-      ctx.fillStyle = i % 4 === 0 ? '#38bdf8' : '#22c55e';
-      ctx.fillRect(24, y + 9, 6, 6);
-      ctx.fillStyle = '#10b981';
-      ctx.fillRect(w - 34, y + 10, 4, 4);
-    }
+    // Generic equipment carries no live status. LEDs come from synced slots.
   });
   return { populatedMap, populatedEmissive, emptyMap };
 }
@@ -137,7 +148,7 @@ export function getRackFacadeTexture(variant: 'empty' | 'network' | 'chassis' | 
         const sx = 20 + s * 27;
         ctx.fillStyle = s === 3 || s === 4 ? '#94a3b8' : '#cbd5e1';
         ctx.fillRect(sx, 108, 23, 144);
-        ctx.fillStyle = '#10b981';
+        ctx.fillStyle = '#515e69';
         ctx.fillRect(sx + 8, 114, 6, 4);
         ctx.fillStyle = '#0f172a';
         for (let py = 126; py < 240; py += 14) ctx.fillRect(sx + 5, py, 13, 8);
@@ -156,10 +167,19 @@ export function getRackFacadeTexture(variant: 'empty' | 'network' | 'chassis' | 
         ctx.strokeStyle = '#475569';
         ctx.strokeRect(18, y, w - 36, 32);
         for (let d = 0; d < 8; d++) {
-          ctx.fillStyle = '#0f172a';
-          ctx.fillRect(26 + d * 24, y + 5, 20, 22);
-          ctx.fillStyle = d % 3 === 0 ? '#10b981' : '#38bdf8';
-          ctx.fillRect(28 + d * 24, y + 7, 3, 4);
+          const x = 26 + d * 24;
+          ctx.fillStyle = '#0b121a';
+          ctx.fillRect(x, y + 4, 22, 24);
+          ctx.fillStyle = '#53616b';
+          ctx.fillRect(x + 2, y + 6, 18, 19);
+          ctx.fillStyle = '#15212c';
+          for (let slit = 0; slit < 4; slit++) ctx.fillRect(x + 4, y + 8 + slit * 3, 14, 2);
+          ctx.fillStyle = '#243746';
+          ctx.fillRect(x + 3, y + 20, 16, 4);
+          ctx.fillStyle = '#99a9b5';
+          ctx.fillRect(x + 5, y + 21, 9, 1);
+          ctx.fillStyle = '#437797';
+          ctx.fillRect(x + 15, y + 20, 3, 3);
         }
       }
     }
@@ -251,7 +271,13 @@ function radialTexture(key: string, size: number, stops: [number, string][]): TH
 }
 
 export const getSoftContactShadowTexture = (): THREE.CanvasTexture =>
-  radialTexture('room_contact_shadow', 128, [[0, 'rgba(0,0,0,0.48)'], [0.6, 'rgba(0,0,0,0.16)'], [1, 'rgba(0,0,0,0)']]);
+  createCachedCanvasTexture('room_contact_shadow', 128, 128, (ctx, w, h) => {
+    // Overlapping feathered rectangles keep the penumbra under the cabinet corners.
+    for (let inset = 1; inset <= 22; inset++) {
+      ctx.fillStyle = 'rgba(4,12,24,.063)';
+      ctx.fillRect(inset, inset, w - inset * 2, h - inset * 2);
+    }
+  });
 
 export const getThermalPlumeTexture = (): THREE.CanvasTexture =>
   radialTexture('room_thermal_plume', 128, [[0, 'rgba(255,255,255,0.92)'], [0.4, 'rgba(255,255,255,0.45)'], [1, 'rgba(255,255,255,0)']]);
@@ -259,18 +285,18 @@ export const getThermalPlumeTexture = (): THREE.CanvasTexture =>
 export const getFloorLightPoolTexture = (): THREE.CanvasTexture =>
   radialTexture('room_light_pool', 128, [[0, 'rgba(186,230,253,0.22)'], [0.5, 'rgba(56,189,248,0.08)'], [1, 'rgba(56,189,248,0)']]);
 
-export function getAisleSignTexture(rowLabel: string): THREE.CanvasTexture {
-  return createCachedCanvasTexture(`room_aisle_${rowLabel}`, 256, 64, (ctx, w, h) => {
+export function getAisleSignTexture(rowLabel: string, width?: number): THREE.CanvasTexture {
+  return createCachedCanvasTexture(`room_aisle_${rowLabel}_${width}`, 512, 88, (ctx, w, h) => {
     ctx.fillStyle = '#071322';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 3;
     ctx.strokeRect(2, 2, w - 4, h - 4);
     ctx.fillStyle = '#e0f2fe';
-    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.font = 'bold 38px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(rowLabel, w / 2, h / 2);
+    ctx.fillText(width ? `${rowLabel} · ${Number(width.toFixed(2))} m` : rowLabel, w / 2, h / 2, w - 18);
   });
 }
 
@@ -299,8 +325,19 @@ export function getRackRearDoorTextures(): { map: THREE.CanvasTexture; emissive:
     ctx.fillRect(14, 24, 10, h - 48);
     ctx.fillStyle = '#2563eb';
     ctx.fillRect(w - 24, 24, 10, h - 48);
-    ctx.fillStyle = '#0c1320';
-    for (let y = 24; y < h - 24; y += 22) ctx.fillRect(36, y, w - 72, 14);
+    const gradient = ctx.createLinearGradient(0, 0, 0, h);
+    gradient.addColorStop(0, '#526579');
+    gradient.addColorStop(.45, '#344453');
+    gradient.addColorStop(1, '#222c38');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(31, 10, w - 62, h - 20);
+    ctx.fillStyle = '#0b141e';
+    for (let y = 14; y < h - 12; y += 5) {
+      for (let x = 34 + (y % 2) * 3; x < w - 32; x += 6) {
+        ctx.beginPath(); ctx.arc(x, y, 2.15, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.fillRect(w / 2 - 3, 0, 6, h);
   });
   const emissive = createCachedCanvasTexture('room_rear_door_emissive', 256, 512, (ctx, w, h) => {
     ctx.fillStyle = '#000000';

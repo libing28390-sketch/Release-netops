@@ -14,8 +14,10 @@ import type { RackImportPreviewRow } from '../RackManagement/components/RackImpo
 
 import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
 import { RackFormModal } from './RackFormModal';
+import { CrudModal } from '../../components/ui/CrudModal';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
+const FruPreview = lazyWithRetry(() => import('./FruPreview'));
 const RackImportPreviewDialog = lazyWithRetry(() => import('../RackManagement/components/RackImportPreviewDialog'));
 
 // Lazy-loaded ONLY when drilling into a specific rack (/dcim/racks/:rackId/*) so directory view
@@ -111,6 +113,7 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
   const [exporting, setExporting] = useState(false);
   const [showQuickRoomModal, setShowQuickRoomModal] = useState(false);
   const [showRackFormModal, setShowRackFormModal] = useState(false);
+  const [showParts, setShowParts] = useState(false);
   const [editingRack, setEditingRack] = useState<RackSummary | null>(null);
   const [deletingRack, setDeletingRack] = useState<RackSummary | null>(null);
   const [deleteSaving, setDeleteSaving] = useState(false);
@@ -362,6 +365,9 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <ActionButton variant="default" size="sm" onClick={() => setShowParts(true)}>
+              <Box size={13} /> {zh ? '部件预览' : 'Parts preview'}
+            </ActionButton>
             <ActionButton variant="default" size="sm" onClick={() => void handleDownloadTemplate()}>
               <FileText size={13} />
               {zh ? '下载模板' : 'Template'}
@@ -793,6 +799,15 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
           }
         }}
       />
+      {showParts && (
+        <CrudModal open size="xl" language={language} onClose={() => setShowParts(false)} hideSubmit
+          title={zh ? '3D 部件预览' : '3D parts preview'} cancelLabel={zh ? '关闭' : 'Close'}
+          description={zh ? '通用模型草稿，实物尺寸待核验。预览不会修改机柜装配。' : 'Draft models with unverified dimensions. Preview does not change rack assignments.'}>
+          <React.Suspense fallback={zh ? '加载部件库…' : 'Loading parts…'}>
+            <FruPreview zh={zh} />
+          </React.Suspense>
+        </CrudModal>
+      )}
       <RackFormModal
         open={showRackFormModal}
         zh={zh}

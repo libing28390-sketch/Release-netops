@@ -282,73 +282,38 @@ export function calculateRoomCameraPose(
   const ceilingY = Math.max(2.6, bounds.ceilingY || 4.25);
   const centerX = Number.isFinite(bounds.centerX) ? bounds.centerX : 0;
   const centerZ = Number.isFinite(bounds.centerZ) ? bounds.centerZ : 0;
-  if (preset === 'top') {
-    const elevationDeg = 86;
-    const elRad = THREE.MathUtils.degToRad(elevationDeg);
-    const fitDistance = THREE.MathUtils.clamp( calculateRackFitDistance(depth, width, fov, safeAspect, padding), 5.5, 220, );
-    const targetY = 0.8;
-    const zOffset = Math.max(0.18, fitDistance * Math.cos(elRad));
-    return {
-      position: [centerX, targetY + fitDistance * Math.sin(elRad), centerZ + zOffset],
-      target: [centerX, targetY, centerZ],
-      fov,
-      distance: fitDistance,
-      azimuthDeg: 0,
-      elevationDeg,
-    };
+  const [azimuthDeg, elevationDeg, targetY, minDistance] =
+    preset === 'top' ? [0, 86, .8, 5.5] :
+    preset === 'trays' ? [22, 66, 2.2, 6] :
+    preset === 'section' ? [86, 14, 1.45, 5.5] :
+    [45, preset === 'overview' ? 42 : 40, 1, 5.2];
+  const az = THREE.MathUtils.degToRad(azimuthDeg);
+  const el = THREE.MathUtils.degToRad(elevationDeg);
+  const axis = new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+  const right = new THREE.Vector3(Math.cos(az), 0, -Math.sin(az));
+  const up = new THREE.Vector3().crossVectors(axis, right);
+  const tan = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+  let distance = minDistance;
+  // Perspective makes the near corners larger. Fit each corner at its own depth.
+  for (const x of [-width / 2, width / 2]) {
+    for (const z of [-depth / 2, depth / 2]) {
+      for (const y of [-targetY, ceilingY - targetY]) {
+        const corner = new THREE.Vector3(x, y, z);
+        const halfHeight = Math.max(Math.abs(corner.dot(up)), Math.abs(corner.dot(right)) / safeAspect);
+        distance = Math.max(distance, corner.dot(axis) + halfHeight * padding / tan);
+      }
+    }
   }
-  if (preset === 'trays') {
-    const elevationDeg = 66;
-    const azimuthDeg = 22;
-    const elRad = THREE.MathUtils.degToRad(elevationDeg);
-    const azRad = THREE.MathUtils.degToRad(azimuthDeg);
-    const fitDistance = THREE.MathUtils.clamp( calculateRackFitDistance(depth * 0.95, width * 0.95, fov, safeAspect, 1.12), 6.0, 200, );
-    const targetY = 2.2;
-    return {
-      position: [centerX + fitDistance * Math.cos(elRad) * Math.sin(azRad), targetY + fitDistance * Math.sin(elRad), centerZ + fitDistance * Math.cos(elRad) * Math.cos(azRad),],
-      target: [centerX, targetY, centerZ],
-      fov,
-      distance: fitDistance,
-      azimuthDeg,
-      elevationDeg,
-    };
-  }
-  if (preset === 'section') {
-    const elevationDeg = 14;
-    const azimuthDeg = 86;
-    const elRad = THREE.MathUtils.degToRad(elevationDeg);
-    const azRad = THREE.MathUtils.degToRad(azimuthDeg);
-    const fitDistance = THREE.MathUtils.clamp( calculateRackFitDistance(Math.max(3.6, ceilingY), depth, fov, safeAspect, 1.18), 5.5, 180, );
-    const targetY = 1.45;
-    return {
-      position: [centerX + fitDistance * Math.cos(elRad) * Math.sin(azRad), targetY + fitDistance * Math.sin(elRad), centerZ + fitDistance * Math.cos(elRad) * Math.cos(azRad),],
-      target: [centerX, targetY, centerZ],
-      fov,
-      distance: fitDistance,
-      azimuthDeg,
-      elevationDeg,
-    };
-  }
-  // Default oblique isometric-like cutaway / overview / reset (~45° azimuth, 40° elevation)
-  const azimuthDeg = 45;
-  const elevationDeg = preset === 'overview' ? 42 : 40;
-  const azRad = THREE.MathUtils.degToRad(azimuthDeg);
-  const elRad = THREE.MathUtils.degToRad(elevationDeg);
-  // Project the 3D room bounding box onto camera screen axes so narrow viewports
-  // (e.g. when collapsible right side panel is open) fit cleanly without clipping.
-  const rackBlockH = Math.max(2.4, Math.min(ceilingY, 3.2));
-  const projectedW = width * Math.cos(azRad) + depth * Math.sin(azRad);
-  const projectedH = (width * Math.sin(azRad) + depth * Math.cos(azRad)) * Math.sin(elRad) + rackBlockH * Math.cos(elRad);
-  const fitDistance = THREE.MathUtils.clamp( calculateRackFitDistance(projectedH, projectedW, fov, safeAspect, padding), 5.2, 240, );
-  const targetY = 1.0;
   return {
-    position: [centerX + fitDistance * Math.cos(elRad) * Math.sin(azRad), targetY + fitDistance * Math.sin(elRad), centerZ + fitDistance * Math.cos(elRad) * Math.cos(azRad),],
-    target: [centerX, targetY, centerZ],
-    fov,
-    distance: fitDistance,
-    azimuthDeg,
-    elevationDeg,
+    position: [centerX + distance * axis.x, targetY + distance * axis.y, centerZ + distance * axis.z],
+    target: [centerX, targetY, centerZ], fov, distance, azimuthDeg, elevationDeg,
   };
+}
+
+// Accommodate a 22° lens in a narrow panel and leave space beyond the farthest corner.
+export function roomCameraRange(span: number) {
+  const maxDistance = Math.max(150, span * 14);
+  return { maxDistance, far: Math.max(320, maxDistance + span * 2) };
 }
 
 export interface CutawayWallState {

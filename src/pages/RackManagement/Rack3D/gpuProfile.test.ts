@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isIntegratedGpuRenderer, resolveRoomRenderBudget } from './gpuProfile';
+import { isIntegratedGpuRenderer, resolveEffectiveDpr, resolveRoomRenderBudget } from './gpuProfile';
 import { computeRackPowerMetrics, computeRackThermalMetrics } from './DataCenterRoomScene';
 import { RackSummary } from '../types';
 
@@ -72,6 +72,14 @@ describe('gpuProfile integrated GPU optimization', () => {
     expect(idleThermal.plumeIntensity).toBe(0);
     expect(activeThermal.color).toBe('#f59e0b');
     expect(idleThermal.color).toBe('#1d4ed8');
+  });
+
+  it('caps 4K display DPR to crisp native 4K (~8.3MP) while preserving 1080p/2K supersampling', () => {
+    expect(resolveEffectiveDpr([1, 1.5], 1920, 1080)).toEqual([1, 1.5]);
+    expect(resolveEffectiveDpr([1, 1.5], 2560, 1440)).toEqual([1, 1.5]);
+    expect(resolveEffectiveDpr([1, 1.25], 3840, 2160)).toEqual([1, 1]);
+    expect(resolveEffectiveDpr([1, 1.5], 3840, 2160)).toEqual([1, 1]);
+    expect(resolveEffectiveDpr([1, 1], 3840, 2160)).toEqual([1, 1]);
   });
 });
 

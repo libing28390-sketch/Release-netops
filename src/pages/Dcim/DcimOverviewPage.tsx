@@ -22,6 +22,7 @@ import {
 import PageHero from '../../components/PageHero';
 import { ActionButton } from '../../components/ui/ActionIconButton';
 import { API } from '../RackManagement/constants';
+import { loadMapRacks } from './dcimMapData';
 import { authHeaders, fetchJson } from '../RackManagement/helpers';
 import type { SiteGeoInput } from '../RackManagement/siteGeoResolver';
 import type { RackSummary, RackSummaryPage } from '../RackManagement/types';
@@ -156,7 +157,11 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
   const [globeStatusLoaded, setGlobeStatusLoaded] = useState(false);
   const [sites, setSites] = useState<SiteGeoInput[]>([]);
   const [racks, setRacks] = useState<RackSummary[]>([]);
-  const [mapLoading, setMapLoading] = useState(true);
+  const [sitesLoading, setSitesLoading] = useState(true);
+  const [sitesFailed, setSitesFailed] = useState(false);
+  const [racksLoading, setRacksLoading] = useState(true);
+  const [racksFailed, setRacksFailed] = useState(false);
+  const mapLoading = sitesLoading || racksLoading;
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [backlogTab, setBacklogTab] = useState<'unlocated' | 'odf'>('unlocated');
   useEffect(() => { setSelectedSiteId(initialSiteId); }, [initialSiteId]);
@@ -170,18 +175,23 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
   const filteredSiteOptions = useMemo(() => {
     const q = sitePickerQuery.trim().toLowerCase();
     if (!q) return sites;
-    return sites.filter((s) => { const hay = [s.site_name, s.city, s.state_province, s.country, s.address] .filter(Boolean) .join(' ') .toLowerCase(); return hay.includes(q); });
+    return sites.filter((s) => { const hay = [s.site_name, s.site_code, s.city, s.state_province, s.country, s.address] .filter(Boolean) .join(' ') .toLowerCase(); return hay.includes(q); });
   }, [sites, sitePickerQuery]);
   useEffect(() => { setRequestedSubView(initialSubView); }, [initialSubView]);
   // Fetch authoritative backend summary
   useEffect(() => {
     const controller = new AbortController();
     setSummaryLoading(true);
+    setSummary(null);
     setSummaryError('');
     const qs = selectedSiteId ? `?site_id=${encodeURIComponent(selectedSiteId)}` : '';
     fetchApiUnwrapped<DcimOverviewSummary>(`${API}/dcim/overview/summary${qs}`, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
+          if (!data?.counts || !data.u_capacity || !data.odf || !data.power ||
+              !Array.isArray(data.action_items?.unlocated_racks) || !Array.isArray(data.action_items.faulty_odf_ports)) {
+            throw new Error('Invalid overview response');
+          }
           setSummary(data);
         }
       })
@@ -221,73 +231,36 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
   // Fetch sites once (or on manual refresh) without re-fetching on every site filter change.
   useEffect(() => {
     const controller = new AbortController();
+    setSitesLoading(true);
+    setSitesFailed(false);
     fetchJson<SiteGeoInput[]>(`${API}/cmdb/sites`, controller.signal)
-      .then((siteRows) => {
-        if (!controller.signal.aborted) {
-          setSites(Array.isArray(siteRows) ? siteRows : []);
-        }
+      .then((rows) => {
+        if (!Array.isArray(rows) || rows.some((site) => !site?.id)) throw new Error('Invalid sites');
+        if (!controller.signal.aborted) setSites(rows);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setSites([]);
-      });
+        if (controller.signal.aborted) return;
+        setSites([]);
+        setSitesFailed(true);
+      })
+      .finally(() => { if (!controller.signal.aborted) setSitesLoading(false); });
     return () => controller.abort();
   }, [refreshNonce]);
-  // Fetch rack summaries for the 2D map & fallback metrics (abortable on filter change).
   useEffect(() => {
     const controller = new AbortController();
-    setMapLoading(true);
-    const params = new URLSearchParams({ page: '1', page_size: '200' });
-    if (selectedSiteId) params.set('site_id', selectedSiteId);
-    fetchApiUnwrapped<RackSummaryPage>(`${API}/racks/summary?${params.toString()}`, controller.signal)
-      .then((page) => {
-        if (!controller.signal.aborted) {
-          setRacks(Array.isArray(page.items) ? page.items : []);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setRacks([]);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setMapLoading(false);
-      });
+    setRacksLoading(true);
+    setRacksFailed(false);
+    setRacks([]);
+    loadMapRacks((page, size) => {
+      const params = new URLSearchParams({ page: String(page), page_size: String(size) });
+      if (selectedSiteId) params.set('site_id', selectedSiteId);
+      return fetchApiUnwrapped<RackSummaryPage>(`${API}/racks/summary?${params}`, controller.signal);
+    })
+      .then((rows) => { if (!controller.signal.aborted) setRacks(rows); })
+      .catch(() => { if (!controller.signal.aborted) setRacksFailed(true); })
+      .finally(() => { if (!controller.signal.aborted) setRacksLoading(false); });
     return () => controller.abort();
   }, [selectedSiteId, refreshNonce]);
-  // Compute graceful fallback KPIs from existing racks/sites if summary API is unavailable
-  const effectiveSummary = useMemo<DcimOverviewSummary>(() => {
-    if (summary) return summary;
-    const filteredSites = selectedSiteId ? sites.filter((s) => s.id === selectedSiteId) : sites;
-    const locatedRacks = racks.filter((r) => Boolean(r.location_id)).length;
-    const unlocatedRackRows = racks.filter((r) => !r.location_id);
-    const usedU = racks.reduce((acc, r) => acc + (Number(r.used_u) || 0), 0);
-    const totalU = racks.reduce((acc, r) => acc + (Number(r.total_u) || 0), 0);
-    const mountedDevices = racks.reduce((acc, r) => acc + (Number(r.device_count) || 0), 0);
-    const ratedWattsSum = racks.reduce((acc, r) => acc + (Number(r.power_capacity_watts || r.power_capacity_w) || 0), 0);
-    return {
-      counts: {
-        sites: filteredSites.length,
-        buildings: 0,
-        floors: 0,
-        rooms: 0,
-        racks: racks.length,
-        located_racks: locatedRacks,
-        unlocated_racks: unlocatedRackRows.length,
-        mounted_devices: mountedDevices,
-      },
-      u_capacity: {used_u: usedU, total_u: totalU, free_u: Math.max(0, totalU - usedU), utilization_pct: totalU > 0 ? (usedU / totalU) * 100 : null,},
-      odf: {frames: 0, trays: 0, total_ports: 0, occupied_ports: 0, faulty_ports: 0, occupancy_pct: null,},
-      power: {rated_watts: ratedWattsSum > 0 ? ratedWattsSum : null, measured_watts: null, rated_source: 'cmdb_calc', measured_source: 'no_data',},
-      action_items: {
-        unlocated_racks: unlocatedRackRows.slice(0, 20).map((r) => ({
-          id: r.id,
-          name: r.name,
-          site_id: r.site_id || null,
-          site_name: r.site_name || r.site_label || null,
-          location_id: r.location_id || null,
-        })),
-        faulty_odf_ports: [],
-      },
-    };
-  }, [summary, sites, racks, selectedSiteId]);
   const globeEnabled = globeStatusLoaded && globeStatus.enabled === true;
   const isGlobeRequested = requestedSubView === 'globe';
   const showGlobeBlockedNotice = isGlobeRequested && !globeEnabled;
@@ -318,7 +291,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
   const mapSites = useMemo(() => {
     if (!selectedSiteId) return sites;
     const match = sites.filter((s) => s.id === selectedSiteId);
-    return match.length > 0 ? match : sites;
+    return match;
   }, [sites, selectedSiteId]);
   const globeSites = useMemo(
     () =>
@@ -335,7 +308,10 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
       })),
     [mapSites, racks],
   );
-  const { counts, u_capacity, odf, power, action_items } = effectiveSummary;
+  const missingSite = Boolean(selectedSiteId && !selectedSiteObj && !sitesLoading && !sitesFailed);
+  const mapError = sitesFailed ? (zh ? '站点加载失败' : 'Failed to load sites')
+    : missingSite ? (zh ? '所选站点不存在或无权访问' : 'Selected site unavailable')
+    : racksFailed ? (zh ? '机柜数据加载失败或不完整' : 'Rack data unavailable or incomplete') : '';
   return (
     <div className="flex flex-col gap-3 p-3.5 md:px-4 md:py-3 xl:h-full xl:min-h-0 xl:overflow-hidden">
       <PageHero
@@ -353,18 +329,18 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                   setSitePickerOpen((prev) => !prev);
                   setSitePickerQuery('');
                 }}
-                className="inline-flex min-w-[168px] items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-cyan-500/60"
+                className="inline-flex min-w-[168px] max-w-[min(280px,70vw)] items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-cyan-500/60"
                 style={{background: 'var(--card-bg)', borderColor: sitePickerOpen ? '#06b6d4' : 'var(--card-border)', color: 'var(--body-text)',}}
               >
                 <span className="flex items-center gap-1.5 truncate">
                   <MapPin size={12} className="shrink-0 text-cyan-600 dark:text-cyan-400" />
-                  <span className="truncate"> {selectedSiteObj ? selectedSiteObj.site_name : (zh ? '全部站点' : 'All Sites')} </span>
+                  <span className="truncate"> {selectedSiteObj ? selectedSiteObj.site_name : selectedSiteId ? (zh ? '所选站点' : 'Selected site') : (zh ? '全部站点' : 'All Sites')} </span>
                 </span>
                 <ChevronDown size={13} className="shrink-0 opacity-70" />
               </button>
               {sitePickerOpen && (
                 <div
-                  className="absolute right-0 top-full z-40 mt-1.5 w-64 overflow-hidden rounded-xl border shadow-xl"
+                  className="absolute left-0 top-full z-50 mt-1.5 w-64 max-w-[calc(100vw-56px)] sm:left-auto sm:right-0 overflow-hidden rounded-xl border shadow-xl"
                   style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
                 >
                   <div className="flex items-center gap-1.5 border-b px-2.5 py-2" style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }} >
@@ -442,26 +418,13 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
               )}
             </div>
             <ActionButton variant="primary" size="sm" onClick={() => setShowQuickRoomModal(true)} > <Plus size={13} /> {zh ? '一键建机房' : 'New Room'} </ActionButton>
-            <ActionButton variant="default" size="sm" onClick={() => setRefreshNonce((n) => n + 1)} disabled={summaryLoading} >
+            <ActionButton variant="default" size="sm" onClick={() => setRefreshNonce((n) => n + 1)} disabled={summaryLoading || mapLoading} >
               <RefreshCw size={13} className={summaryLoading ? 'animate-spin' : ''} />
               {zh ? '刷新' : 'Refresh'}
             </ActionButton>
           </div>
         }
       />
-      {summaryError && (
-        <div
-          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300"
-          role="status"
-        >
-          <span className="flex items-center gap-2">
-            <AlertTriangle size={14} />
-            {zh
-              ? `汇总接口暂不可用（${summaryError}），已回退至基础机柜清单估算视图。`
-              : `Summary API unavailable (${summaryError}); showing fallback estimates from rack summaries.`}
-          </span>
-        </div>
-      )}
       {/* Main 1-screen Zero-Scroll Split: Full-Height Map + Compact KPI/Backlog Right Rail */}
       <div className="grid grid-cols-1 items-stretch gap-3 xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_340px]">
       {/* Center Map / Optional Compliance-Gated 3D Globe */}
@@ -523,7 +486,16 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
           </div>
         )}
         <div className="relative flex min-h-[460px] w-full flex-1 flex-col xl:min-h-0">
-          {shouldMountGlobe ? (
+          {(mapError || mapLoading) && (
+            <div role={mapError ? 'alert' : 'status'} className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
+              {mapError || (zh ? '正在加载站点和机柜…' : 'Loading sites and racks…')}
+              {mapError && <ActionButton size="sm" onClick={() => missingSite ? handleSiteFilterChange('') : setRefreshNonce((n) => n + 1)}>
+                {missingSite ? (zh ? '查看全部站点' : 'Show all sites') : (zh ? '重新加载' : 'Retry')}
+              </ActionButton>}
+            </div>
+          )}
+          <div className={mapError || mapLoading ? 'invisible absolute inset-0 flex flex-col' : 'flex min-h-0 flex-1 flex-col'}>
+          {shouldMountGlobe ? (mapLoading || mapError ? null : (
             <React.Suspense
               fallback={
                 <div className="flex h-full items-center justify-center text-xs" style={{ color: 'var(--muted-text)' }}>
@@ -541,7 +513,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                 onFallbackTo2D={handleFallbackTo2D}
               />
             </React.Suspense>
-          ) : (
+          )) : (
             <React.Suspense
               fallback={
                 <div className="flex h-full items-center justify-center text-xs" style={{ color: 'var(--muted-text)' }}>
@@ -549,9 +521,6 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                 </div>
               }
             >
-              {mapLoading && sites.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs" style={{ color: 'var(--muted-text)' }}> {zh ? '正在加载站点数据...' : 'Loading site topology...'} </div>
-              ) : (
                 <SiteWorldMapView
                   sites={mapSites}
                   racks={racks}
@@ -563,14 +532,21 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                   onEnterSiteBuilding={handleDrillToBuildings}
                   onEnterSiteOverview={handleDrillToRooms}
                 />
-              )}
             </React.Suspense>
           )}
+          </div>
         </div>
       </div>
       {/* Right Rail: Unified KPI Panel + Clean Hairline Backlog + Quick Workspaces */}
-      <div className="flex flex-col gap-2.5 xl:min-h-0 xl:overflow-hidden">
-        {/* Unified 5-KPI Summary Card */}
+      <div className="flex flex-col gap-2.5 xl:min-h-0 xl:overflow-y-auto">
+        {!summary ? (
+          <div role={summaryError ? 'alert' : 'status'} className="flex flex-1 items-center justify-center rounded-xl border p-4 text-sm" style={{ borderColor: 'var(--card-border)' }}>
+            {summaryError ? (zh ? '汇总数据不可用，请刷新重试' : 'Summary unavailable. Refresh to retry.')
+              : (zh ? '正在加载汇总…' : 'Loading summary…')}
+          </div>
+        ) : (() => {
+          const { counts, u_capacity, odf, power, action_items } = summary;
+          return <>
         <div className="shrink-0 overflow-hidden rounded-xl border shadow-sm" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}>
           <div className="grid grid-cols-2">
             <div className="border-b border-r p-3" style={{ borderColor: 'var(--card-border)' }}>
@@ -776,6 +752,8 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
             )}
           </div>
         </div>
+          </>;
+        })()}
         {/* Compact Quick Workspace Strip */}
         <div className="grid shrink-0 grid-cols-3 gap-2">
           {[

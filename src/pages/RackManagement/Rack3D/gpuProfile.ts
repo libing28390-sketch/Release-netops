@@ -126,3 +126,24 @@ export function resolveRoomRenderBudget(
   };
 }
 
+/**
+ * Clamp the upper DPR bound so 4K/HiDPI displays render at crisp native 4K (~8.3MP)
+ * without inadvertently supersampling to 5K/6K (e.g. 4800x2700 or 5760x3240)
+ * which wastes fill-rate and VRAM while offering no visible sharpness gain.
+ */
+export function resolveEffectiveDpr(
+  dprRange: [number, number],
+  viewportWidth: number,
+  viewportHeight: number,
+  maxMegapixels = 8.35,
+): [number, number] {
+  const [minDpr, maxDpr] = dprRange;
+  const w = Math.max(1, viewportWidth || 0);
+  const h = Math.max(1, viewportHeight || 0);
+  const basePixels = w * h;
+  const pixelBudget = Math.max(1_000_000, maxMegapixels * 1_000_000);
+  const pixelCappedDpr = Math.sqrt(pixelBudget / basePixels);
+  const clampedMax = Number(Math.max(minDpr, Math.min(maxDpr, pixelCappedDpr)).toFixed(2));
+  return [minDpr, clampedMax];
+}
+

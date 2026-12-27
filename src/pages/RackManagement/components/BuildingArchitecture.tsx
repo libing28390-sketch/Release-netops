@@ -1,3 +1,4 @@
+import { createRoofFan } from './roofFan';
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
@@ -26,6 +27,11 @@ class Parts {
   add(finish: Finish, color: string, shape: THREE.BufferGeometry, upperTint?: string) {
     const g = shape.index ? shape.toNonIndexed() : shape;
     g.deleteAttribute('uv');
+    if (g.hasAttribute('color')) {
+      if (!this.groups.has(finish)) this.groups.set(finish, []);
+      this.groups.get(finish)!.push(g);
+      return;
+    }
     const p = g.getAttribute('position');
     const colors = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
     const bottom = new THREE.Color(color);
@@ -110,11 +116,29 @@ function facade(w: number, d: number, ground: boolean) {
       const geo = new THREE.BoxGeometry(...size).translate(x, y, edge + z).rotateY(angle);
       p.add(finish, color, geo, top);
     };
+    if (face % 2 === 1) {
+      // Keep the downpipe outside the projecting floor bands. Two wall clamps per storey.
+      const offset = (face === 1 ? 1 : -1) * (span / 2 - .47);
+      p.add('metal', '#94a3ac', new THREE.CylinderGeometry(.057, .057, 3.2, 10)
+        .translate(offset, 1.6, edge + .468).rotateY(angle));
+      for (const y of [.56, 2.42]) panel('metal', graphite, [.144, .05, .52], offset, y, .279);
+    }
+    if (ground && face === 0) {
+      panel('cladding', '#758796', [3.44, .08, 1.39], 0, -.047, .72);
+      panel('metal', '#384858', [2.42, .018, .74], 0, .004, .67);
+      for (let j = -5; j <= 5; j++) panel('metal', '#687787', [2.4, .009, .018], 0, .017, .67 + j * .062);
+      for (const side of [-1, 1]) {
+        const x = side * 1.39;
+        p.add('metal', graphite, new THREE.CylinderGeometry(.072, .081, .83, 12).translate(x, .31, edge + 1.98));
+        p.add('metal', silver, new THREE.CylinderGeometry(.075, .075, .09, 12).translate(x, .603, edge + 1.98));
+        p.add('metal', graphite, new THREE.CylinderGeometry(.134, .134, .06, 12).translate(x, -.084, edge + 1.98));
+      }
+    }
     const count = 2 * Math.max(4, Math.round(span / 2.35));
     const bay = (span - 0.32) / count;
     const end = span / 2 - 0.16;
     // Recessed base, warm white folded fascia, dark thermal break and drip edge.
-    if (face === 0 && ground) {
+    if (ground && (face === 0 || face === 2)) {
       for (const side of [-1, 1]) {
         const length = span / 2 - 1.36;
         panel('metal', graphite, [length + 0.13, 0.29, 0.26], side * (length / 2 + 1.425), 0.16, 0);
@@ -126,27 +150,80 @@ function facade(w: number, d: number, ground: boolean) {
     }
     panel('metal', inset, [span + 0.46, 0.19, 0.43], 0, 2.704, 0.02);
     panel('cladding', pearl, [span + 0.74, 0.32, 0.55], 0, 2.958, 0.094);
+    panel('metal', '#62788b', [span + .68, .04, .075], 0, 2.815, .342);
+    panel('metal', '#f2f3ec', [span + .72, .045, .055], 0, 3.09, .356);
     panel('light', '#73e6f6', [span - 0.32, 0.027, 0.026], 0, 2.709, 0.239);
     for (let i = 0; i < count; i++) {
       const x = -end + (i + 0.5) * bay;
-      const louvred = face % 2 && (i >= count - 3 || i < 1);
-      const nameBay = ground && face === 0 && i < 3;
+      // Opaque rear envelope and return bays suggest plant space without inferring room use.
+      const fromRear = face === 1 ? count - 1 - i : i;
+      const service = face === 2 || (face % 2 === 1 && fromRear < Math.ceil(count * .42));
+      const louvred = service && (face === 2
+        ? Math.abs(x) > bay && (i % 5 === 2 || i % 5 === 3)
+        : fromRear === 1 || fromRear === 2);
+      const nameBay = ground && face === 0 && i < Math.min(3, count / 2 - 1);
+      const entry = ground && face === 0 && Math.abs(x) < bay;
       const jamb = x - bay / 2;
       panel('metal', graphite, [0.066, 2.21, 0.16], jamb, 1.53, -0.025);
-      if (nameBay || louvred) {
+      if (ground && face === 2 && Math.abs(x) < bay) {
+        const sign = Math.sign(x);
+        panel('metal', inset, [bay, 2.62, .12], x, 1.3, .024);
+        panel('metal', '#485b68', [bay - .046, 2.36, .06], x, 1.195, .112, '#778891');
+        panel('metal', silver, [.054, 2.42, .078], sign * bay, 1.21, .15);
+        panel('metal', graphite, [bay - .1, .21, .034], x, .155, .149);
+        panel('metal', silver, [.045, .45, .07], sign * .119, 1.07, .172);
+        for (const y of [.36, 1.94]) panel('metal', silver, [.06, .118, .05], sign * (bay - .048), y, .194);
+        panel('metal', graphite, [bay + .21, .086, .79], x + sign * .105, 2.486, .426);
+        panel('light', '#fff0ca', [.39, .029, .105], x, 2.429, .37);
+        panel('cladding', '#98a7ad', [bay + .45, .078, 1.32], x + sign * .225, -.047, .68);
+        panel('metal', graphite, [.118, .91, .118], sign * (bay + .258), .425, 1.114);
+        for (const y of [.52, .72]) panel('cladding', '#e7b450', [.124, .091, .124], sign * (bay + .258), y, 1.114);
+      } else if (entry) {
+        // Recessed double doors, pull rails, safety frit and transom behind the canopy.
+        panel('glass', '#173143', [bay - .05, 2.58, .05], x, 1.31, .025, '#93c7d0');
+        panel('metal', silver, [.042, 2.59, .065], jamb, 1.31, .09);
+        panel('metal', graphite, [bay, .12, .21], x, 2.35, .048);
+        panel('metal', silver, [bay, .068, .25], x, .025, .055);
+        panel('metal', '#48677c', [bay - .052, .23, .025], x, .19, .062);
+        panel('light', '#c8e7e8', [bay - .058, .038, .016], x, 1.26, .068);
+        const grip = Math.sign(x) * .136;
+        panel('metal', '#cbd8da', [.033, .75, .036], grip, 1.05, .17);
+        for (const y of [.74, 1.36]) panel('metal', silver, [.035, .035, .115], grip, y, .11);
+        if (x > 0) {
+          panel('metal', graphite, [.15, .28, .074], bay, 1.23, .11);
+          panel('light', '#75dfdd', [.088, .018, .01], bay, 1.29, .15);
+        }
+      } else if (nameBay || louvred) {
         panel('metal', inset, [bay, 2.2, 0.18], x, 1.53, -0.04, graphite);
         if (louvred) {
           for (let j = 0; j < 12; j++)
             panel('metal', '#536676', [bay - 0.09, 0.065, 0.14], x, 0.58 + j * 0.173, 0.07);
         }
       } else {
-        const sky = ['#4a94ac', '#397f9c', '#69a9b9', '#528fa4'][(i * 3 + face) % 4];
-        panel('glass', '#092239', [bay - 0.029, 2.18, 0.038], x, 1.53, -0.068, sky);
+        if (service) {
+          panel('metal', graphite, [bay, 2.2, .118], x, 1.53, -.009);
+          for (const [y, height] of [[1.17, 1.415], [2.245, .676]]) {
+            panel('cladding', '#aabac4', [bay - .036, height, .095], x, y, .081, '#d1d9db');
+          }
+          continue;
+        }
+        // Recessed office roller shades with bottom rails behind the glazing.
+        const shade = [.17, .44, .69, .28][(Math.floor(i / 2) + face + Number(ground)) % 4];
+        panel('cladding', '#92a4a9', [bay - .078, shade, .026], x, 2.219 - shade / 2, -.129, '#cdd6d5');
+        panel('metal', silver, [bay - .061, .027, .055], x, 2.21 - shade, -.13);
+        const sky = ['#79acbd', '#608fa5', '#86b3c5', '#6f9eb4'][(Math.floor(i / 3) + face) % 4];
+        panel('metal', '#183548', [bay - .045, .22, .062], x, .555, -.013, '#365669');
+        panel('metal', '#8ca7b5', [bay - .035, .034, .13], x, .683, .008);
+        panel('glass', '#102c40', [bay - .029, 2.18, .038], x, 1.53, -.068, sky);
+        if (!ground && face === 0 && i < count - 3) {
+          panel('metal', '#8eabb8', [bay, .044, .37], x, 2.24, .18);
+          panel('metal', graphite, [.035, .105, .322], jamb, 2.183, .161);
+        }
         panel('metal', '#214154', [bay, 0.043, 0.105], x, 2.24, -0.035);
         panel('metal', silver, [0.038, 2.18, 0.087], jamb, 1.53, 0.047);
       }
       // Champagne vertical sun screens wrap one corner, leaving a clear central entrance.
-      if ((face === 0 && i >= count - 3) || (face === 2 && i < 2) || (face % 2 && i === 1)) {
+      if ((face === 0 && i >= count - 3) || (face === 1 && i < 2)) {
         for (let k = 0; k < 4; k++) {
           const blade = new THREE.BoxGeometry(0.065, 2.156, 0.275).rotateY(-0.38)
             .translate(jamb + (k + 0.5) * bay / 4, 1.53, edge + 0.102).rotateY(angle);
@@ -188,6 +265,27 @@ export const RoofDeck = React.memo(function RoofDeck({ width: w, depth: d }: Foo
         p.box('cladding', color, [0.176, thickness, d], [s*(w/2+offset),y,0]);
       }
     }
+    // Match the three capped fan cowls on building_rooftop_hvac.glb.
+    for (const x of [-1.65, 0, 1.65]) p.add('metal', graphite, createRoofFan().scale(1.29, 1.29, 1.29).translate(x, 1.704, -1.45));
+    for (let i = 0; i < 4; i++) {
+      const x = -1.83 + i * 1.21;
+      for (let j = 0; j < 9; j++) p.box('metal', '#516370', [1.06, .032, .036], [x, .49 + j * .091, -.031]);
+    }
+    // Paired insulated lines and saddles along the service aisle.
+    if (d > 8 && w > 9) {
+      for (const x of [-1, 1]) {
+        const run = w / 2 - 3.85;
+        for (const z of [-2.47, -2.74]) {
+          p.add('metal', '#8395a0', new THREE.CylinderGeometry(.067, .067, run, 10)
+            .rotateZ(Math.PI / 2).translate(x * (2.68 + run / 2), .287, z));
+          p.add('metal', silver, new THREE.CylinderGeometry(.075, .075, .216, 10)
+            .translate(x * (2.68 + run), .218, z));
+        }
+        for (let at = .32; at < run; at += 1.5) {
+          p.box('metal', graphite, [.095, .12, .55], [x * (2.68 + at), .166, -2.604]);
+        }
+      }
+    }
     // Raised service paths around the mechanical island and the two solar fields.
     for (let i = 0; i < Math.floor(w - 1); i++) {
       const x = i - (Math.floor(w-1)-1)/2;
@@ -202,7 +300,11 @@ export const RoofDeck = React.memo(function RoofDeck({ width: w, depth: d }: Foo
         const plate = (color: string, size: Vector, pos: Vector) => {
           p.add('metal', color, new THREE.BoxGeometry(...size).translate(...pos).rotateX(0.182).translate(cx, 0.395, cz));
         };
-        p.box('metal', graphite, [panelW * 0.82, 0.298, 0.09], [cx, 0.25, cz-0.66]);
+        for (const z of [-.72, .72]) {
+          const high = .395 - .036 - Math.tan(.182) * z;
+          const height = high - .111;
+          p.box('metal', graphite, [panelW * .82, height, .082], [cx, .111 + height / 2, cz + z]);
+        }
         plate(silver, [panelW - 0.04, 0.071, 2.02], [0,0,0]);
         plate('#153551', [panelW - 0.098, 0.022, 1.96], [0,0.042,0]);
         for (let k = 1; k < 6; k++) plate('#5686aa', [panelW - 0.1, 0.006, 0.009], [0,0.054,(k-3)*0.326]);
@@ -324,10 +426,10 @@ export const FloorInlays = React.memo(function FloorInlays({width:w, depth:d}: F
 // ---------------------------------------------------------------------------
 
 const CAMPUS_TREE_URLS = {
-  oak: '/assets/campus-trees/campus_oak.glb?v=3',
-  ash: '/assets/campus-trees/campus_ash.glb?v=3',
-  pine: '/assets/campus-trees/campus_pine.glb?v=3',
-  bush: '/assets/campus-trees/campus_bush.glb?v=3',
+  oak: '/assets/campus-trees/campus_oak.glb?v=5',
+  ash: '/assets/campus-trees/campus_ash.glb?v=5',
+  pine: '/assets/campus-trees/campus_pine.glb?v=5',
+  bush: '/assets/campus-trees/campus_bush.glb?v=5',
 } as const;
 
 type TreeSpecies = keyof typeof CAMPUS_TREE_URLS;

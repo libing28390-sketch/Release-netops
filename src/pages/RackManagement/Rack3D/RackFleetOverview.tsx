@@ -1,3 +1,4 @@
+import { roomCameraRange } from './CameraController';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
@@ -24,7 +25,7 @@ import {
 } from './roomMetrics';
 import { buildSpatial3DOverrides, type SpatialPlanLayout } from '../spatialCoordinates';
 import { isWebGLAvailable } from './utils/webgl';
-import { detectGpuProfile, GraphicsQualityMode, loadGraphicsPreference, resolveRoomRenderBudget, saveGraphicsPreference } from './gpuProfile';
+import { detectGpuProfile, GraphicsQualityMode, loadGraphicsPreference, resolveEffectiveDpr, resolveRoomRenderBudget, saveGraphicsPreference } from './gpuProfile';
 import {
   DataCenterRoomContent, DEFAULT_ROOM_LAYERS, InterRackLink, RackSyncedDeviceSlot,
   resolveRoomLayers, ROOM_THEME_PALETTES, RoomAnalysisMode, RoomBusinessView, RoomCameraController,
@@ -181,11 +182,16 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     onLayersChange?.(synced);
   }, [onLayersChange, resolvedLayers]);
 
-  const [viewportWidth, setViewportWidth] = useState<number>(960);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 960, height: 600 });
+  const viewportWidth = viewportSize.width;
   useEffect(() => {
     const el = canvasHostRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => { const w = Math.round(el.clientWidth); if (w > 0) setViewportWidth(w); };
+    const update = () => {
+      const w = Math.round(el.clientWidth);
+      const h = Math.round(el.clientHeight);
+      if (w > 0 && h > 0) setViewportSize(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
@@ -260,30 +266,48 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     return [...realPlacements, ...previewPlacements];
   }, [autoFacingMode, demo100Mode, effectiveRacks, spatialOverrides]);
 
-  const room = useMemo(() => {
-    if (!spatialOverrides) return buildDataCenterRoomModel(placements, demo100Mode ? [] : odfFrames, { facingMode: autoFacingMode });
-    const baseRoom = buildDataCenterRoomModel(placements, []);
-    const buckets: Record<'crac' | 'pdu' | 'ups' | 'battery' | 'odf' | 'other', DataCenterEquipmentPlacement[]> = { crac: [], pdu: [], ups: [], battery: [], odf: [], other: [] };
-    const halfW = Math.max(4, spatialOverrides.planWidthM / 2), halfD = Math.max(4, spatialOverrides.planDepthM / 2);
-    const xs = [-halfW, halfW], zs = [-halfD, halfD];
-    for (const eq of spatialOverrides.equipmentItems) {
-      (buckets[eq.kind as keyof typeof buckets] ?? buckets.other).push({
-        id: eq.id, label: eq.label, sublabel: eq.kind.toUpperCase(), kind: eq.kind === 'pdu' ? 'pdf' : eq.kind,
-        position: [eq.position[0], eq.position[1] + eq.height / 2, eq.position[2]],
-        rotationY: eq.rotationY, width: eq.width, height: eq.height, depth: eq.depth, entitySource: 'plan_item',
-      });
-      xs.push(eq.position[0] - eq.width, eq.position[0] + eq.width);
-      zs.push(eq.position[2] - eq.depth, eq.position[2] + eq.depth);
-    }
-    for (const p of placements) { xs.push(p.position[0] - 1, p.position[0] + 1); zs.push(p.position[2] - 1, p.position[2] + 1); }
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
-    return {
-      ...baseRoom, layoutSource: 'measured' as const, cracUnits: buckets.crac, pdfCabinets: buckets.pdu,
-      upsUnits: buckets.ups, batteryUnits: buckets.battery, odfUnits: buckets.odf, customFacilities: buckets.other,
-      bounds: { ...baseRoom.bounds, minX, maxX, minZ, maxZ, width: maxX - minX, depth: maxZ - minZ, centerX: (minX + maxX) / 2, centerZ: (minZ + maxZ) / 2 },
-      totals: { ...baseRoom.totals, rackCount: placements.length, cracCount: buckets.crac.length, pdfCount: buckets.pdu.length, odfCount: buckets.odf.length },
-    };
+  // Keep room architectural/aisle/tray geometry reference stable across live monitoring refreshes
+  // when rack positions, dimensions, ODFs, and spatial layout have not changed.
+  const roomGeometryKey = useMemo(() => {
+    const rackSig = placements.map(p => `${p.rack.id}:${p.position[0]},${p.position[1]},${p.position[2]}:${p.facing}:${p.rotationY ?? 0}:${p.groupKey}`).join('|');
+    const odfSig = demo100Mode ? '' : odfFrames.map(o => `${o.id}:${o.name ?? ''}:${o.row ?? ''}`).join('|');
+    return `${autoFacingMode}#${demo100Mode ? 1 : 0}#${spatialOverrides ? spatialOverrides.planName : ''}#${rackSig}#${odfSig}`;
   }, [autoFacingMode, demo100Mode, placements, odfFrames, spatialOverrides]);
+  const cachedRoomRef = useRef<{ key: string; model: ReturnType<typeof buildDataCenterRoomModel> } | null>(null);
+
+  const room = useMemo(() => {
+    if (cachedRoomRef.current && cachedRoomRef.current.key === roomGeometryKey) {
+      return cachedRoomRef.current.model;
+    }
+    let nextModel: ReturnType<typeof buildDataCenterRoomModel>;
+    if (!spatialOverrides) {
+      nextModel = buildDataCenterRoomModel(placements, demo100Mode ? [] : odfFrames, { facingMode: autoFacingMode });
+    } else {
+      const baseRoom = buildDataCenterRoomModel(placements, []);
+      const buckets: Record<'crac' | 'pdu' | 'ups' | 'battery' | 'odf' | 'other', DataCenterEquipmentPlacement[]> = { crac: [], pdu: [], ups: [], battery: [], odf: [], other: [] };
+      const halfW = Math.max(4, spatialOverrides.planWidthM / 2), halfD = Math.max(4, spatialOverrides.planDepthM / 2);
+      const xs = [-halfW, halfW], zs = [-halfD, halfD];
+      for (const eq of spatialOverrides.equipmentItems) {
+        (buckets[eq.kind as keyof typeof buckets] ?? buckets.other).push({
+          id: eq.id, label: eq.label, sublabel: eq.kind.toUpperCase(), kind: eq.kind === 'pdu' ? 'pdf' : eq.kind,
+          position: [eq.position[0], eq.position[1] + eq.height / 2, eq.position[2]],
+          rotationY: eq.rotationY, width: eq.width, height: eq.height, depth: eq.depth, entitySource: 'plan_item',
+        });
+        xs.push(eq.position[0] - eq.width, eq.position[0] + eq.width);
+        zs.push(eq.position[2] - eq.depth, eq.position[2] + eq.depth);
+      }
+      for (const p of placements) { xs.push(p.position[0] - 1, p.position[0] + 1); zs.push(p.position[2] - 1, p.position[2] + 1); }
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+      nextModel = {
+        ...baseRoom, layoutSource: 'measured' as const, cracUnits: buckets.crac, pdfCabinets: buckets.pdu,
+        upsUnits: buckets.ups, batteryUnits: buckets.battery, odfUnits: buckets.odf, customFacilities: buckets.other,
+        bounds: { ...baseRoom.bounds, minX, maxX, minZ, maxZ, width: maxX - minX, depth: maxZ - minZ, centerX: (minX + maxX) / 2, centerZ: (minZ + maxZ) / 2 },
+        totals: { ...baseRoom.totals, rackCount: placements.length, cracCount: buckets.crac.length, pdfCount: buckets.pdu.length, odfCount: buckets.odf.length },
+      };
+    }
+    cachedRoomRef.current = { key: roomGeometryKey, model: nextModel };
+    return nextModel;
+  }, [roomGeometryKey, autoFacingMode, demo100Mode, placements, odfFrames, spatialOverrides]);
 
   const visibleProductionRackIds = useMemo(() => placements.map(p => p.rack).filter(r => !isSimulationRack(r) && !isSyntheticPreviewRack(r)).map(r => r.id), [placements]);
   const reconciliation = useMemo(() => (demo100Mode ? null : reconcileRoomAssets(productionRacks, spatialLayout?.plan ? spatialLayout.items : null, visibleProductionRackIds, { zh })), [demo100Mode, productionRacks, spatialLayout, visibleProductionRackIds, zh]);
@@ -360,15 +384,18 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     return () => { cancelled = true; };
   }, [demo100Mode]);
 
-  // Derive cross-rack optical/logical trunk links (skipped in simulation mode — ROOM-014)
+  // Derive cross-rack optical/logical trunk links (skipped in simulation mode — ROOM-014).
+  // Keyed on sorted rack IDs so live telemetry refreshes never re-fetch 800 topology links.
+  const productionRackIdsKey = useMemo(() => productionRacks.map(r => r.id).sort().join(','), [productionRacks]);
   useEffect(() => {
-    if (demo100Mode || !topologyAllowed || productionRacks.length < 2 || productionRacks.length > 200) { setInterRackLinks([]); return; }
+    const rackIds = productionRackIdsKey ? productionRackIdsKey.split(',') : [];
+    if (demo100Mode || !topologyAllowed || rackIds.length < 2 || rackIds.length > 200) { setInterRackLinks([]); return; }
     let cancelled = false;
     (async () => {
       try {
         const [topoRes, indexRes] = await Promise.all([
           fetch(`${API}/topology/links?limit=800`, { headers: authHeaders() }),
-          fetch(`${API}/racks/device-index?rack_ids=${encodeURIComponent(productionRacks.map(r => r.id).join(','))}`, { headers: authHeaders() }),
+          fetch(`${API}/racks/device-index?rack_ids=${encodeURIComponent(rackIds.join(','))}`, { headers: authHeaders() }),
         ]);
         if (!topoRes.ok || !indexRes.ok || cancelled) return;
         const [topoData, indexData] = await Promise.all([topoRes.json(), indexRes.json()]);
@@ -398,7 +425,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
       } catch { if (!cancelled) setInterRackLinks([]); }
     })();
     return () => { cancelled = true; };
-  }, [demo100Mode, productionRacks, topologyAllowed]);
+  }, [demo100Mode, productionRackIdsKey, topologyAllowed]);
 
   const gpuProfile = useMemo(() => detectGpuProfile(effectiveRacks.length), [effectiveRacks.length]);
   const [graphicsMode, setGraphicsMode] = useState<GraphicsQualityMode>(() => {
@@ -406,6 +433,12 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
     return pref === 'auto' ? detectGpuProfile(effectiveRacks.length).recommendedMode : pref;
   });
   const renderBudget = useMemo(() => resolveRoomRenderBudget(graphicsMode, effectiveRacks.length), [graphicsMode, effectiveRacks.length]);
+  const effectiveDpr = useMemo(
+    () => resolveEffectiveDpr(renderBudget.dpr, viewportSize.width, viewportSize.height, graphicsMode === 'eco' ? 4.2 : 8.35),
+    [renderBudget.dpr, viewportSize.width, viewportSize.height, graphicsMode],
+  );
+  const webglContextCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { webglContextCleanupRef.current?.(); webglContextCleanupRef.current = null; }, []);
   const toggleGraphicsMode = () => setGraphicsMode(prev => { const next: GraphicsQualityMode = prev === 'eco' ? 'high' : 'eco'; saveGraphicsPreference(next); return next; });
 
   useEffect(() => {
@@ -549,6 +582,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
   }, [spatialLayout]);
   const legacyAnalysisMode: RoomAnalysisMode = businessView === 'power' ? 'power' : businessView === 'thermal' ? 'thermal' : 'physical';
   const span = Math.max(10, Math.max(room.bounds.width, room.bounds.depth));
+  const range = roomCameraRange(span);
   const canvasBgHex = ROOM_THEME_PALETTES[themeMode].bg;
   const t = (dark: string, light: string) => (isDark ? dark : light);
 
@@ -810,10 +844,15 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
           {webglSupported ? (
             <Canvas
               frameloop={resolvedLayers.airflow ? 'always' : 'demand'} shadows={renderBudget.shadows}
-              camera={{ position: [room.bounds.centerX + Math.min(28, Math.max(7.2, span * 0.56)), Math.min(22, Math.max(5.8, span * 0.44)), room.bounds.centerZ + Math.min(34, Math.max(8.4, span * 0.68))], fov: lowFovMode ? 22 : 38, near: 0.05, far: 320 }}
-              dpr={renderBudget.dpr}
+              camera={{ position: [room.bounds.centerX + Math.min(28, Math.max(7.2, span * 0.56)), Math.min(22, Math.max(5.8, span * 0.44)), room.bounds.centerZ + Math.min(34, Math.max(8.4, span * 0.68))], fov: lowFovMode ? 22 : 38, near: 0.05, far: range.far }}
+              dpr={effectiveDpr}
               gl={{ antialias: true, alpha: false, powerPreference: graphicsMode === 'eco' ? 'default' : 'high-performance', toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: isDark ? 1.06 : 1.02, preserveDrawingBuffer: false }}
-              onCreated={({ gl }) => { gl.domElement.addEventListener('webglcontextlost', e => e.preventDefault()); }}
+              onCreated={({ gl }) => {
+                webglContextCleanupRef.current?.();
+                const onLost = (e: Event) => e.preventDefault();
+                gl.domElement.addEventListener('webglcontextlost', onLost);
+                webglContextCleanupRef.current = () => gl.domElement.removeEventListener('webglcontextlost', onLost);
+              }}
             >
               <RoomLightingRig themeMode={themeMode} span={span} shadows={renderBudget.shadows} useIbl={renderBudget.useIbl} />
               <RoomCameraController room={room} preset={cameraPreset} activeZoneId={activeZoneId} selectedOdfId={selectedOdfId} presetNonce={presetNonce} selectedPlacement={selectedPlacement} controlsRef={controlsRef} lowFovMode={lowFovMode} viewportWidth={viewportWidth} />
@@ -827,7 +866,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
                 onSelectRack={handleSelectRackFromScene} onOpenRack={handleOpenRackSafe}
                 onInspectOdf={handleInspectOdf} onHoverRack={setHoveredRackId} onSelectFacility={handleSelectFacility}
               />
-              <OrbitControls ref={controlsRef} makeDefault autoRotate={false} target={[room.bounds.centerX, 1.15, room.bounds.centerZ]} enableDamping dampingFactor={0.08} screenSpacePanning zoomToCursor mouseButtons={mouseButtons} panSpeed={1.15} zoomSpeed={1.2} minDistance={1.4} maxDistance={150} maxPolarAngle={Math.PI / 2 - 0.04} />
+              <OrbitControls ref={controlsRef} makeDefault autoRotate={false} target={[room.bounds.centerX, 1.15, room.bounds.centerZ]} enableDamping dampingFactor={0.08} screenSpacePanning zoomToCursor mouseButtons={mouseButtons} panSpeed={1.15} zoomSpeed={1.2} minDistance={1.4} maxDistance={range.maxDistance} maxPolarAngle={Math.PI / 2 - 0.04} />
             </Canvas>
           ) : (
             <div className="grid h-full content-start grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-2 overflow-auto p-4">

@@ -49,7 +49,7 @@
       "glb_path": "assets/build/glb/fru_cisco_nm8x.glb",
       "public_path": "/assets/3d/fru_cisco_nm8x.glb",
       "thumbnail_path": null,
-      "asset_version": "08041697",
+      "asset_version": "dffe7c87",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -99,7 +99,7 @@
       "glb_path": "assets/build/glb/fru_cisco_nm_blank.glb",
       "public_path": "/assets/3d/fru_cisco_nm_blank.glb",
       "thumbnail_path": null,
-      "asset_version": "d48b6111",
+      "asset_version": "bb49ff4f",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -199,7 +199,7 @@
       "glb_path": "assets/build/glb/fru_cisco_c9400_sup.glb",
       "public_path": "/assets/3d/fru_cisco_c9400_sup.glb",
       "thumbnail_path": null,
-      "asset_version": "d243eecf",
+      "asset_version": "b3b79b4a",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -252,7 +252,7 @@
       "glb_path": "assets/build/glb/fru_cisco_c9400_lc48ux.glb",
       "public_path": "/assets/3d/fru_cisco_c9400_lc48ux.glb",
       "thumbnail_path": null,
-      "asset_version": "c967157c",
+      "asset_version": "f0807796",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -305,7 +305,7 @@
       "glb_path": "assets/build/glb/fru_cisco_c9400_lc48s.glb",
       "public_path": "/assets/3d/fru_cisco_c9400_lc48s.glb",
       "thumbnail_path": null,
-      "asset_version": "3fe068db",
+      "asset_version": "68e20ed6",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -358,7 +358,7 @@
       "glb_path": "assets/build/glb/fru_cisco_c9400_lc36cq.glb",
       "public_path": "/assets/3d/fru_cisco_c9400_lc36cq.glb",
       "thumbnail_path": null,
-      "asset_version": "a8e463c9",
+      "asset_version": "e27b5647",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -410,7 +410,7 @@
       "glb_path": "assets/build/glb/fru_cisco_c9400_blank.glb",
       "public_path": "/assets/3d/fru_cisco_c9400_blank.glb",
       "thumbnail_path": null,
-      "asset_version": "3071fed9",
+      "asset_version": "3e1434f7",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -459,7 +459,7 @@
       "glb_path": "assets/build/glb/fru_cisco_c9400_psu.glb",
       "public_path": "/assets/3d/fru_cisco_c9400_psu.glb",
       "thumbnail_path": null,
-      "asset_version": "1948c17a",
+      "asset_version": "78b856a2",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -2546,7 +2546,7 @@
       "glb_path": "assets/build/glb/fru_drive_caddy_sff.glb",
       "public_path": "/assets/3d/fru_drive_caddy_sff.glb",
       "thumbnail_path": null,
-      "asset_version": "e67de3ca",
+      "asset_version": "fbef59ba",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -2699,7 +2699,7 @@
       "glb_path": "assets/build/glb/fru_drive_caddy_lff.glb",
       "public_path": "/assets/3d/fru_drive_caddy_lff.glb",
       "thumbnail_path": null,
-      "asset_version": "857292ff",
+      "asset_version": "68bd13be",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -2890,7 +2890,7 @@
       "glb_path": "assets/build/glb/fru_drive_caddy_blank.glb",
       "public_path": "/assets/3d/fru_drive_caddy_blank.glb",
       "thumbnail_path": null,
-      "asset_version": "b8174083",
+      "asset_version": "915e8988",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -2949,7 +2949,7 @@
       "glb_path": "assets/build/glb/fru_blade_compute.glb",
       "public_path": "/assets/3d/fru_blade_compute.glb",
       "thumbnail_path": null,
-      "asset_version": "1b1e501a",
+      "asset_version": "32182805",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -3058,7 +3058,7 @@
       "glb_path": "assets/build/glb/fru_server_psu.glb",
       "public_path": "/assets/3d/fru_server_psu.glb",
       "thumbnail_path": null,
-      "asset_version": "e863525c",
+      "asset_version": "71dfd0ae",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -3157,7 +3157,7 @@
       "glb_path": "assets/build/glb/fru_ups_batt_drawer.glb",
       "public_path": "/assets/3d/fru_ups_batt_drawer.glb",
       "thumbnail_path": null,
-      "asset_version": "d468bbf9",
+      "asset_version": "f6fc69b9",
       "lod_paths": {
         "lod1": null,
         "lod2": null
@@ -3240,7 +3240,7 @@
       "glb_path": "assets/build/glb/fru_ups_snmp_card.glb",
       "public_path": "/assets/3d/fru_ups_snmp_card.glb",
       "thumbnail_path": null,
-      "asset_version": "9647628e",
+      "asset_version": "920b9ff8",
       "lod_paths": {
         "lod1": null,
         "lod2": null

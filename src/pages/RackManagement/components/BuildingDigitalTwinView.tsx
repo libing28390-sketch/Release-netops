@@ -1,3 +1,4 @@
+import { ParkedVehicle } from './ParkedVehicle';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Html, OrbitControls, useGLTF } from '@react-three/drei';
@@ -147,8 +148,6 @@ const BUILDING_GLB_URLS = {
   rooftopHvac: '/assets/3d/building_rooftop_hvac.glb',
   entranceCanopy: '/assets/3d/building_entrance_canopy.glb',
   riserShaft: '/assets/3d/building_riser_shaft.glb',
-  bmwX5: '/assets/campus-vehicles/bmw_x5_g05.glb?v=2',
-  teslaModel3: '/assets/campus-vehicles/tesla_model_3.glb?v=2',
 } as const;
 
 const CARD_BORDER_STYLE: React.CSSProperties = { borderColor: 'var(--card-border)' };
@@ -432,10 +431,8 @@ const BuildingCampusGrounds: React.FC<{ slabWidth: number; slabDepth: number; ti
       ))}
       <GlbErrorBoundary>
         <React.Suspense fallback={null}>
-          <Contact map={textures.contact} pos={[parkCenterX, 0.043, parkStartZ]} width={5.4} depth={2.55} strength={0.52} />
-          <GlbModelInstance url={BUILDING_GLB_URLS.bmwX5} position={[parkCenterX, 0.042, parkStartZ]} />
-          <Contact map={textures.contact} pos={[parkCenterX + 0.14, 0.043, parkStartZ + parkPitchZ * 2]} width={5.1} depth={2.35} strength={0.50} />
-          <GlbModelInstance url={BUILDING_GLB_URLS.teslaModel3} position={[parkCenterX + 0.14, 0.042, parkStartZ + parkPitchZ * 2]} />
+          <ParkedVehicle kind="bmwX5" position={[parkCenterX, 0.042, parkStartZ]} />
+          <ParkedVehicle kind="teslaModel3" position={[parkCenterX + 0.14, 0.042, parkStartZ + parkPitchZ * 2]} />
         </React.Suspense>
       </GlbErrorBoundary>
       <group name="OUTDOOR_UTILITY_YARD" position={[-halfW - 1.55, 0.04, -halfD * 0.15]}>

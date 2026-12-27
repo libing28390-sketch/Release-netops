@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { DataCenterRoomModel } from './fleetLayout';
 import { resolveCutawayWallState, RoomCameraPresetKey } from './CameraController';
+import { createCachedCanvasTexture } from './utils/textures';
 
 export const WALL_MOUNTED_MEP_PROPS = [
   'exit_sign',
@@ -32,131 +33,100 @@ export function resolveMepPropVisible(
 }
 
 // ---------------------------------------------------------------------------
-// Module-level cached signage CanvasTextures (zero network dependency)
+// LRU-cached signage CanvasTextures (zero network dependency, bounded VRAM)
 // ---------------------------------------------------------------------------
-let exitSignTexCache: THREE.CanvasTexture | null = null;
-let gasWarningTexCache: THREE.CanvasTexture | null = null;
-let leakPanelTexCache: THREE.CanvasTexture | null = null;
-let mebPanelTexCache: THREE.CanvasTexture | null = null;
-
 function getExitSignTexture(): THREE.CanvasTexture {
-  if (exitSignTexCache) return exitSignTexCache;
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 96;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#059669';
-  ctx.fillRect(0, 0, 256, 96);
-  ctx.strokeStyle = '#a7f3d0';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 248, 88);
-  // Stylized running-person pictogram
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(46, 28, 8, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.moveTo(46, 38);
-  ctx.lineTo(42, 60);
-  ctx.lineTo(28, 78);
-  ctx.moveTo(42, 60);
-  ctx.lineTo(58, 76);
-  ctx.moveTo(30, 48);
-  ctx.lineTo(62, 44);
-  ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 30px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('EXIT', 82, 48);
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillStyle = '#ecfdf5';
-  ctx.fillText('安全出口', 82, 76);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
-  exitSignTexCache = tex;
-  return tex;
+  return createCachedCanvasTexture('mep_exit_sign', 256, 96, (ctx) => {
+    ctx.fillStyle = '#059669';
+    ctx.fillRect(0, 0, 256, 96);
+    ctx.strokeStyle = '#a7f3d0';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, 248, 88);
+    // Stylized running-person pictogram
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(46, 28, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(46, 38);
+    ctx.lineTo(42, 60);
+    ctx.lineTo(28, 78);
+    ctx.moveTo(42, 60);
+    ctx.lineTo(58, 76);
+    ctx.moveTo(30, 48);
+    ctx.lineTo(62, 44);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('EXIT', 82, 48);
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillStyle = '#ecfdf5';
+    ctx.fillText('安全出口', 82, 76);
+  }, { anisotropy: 8 });
 }
 
 function getGasWarningTexture(): THREE.CanvasTexture {
-  if (gasWarningTexCache) return gasWarningTexCache;
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 88;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#450a0a';
-  ctx.fillRect(0, 0, 256, 88);
-  ctx.strokeStyle = '#ef4444';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 248, 80);
-  ctx.fillStyle = '#ef4444';
-  ctx.fillRect(14, 16, 14, 56);
-  ctx.fillStyle = '#fef2f2';
-  ctx.font = 'bold 26px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('放气勿入', 40, 46);
-  ctx.fillStyle = '#fca5a5';
-  ctx.font = 'bold 14px monospace';
-  ctx.fillText('FM-200 GAS DISCHARGE', 40, 70);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = 4;
-  gasWarningTexCache = tex;
-  return tex;
+  return createCachedCanvasTexture('mep_gas_warning_sign', 256, 88, (ctx) => {
+    ctx.fillStyle = '#450a0a';
+    ctx.fillRect(0, 0, 256, 88);
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, 248, 80);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(14, 16, 14, 56);
+    ctx.fillStyle = '#fef2f2';
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('放气勿入', 40, 46);
+    ctx.fillStyle = '#fca5a5';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText('FM-200 GAS DISCHARGE', 40, 70);
+  }, { anisotropy: 8 });
 }
 
 function getLeakPanelTexture(): THREE.CanvasTexture {
-  if (leakPanelTexCache) return leakPanelTexCache;
-  const canvas = document.createElement('canvas');
-  canvas.width = 160;
-  canvas.height = 112;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, 160, 112);
-  ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(3, 3, 154, 106);
-  ctx.fillStyle = '#facc15';
-  ctx.font = 'bold 18px system-ui, sans-serif';
-  ctx.fillText('漏水检测 LEAK', 14, 30);
-  ctx.fillStyle = '#052e16';
-  ctx.fillRect(14, 42, 132, 34);
-  ctx.fillStyle = '#22c55e';
-  ctx.font = 'bold 18px monospace';
-  ctx.fillText('0 LEAK OK', 24, 65);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '12px monospace';
-  ctx.fillText('ZONE CRAC-W', 14, 96);
-  const tex = new THREE.CanvasTexture(canvas);
-  leakPanelTexCache = tex;
-  return tex;
+  return createCachedCanvasTexture('mep_leak_panel', 160, 112, (ctx) => {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, 160, 112);
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(3, 3, 154, 106);
+    ctx.fillStyle = '#facc15';
+    ctx.font = 'bold 18px system-ui, sans-serif';
+    ctx.fillText('漏水检测 LEAK', 14, 30);
+    ctx.fillStyle = '#052e16';
+    ctx.fillRect(14, 42, 132, 34);
+    ctx.fillStyle = '#22c55e';
+    ctx.font = 'bold 18px monospace';
+    ctx.fillText('0 LEAK OK', 24, 65);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '12px monospace';
+    ctx.fillText('ZONE CRAC-W', 14, 96);
+  }, { anisotropy: 8 });
 }
 
 function getMebPanelTexture(): THREE.CanvasTexture {
-  if (mebPanelTexCache) return mebPanelTexCache;
-  const canvas = document.createElement('canvas');
-  canvas.width = 160;
-  canvas.height = 112;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, 160, 112);
-  ctx.strokeStyle = '#d97706';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(3, 3, 154, 106);
-  // PE Green/Yellow safety stripe
-  ctx.fillStyle = '#16a34a';
-  ctx.fillRect(12, 12, 68, 10);
-  ctx.fillStyle = '#facc15';
-  ctx.fillRect(80, 12, 68, 10);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillText('MEB 等电位', 14, 52);
-  ctx.fillStyle = '#fbbf24';
-  ctx.font = 'bold 14px monospace';
-  ctx.fillText('R <= 1.0 OHM', 14, 82);
-  const tex = new THREE.CanvasTexture(canvas);
-  mebPanelTexCache = tex;
-  return tex;
+  return createCachedCanvasTexture('mep_meb_panel', 160, 112, (ctx) => {
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, 160, 112);
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(3, 3, 154, 106);
+    // PE Green/Yellow safety stripe
+    ctx.fillStyle = '#16a34a';
+    ctx.fillRect(12, 12, 68, 10);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(80, 12, 68, 10);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText('MEB 等电位', 14, 52);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText('R <= 1.0 OHM', 14, 82);
+  }, { anisotropy: 8 });
 }
 
 interface PipeSeg { cx: number; cy: number; cz: number; len: number; axis: 'x' | 'y' | 'z';}
@@ -189,7 +159,7 @@ export const DataCenterMepFireLayer: React.FC<{
   hideOverhead?: boolean;
   showWalls?: boolean;
   cameraPreset?: RoomCameraPresetKey;
-}> = ({ room, hideOverhead = false, showWalls = true, cameraPreset = 'cutaway' }) => {
+}> = React.memo(({ room, hideOverhead = false, showWalls = true, cameraPreset = 'cutaway' }) => {
   const nozzleRef = useRef<THREE.InstancedMesh>(null);
   const hangerRef = useRef<THREE.InstancedMesh>(null);
   const detectorBodyRef = useRef<THREE.InstancedMesh>(null);
@@ -212,10 +182,10 @@ export const DataCenterMepFireLayer: React.FC<{
   const initWallState = resolveCutawayWallState(cameraPreset, undefined, [centerX, 1, centerZ]);
   const initBackWallVisible = wallMountedAllowed && initWallState.showBackWall;
   const initLeftWallVisible = wallMountedAllowed && initWallState.showLeftWall;
-  const exitTex = useMemo(() => configureSignTex(getExitSignTexture()), []);
-  const gasTex = useMemo(() => configureSignTex(getGasWarningTexture()), []);
-  const leakTex = useMemo(() => configureSignTex(getLeakPanelTexture()), []);
-  const mebTex = useMemo(() => configureSignTex(getMebPanelTexture()), []);
+  const exitTex = useMemo(() => getExitSignTexture(), []);
+  const gasTex = useMemo(() => getGasWarningTexture(), []);
+  const leakTex = useMemo(() => getLeakPanelTexture(), []);
+  const mebTex = useMemo(() => getMebPanelTexture(), []);
   const { minX, maxX, minZ, maxZ, ceilingY } = room.bounds;
   const FIRE_PIPE_Y = 3.55; // Well above FIBER_TRAY_Y (2.68m) and below ceilingY (4.25m)
   const perimeterCracs = useMemo( () => room.cracUnits.filter(u => u.cracRole === 'perimeter'), [room.cracUnits], );
@@ -333,6 +303,7 @@ export const DataCenterMepFireLayer: React.FC<{
       dm.instanceMatrix.needsUpdate = true;
       dl.instanceMatrix.needsUpdate = true;
     }
+    for (const mesh of [nm, hm, dm, dl]) mesh?.computeBoundingSphere();
   }, [nozzles, pipeHangers, detectors, ceilingY]);
   // 4. Perimeter CRAC-W Chilled Water Piping, Waterproof Dam & Leak Detection Rope Bounds
   const cracWaterZone = useMemo(() => {
@@ -618,5 +589,5 @@ export const DataCenterMepFireLayer: React.FC<{
       </group>
     </group>
   );
-};
+});
 

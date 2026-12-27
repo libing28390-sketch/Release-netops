@@ -146,12 +146,37 @@ const SiteMetricsGrid: React.FC<{
   </div>
 );
 
+// Regional atlas uses softer surrounding land and a continuous elevation tint.
+const CHINA_THEMES: Record<MapTheme, ThemeTokens> = {
+  light: {
+    ...LIGHT_THEME,
+    bgGradStart: '#F3FBFF', bgGradMid: '#E1F3FC', bgGradEnd: '#CDE8F8',
+    neighborFill: '#EFF6FA', neighborStroke: '#CFDFE9', graticuleStroke: '#6098BB',
+    chinaEmptyFill: '#C7E1F6', chinaSiteZeroFill: '#93CEF9', chinaSiteLowFill: '#54ADF5', chinaSiteHighFill: '#2779DE',
+    provinceBorder: '#FAFDFF', nationalBorder: '#669CC8', emptyHoverFill: '#A4D4F6', chinaSiteHoverFill: '#1468CA',
+    geoTextProvince: '#426381', geoTextHalo: '#E1F0FE', leaderLine: '#5489AF',
+    pillText: '#102F4B', pillBorder: '#D5E6F2', pillSelectedBg: '#115AC7',
+    insetBg: '#DDF1FC', insetLand: '#BADBF4', insetBorder: '#AACDE7',
+    footerBg: 'rgba(255,255,255,0.94)', footerBorder: '#D6E5F1',
+  },
+  dark: {
+    ...DARK_THEME,
+    bgGradStart: '#123958', bgGradMid: '#092039', bgGradEnd: '#061428',
+    neighborFill: '#0D243B', neighborStroke: '#1A3851',
+    chinaEmptyFill: '#174569', chinaSiteZeroFill: '#1C638D', chinaSiteLowFill: '#1388B8', chinaSiteHighFill: '#0EACD4',
+    provinceBorder: '#4481A7', nationalBorder: '#66DBFF', emptyHoverFill: '#215F8A', chinaSiteHoverFill: '#168ABA',
+    geoTextProvince: '#BBDDF4', geoTextHalo: '#153C5A', leaderLine: '#76C5E8',
+    pillBg: '#102C47', pillBorder: '#34719A', insetBg: '#0C233C', insetLand: '#19486A',
+    health: { ...DARK_THEME.health, normal: '#34E8AF' },
+  },
+};
+
 export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   sites, racks, selectedSiteId, zh = true, hideSiteSearch = false, embedded = false, onSelectSite, onEnterSiteBuilding, onEnterSiteOverview,
 }) => {
   const L = useCallback((a: string, b: string) => (zh ? a : b), [zh]);
   const [mapScope, setMapScope] = useState<'china' | 'world'>('china');
-  const [mapTheme, setMapTheme] = useState<MapTheme>('light');
+  const [mapTheme, setMapTheme] = useState<MapTheme>(() => typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light');
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
   const [hoveredClusterId, setHoveredClusterId] = useState<string | null>(null);
   const [hoveredProvinceName, setHoveredProvinceName] = useState<string | null>(null);
@@ -176,10 +201,12 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   const flyTimerRef = useRef<number | null>(null);
   const zoomRef = useRef(zoom2D); zoomRef.current = zoom2D;
   const panRef = useRef(pan2D); panRef.current = pan2D;
-  const lastMapSelectedSiteRef = useRef<string | null>(null);
-  const prevExternalSiteIdRef = useRef<string | undefined>(selectedSiteId);
+  const pendingFocus = useRef(false);
+  const activatedSite = useRef<string | null>(null);
+  const prevExternalSiteIdRef = useRef<string | undefined>(undefined);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; scaleX: number; scaleY: number; moved: boolean } | null>(null);
-  const theme = mapTheme === 'dark' ? DARK_THEME : LIGHT_THEME;
+  const atlas = mapScope === 'china';
+  const theme = atlas ? CHINA_THEMES[mapTheme] : mapTheme === 'dark' ? DARK_THEME : LIGHT_THEME;
   const { width: viewW, height: viewH } = viewportSize;
   const hasSites = sites.length > 0;
   useEffect(() => {
@@ -214,7 +241,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement && document.fullscreenElement === rootContainerRef.current));
     document.addEventListener('fullscreenchange', onFs);
-    return () => { document.removeEventListener('fullscreenchange', onFs); if (flyTimerRef.current) window.clearTimeout(flyTimerRef.current); };
+    return () => { document.removeEventListener('fullscreenchange', onFs); if (flyTimerRef.current) window.clearTimeout(flyTimerRef.current); if (panRafRef.current !== null) window.cancelAnimationFrame(panRafRef.current); };
   }, []);
   const toggleFullscreen = async () => {
     const el = rootContainerRef.current;
@@ -223,7 +250,12 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   };
   const partitioned = useMemo(() => partitionResolvedSites(sites, racks, zh), [sites, racks, zh]);
   const alertingSiteCount = useMemo(() => partitioned.located.filter((s) => s.alerting).length, [partitioned.located]);
+  useEffect(() => {
+    if (!alertingSiteCount) setOnlyAlerting(false);
+  }, [alertingSiteCount]);
   const visibleLocatedSites = useMemo(() => onlyAlerting ? partitioned.located.filter((s) => s.alerting) : partitioned.located, [partitioned.located, onlyAlerting]);
+  const needsWorld = visibleLocatedSites.some(({ lon, lat }) =>
+    lon !== null && lat !== null && (lon < 73 || lon > 136 || lat < 17 || lat > 54));
   const searchMatches = useMemo(() => {
     const q = siteSearchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -256,7 +288,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
     const leftM = isWorld ? 18 : Math.max(20, Math.min(40, viewW * 0.03));
     const proj = isWorld
       ? d3.geoNaturalEarth1().rotate([-150, 0]).fitExtent([[16, 16], [Math.max(160, viewW - 16), Math.max(140, viewH - 36)]], { type: 'Sphere' } as any)
-      : d3.geoConicEqualArea().parallels([25, 47]).rotate([-105, 0]).fitExtent([[leftM, 54], [Math.max(leftM + 120, viewW - rightM), Math.max(140, viewH - 58)]], CHINA_MAINLAND_FIT_GEO);
+      : d3.geoConicEqualArea().parallels([25, 47]).rotate([-105, 0]).fitExtent([[leftM, 18], [Math.max(leftM + 120, viewW - rightM), Math.max(140, viewH - 58)]], CHINA_MAINLAND_FIT_GEO);
     const pathGen = d3.geoPath(proj);
     const provinceItems: Array<{ id: string; name: string; d: string; bounds: [[number, number], [number, number]] }> = [];
     for (const feat of CHINA_PROVINCES_GEO.features as any[]) {
@@ -295,19 +327,19 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   }, [partitioned.unlocated, clusterResult.unlocatedSites]);
   const viewportObstacles = useMemo<RectBox[]>(() => {
     const list: RectBox[] = [
-      { x1: 6, y1: 6, x2: Math.min(viewW * 0.56, 480), y2: 70 },
-      { x1: Math.max(0, viewW - 260), y1: 6, x2: viewW - 6, y2: 44 },
       { x1: 6, y1: Math.max(0, viewH - 64), x2: Math.min(viewW * 0.65, 420), y2: viewH - 4 },
     ];
     if (mapScope === 'china') list.push({ x1: Math.max(0, viewW - southSeaInset.w - 18), y1: Math.max(0, viewH - southSeaInset.h - 18), x2: viewW - 6, y2: viewH - 6 });
-    if (selectedClusterId || showUnlocatedDrawer) list.push({ x1: Math.max(0, viewW - 316), y1: 48, x2: viewW - 6, y2: Math.min(viewH - 160, 400) });
+    if (selectedClusterId || showUnlocatedDrawer) list.push({ x1: Math.max(0, viewW - 316), y1: 8, x2: viewW - 6, y2: Math.min(viewH - 8, 400) });
     return list;
   }, [mapScope, viewW, viewH, southSeaInset.w, southSeaInset.h, selectedClusterId, showUnlocatedDrawer]);
   const { placedSiteLabels, placedGeoLabels } = useMemo(() => {
     const candidates: LabelCandidateInput[] = clusterResult.clusters.map((c) => {
       const isSelected = c.containsSelectedSite || selectedClusterId === c.id;
-      const displayLabel = formatClusterPillText(c, zh);
-      return { id: `site:${c.id}`, text: displayLabel, anchorX: c.sx, anchorY: c.sy, markerRadius: isSelected ? 12 : 9, kind: 'site', healthStatus: c.healthStatus, isSelected, isHovered: hoveredClusterId === c.id, height: 22, weight: c.rackCount * 10 + c.siteCount };
+      const displayLabel = mapScope === 'china' && c.siteCount === 1 && !isImpreciseCity(c.label)
+        ? `${c.label} · ${c.rackCount}${zh ? ' 柜' : ' racks'}`
+        : formatClusterPillText(c, zh);
+      return { id: `site:${c.id}`, text: displayLabel, anchorX: c.sx, anchorY: c.sy, markerRadius: isSelected ? 12 : 9, kind: 'site', healthStatus: c.healthStatus, isSelected, isHovered: hoveredClusterId === c.id, height: mapScope === 'china' ? 26 : 22, weight: c.rackCount * 10 + c.siteCount };
     });
     const geoCandidates: GeoMapLabel[] = mapScope === 'china'
       ? [...GEO_MAP_LABELS.filter((l) => l.alwaysShow), ...GEO_MAP_LABELS.filter((l) => !l.alwaysShow && l.tier === 'province')]
@@ -339,7 +371,12 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
     return fit;
   }, [applyView, mapScope, projection, viewH, viewW, viewportObstacles]);
   const resetZoom = useCallback(() => { setSpiderfiedClusterId(null); applyView(1, 0, 0, true); }, [applyView]);
-  const resetScopeView = useCallback((nextScope: 'china' | 'world') => { setMapScope(nextScope); resetZoom(); }, [resetZoom]);
+  const resetScopeView = useCallback((nextScope: 'china' | 'world') => {
+    setMapScope(nextScope);
+    setSelectedClusterId(null);
+    setShowUnlocatedDrawer(false);
+    resetZoom();
+  }, [resetZoom]);
   const zoomAtPoint = useCallback((mx: number, my: number, factor: number, smooth = true) => {
     const prevZ = zoomRef.current, prevP = panRef.current;
     const nextZ = Math.min(8.0, Math.max(1.0, +(prevZ * factor).toFixed(3)));
@@ -356,7 +393,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
     fitPoints([{ lon: item.lon, lat: item.lat }], 5.0, Math.max(zoomRef.current, 3.2));
     const match = clusterResult.clusters.find((c) => c.sites.some((s) => s.site.id === item.site.id));
     if (match) setSelectedClusterId(match.id);
-    if (onSelectSite && item.site.id !== selectedSiteId) { lastMapSelectedSiteRef.current = item.site.id; onSelectSite(item.site.id); }
+    if (onSelectSite && item.site.id !== selectedSiteId) { onSelectSite(item.site.id); }
   }, [clusterResult.clusters, fitPoints, onSelectSite, selectedSiteId]);
   const flyToSiteGroup = useCallback((groupSites: ResolvedSiteGeo[]) => {
     if (groupSites.length === 1) { flyToSiteItem(groupSites[0]); return; }
@@ -399,32 +436,60 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
     return map;
   }, [visibleLocatedSites, chinaProvinceItems]);
   const focusOnSites = useCallback(() => {
-    const pts = partitioned.located.filter((s) => s.lon !== null && s.lat !== null).map((s) => ({ lon: s.lon as number, lat: s.lat as number }));
-    if (pts.length === 0) applyView(1, 0, 0, true);
-    else fitPoints(pts, 3.6, 2.4);
-  }, [applyView, fitPoints, partitioned.located]);
-  useEffect(() => {
-    if (selectedSiteId === prevExternalSiteIdRef.current) return;
-    prevExternalSiteIdRef.current = selectedSiteId;
-    if (!selectedSiteId) { lastMapSelectedSiteRef.current = null; return; }
-    if (lastMapSelectedSiteRef.current === selectedSiteId) { lastMapSelectedSiteRef.current = null; return; }
-    const hit = partitioned.located.find((s) => s.site.id === selectedSiteId);
-    if (!hit || hit.lon === null || hit.lat === null) {
-      if (partitioned.unlocated.some((s) => s.site.id === selectedSiteId)) setShowUnlocatedDrawer(true);
+    if (mapScope === 'china' && needsWorld) {
+      pendingFocus.current = true;
+      setMapScope('world');
       return;
     }
-    const match = clusterResult.clusters.find((c) => c.sites.some((s) => s.site.id === selectedSiteId));
-    if (match) setSelectedClusterId(match.id);
-    fitPoints([{ lon: hit.lon, lat: hit.lat }], 4.0, Math.max(zoomRef.current, 2.4));
-  }, [selectedSiteId, partitioned.located, partitioned.unlocated, clusterResult.clusters, fitPoints]);
+    const pts = visibleLocatedSites.filter((s) => s.lon !== null && s.lat !== null).map((s) => ({ lon: s.lon as number, lat: s.lat as number }));
+    if (pts.length === 0) applyView(1, 0, 0, true);
+    else fitPoints(pts, 3.6, 2.4);
+  }, [applyView, fitPoints, visibleLocatedSites, mapScope, needsWorld]);
+  useEffect(() => {
+    if (pendingFocus.current && mapScope === 'world') {
+      pendingFocus.current = false;
+      focusOnSites();
+    }
+  }, [mapScope, focusOnSites]);
+  // Wait for the selected site's coordinates and the actual canvas size before focusing.
+  useEffect(() => {
+    const canvas = canvasContainerRef.current;
+    if (canvas && canvas.clientWidth && (Math.abs(Math.max(320, canvas.clientWidth) - viewW) > 1 ||
+        Math.abs(Math.max(240, canvas.clientHeight) - viewH) > 1)) return;
+    if (!selectedSiteId) {
+      if (!hasSites || prevExternalSiteIdRef.current === '') return;
+      prevExternalSiteIdRef.current = '';
+      setSelectedClusterId(null);
+      setShowUnlocatedDrawer(false);
+      setMapScope(needsWorld ? 'world' : 'china');
+      resetZoom();
+      return;
+    }
+    const item = partitioned.located.find((s) => s.site.id === selectedSiteId);
+    if (!item && !partitioned.unlocated.some((s) => s.site.id === selectedSiteId)) return;
+    const key = JSON.stringify([selectedSiteId, item?.lon, item?.lat]);
+    if (prevExternalSiteIdRef.current === key) return;
+    if (item && onlyAlerting && !item.alerting) { setOnlyAlerting(false); return; }
+    if (item && needsWorld && mapScope === 'china') { setMapScope('world'); return; }
+    prevExternalSiteIdRef.current = key;
+    setSpiderfiedClusterId(null);
+    setShowUnlocatedDrawer(!item);
+    const showDetails = viewW >= 720 || activatedSite.current === selectedSiteId;
+    activatedSite.current = null;
+    setSelectedClusterId(showDetails ? clusterResult.clusters.find((c) => c.containsSelectedSite)?.id ?? null : null);
+    if (item && item.lon !== null && item.lat !== null) {
+      fitPoints([{ lon: item.lon, lat: item.lat }], 4, 2.4);
+    }
+  }, [selectedSiteId, hasSites, partitioned, clusterResult.clusters, fitPoints, mapScope, needsWorld, onlyAlerting, resetZoom, viewW, viewH]);
   useEffect(() => {
     if (!hasSites || !svgRef.current) return;
     const svg = svgRef.current;
     const onWheel = (e: WheelEvent) => {
+      if (!e.deltaY || e.ctrlKey || (zoomRef.current <= 1 && e.deltaY > 0)) return;
       e.preventDefault();
       const rect = svg.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      zoomAtPoint(((e.clientX - rect.left) / rect.width) * viewW, ((e.clientY - rect.top) / rect.height) * viewH, e.deltaY < 0 ? 1.18 : 1 / 1.18, false);
+      zoomAtPoint(((e.clientX - rect.left) / rect.width) * viewW, ((e.clientY - rect.top) / rect.height) * viewH, Math.exp(-Math.sign(e.deltaY) * Math.min(0.18, Math.abs(e.deltaY) * (e.deltaMode ? 0.05 : 0.002))), false);
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
@@ -439,7 +504,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
   const spiderfyPoints = useMemo(() => spiderfiedCluster ? computeSpiderfyPositions(spiderfiedCluster.sites.length, spiderfiedCluster.sx, spiderfiedCluster.sy, 30) : [], [spiderfiedCluster]);
   const syncSiteSelectionToTree = useCallback((siteId: string) => {
     if (!onSelectSite || siteId === selectedSiteId) return;
-    lastMapSelectedSiteRef.current = siteId;
+    activatedSite.current = siteId;
     onSelectSite(siteId);
   }, [onSelectSite, selectedSiteId]);
   const handleClusterActivate = useCallback((node: MapClusterNode) => {
@@ -494,11 +559,11 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
         else if (e.key === '0') { e.preventDefault(); resetZoom(); }
         else if (e.key === 'Escape') { setSelectedClusterId(null); setSpiderfiedClusterId(null); setShowUnlocatedDrawer(false); setSearchOpen(false); }
       }}
-      className={`relative flex h-full w-full flex-1 flex-col overflow-hidden outline-none ${embedded ? 'min-h-0' : 'min-h-[380px] rounded-xl border'}`}
+      className={`relative isolate flex h-full w-full flex-1 flex-col overflow-hidden outline-none ${embedded ? 'min-h-0' : 'min-h-[380px] rounded-xl border'}`}
       style={{ borderColor: embedded ? undefined : 'var(--card-border)', background: theme.canvasBg }}
     >
       <style>{`@keyframes nexoraNodePulse { 0% { r: 5; opacity: 0.8; } 100% { r: 20; opacity: 0; } }`}</style>
-      <div ref={canvasContainerRef} className="relative flex-1 min-h-0 overflow-hidden" style={{ background: theme.canvasBg }}>
+
         {(() => {
           const isDark = mapTheme === 'dark';
           const glassStyle: React.CSSProperties = {
@@ -509,8 +574,8 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
           const glassHover = isDark ? 'hover:bg-white/10' : 'hover:bg-slate-900/5';
           const mutedCol = isDark ? '#94A3B8' : '#64748B';
           return (
-            <>
-              <div className="pointer-events-none absolute left-3 top-3 z-30 flex max-w-[calc(100%-268px)] flex-col items-start gap-1.5">
+            <div className="relative z-30 flex shrink-0 flex-wrap items-start justify-between gap-2 border-b px-3 py-2" style={{ background: theme.footerBg, borderColor: theme.footerBorder }}>
+              <div className="flex min-w-0 max-w-full flex-1 basis-80 flex-col items-start gap-1.5">
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
                   <div className="inline-flex overflow-hidden rounded-lg border shadow-sm backdrop-blur-md" style={glassStyle}>
                     {([['china', MapIcon, L('中国', 'China')], ['world', Globe, L('世界', 'World')]] as const).map(([scope, Icon, label]) => (
@@ -547,17 +612,17 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                   )}
                   <button type="button" onClick={focusOnSites} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium shadow-sm backdrop-blur-md transition-colors ${glassHover} ${TOOLBAR_FOCUS_CLS}`} style={glassStyle}><Compass size={11} />{L('聚焦站点', 'Focus Sites')}</button>
                   {alertingSiteCount > 0 && (
-                    <button type="button" onClick={() => setOnlyAlerting((p) => !p)} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold shadow-sm backdrop-blur-md transition-colors ${TOOLBAR_FOCUS_CLS} ${onlyAlerting ? 'border-rose-500 bg-rose-500/20 text-rose-300' : 'border-rose-400/60 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20'}`}>
+                    <button type="button" aria-pressed={onlyAlerting} onClick={() => { setOnlyAlerting((p) => !p); setSelectedClusterId(null); setSpiderfiedClusterId(null); resetZoom(); }} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold shadow-sm backdrop-blur-md transition-colors ${TOOLBAR_FOCUS_CLS} ${onlyAlerting ? 'border-rose-500 bg-rose-500/20 text-rose-600' : 'border-rose-400/60 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20'}`}>
                       <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />{L(`仅看告警 (${alertingSiteCount})`, `Alerting (${alertingSiteCount})`)}
                     </button>
                   )}
                   {allUnlocatedSites.length > 0 && (
-                    <button type="button" onClick={() => { setShowUnlocatedDrawer((p) => !p); setSelectedClusterId(null); }} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold shadow-sm backdrop-blur-md transition-colors ${TOOLBAR_FOCUS_CLS} ${showUnlocatedDrawer ? 'border-amber-500 bg-amber-500/25 text-amber-300' : 'border-amber-400/60 bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25'}`}>
+                    <button type="button" onClick={() => { setShowUnlocatedDrawer((p) => !p); setSelectedClusterId(null); }} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold shadow-sm backdrop-blur-md transition-colors ${TOOLBAR_FOCUS_CLS} ${showUnlocatedDrawer ? 'border-amber-500 bg-amber-500/25 text-amber-600' : 'border-amber-400/60 bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25'}`}>
                       <AlertTriangle size={11} /><span>{L(`待补位置 (${allUnlocatedSites.length})`, `Unlocated (${allUnlocatedSites.length})`)}</span>
                     </button>
                   )}
                 </div>
-                {quickRegionChips.length > 0 && (
+                {quickRegionChips.length > 1 && viewW >= 620 && (!atlas || quickRegionChips.length > 5) && (
                   <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto pb-0.5">
                     {quickRegionChips.map((chip) => {
                       const active = chip.sites.some((s) => s.site.id === selectedSiteId);
@@ -573,7 +638,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                   </div>
                 )}
               </div>
-              <div className="absolute right-3 top-3 z-30 flex items-center gap-1.5">
+              <div className="flex max-w-full flex-wrap items-center gap-1.5">
                 <button type="button" onClick={() => setMapTheme((p) => p === 'light' ? 'dark' : 'light')} title={mapTheme === 'light' ? L('点击切换至深色地图', 'Switch to Dark Map') : L('点击切换至浅色地图', 'Switch to Light Map')} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium shadow-sm backdrop-blur-md transition-colors ${glassHover} ${TOOLBAR_FOCUS_CLS}`} style={glassStyle}>
                   {mapTheme === 'light' ? <Sun size={11} /> : <Moon size={11} />}<span>{mapTheme === 'light' ? L('浅色', 'Light') : L('深色', 'Dark')}</span>
                 </button>
@@ -587,18 +652,26 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                   {isFullscreen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}<span>{isFullscreen ? L('退出', 'Exit') : L('全屏', 'Full')}</span>
                 </button>
               </div>
-            </>
+            </div>
           );
         })()}
+      <div ref={canvasContainerRef} className="relative flex-1 min-h-0 overflow-hidden" style={{ background: theme.canvasBg }}>
         <svg
-          ref={svgRef} viewBox={`0 0 ${viewW} ${viewH}`} className="h-full w-full select-none cursor-grab active:cursor-grabbing"
-          onMouseDown={(e) => {
-            if (e.button !== 0) return;
+          ref={svgRef} viewBox={`0 0 ${viewW} ${viewH}`} className="h-full w-full select-none touch-pinch-zoom cursor-grab active:cursor-grabbing"
+          onClickCapture={(e) => {
+            if (justDraggedRef.current && e.detail) {
+              justDraggedRef.current = false;
+              e.stopPropagation();
+            }
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0 || !e.isPrimary) return;
             const rect = svgRef.current?.getBoundingClientRect();
             setSmoothTransform(false); justDraggedRef.current = false;
             dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan2D.x, origY: pan2D.y, scaleX: rect && rect.width > 0 ? viewW / rect.width : 1, scaleY: rect && rect.height > 0 ? viewH / rect.height : 1, moved: false };
           }}
-          onMouseMove={(e) => {
+          onPointerMove={(e) => {
+            if (!e.isPrimary) return;
             if (cursorCoordsElRef.current && typeof projection.invert === 'function') {
               const rect = svgRef.current?.getBoundingClientRect();
               if (rect && rect.width > 0 && rect.height > 0) {
@@ -611,15 +684,21 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             }
             if (!dragRef.current) return;
             const dx = e.clientX - dragRef.current.startX, dy = e.clientY - dragRef.current.startY;
-            if (Math.hypot(dx, dy) > 3) { dragRef.current.moved = true; justDraggedRef.current = true; }
+            if (!dragRef.current.moved) {
+              if (Math.hypot(dx, dy) <= 4) return;
+              dragRef.current.moved = true;
+              justDraggedRef.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }
             const c = clampViewportPan(dragRef.current.origX + dx * dragRef.current.scaleX, dragRef.current.origY + dy * dragRef.current.scaleY, zoomRef.current, viewW, viewH);
             pendingPanRef.current = { x: c.panX, y: c.panY };
             if (panRafRef.current === null) {
               panRafRef.current = window.requestAnimationFrame(() => { panRafRef.current = null; if (pendingPanRef.current) { setPan2D(pendingPanRef.current); pendingPanRef.current = null; } });
             }
           }}
-          onMouseUp={() => { dragRef.current = null; }}
-          onMouseLeave={() => { dragRef.current = null; setHoveredProvinceName(null); if (cursorCoordsElRef.current) cursorCoordsElRef.current.style.opacity = '0'; }}
+          onPointerUp={() => { dragRef.current = null; }}
+          onPointerCancel={() => { dragRef.current = null; }}
+          onPointerLeave={() => { dragRef.current = null; setHoveredProvinceName(null); if (cursorCoordsElRef.current) cursorCoordsElRef.current.style.opacity = '0'; }}
           onDoubleClick={(e) => {
             const rect = svgRef.current?.getBoundingClientRect();
             if (rect && rect.width > 0 && rect.height > 0) zoomAtPoint(((e.clientX - rect.left) / rect.width) * viewW, ((e.clientY - rect.top) / rect.height) * viewH, 1.6, true);
@@ -630,6 +709,11 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             <radialGradient id="nexoraMapBgGrad" cx="54%" cy="48%" r="64%">
               <stop offset="0%" stopColor={theme.bgGradStart} /><stop offset="68%" stopColor={theme.bgGradMid} /><stop offset="100%" stopColor={theme.bgGradEnd} />
             </radialGradient>
+            <linearGradient id="nexoraLandTint" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2={viewW * 0.28} y2={viewH}>
+              <stop stopColor={mapTheme === 'dark' ? '#225B81' : '#E7F4FE'} />
+              <stop offset="0.55" stopColor={theme.chinaEmptyFill} />
+              <stop offset="1" stopColor={mapTheme === 'dark' ? '#103154' : '#9EC8EF'} />
+            </linearGradient>
             <filter id="nexoraPillShadow" x="-15%" y="-25%" width="130%" height="165%">
               <feDropShadow dx="0" dy="1.5" stdDeviation="1.8" floodColor={mapTheme === 'dark' ? '#020617' : '#0F172A'} floodOpacity={mapTheme === 'dark' ? 0.45 : 0.12} />
             </filter>
@@ -645,10 +729,17 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
               </>
             ) : (
               neighborLandPath && (
-                <path d={neighborLandPath} fill={theme.neighborFill} stroke={theme.neighborStroke} strokeOpacity={0.9} strokeWidth={0.55 / zoom2D} strokeLinejoin="round" />
+                <path d={neighborLandPath} fill={theme.neighborFill} fillOpacity={0.82} stroke={theme.neighborStroke} strokeOpacity={0.52} strokeWidth={0.55 / zoom2D} strokeLinejoin="round" />
               )
             )}
             <g aria-hidden="true" className="pointer-events-none">
+              {atlas && (
+                <g transform={`translate(0 ${3 / zoom2D})`} opacity={0.48}>
+                  {chinaProvinceItems.map((prov) => (
+                    <path key={prov.id} d={prov.d} fill={theme.nationalBorder} stroke={theme.nationalBorder} strokeWidth={1.4 / zoom2D} strokeLinejoin="round" />
+                  ))}
+                </g>
+              )}
               {mapTheme === 'dark' && chinaProvinceItems.map((prov) => (
                 <path key={`glow-${prov.id}`} d={prov.d} fill="none" stroke="#38BDF8" strokeWidth={5.2 / zoom2D} strokeLinejoin="round" strokeLinecap="round" strokeOpacity={0.12} />
               ))}
@@ -663,7 +754,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                 const hasProvSites = Boolean(provStats?.siteCount);
                 const preciseRacks = provStats?.preciseRackCount ?? 0;
                 const baseFill = !hasProvSites
-                  ? theme.chinaEmptyFill
+                  ? (atlas ? 'url(#nexoraLandTint)' : theme.chinaEmptyFill)
                   : preciseRacks >= 3
                     ? theme.chinaSiteHighFill
                     : preciseRacks > 0
@@ -672,7 +763,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                 const hoverFill = hasProvSites ? theme.chinaSiteHoverFill : theme.emptyHoverFill;
                 const borderColor = hover
                   ? theme.selectedRing
-                  : hasProvSites
+                  : hasProvSites && !atlas
                     ? (mapTheme === 'dark' ? '#60A5FA' : preciseRacks >= 3 ? '#2563EB' : '#60A5FA')
                     : theme.provinceBorder;
                 return (
@@ -680,7 +771,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                     key={prov.id} d={prov.d} fill={hover ? hoverFill : baseFill}
                     stroke={borderColor}
                     strokeOpacity={hover ? 0.95 : hasProvSites ? 0.9 : 0.95}
-                    strokeWidth={(hover ? 1.3 : hasProvSites ? 0.95 : 0.65) / zoom2D} strokeLinejoin="round" className="cursor-pointer transition-colors duration-150"
+                    strokeWidth={(hover ? 1.3 : atlas ? 1.05 : hasProvSites ? 0.95 : 0.65) / zoom2D} strokeLinejoin="round" className="cursor-pointer transition-colors duration-150"
                     onMouseEnter={() => setHoveredProvinceName(prov.name)}
                     onMouseLeave={() => setHoveredProvinceName((p) => p === prov.name ? null : p)}
                     onClick={(e) => { if (justDraggedRef.current) return; e.stopPropagation(); flyToProvince(prov); }}
@@ -694,7 +785,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             {placedGeoLabels.map(({ placed, meta }) => {
               const isCountry = meta.tier === 'country';
               const hasSiteProv = !isCountry && Boolean(provinceSiteStats.get(meta.zh)?.siteCount || Array.from(provinceSiteStats.keys()).some((k) => k.startsWith(meta.zh)));
-              return <text key={placed.id} x={placed.x} y={placed.y + 3.5} textAnchor="middle" fontSize={isCountry ? 11 : 10.5} fontWeight={isCountry || hasSiteProv ? 700 : 500} fill={isCountry ? theme.geoTextCountry : theme.geoTextProvince} fillOpacity={hasSiteProv ? 0.96 : (mapTheme === 'dark' ? 0.62 : 0.7)} stroke={theme.geoTextHalo} strokeWidth={2.4} paintOrder="stroke">{placed.text}</text>;
+              return <text key={placed.id} x={placed.x} y={placed.y + 3.5} textAnchor="middle" fontSize={isCountry ? 11 : atlas && viewW > 680 ? 12 : 10.5} fontWeight={isCountry || hasSiteProv ? 700 : 500} fill={isCountry ? theme.geoTextCountry : theme.geoTextProvince} fillOpacity={atlas ? 0.92 : hasSiteProv ? 0.96 : mapTheme === 'dark' ? 0.62 : 0.7} stroke={theme.geoTextHalo} strokeWidth={atlas ? 1.3 : 2.4} paintOrder="stroke">{placed.text}</text>;
             })}
           </g>
           <g className="pointer-events-none">
@@ -743,6 +834,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                 >
                   {(node.alerting || isSelected) && <circle r={5} fill="none" stroke={node.alerting ? healthColor : theme.selectedRing} strokeWidth={1.6} style={{ animation: `nexoraNodePulse ${node.alerting ? '1.3s' : '2.0s'} ease-out ${(idx % 6) * 0.25}s infinite` }} />}
                   {(isSelected || isHovered) && <circle r={coreR + 5.5} fill={theme.selectedRing} fillOpacity={isSelected ? 0.18 : 0.1} stroke={theme.selectedRing} strokeWidth={isSelected ? 2.2 : 1.4} />}
+                  {atlas && <circle r={coreR + 5} fill={healthColor} fillOpacity={0.15} stroke={healthColor} strokeOpacity={0.42} />}
                   <circle r={coreR + 2.6} fill={healthColor} fillOpacity={isImprecise ? 0.16 : 0.22} stroke={isImprecise ? theme.impreciseAccent : 'none'} strokeDasharray={isImprecise ? '2.5 2' : undefined} strokeWidth={isImprecise ? 1.1 : 0} />
                   <circle r={coreR} fill={healthColor} stroke={mapTheme === 'dark' ? '#080F1C' : '#FFFFFF'} strokeWidth={1.6} />
                   {node.siteCount > 1 && <text y={2.8} textAnchor="middle" fontSize={7.5} fontWeight={700} fill="#FFFFFF" className="pointer-events-none">{node.siteCount > 99 ? '99+' : node.siteCount}</text>}
@@ -763,9 +855,9 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                   onClick={(e) => { e.stopPropagation(); handleClusterActivate(cluster); }}
                   onDoubleClick={(e) => { e.stopPropagation(); if (cluster.siteCount === 1 && cluster.sites[0]) onEnterSiteOverview(cluster.sites[0].site.id); else handleClusterActivate(cluster); }}
                 >
-                  <rect width={w} height={h} rx={h / 2} fill={isSelected ? theme.pillSelectedBg : theme.pillBg} stroke={isSelected ? theme.pillSelectedBorder : isImprecise ? theme.impreciseAccent : theme.pillBorder} strokeDasharray={isImprecise && !isSelected ? '3 2' : undefined} strokeWidth={isSelected ? 1.5 : 1} />
-                  <circle cx={9} cy={h / 2} r={3.1} fill={dotColor} />
-                  <text x={16} y={h / 2 + 3.6} textAnchor="start" fontSize={10.5} fontWeight={600} fill={isSelected ? theme.pillSelectedText : theme.pillText}>{placed.text}</text>
+                  <rect width={w} height={h} rx={atlas ? 7 : h / 2} fill={isSelected ? theme.pillSelectedBg : theme.pillBg} stroke={isSelected ? theme.pillSelectedBorder : isImprecise ? theme.impreciseAccent : theme.pillBorder} strokeDasharray={isImprecise && !isSelected ? '3 2' : undefined} strokeWidth={isSelected ? 1.5 : 1} />
+                  {!atlas && <circle cx={9} cy={h / 2} r={3.1} fill={dotColor} />}
+                  <text x={atlas ? w / 2 : 16} y={h / 2 + 4} textAnchor={atlas ? 'middle' : 'start'} fontSize={atlas ? 12 : 10.5} fontWeight={600} fill={isSelected ? theme.pillSelectedText : theme.pillText}>{placed.text}</text>
                 </g>
               );
             })}
@@ -776,7 +868,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
           const dotColor = getSiteAccent(hoveredCluster.healthStatus, isImp, theme);
           const badgeColor = getHealthAccent(hoveredCluster.healthStatus, theme);
           return (
-            <div className="pointer-events-none absolute left-3 top-[74px] z-25 w-68 rounded-xl border p-3 shadow-lg backdrop-blur-md" style={{ background: theme.cardBg, borderColor: theme.cardBorder, color: theme.cardTitle }}>
+            <div className="pointer-events-none absolute left-3 top-[76px] z-25 w-68 max-w-[calc(100%-24px)] rounded-xl border p-3 shadow-lg backdrop-blur-md" style={{ background: theme.cardBg, borderColor: theme.cardBorder, color: theme.cardTitle }}>
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-xs font-bold truncate"><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: dotColor }} /><span className="truncate">{isImp && hoveredCluster.siteCount === 1 && hoveredCluster.sites[0] ? hoveredCluster.sites[0].site.site_name : hoveredCluster.label}</span></div>
@@ -790,6 +882,17 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             </div>
           );
         })()}
+        {atlas && viewW >= 840 && viewH >= 420 && zoom2D === 1 && (
+          <div className="pointer-events-none absolute left-6 top-5" style={{ color: theme.cardTitle }}>
+            <div className="flex items-center gap-2 text-base font-semibold tracking-wide">
+              <span className="h-4 w-1 rounded-full" style={{ background: theme.unknownAccent }} />
+              {L('站点分布', 'Site distribution')}
+            </div>
+            <div className="mt-1.5 text-xs tabular-nums" style={{ color: theme.geoTextProvince }}>
+              {onlyAlerting ? L('告警站点', 'Alerting') : L('全部已定位', 'All located')} · {visibleLocatedSites.length} {L('站', 'sites')} · {visibleLocatedSites.reduce((sum, item) => sum + item.rackCount, 0)} {L('机柜', 'racks')}
+            </div>
+          </div>
+        )}
         {mapScope === 'china' && (
           <div className="pointer-events-none absolute bottom-3 right-3 z-20 overflow-hidden rounded-lg border shadow-md backdrop-blur-sm" style={{ borderColor: theme.insetBorder, background: theme.insetBg }}>
             <svg width={southSeaInset.w} height={southSeaInset.h} viewBox={`0 0 ${southSeaInset.w} ${southSeaInset.h}`}>
@@ -800,20 +903,20 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             </svg>
           </div>
         )}
-        <div className="pointer-events-none absolute bottom-2.5 left-3 z-20 flex flex-col items-start gap-1.5">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border px-2 py-1 text-[9.5px] shadow-sm backdrop-blur-sm" style={{ background: theme.footerBg, borderColor: theme.footerBorder, color: theme.footerText }}>
+        <div className="pointer-events-none absolute bottom-2.5 left-3 z-20 max-w-[calc(100%-126px)] flex flex-col items-start gap-1.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-2.5 py-1.5 text-[11px] shadow-sm backdrop-blur-sm" style={{ background: theme.footerBg, borderColor: theme.footerBorder, color: theme.footerText }}>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: theme.unknownAccent }} />{L('未知', 'Unknown')}</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: theme.health.normal }} />{L('正常', 'Normal')}</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: theme.health.warning }} />{L('告警', 'Warning')}</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: theme.health.critical }} />{L('严重', 'Critical')}</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full border border-dashed" style={{ borderColor: theme.impreciseAccent, background: `${theme.impreciseAccent}33` }} />{L('待补', 'No city')}</span>
-            {mapScope === 'china' && (
+            {mapScope === 'china' && viewW > 700 && (
               <>
                 <span className="opacity-40">|</span>
                 <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaEmptyFill, borderColor: theme.provinceBorder }} />{L('无站点', 'None')}</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaSiteZeroFill, borderColor: '#60A5FA' }} />{L('0柜', '0R')}</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaSiteLowFill, borderColor: '#60A5FA' }} />{L('1-2柜', '1-2R')}</span>
-                <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaSiteHighFill, borderColor: '#2563EB' }} />{L('≥3柜', '≥3R')}</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaSiteZeroFill, borderColor: theme.nationalBorder }} />{L('0柜', '0R')}</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaSiteLowFill, borderColor: theme.nationalBorder }} />{L('1-2柜', '1-2R')}</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2 w-2.5 rounded-[2px] border" style={{ background: theme.chinaSiteHighFill, borderColor: theme.nationalBorder }} />{L('≥3柜', '≥3R')}</span>
               </>
             )}
           </div>
@@ -821,7 +924,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
             <div className="whitespace-nowrap rounded-md border px-2 py-1 text-[9.5px] leading-tight shadow-sm backdrop-blur-sm" style={{ background: theme.footerBg, borderColor: theme.footerBorder, color: theme.footerText }}>
               {`DataV.GeoAtlas · ${CHINA_SOURCE_META?.reviewNumber || 'GS(2024)0650'}${zh ? '号' : ''}`}
             </div>
-            {hoveredProvinceName && mapScope === 'china' && (() => {
+            {viewW > 600 && hoveredProvinceName && mapScope === 'china' && (() => {
               const st = provinceSiteStats.get(hoveredProvinceName);
               return (
                 <div className="rounded-md border px-2 py-1 text-[10px] font-semibold shadow-sm backdrop-blur-sm" style={{ background: theme.footerBg, borderColor: theme.selectedRing, color: theme.cardTitle }}>
@@ -846,7 +949,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
           </div>
         )}
         {selectedCluster && !showUnlocatedDrawer && !flyingTarget && (
-          <div className="absolute right-3 top-12 z-30 w-76 max-h-[calc(100%-184px)] flex flex-col overflow-hidden rounded-xl border shadow-xl backdrop-blur-md" style={{ background: theme.cardBg, borderColor: theme.cardBorder, color: theme.cardTitle }}>
+          <div className="absolute right-2 top-2 z-30 w-76 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] flex flex-col overflow-hidden rounded-xl border shadow-xl backdrop-blur-md" style={{ background: theme.cardBg, borderColor: theme.cardBorder, color: theme.cardTitle }}>
             <div className="flex items-center justify-between border-b px-3 py-2.5" style={{ borderColor: theme.cardHeaderBorder }}>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-bold">
@@ -871,6 +974,11 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                       <div className="flex items-center gap-1.5 min-w-0"><span className="h-2 w-2 rounded-full shrink-0" style={{ background: dotColor }} /><span className="truncate text-xs font-bold">{item.site.site_name}</span>{itemImprecise && <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300">{L('待补城市', 'No city')}</span>}</div>
                       <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold" style={{ background: `${badgeColor}22`, color: badgeColor }}>{healthStatusLabel(item.healthStatus, zh)}</span>
                     </div>
+                    {item.precision !== 'exact' && item.precision !== 'unmatched' && (
+                      <div className="mt-1 text-[11px]" style={{ color: theme.cardSubtle }}>
+                        {L('估算位置', 'Approximate location')} · {zh ? ({ city: '城市', province: '省区', country: '国家', timezone: '时区' })[item.precision] : item.precision}
+                      </div>
+                    )}
                     {item.fullAddress && <div className="mt-1 text-[10px] truncate" style={{ color: theme.cardSubtle }} title={item.fullAddress}>{item.fullAddress}</div>}
                     <SiteMetricsGrid rackCount={item.rackCount} deviceCount={item.deviceCount} usedU={item.usedU} totalU={item.totalU} uUtilizationPct={item.uUtilizationPct} ratedPowerW={item.ratedPowerW} measuredPowerW={item.measuredPowerW} zh={zh} subtleColor={theme.cardSubtle} compact />
                     <div className="mt-2.5 flex items-center gap-1.5">
@@ -885,7 +993,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
           </div>
         )}
         {showUnlocatedDrawer && allUnlocatedSites.length > 0 && !flyingTarget && (
-          <div className="absolute right-3 top-12 z-30 w-76 max-h-[calc(100%-184px)] flex flex-col overflow-hidden rounded-xl border shadow-xl backdrop-blur-md" style={{ background: theme.cardBg, borderColor: theme.cardBorder, color: theme.cardTitle }}>
+          <div className="absolute right-2 top-2 z-30 w-76 max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] flex flex-col overflow-hidden rounded-xl border shadow-xl backdrop-blur-md" style={{ background: theme.cardBg, borderColor: theme.cardBorder, color: theme.cardTitle }}>
             <div className="flex items-center justify-between border-b px-3 py-2.5" style={{ borderColor: theme.cardHeaderBorder }}>
               <div className="flex items-center gap-1.5 text-xs font-bold"><AlertTriangle size={13} className="text-amber-500 shrink-0" /><span>{L(`待补充位置 (${allUnlocatedSites.length})`, `Unlocated Sites (${allUnlocatedSites.length})`)}</span></div>
               <button type="button" aria-label={L('关闭', 'Close')} onClick={() => setShowUnlocatedDrawer(false)} className="rounded p-1 hover:bg-slate-500/15" style={{ color: theme.cardSubtle }}><X size={13} /></button>
