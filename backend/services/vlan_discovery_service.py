@@ -153,22 +153,29 @@ def _link_prefixes_to_svis(
         by_net.setdefault((row_tenant, row_site, row_vrf, addr.network), cand)
         by_ip.setdefault((row_tenant, row_site, row_vrf, str(addr.ip)), cand)
     prefix_sql = (
-        "SELECT id, prefix, gateway, site_id, vrf_id, "
+        "SELECT id, prefix, gateway, site_id, vrf_id, address_space_id, "
         "COALESCE(NULLIF(btrim(tenant_id), ''), 'tenant-default') AS tenant_id "
-        "FROM prefixes WHERE COALESCE(manual_override, 0) = 0"
+        "FROM prefixes WHERE COALESCE(manual_override, 0) = 0 AND address_space_id IS NOT NULL"
     )
     params: tuple = (site_scope,) if site_scope is not None else ()
     if site_scope is not None:
         prefix_sql += " AND COALESCE(site_id, '') = ?"
-    updates: list[tuple[str, str, str, str, str]] = []
-    for p in conn.execute(prefix_sql, params).fetchall():
+    prefix_rows = conn.execute(prefix_sql, params).fetchall()
+    scope_counts: dict[tuple[str, str, str, ipaddress._BaseNetwork], int] = {}
+    parsed_prefixes: list[tuple[dict, ipaddress._BaseNetwork, str, str, str]] = []
+    for p in prefix_rows:
         try:
             pnet = ipaddress.ip_network(str(p["prefix"]), strict=False)
         except ValueError:
             continue
-        ptenant = _tenant_key(p["tenant_id"])
-        sc = str(p["site_id"] or "")
-        pvrf = str(p["vrf_id"] or "").strip()
+        ptenant, sc, pvrf = _tenant_key(p["tenant_id"]), str(p["site_id"] or ""), str(p["vrf_id"] or "").strip()
+        key = (ptenant, sc, pvrf, pnet)
+        scope_counts[key] = scope_counts.get(key, 0) + 1
+        parsed_prefixes.append((p, pnet, ptenant, sc, pvrf))
+    updates: list[tuple[str, str, str, str, str]] = []
+    for p, pnet, ptenant, sc, pvrf in parsed_prefixes:
+        if scope_counts.get((ptenant, sc, pvrf, pnet), 0) != 1:
+            continue
         cand = by_net.get((ptenant, sc, pvrf, pnet)) or by_ip.get((ptenant, sc, pvrf, str(p["gateway"] or "").strip()))
         if not cand or not (vpk := vlan_by_scope.get((ptenant, sc, cand["vlan_id"]))):
             continue

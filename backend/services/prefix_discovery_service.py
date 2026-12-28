@@ -12,7 +12,7 @@ from database import get_db_connection
 from database.core import execute_values_batch
 from services.collection_plan_service import should_collect
 from services.ipam_address_space_service import ensure_vrf_address_space
-from services.ipam_service import ( _allowed_prefix_filter,  _cross_site_reuse_condition,  _pending_cross_site_duplicate_condition,  build_prefix_filter_clause,  is_non_routable_ipam_network,)
+from services.ipam_service import ( _allowed_prefix_filter,  _cross_site_reuse_condition,  _pending_cross_site_duplicate_condition,  _prefix_hierarchy_scope_key,  build_prefix_filter_clause,  is_non_routable_ipam_network,  rebuild_prefixes_hierarchy,)
 from services.read_only_collection_adapter import collect_read_only_evidence
 from services.vlan_discovery_service import is_svi_interface
 CLASSIFICATION_RULE_VERSION = "prefix-classification-v1"
@@ -200,23 +200,60 @@ def build_prefix_candidates( payload: dict[str, Any], *, tenant_id: str = "tenan
             item[field] = sorted(item[field])
     return list(grouped.values())
 
+def _resolve_candidate_global_routing_context(conn, candidate: dict[str, Any], tenant_id: str) -> tuple[str, str]:
+    """Resolve an active Global address space from explicit candidate metadata or device routing contexts."""
+    explicit_space = str(candidate.get('address_space_id') or '').strip()
+    if explicit_space:
+        row = conn.execute(
+            """SELECT id FROM ipam_address_spaces
+                WHERE id = ? AND security_tenant_id = ? AND kind = 'global' AND status = 'active'""",
+            (explicit_space, tenant_id),
+        ).fetchone()
+        if row:
+            return str(row['id']), ''
+        return '', 'Source candidate address space is missing, inactive, or not Global'
+    dev_ids = sorted({str(v).strip() for v in (candidate.get('observed_devices') or []) if str(v or '').strip()})
+    if not dev_ids:
+        return '', ''
+    if not {'device_id', 'context_type', 'address_space_id', 'status'}.issubset(_table_columns(conn, 'ipam_device_routing_contexts')):
+        return '', ''
+    rows = conn.execute(
+        """SELECT DISTINCT c.address_space_id
+             FROM ipam_device_routing_contexts c
+             JOIN ipam_address_spaces sp ON sp.id = c.address_space_id
+            WHERE c.device_id = ANY(?) AND c.status = 'active' AND c.context_type = 'global'
+              AND sp.kind = 'global' AND sp.status = 'active' AND sp.security_tenant_id = ?""",
+        (dev_ids, tenant_id),
+    ).fetchall()
+    space_ids = sorted({str(r['address_space_id'] or '').strip() for r in rows if str(r['address_space_id'] or '').strip()})
+    if len(space_ids) == 1:
+        return space_ids[0], ''
+    if len(space_ids) > 1:
+        return '', 'Observed devices map to multiple Global address spaces'
+    return '', ''
+
 def _upsert_candidate(conn, candidate: dict[str, Any], collection_run_id: str, now: str) -> tuple[str | None, str, str]:
     tenant_id = str(candidate.get('tenant_id') or '').strip()
     raw_vrf_id = str(candidate.get('vrf_id') or '').strip()
+    site_id = str(candidate.get('site_id') or '').strip()
     address_space_id = persisted_vrf_id = scope_conflict = ''
     persisted_tenant_id = tenant_id or None
     if not tenant_id:
         scope_conflict = 'Source tenant context is unknown'
     elif not conn.execute('SELECT 1 FROM tenants WHERE id = ?', (tenant_id,)).fetchone():
         scope_conflict, persisted_tenant_id, tenant_id = 'Source tenant does not resolve to a CMDB tenant', None, ''
-    elif not raw_vrf_id:
-        scope_conflict = 'Source candidate has no explicit VRF/address-space context'
-    if tenant_id and raw_vrf_id:
+    elif raw_vrf_id:
         try:
             space = ensure_vrf_address_space(conn, vrf_id=raw_vrf_id, security_tenant_id=tenant_id)
             address_space_id, persisted_vrf_id = str(space['id']), raw_vrf_id
         except ValueError as exc:
             scope_conflict = str(exc)
+    else:
+        resolved_global, ctx_conflict = _resolve_candidate_global_routing_context(conn, candidate, tenant_id)
+        if resolved_global:
+            address_space_id = resolved_global
+        else:
+            scope_conflict = ctx_conflict or 'Source candidate has no explicit VRF/address-space context'
     existing, action = None, 'created'
     if address_space_id:
         mapped = conn.execute(
@@ -229,7 +266,10 @@ def _upsert_candidate(conn, candidate: dict[str, Any], collection_run_id: str, n
             return None, 'scope_pending', 'Multiple mapped Prefix rows share this address-space CIDR'
         else:
             legacy = conn.execute(
-                "SELECT id FROM prefixes WHERE address_space_id IS NULL AND prefix_cidr = ? AND tenant_id = ? AND vrf_id = ? ORDER BY id",
+                """SELECT id FROM prefixes
+                    WHERE address_space_id IS NULL AND prefix_cidr = ?
+                      AND COALESCE(tenant_id, 'tenant-default') = ? AND COALESCE(vrf_id, '') = ?
+                    ORDER BY id""",
                 (candidate['prefix'], tenant_id, persisted_vrf_id),
             ).fetchall()
             if len(legacy) > 1:
@@ -239,15 +279,48 @@ def _upsert_candidate(conn, candidate: dict[str, Any], collection_run_id: str, n
     elif tenant_id:
         rows = conn.execute(
             f"""SELECT {_PREFIX_LOOKUP_COLS} FROM prefixes
-                 WHERE address_space_id IS NULL AND prefix = ?
+                 WHERE address_space_id IS NULL AND prefix_cidr = ?
                    AND COALESCE(tenant_id, 'tenant-default') = ? AND COALESCE(site_id, '') = ?
                    AND COALESCE(vrf_id, '') = ? ORDER BY updated_at DESC""",
-            (candidate['prefix'], tenant_id, str(candidate.get('site_id') or ''), persisted_vrf_id),
+            (candidate['prefix'], tenant_id, site_id, persisted_vrf_id),
         ).fetchall()
         if len(rows) > 1:
             return None, 'scope_pending', 'Multiple unmapped Prefix rows match this discovery candidate'
         if len(rows) == 1:
             existing, action = rows[0], 'updated'
+        elif not persisted_vrf_id:
+            # Avoid creating a duplicate unconfirmed prefix when this tenant/site already has a confirmed Global prefix.
+            global_rows = conn.execute(
+                f"""SELECT p.{_PREFIX_LOOKUP_COLS.replace(', ', ', p.')}, p.address_space_id
+                      FROM prefixes p
+                      JOIN ipam_address_spaces sp ON sp.id = p.address_space_id
+                     WHERE p.address_space_id IS NOT NULL AND p.prefix_cidr = ?
+                       AND COALESCE(p.tenant_id, 'tenant-default') = ? AND COALESCE(p.site_id, '') = ?
+                       AND COALESCE(p.vrf_id, '') = '' AND COALESCE(p.is_active, 1) = 1
+                       AND COALESCE(p.status, 'active') <> 'stale'
+                       AND sp.kind = 'global' AND sp.status = 'active'
+                     ORDER BY p.id""",
+                (candidate['prefix'], tenant_id, site_id),
+            ).fetchall()
+            if len(global_rows) == 1:
+                existing, action = global_rows[0], 'updated'
+                address_space_id = str(global_rows[0]['address_space_id'] or '')
+                scope_conflict = ''
+            elif len(global_rows) > 1:
+                return None, 'scope_pending', 'Multiple mapped Global Prefix rows share this site CIDR'
+    else:
+        rows = conn.execute(
+            f"""SELECT {_PREFIX_LOOKUP_COLS} FROM prefixes
+                 WHERE address_space_id IS NULL AND prefix_cidr = ?
+                   AND tenant_id IS NULL AND COALESCE(site_id, '') = ?
+                   AND COALESCE(vrf_id, '') = ? ORDER BY updated_at DESC""",
+            (candidate['prefix'], site_id, persisted_vrf_id),
+        ).fetchall()
+        if len(rows) > 1:
+            return None, 'scope_pending', 'Multiple unmapped Prefix rows match this tenantless discovery candidate'
+        if len(rows) == 1:
+            existing, action = rows[0], 'updated'
+    net_obj = ipaddress.ip_network(candidate["prefix"], strict=False)
     ev_json = _json(candidate.get("evidence"))
     manual = bool(existing and (existing["manual_override"] or existing["source_type"] == "manual"))
     prefix_id = str(existing["id"]) if existing else f"prefix-{uuid.uuid4().hex[:12]}"
@@ -257,7 +330,8 @@ def _upsert_candidate(conn, candidate: dict[str, Any], collection_run_id: str, n
     vrfs_j, scores_j = _json(candidate.get("observed_vrfs") or []), _json({candidate["network_type"]: candidate["confidence"]})
     if existing:
         conn.execute(
-            """UPDATE prefixes SET prefix_cidr = ?, address_space_id = COALESCE(address_space_id, ?),
+            """UPDATE prefixes SET prefix_cidr = ?, ip_version = ?, prefix_len = ?,
+                   address_space_id = COALESCE(address_space_id, ?),
                    vrf_id = CASE WHEN ? <> '' THEN ? ELSE vrf_id END,
                    network_type = ?, classification_status = ?, classification_source = ?,
                    classification_confidence = ?, classification_rule_version = ?, mixed_network = ?,
@@ -266,7 +340,7 @@ def _upsert_candidate(conn, candidate: dict[str, Any], collection_run_id: str, n
                    candidate_scores_json = ?, last_seen_at = ?, miss_count = 0, is_active = 1,
                    last_observed_at = ?, updated_at = ?
                 WHERE id = ?""",
-            (candidate["prefix"], address_space_id or None, persisted_vrf_id, persisted_vrf_id,
+            (candidate["prefix"], net_obj.version, net_obj.prefixlen, address_space_id or None, persisted_vrf_id, persisted_vrf_id,
              eff_type, "manual" if manual else "auto", "manual" if manual else "evidence",
              float(existing["classification_confidence"] or 0) if manual else candidate["confidence"],
              CLASSIFICATION_RULE_VERSION, int(candidate.get('mixed_network') or 0),
@@ -283,16 +357,16 @@ def _upsert_candidate(conn, candidate: dict[str, Any], collection_run_id: str, n
     else:
         conn.execute(
             """INSERT INTO prefixes (
-                   id, prefix, prefix_cidr, address_space_id, vrf_id, site_id, tenant_id, status, name, network_type,
+                   id, prefix, prefix_cidr, ip_version, prefix_len, address_space_id, vrf_id, site_id, tenant_id, status, name, network_type,
                    traceable, source_type, source_ref, confidence, last_observed_at,
                    classification_status, classification_source, classification_confidence,
                    classification_rule_version, manual_override, mixed_network,
                    address_roles_json, discovered_devices_json, observed_interfaces_json,
                    observed_vlans_json, observed_vrfs_json, evidence_json, candidate_scores_json,
                    first_seen_at, last_seen_at, miss_count, is_active, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', '', ?, 1, 'discovery', ?, ?, ?, 'auto', 'evidence', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)""",
-            (prefix_id, candidate["prefix"], candidate["prefix"], address_space_id or None,
-             persisted_vrf_id or None, candidate["site_id"] or None, persisted_tenant_id, eff_type,
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '', ?, 1, 'discovery', ?, ?, ?, 'auto', 'evidence', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)""",
+            (prefix_id, candidate["prefix"], candidate["prefix"], net_obj.version, net_obj.prefixlen, address_space_id or None,
+             persisted_vrf_id or None, site_id or None, persisted_tenant_id, eff_type,
              collection_run_id, candidate["confidence"], now, candidate["confidence"],
              CLASSIFICATION_RULE_VERSION, int(candidate.get('mixed_network') or 0),
              roles_j, devs_j, ifs_j, vlans_j, vrfs_j, ev_json, scores_j, now, now, now, now),
@@ -423,6 +497,7 @@ def persist_prefix_candidates(candidates: list[dict[str, Any]], *, collection_ru
     vip_cache: dict[str, list] = {}
     lease_cache: dict[str, list] = {}
     obs_by_key: dict[tuple[str, str, str, str], tuple] = {}
+    affected_scopes: set[tuple] = set()
     try:
         for candidate in candidates:
             candidate = {**candidate, 'address_roles': _derive_address_roles(conn, candidate, vip_cache=vip_cache, lease_cache=lease_cache)}
@@ -442,7 +517,9 @@ def persist_prefix_candidates(candidates: list[dict[str, Any]], *, collection_ru
                     'prefix': str(candidate.get('prefix') or ''), 'tenant_id': str(candidate.get('tenant_id') or ''),
                     'site_id': str(candidate.get('site_id') or ''), 'reason': scope_conflict,
                 })
-            ps = conn.execute('SELECT site_id, address_space_id FROM prefixes WHERE id = ?', (prefix_id,)).fetchone()
+            ps = conn.execute('SELECT site_id, address_space_id, tenant_id, vrf_id FROM prefixes WHERE id = ?', (prefix_id,)).fetchone()
+            if ps:
+                affected_scopes.add(_prefix_hierarchy_scope_key(dict(ps)))
             if ps and ps['address_space_id'] and str(ps['site_id'] or '') == str(candidate.get('site_id') or ''):
                 _bind_discovered_gateway(conn, prefix_id, candidate, now)
             for ev in candidate.get("evidence") or []:
@@ -466,6 +543,8 @@ def persist_prefix_candidates(candidates: list[dict[str, Any]], *, collection_ru
                 list(obs_by_key.values()),
                 template="(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,1)",
             )
+        if affected_scopes:
+            rebuild_prefixes_hierarchy(conn, scope_keys=affected_scopes, commit=False)
         conn.commit()
         from services.ipam_read_cache import bump_ipam_read_cache
         bump_ipam_read_cache()
@@ -632,10 +711,10 @@ def discover_prefixes_from_interface_snapshot(device_id: str, *, collection_run_
     for r in inv_rows:
         if key := normalize_interface_name(r['interface']):
             inv_masks.setdefault(key, str(r['mask'] or ''))
-    known = {(str(r['interface_name'] or '').strip().lower(), str(r['primary_ip'] or r['ip_address'] or '').strip().split('/', 1)[0]) for r in rows}
+    known = {(normalize_interface_name(str(r['interface_name'] or '')).lower(), str(r['primary_ip'] or r['ip_address'] or '').strip().split('/', 1)[0]) for r in rows}
     for ir in inv_rows:
         if_name, addr = str(ir['interface'] or '').strip(), str(ir['ip'] or '').strip()
-        key = (if_name.lower(), addr.split('/', 1)[0])
+        key = (normalize_interface_name(if_name).lower(), addr.split('/', 1)[0])
         if if_name and addr and key not in known:
             rows.append({
                 'interface_name': if_name, 'primary_ip': addr, 'ip_address': addr,
@@ -731,3 +810,76 @@ def run_prefix_discovery_job() -> dict[str, Any]:
             res["failed_devices"] += 1
     res["aged_prefixes"] = age_missing_prefixes(collection_run_id=run_id, started_at=started_at, covered_device_ids=covered)
     return res
+
+def cleanup_duplicate_pending_prefixes(*, dry_run: bool = False) -> dict[str, Any]:
+    """Safely remove redundant unconfirmed discovery prefixes shadowed by a unique active Global prefix in the same site."""
+    conn = get_db_connection()
+    try:
+        candidates = conn.execute(
+            """SELECT p.id AS duplicate_id, p.prefix, p.tenant_id, p.site_id,
+                      MIN(t.id) AS target_id, COUNT(DISTINCT t.id) AS target_count
+                 FROM prefixes p
+                 JOIN prefixes t
+                   ON t.prefix_cidr = p.prefix_cidr
+                  AND COALESCE(t.tenant_id, 'tenant-default') = COALESCE(p.tenant_id, 'tenant-default')
+                  AND COALESCE(t.site_id, '') = COALESCE(p.site_id, '')
+                  AND COALESCE(t.vrf_id, '') = ''
+                  AND t.address_space_id IS NOT NULL
+                  AND COALESCE(t.is_active, 1) = 1
+                  AND COALESCE(t.status, 'active') <> 'stale'
+                 JOIN ipam_address_spaces sp
+                   ON sp.id = t.address_space_id AND sp.kind = 'global' AND sp.status = 'active'
+                WHERE p.address_space_id IS NULL
+                  AND COALESCE(p.vrf_id, '') = ''
+                  AND COALESCE(p.manual_override, 0) = 0
+                  AND COALESCE(p.source_type, '') = 'discovery'
+                GROUP BY p.id, p.prefix, p.tenant_id, p.site_id
+               HAVING COUNT(DISTINCT t.id) = 1
+                ORDER BY p.prefix, p.id"""
+        ).fetchall()
+        removable: list[dict[str, str]] = []
+        skipped: list[dict[str, str]] = []
+        for row in candidates:
+            dup_id, tgt_id = str(row["duplicate_id"]), str(row["target_id"])
+            dep_checks = (
+                ("ip_addresses", "SELECT 1 FROM ip_addresses WHERE subnet_id = ? LIMIT 1"),
+                ("ipam_pools", "SELECT 1 FROM ipam_pools WHERE prefix_id = ? LIMIT 1"),
+                ("ipam_vips", "SELECT 1 FROM ipam_vips WHERE prefix_id = ? LIMIT 1"),
+                ("child_prefixes", "SELECT 1 FROM prefixes WHERE parent_prefix_id = ? LIMIT 1"),
+            )
+            blockers = [name for name, sql in dep_checks if conn.execute(sql, (dup_id,)).fetchone()]
+            item = {"duplicate_id": dup_id, "target_id": tgt_id, "prefix": str(row["prefix"]), "site_id": str(row["site_id"] or "")}
+            if blockers:
+                skipped.append({**item, "reason": f"has dependencies: {', '.join(blockers)}"})
+            else:
+                removable.append(item)
+        removed = 0
+        if not dry_run and removable:
+            for item in removable:
+                dup_id, tgt_id = item["duplicate_id"], item["target_id"]
+                conn.execute(
+                    """INSERT INTO prefix_observations
+                           (id, prefix_id, collection_run_id, source_device_id, source_type,
+                            observed_value, evidence_json, confidence, first_seen_at, last_seen_at,
+                            miss_count, is_active)
+                       SELECT 'prefix-observation-' || substr(md5(random()::text || id), 1, 12),
+                              ?, collection_run_id, source_device_id, source_type,
+                              observed_value, evidence_json, confidence, first_seen_at, last_seen_at,
+                              miss_count, is_active
+                         FROM prefix_observations WHERE prefix_id = ?
+                       ON CONFLICT (prefix_id, source_device_id, source_type, observed_value) DO NOTHING""",
+                    (tgt_id, dup_id),
+                )
+                conn.execute("DELETE FROM prefix_observations WHERE prefix_id = ?", (dup_id,))
+                conn.execute("DELETE FROM prefix_classification_history WHERE prefix_id = ?", (dup_id,))
+                conn.execute("DELETE FROM prefixes WHERE id = ? AND address_space_id IS NULL", (dup_id,))
+                removed += 1
+            conn.commit()
+            from services.ipam_read_cache import bump_ipam_read_cache
+            bump_ipam_read_cache()
+        return {"ok": True, "dry_run": dry_run, "matched": len(candidates), "removed": removed, "removable": removable, "skipped": skipped}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
