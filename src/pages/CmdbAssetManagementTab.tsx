@@ -653,7 +653,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                 placeholder={zh ? "搜索设备名、编号、SN、IP、厂商…" : "Search hostname, tag, SN, IP, vendor…"}
                 onClear={() => { setQuery(""); setDebouncedQuery(""); setPage(1); setSelectedIds([]); }}
               />
-              <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); setSelectedIds([]); }} className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 sm:min-h-0 sm:flex-none">
+              <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); setSelectedIds([]); }} className="min-h-[40px] min-w-0 max-md:!min-w-[108px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 sm:min-h-0 sm:flex-none">
                 <option value="all">{zh ? "全部状态" : "All statuses"}</option>
                 <option value="online">{zh ? "在线" : "Online"}</option>
                 <option value="offline">{zh ? "离线" : "Offline"}</option>

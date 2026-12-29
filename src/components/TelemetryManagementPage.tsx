@@ -691,7 +691,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
           <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4 shadow-sm md:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div><h2 className="flex items-center gap-2 text-sm font-extrabold text-[var(--app-text)]"><Gauge size={16} className="text-amber-600" />采集器容量摘要</h2><p className="mt-1 text-[11px] text-[var(--muted-text)]">对比准入上限、已预留和实际观测值。</p></div>
-              <label className="flex items-center gap-2 text-[10px] font-semibold text-[var(--muted-text)]">采集器
+              <label className="flex items-center gap-2 text-[10px] font-semibold text-[var(--muted-text)] max-md:w-full max-md:[&>select]:min-w-0 max-md:[&>select]:flex-1">采集器
                 <select value={selectedCollectorId} onChange={(e) => setSelectedCollectorId(e.target.value)} disabled={!collectorOptions.length} className="max-w-[240px] rounded-lg border border-[var(--card-border)] bg-[var(--card-bg)] px-2 py-1.5 text-[11px] text-[var(--app-text)] disabled:opacity-50">
                   {collectorOptions.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
                 </select>

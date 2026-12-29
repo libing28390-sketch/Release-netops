@@ -439,14 +439,14 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, c
                     <option value="all">{L('全部级别', 'All Severity')}</option>
                     {(['critical', 'major', 'warning'] as const).map((s) => ( <option key={s} value={s}>{severityLabel(s, language)}</option> ))}
                   </select>
-                  <div role="group" aria-label={L('按处理状态筛选', 'Filter by workflow status')} className="flex min-w-0 flex-1 flex-wrap items-center gap-1 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-1 sm:flex-none">
+                  <div role="group" aria-label={L('按处理状态筛选', 'Filter by workflow status')} className="flex min-w-0 flex-1 max-md:!basis-full flex-wrap items-center gap-1 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-1 sm:flex-none">
                     {STATUS_TABS.map((tab) => (
                       <button
                         key={tab.value}
                         type="button"
                         aria-pressed={statusFilter === tab.value}
                         onClick={() => { setPage(1); setStatusFilter(tab.value); setSelectedIds(new Set()); }}
-                        className={`min-h-9 flex-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:flex-none ${
+                        className={`min-h-9 flex-1 max-md:basis-[30%] max-md:px-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:flex-none ${
                           statusFilter === tab.value
                             ? 'border-[var(--ui-accent)] bg-[var(--ui-accent)] text-white shadow-sm'
                             : 'border-transparent text-[var(--ui-fg-muted)] hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-fg)]'

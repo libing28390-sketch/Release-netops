@@ -182,9 +182,9 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
         />
         <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-4 min-h-0">
           <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
-            <div className="flex flex-col gap-2 border-b border-black/5 px-3 py-3 sm:px-4">
+            <div className="flex flex-col gap-2 border-b border-black/5 px-3 py-3 sm:px-4 max-md:max-h-[55dvh] max-md:overflow-y-auto max-md:shrink-0">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <label className="alert-management-search relative min-w-0 w-full flex-1 sm:min-w-[200px] sm:max-w-[280px]">
+                <label className="alert-management-search max-md:!basis-full max-md:!min-w-0 relative min-w-0 w-full flex-1 sm:min-w-[200px] sm:max-w-[280px]">
                   <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-black/30 dark:text-white/40" />
                   <input
                     type="search" value={draftSearch} onChange={(e) => setDraftSearch(e.target.value)}
@@ -192,11 +192,11 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
                     className={`${alertInputClass} h-9 rounded-lg py-0 pl-9 pr-3 text-xs`}
                   />
                 </label>
-                <select title={L('按级别筛选', 'Filter by severity')} value={severityFilter} onChange={(e) => { setPage(1); setSeverityFilter(e.target.value); }} className="h-9 min-w-0 flex-1 whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none sm:flex-none">
+                <select title={L('按级别筛选', 'Filter by severity')} value={severityFilter} onChange={(e) => { setPage(1); setSeverityFilter(e.target.value); }} className="h-9 min-w-0 flex-1 max-md:!basis-[45%] whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none sm:flex-none">
                   <option value="all">{L('全部级别', 'All Severity')}</option>
                   {(['critical', 'major', 'warning'] as const).map((s) => <option key={s} value={s}>{severityLabel(s, language)}</option>)}
                 </select>
-                <select title={L('按通知投递状态筛选', 'Filter by notification delivery')} value={notificationStatusFilter} onChange={(e) => { setPage(1); setNotificationStatusFilter(e.target.value); }} className="h-9 min-w-0 flex-1 whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none sm:flex-none">
+                <select title={L('按通知投递状态筛选', 'Filter by notification delivery')} value={notificationStatusFilter} onChange={(e) => { setPage(1); setNotificationStatusFilter(e.target.value); }} className="h-9 min-w-0 flex-1 max-md:!basis-[45%] whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none sm:flex-none">
                   <option value="all">{L('全部通知状态', 'All Delivery Status')}</option>
                   <option value="succeeded">{L('已发送', 'Sent')}</option>
                   <option value="retrying">{L('重试中', 'Retrying')}</option>
@@ -219,17 +219,17 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
                 </div>
               </div>
               {showAdvanced && (
-                <div className="max-w-full overflow-x-auto">
+                <div className="max-w-full overflow-x-auto max-md:shrink-0">
                   <div className="flex w-full flex-col items-stretch gap-2.5 rounded-xl border border-black/5 bg-[#f8fafc] px-3 py-2.5 sm:w-max sm:flex-row sm:flex-nowrap sm:items-end sm:gap-3">
-                    <div className="alert-management-time-search">
+                    <div className="alert-management-time-search max-sm:!flex-none max-sm:!min-w-0">
                       <p className="mb-1 text-[11px] font-semibold text-black/45">{L('开始时间', 'From')}</p>
                       <DateTimePicker value={createdFrom} onChange={(v) => { setCreatedFrom(v); setPage(1); }} language={language} placeholder={L('选择开始时间', 'Select start time')} />
                     </div>
-                    <div className="alert-management-time-search">
+                    <div className="alert-management-time-search max-sm:!flex-none max-sm:!min-w-0">
                       <p className="mb-1 text-[11px] font-semibold text-black/45">{L('结束时间', 'To')}</p>
                       <DateTimePicker value={createdTo} onChange={(v) => { setCreatedTo(v); setPage(1); }} language={language} placeholder={L('选择结束时间', 'Select end time')} />
                     </div>
-                    <div className="flex h-9 shrink-0 items-center gap-2">
+                    <div className="flex h-9 shrink-0 items-center gap-2 max-sm:h-auto max-sm:flex-wrap">
                       <div className="flex h-9 items-center rounded-lg border border-black/10 bg-white p-0.5">
                         {[{ label: L('近7天', '7d'), days: 7 }, { label: L('近30天', '30d'), days: 30 }, { label: L('近90天', '90d'), days: 90 }].map((q) => (
                           <button key={q.days} onClick={() => applyQuickRange(q.days)} className="h-8 rounded-md px-2.5 text-xs font-medium text-black/55 hover:bg-[#ecfeff] hover:text-[#0e7490]">{q.label}</button>
@@ -260,13 +260,13 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
                       <MobileCard
                         key={row.id}
                         title={
-                          <button type="button" onClick={() => setSelectedAlertId(row.id)} className="text-left break-words text-[#164e63]">
+                          <button type="button" onClick={() => setSelectedAlertId(row.id)} className="max-w-full text-left [overflow-wrap:anywhere] text-[#164e63]">
                             {row.title || '--'}
                           </button>
                         }
                         subtitle={
                           row.device_id
-                            ? <button type="button" onClick={() => onNavigateToDevice?.(row.device_id!)} className="text-[#2b6b8f] hover:underline">{row.hostname || '--'}</button>
+                            ? <button type="button" onClick={() => onNavigateToDevice?.(row.device_id!)} className="max-w-full text-left [overflow-wrap:anywhere] text-[#2b6b8f] hover:underline">{row.hostname || '--'}</button>
                             : (row.hostname || '--')
                         }
                         badge={
@@ -340,7 +340,7 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
         {detailLoading || !selectedItem ? (
           <div className="py-12 text-center text-sm text-black/40">{L('正在加载告警详情...', 'Loading alert details...')}</div>
         ) : (
-          <div className="space-y-5">
+          <div className="space-y-5 max-md:[overflow-wrap:anywhere]">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-2xl bg-[#f7f8fb] p-4 text-sm text-black/65">
                 <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-black/35">{L('基本信息', 'Basic Info')}</p>

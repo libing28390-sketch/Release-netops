@@ -395,7 +395,7 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
         {activeView === 'templates' ? (
         <>
         <ListToolbar className="py-1" leadingAction={perms.can_create ? <ActionButton icon={Plus} variant="primary" size="md" onClick={openNewEditor}>{L('新建', 'New')}</ActionButton> : null}>
-          <div className="relative min-w-0 w-full sm:min-w-[220px] sm:max-w-md flex-1">
+          <div className="relative min-w-0 w-full max-sm:basis-full sm:min-w-[220px] sm:max-w-md flex-1">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-black/30" />
             <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={L('搜索模板名称或命令...', 'Search filename or command...')} className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-black/10 text-xs focus:outline-none focus:border-[#2563eb]" />
           </div>

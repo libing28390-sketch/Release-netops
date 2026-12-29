@@ -1099,7 +1099,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language, currentUserRole }
     </div>
   );
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col space-y-2.5 overflow-hidden px-4 py-3 lg:px-5 lg:py-3.5">
+    <div className="flex h-full min-w-0 flex-1 flex-col space-y-2.5 overflow-hidden max-md:overflow-y-auto px-4 py-3 lg:px-5 lg:py-3.5">
       <PageHero
         compact
         icon={MapPin}
@@ -1189,7 +1189,7 @@ const IPAddressTab: React.FC<IPAddressTabProps> = ({ language, currentUserRole }
       {showGuide && (
         <IpamQuickStartGuide zh={zh} loading={loading} prefixCount={inventorySummary.prefixes} addressCount={inventorySummary.manual || totalItems} forceExpanded onDismiss={() => setShowGuide(false)} />
       )}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-h-0 max-md:min-h-[22rem] min-w-0 flex-1 flex-col overflow-hidden">
         {filters.isMatrix && canUseMatrix ? (
           <div className="flex-1 overflow-auto rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">

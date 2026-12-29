@@ -31,7 +31,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ title, description, info
       </div>
       {description && <p className="mt-1 text-[13px] leading-5 text-fg-muted">{description}</p>}
     </div>
-    {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+    {actions && <div className="flex shrink-0 max-md:max-w-full flex-wrap items-center gap-2">{actions}</div>}
   </header>
 );
 

@@ -60,6 +60,18 @@ it('renders mobile card list instead of table below 768px', async () => {
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.getByText('EDGE-R1')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'View detail' })).toBeTruthy();
+
+    const lastListQuery = () => {
+      const request = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith('/api/alerts?')).at(-1);
+      return new URL(String(request?.[0]), window.location.origin).searchParams;
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Time Filter' }));
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(lastListQuery().get('created_from')).toBeTruthy());
+    expect(lastListQuery().get('created_to')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear time range' }));
+    await waitFor(() => expect(lastListQuery().has('created_from')).toBe(false));
+    expect(lastListQuery().has('created_to')).toBe(false);
   } finally {
     Object.defineProperty(window, 'matchMedia', { writable: true, value: origMatchMedia });
   }

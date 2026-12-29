@@ -698,7 +698,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
-          <div role="tablist" aria-label={zh ? '光配视图切换' : 'ODF Workspace Views'} className="inline-flex items-center rounded-lg p-0.5 text-xs" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
+          <div role="tablist" aria-label={zh ? '光配视图切换' : 'ODF Workspace Views'} className="inline-flex max-md:max-w-full max-md:overflow-x-auto items-center rounded-lg p-0.5 text-xs" style={{ background: 'var(--app-hover-bg)', border: '1px solid var(--card-border)' }}>
             {([
               { id: 'frame-overview', label: zh ? '配线架' : 'Frame', icon: Layers },
               { id: 'ledger', label: `${zh ? '跳纤台账' : 'Ledger'}${activeLinksCount > 0 ? ` (${activeLinksCount})` : ''}`, icon: List },
@@ -714,7 +714,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
               );
             })}
           </div>
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:flex-initial">
+          <div className="flex min-w-0 flex-1 max-md:!basis-full items-center justify-end gap-2 sm:flex-initial">
             <div ref={traceBoxRef} className="relative min-w-0 flex-1 sm:w-72 md:w-80 lg:w-96 sm:flex-initial">
               <form onSubmit={e => { e.preventDefault(); void executeGlobalTrace(traceQuery); }} className="flex items-center gap-1 rounded-lg border px-2 py-1" style={ODF_STYLES.inputShell}>
                 <Search size={13} className="shrink-0 text-cyan-600 dark:text-cyan-400" />

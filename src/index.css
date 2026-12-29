@@ -2143,6 +2143,31 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 		overflow-x: hidden;
 	}
 
+	/* Long identifiers must leave the dialog close button and form reachable. */
+	.nx-form-dialog-header > div {
+		overflow-wrap: anywhere;
+		max-height: 22dvh;
+		overflow-y: auto;
+	}
+
+	.nx-form-dialog-close {
+		flex-shrink: 0;
+	}
+
+	/* A zero flex basis can leave only the magnifier visible beside filters. */
+	.app-shell .flex-wrap > .flex-1.min-w-0:has(> input[type="search"]) {
+		flex-basis: 100%;
+	}
+
+	/* Keep the knowledge search and export actions on separate rows. */
+	.app-shell .flex:has(> div > div > #knowledge-full-text-search) {
+		flex-wrap: wrap;
+	}
+
+	.app-shell .flex-1:has(> div > #knowledge-full-text-search) {
+		flex-basis: 100%;
+	}
+
 	/* Primary standalone touch targets reach 44px; inline/compact controls stay tidy */
 	.nx-touch-target,
 	.nx-mobile-drawer nav button,

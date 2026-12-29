@@ -3,8 +3,9 @@ import { Activity, RotateCcw, ArrowRight, User, XCircle, Shield, HelpCircle, Clo
 import { PasswordInputField } from './ui/PasswordInputField';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
+import ThreeCyberNetwork from './home/ThreeCyberNetwork';
+
 const ForgotPasswordModal = lazyWithRetry(() => import('./ForgotPasswordModal'));
-const ThreeCyberNetwork = lazyWithRetry(() => import('./home/ThreeCyberNetwork'));
 
 interface LoginScreenProps {
   isDark: boolean;
@@ -58,7 +59,6 @@ const LoginScreen: React.FC<LoginScreenProps> = ({
   const sysName = branding?.system_name || 'Nexora';
   const sysVersion = branding?.version ? 'v' + branding.version : '';
   const managedDevices = branding?.managed_devices ?? null;
-  const [showBackground, setShowBackground] = useState(false);
   const [showForgotPwd, setShowForgotPwd] = useState(false);
   const [currentTime, setCurrentTime] = useState('');
   // Live real-time clock updating every second
@@ -84,15 +84,10 @@ const LoginScreen: React.FC<LoginScreenProps> = ({
       document.title = sysName;
     }
   }, [sysName]);
-  // Keep the form interactive while the optional WebGL scene initializes.
-  useEffect(() => {
-    const timer = window.setTimeout(() => setShowBackground(true), 1500);
-    return () => window.clearTimeout(timer);
-  }, []);
   return (
     <div className="min-h-screen min-h-[100dvh] lg:h-screen w-full flex flex-col font-sans relative overflow-x-hidden overflow-y-auto lg:overflow-hidden select-none bg-[#ffffff] text-gray-900 pt-safe pb-safe">
       {/* ── 1. Spatial Network Field Background ── */}
-      {showBackground && <React.Suspense fallback={null}><ThreeCyberNetwork /></React.Suspense>}
+      <ThreeCyberNetwork />
       <div className="flex-1 w-full flex flex-col justify-between px-4 py-6 sm:p-7 lg:p-9">
       {/* ── 2. Top Header: Minimal Brand, Real-time Clock & Live Status ── */}
       <header className="w-full relative z-20 flex items-center justify-between gap-2 pointer-events-none flex-shrink-0">

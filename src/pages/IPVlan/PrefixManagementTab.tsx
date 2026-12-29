@@ -1612,7 +1612,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, 
     );
   };
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden space-y-2.5 px-4 py-3 sm:px-5 sm:py-3.5">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden max-md:overflow-y-auto space-y-2.5 px-4 py-3 sm:px-5 sm:py-3.5">
       <PageHero
         icon={Network}
         title={zh ? '网段管理' : 'Prefix Management'}
@@ -1727,7 +1727,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, 
           </div>
         </div>
       )}
-      <div className={`flex-1 min-h-0 min-w-0 w-full overflow-hidden flex flex-col ${isMobile ? 'gap-2.5' : 'bg-white rounded-2xl border border-black/5 shadow-xs'}`}>
+      <div className={`flex-1 min-h-0 max-md:min-h-[22rem] min-w-0 w-full overflow-hidden flex flex-col ${isMobile ? 'gap-2.5' : 'bg-white rounded-2xl border border-black/5 shadow-xs'}`}>
         <div ref={tableScrollContainerRef} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
           {loading ? (
             <div className="h-full min-h-[160px] flex items-center justify-center rounded-2xl bg-white text-xs text-gray-400 font-semibold">{zh ? '加载中...' : 'Loading prefixes data...'}</div>

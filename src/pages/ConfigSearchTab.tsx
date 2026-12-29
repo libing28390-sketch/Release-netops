@@ -55,6 +55,10 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
   const [filters, setFilters] = useState<SearchFilters>(EMPTY_FILTERS);
   const [contextLines, setContextLines] = useState(2);
   const [response, setResponse] = useState<SearchResponse | null>(null);
+  const summaryRef = React.useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (isMobile && response) summaryRef.current?.scrollIntoView({ block: 'start' });
+  }, [isMobile, response]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -156,12 +160,12 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
           </button>
         }
       />
-      <div className="relative flex min-h-0 flex-1 flex-col gap-3 sm:gap-4 overflow-hidden px-3 py-3 sm:px-5 sm:py-4">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-3 sm:gap-4 overflow-hidden max-md:overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
         <section className="shrink-0 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-sm">
           <div className="flex flex-col gap-2.5 sm:gap-3 xl:flex-row">
             <div className="relative min-w-0 flex-1">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-              <input autoFocus value={query} onChange={(e) => { setQuery(e.target.value); setShowSuggestions(true); }} onFocus={() => setShowSuggestions(true)}
+              <input autoFocus={!isMobile} value={query} onChange={(e) => { setQuery(e.target.value); setShowSuggestions(true); }} onFocus={() => setShowSuggestions(true)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void runSearch(1); if (e.key === 'Escape') setShowSuggestions(false); }}
                 placeholder={L('输入 IP、CIDR、VLAN、ASN、接口、协议、文本或安全正则…', 'IP, CIDR, VLAN, ASN, interface, protocol, text, or safe regex…')}
                 className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-10 text-sm font-medium text-slate-800 outline-none focus:border-cyan-400 focus:bg-white focus:ring-4 focus:ring-cyan-50" />
@@ -182,6 +186,11 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
             <select value={scope} onChange={(e) => setScope(e.target.value as SearchScope)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-cyan-400 sm:w-auto sm:min-w-[190px]" aria-label={L('搜索作用域', 'Search scope')}>
               {SCOPE_OPTIONS.map(([v, z, en]) => <option key={v} value={v}>{zh ? z : en}</option>)}
             </select>
+            {isMobile && (
+              <button type="button" onClick={() => void runSearch(1)} disabled={loading || !query.trim()} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-cyan-700 text-sm font-bold text-white disabled:opacity-50">
+                <Search size={14} />{L('搜索', 'Search')}
+              </button>
+            )}
             <button type="button" onClick={() => setShowFilters((v) => !v)} className={`relative inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold ${showFilters || activeFilterCount > 1 ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-300'}`}>
               <Filter size={14} />{L('筛选', 'Filters')}{activeFilterCount > 0 && <span className="rounded-full bg-cyan-600 px-1.5 py-0.5 text-[9px] text-white">{activeFilterCount}</span>}
             </button>
@@ -217,12 +226,12 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
           </div>
         )}
         {loading ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center rounded-2xl border border-slate-200 bg-white text-center">
+          <div className="flex min-h-0 flex-1 max-md:flex-none max-md:py-5 items-center justify-center rounded-2xl border border-slate-200 bg-white text-center">
             <div><Loader2 size={30} className="mx-auto animate-spin text-cyan-600" /><p className="mt-3 text-sm font-bold text-slate-700">{L('正在解析配置对象并计算相关度…', 'Parsing objects and ranking matches…')}</p><p className="mt-1 text-xs text-slate-400">{L('历史作用域可能需要读取更多快照', 'Historical scope may scan more snapshots')}</p></div>
           </div>
         ) : response ? (
           <>
-            <section className="grid shrink-0 grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
+            <section ref={summaryRef} className="grid shrink-0 grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
               {[
                 { icon: Server, label: L('命中设备', 'Devices'), value: response.summary.devices, tone: 'text-cyan-700 bg-cyan-50' },
                 { icon: FileSearch, label: L('命中快照', 'Snapshots'), value: response.summary.snapshots, tone: 'text-blue-700 bg-blue-50' },
@@ -237,7 +246,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                 </div>
               ))}
             </section>
-            <div className={`flex min-h-0 gap-4 overflow-hidden ${isResultsFullscreen ? 'fixed inset-0 z-50 rounded-none bg-slate-50 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:inset-3 sm:rounded-2xl sm:p-3 sm:shadow-2xl sm:ring-1 sm:ring-slate-200' : 'flex-1'}`}>
+            <div className={`flex min-h-0 gap-4 overflow-hidden ${isResultsFullscreen ? 'fixed inset-0 z-50 rounded-none bg-slate-50 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:inset-3 sm:rounded-2xl sm:p-3 sm:shadow-2xl sm:ring-1 sm:ring-slate-200' : 'flex-1 max-md:flex-none max-md:h-[70dvh]'}`}>
               <aside className="hidden w-56 shrink-0 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3 shadow-sm lg:block">
                 <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2"><SlidersHorizontal size={14} className="text-cyan-600" /><h3 className="text-xs font-black text-slate-700">{L('结果分面', 'Result facets')}</h3></div>
                 <div className="space-y-4">
@@ -336,8 +345,8 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
             </div>
           </>
         ) : (
-          <div className="flex min-h-0 flex-1 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70">
-            <div className="max-w-2xl px-8 text-center">
+          <div className="flex min-h-0 flex-1 max-md:flex-none max-md:py-5 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70">
+            <div className="max-w-2xl px-8 max-md:px-4 text-center">
               <span className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-gradient-to-br from-cyan-50 to-blue-50 text-cyan-600 ring-1 ring-cyan-100"><Search size={34} strokeWidth={1.5} /></span>
               <h2 className="mt-5 text-lg font-black text-slate-800">{L('从“字符串搜索”升级为配置对象检索', 'Search configuration objects, not just strings')}</h2>
               <p className="mt-2 text-sm leading-6 text-slate-500">{L('系统会自动区分 IP、CIDR、VLAN、ASN、接口和协议，识别华为 VRP、H3C Comware 与 Cisco IOS 常见配置块，并默认遮蔽口令、密钥和 SNMP 团体字。', 'The workspace classifies IP, CIDR, VLAN, ASN, interface, and protocol queries, understands common vendor blocks, and redacts secrets by default.')}</p>

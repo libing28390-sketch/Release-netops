@@ -558,7 +558,7 @@ const PlanSection: React.FC<PlanSectionProps> = ({
             </div>
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
               <section>
-                <div className="mb-3 flex items-center justify-between">
+                <div className="mb-3 flex items-center justify-between max-md:flex-col max-md:items-start max-md:gap-2">
                   <div><h3 className="text-sm font-bold text-slate-900">{zh ? '基本信息' : 'Basic information'}</h3><p className="mt-0.5 text-xs text-slate-500">{zh ? '例外计划按目标范围自动优先于全局基线生效，未命中设备自动回退基线，不会冲突。' : 'Exception plans automatically take precedence over the baseline; unmatched devices fall back cleanly.'}</p></div>
                   <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={planForm.enabled} onChange={(e) => setPlanForm({ ...planForm, enabled: e.target.checked })} className="h-4 w-4 accent-cyan-600" />{zh ? '启用计划' : 'Enabled'}</label>
                 </div>

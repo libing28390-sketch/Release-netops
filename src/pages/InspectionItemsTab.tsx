@@ -452,7 +452,7 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
   return (
     <div className="nx-page-shell flex-1 flex flex-col overflow-hidden min-h-0">
       <PageHero icon={ListFilter} title={zh ? '巡检指标项管理' : 'Inspection Items Management'} subtitle={zh ? '定义与维护自动化巡检的核心监控指标' : 'Define and manage core metrics for automated inspection'} />
-      <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-5 space-y-4 min-h-0">
+      <div className="flex-1 flex flex-col overflow-hidden max-md:overflow-y-auto px-3 py-3 sm:px-6 sm:py-5 space-y-4 min-h-0">
         <div className="grid flex-shrink-0 grid-cols-2 gap-x-6 gap-y-3 border-b border-slate-200/70 px-1 pb-3 md:grid-cols-3 xl:grid-cols-5">
           {summaryCards.map(({ icon: Icon, label, value, detail }) => (
             <div key={label} className="flex min-w-0 items-center gap-2.5">
@@ -473,7 +473,7 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
           </p>
         </div>
 
-        <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
+        <div className={`${alertPanelClass} flex-1 min-h-0 max-md:min-h-[38rem] flex flex-col overflow-hidden`}>
           <div className="border-b border-slate-200/70 bg-white px-3 sm:px-5 pt-2">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar" role="tablist" aria-label={zh ? '指标分类' : 'Metric category'}>
               {[{ id: 'All', zh: '全部指标', en: 'All Metrics' }, ...CATEGORIES].map(cat => {
