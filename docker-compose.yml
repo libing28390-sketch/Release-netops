@@ -21,6 +21,8 @@ services:
     build:
       context: ./docker/postgres
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
     container_name: nexora-db
     mem_limit: ${POSTGRES_MEM_LIMIT:-2g}
     cpus: "${POSTGRES_CPUS:-2.0}"
@@ -85,6 +87,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: nexora-netops
     # Keep the backend runtime configuration in sync with the deployment
     # .env. Explicit entries in `environment` below override host-specific
@@ -341,6 +347,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: nexora-alert-notify-worker
     env_file:
       - .env

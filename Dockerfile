@@ -1,10 +1,12 @@
 # ── Stage 1: Frontend Build ──────────────────────────────────────────
 FROM node:22.22.2-alpine AS frontend-build
 WORKDIR /app
+ARG NPM_REGISTRY=
 COPY package.json package-lock.json* ./
 # Keep developer tools such as Promptfoo out of the image build dependency tree.
 # Promptfoo pulls in native better-sqlite3, which is unrelated to the PostgreSQL runtime.
-RUN npm ci --omit=dev
+RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi && \
+    npm ci --omit=dev
 # Copy only frontend build inputs so backend/script-only changes keep the
 # Vite build layer 100% cached.
 COPY index.html vite.config.ts tsconfig.json ./
@@ -14,17 +16,23 @@ COPY src/ ./src/
 RUN npm run build
 
 # ── Stage 2: Python Runtime ──────────────────────────────────────────
-# Pin the production runtime to Python 3.11.  The backend uses the standard
-# library StrEnum contract and CI/release gates are already aligned to 3.11;
-# local Python 3.10 tooling remains supported through core.enum_compat.
-FROM python:3.11-slim
+# Pin the production runtime to Python 3.11 on Debian Bookworm so upstream
+# floating tags (e.g. Debian Trixie transitions) do not invalidate apt/pip cache.
+FROM python:3.11-slim-bookworm
 LABEL maintainer="NetOps Team"
 LABEL python.version="3.11"
 LABEL description="Nexora NetOps Platform"
 
+ARG APT_MIRROR=
+ARG PIP_INDEX_URL=
+
 # System dependencies. Build images on a connected build host, then transfer
 # the resulting images to isolated/offline deployment hosts when required.
-RUN apt-get update && \
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s|http://deb.debian.org|${APT_MIRROR}|g; s|https://deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+        sed -i "s|http://deb.debian.org|${APT_MIRROR}|g; s|https://deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list 2>/dev/null || true; \
+    fi && \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
         build-essential \
         python3-dev \
@@ -46,8 +54,13 @@ WORKDIR /app
 
 # Python dependencies (install before copying code for better layer caching)
 COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r /app/backend/requirements.txt
+RUN if [ -n "$PIP_INDEX_URL" ]; then \
+        pip install --no-cache-dir --upgrade pip -i "$PIP_INDEX_URL" && \
+        pip install --no-cache-dir -i "$PIP_INDEX_URL" -r /app/backend/requirements.txt; \
+    else \
+        pip install --no-cache-dir --upgrade pip && \
+        pip install --no-cache-dir -r /app/backend/requirements.txt; \
+    fi
 
 # Copy backend source
 COPY backend/ /app/backend/

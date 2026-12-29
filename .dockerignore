@@ -25,7 +25,25 @@ dist-ssr
 build/
 dist/
 dist-*/
+dist_baidupan/
 .codex-*/
+.quick/
+
+# Non-runtime backend tests/artifacts & static API docs/SDK
+backend/tests/
+backend/artifacts/
+backend/.hypothesis/
+docs/api/
+docs/open-api/
+sdk/
+src/**/*.test.ts
+src/**/*.test.tsx
+
+# Keep only runtime subdirectories under data/ and assets/
+data/*
+!data/textfsm_templates
+assets/*
+!assets/catalog
 
 # Agent / IDE Artifacts & internal non-runtime docs/outputs
 task.md
